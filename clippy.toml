@@ -1,0 +1,2 @@
+# Keep clippy actionable on thin crates; tighten as APIs harden.
+msrv = "1.75.0"

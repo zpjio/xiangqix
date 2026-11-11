@@ -1,0 +1,29 @@
+---
+description: XiangqiX core product, layout, and licensing boundaries
+alwaysApply: true
+---
+
+# XiangqiX core
+
+Product: **象棋X / XiangqiX**. Not affiliated with 鲨鱼象棋 / ChessShark. No registration gate.
+
+## Layout
+
+- Shared logic only in thin `crates/` (`xq_rules`, `xq_pgn`, `xq_uci_wire`, `xq_uci_host_desktop`)
+- Desktop: `apps/desktop` (Tauri + React)
+- Mobile: `apps/mobile` (Flutter) — independent app, not a shrunk desktop shell
+
+## Licensing / engines
+
+Follow [docs/licensing.md](docs/licensing.md):
+
+- Do not vendor third-party engine source trees into the repo
+- No Shark / ChessShark binaries or NNUE in-repo
+- JieqiBox is MIT structural reference only — do not copy proprietary assets
+- Prefer MIT/Apache-compatible shell deps
+
+## Code hygiene
+
+- Prefer extending existing modules over parallel copies
+- Do not expand scope beyond the requested change
+- Keep crates thin (rules / FEN / PGN / UCI wire); UI stays in apps
