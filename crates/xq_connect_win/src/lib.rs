@@ -1,10 +1,22 @@
 //! Connect / 连线 sidecar (P3/P4) — clean-room.
 //!
 //! Target behavior (Shark V2.5.3): pick window → calibrate → capture →
-//! template match → board/move events over IPC.
+//! template match → board/move events over IPC; optional auto-move clicks.
 //! Real Win32 PrintWindow/BitBlt is feature-gated; tests use MockCapture.
 
+mod input;
+mod platform;
+mod scheme;
+
+pub use input::{parse_uci_move, uci_to_cell_centers, BoardInput, MockBoardInput, Win32BoardInput};
+pub use platform::{builtin_platforms, platform_by_id, PlatformDescriptor, WindowMatcher};
+pub use scheme::{
+    list_scheme_dirs, load_pgm, load_scheme_pack, save_manifest, save_pgm, save_template_pgm,
+    LoadedScheme, SchemeManifest, SchemeTemplateEntry,
+};
+
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConnectSchemeMeta {
@@ -19,6 +31,14 @@ pub enum ConnectEvent {
     MoveUci { uci: String },
     Status { message: String },
     Error { message: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub hwnd: usize,
+    pub title: String,
+    pub class_name: String,
+    pub pid: u32,
 }
 
 /// 8-bit grayscale frame.
@@ -78,6 +98,24 @@ impl GrayImage {
         }
         sum.checked_div(n).unwrap_or(0) as u8
     }
+
+    /// Crop a rectangle; returns None if out of bounds or empty.
+    pub fn crop(&self, x0: u32, y0: u32, w: u32, h: u32) -> Option<GrayImage> {
+        if w == 0 || h == 0 || x0 + w > self.width || y0 + h > self.height {
+            return None;
+        }
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                pixels.push(self.get(x, y)?);
+            }
+        }
+        Some(GrayImage {
+            width: w,
+            height: h,
+            pixels,
+        })
+    }
 }
 
 pub trait ScreenCapture: Send {
@@ -95,22 +133,83 @@ impl ScreenCapture for MockCapture {
     }
 }
 
+/// Capture that can be Mock or Win32 (for Tauri session switching).
+#[derive(Clone, Debug)]
+pub enum DynCapture {
+    Mock(MockCapture),
+    Win32(Win32Capture),
+}
+
+impl ScreenCapture for DynCapture {
+    fn capture(&mut self) -> Result<GrayImage, String> {
+        match self {
+            DynCapture::Mock(c) => c.capture(),
+            DynCapture::Win32(c) => c.capture(),
+        }
+    }
+}
+
 #[cfg(all(feature = "win32-capture", target_os = "windows"))]
 mod win32;
 
 #[cfg(all(feature = "win32-capture", target_os = "windows"))]
 pub use win32::Win32Capture;
 
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub fn list_top_windows() -> Result<Vec<WindowInfo>, String> {
+    win32::list_windows()
+}
+
 /// Non-Windows / feature-off placeholder so callers can feature-gate uniformly.
 #[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
 #[derive(Clone, Debug, Default)]
-pub struct Win32Capture;
+pub struct Win32Capture {
+    pub hwnd: usize,
+}
 
 #[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
 impl Win32Capture {
     pub fn try_foreground() -> Result<Self, String> {
         Err("win32-capture only available on Windows with feature enabled; use MockCapture".into())
     }
+
+    pub fn from_hwnd(hwnd: usize) -> Self {
+        Self { hwnd }
+    }
+}
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+impl ScreenCapture for Win32Capture {
+    fn capture(&mut self) -> Result<GrayImage, String> {
+        Err("win32-capture only available on Windows with feature enabled".into())
+    }
+}
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+pub fn list_top_windows() -> Result<Vec<WindowInfo>, String> {
+    Ok(Vec::new())
+}
+
+/// Filter windows by platform matchers (OR across matchers; empty matchers → all titled).
+pub fn filter_windows_for_platform(
+    windows: &[WindowInfo],
+    platform: &PlatformDescriptor,
+) -> Vec<WindowInfo> {
+    if platform.window_matchers.is_empty() {
+        return windows.to_vec();
+    }
+    windows
+        .iter()
+        .filter(|w| {
+            platform.window_matchers.iter().any(|m| {
+                let title_ok = m.title_contains.is_empty() || w.title.contains(&m.title_contains);
+                let class_ok =
+                    m.class_contains.is_empty() || w.class_name.contains(&m.class_contains);
+                title_ok && class_ok
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +268,13 @@ impl BoardGeometry {
         // rank 9 at top of image in typical screenshots
         let y = self.origin_y + (9 - rank as u32) * self.cell_h + self.cell_h / 2;
         (x, y)
+    }
+
+    /// Crop size for template sampling (odd, centered on cell).
+    pub fn sample_size(&self) -> (u32, u32) {
+        let w = (self.cell_w * 3 / 4).max(3) | 1;
+        let h = (self.cell_h * 3 / 4).max(3) | 1;
+        (w, h)
     }
 }
 
@@ -265,7 +371,83 @@ pub fn diff_grids_to_uci(before: &[[char; 9]; 10], after: &[[char; 9]; 10]) -> O
     ))
 }
 
-#[derive(Clone, Debug)]
+/// Starting-position piece map for one-shot template sampling (file, rank) → piece.
+pub fn starting_piece_map() -> Vec<((u8, u8), char)> {
+    let mut out = Vec::new();
+    // Red (bottom)
+    let red = [
+        (0u8, 0u8, 'R'),
+        (1, 0, 'N'),
+        (2, 0, 'B'),
+        (3, 0, 'A'),
+        (4, 0, 'K'),
+        (5, 0, 'A'),
+        (6, 0, 'B'),
+        (7, 0, 'N'),
+        (8, 0, 'R'),
+        (1, 2, 'C'),
+        (7, 2, 'C'),
+        (0, 3, 'P'),
+        (2, 3, 'P'),
+        (4, 3, 'P'),
+        (6, 3, 'P'),
+        (8, 3, 'P'),
+    ];
+    for (f, r, p) in red {
+        out.push(((f, r), p));
+    }
+    // Black (top)
+    let black = [
+        (0u8, 9u8, 'r'),
+        (1, 9, 'n'),
+        (2, 9, 'b'),
+        (3, 9, 'a'),
+        (4, 9, 'k'),
+        (5, 9, 'a'),
+        (6, 9, 'b'),
+        (7, 9, 'n'),
+        (8, 9, 'r'),
+        (1, 7, 'c'),
+        (7, 7, 'c'),
+        (0, 6, 'p'),
+        (2, 6, 'p'),
+        (4, 6, 'p'),
+        (6, 6, 'p'),
+        (8, 6, 'p'),
+    ];
+    for (f, r, p) in black {
+        out.push(((f, r), p));
+    }
+    out
+}
+
+/// Crop cell-centered patches from a start-position frame into templates.
+pub fn sample_templates_from_start(
+    frame: &GrayImage,
+    geo: &BoardGeometry,
+) -> Result<Vec<Template>, String> {
+    let (tw, th) = geo.sample_size();
+    let mut templates = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for ((file, rank), piece) in starting_piece_map() {
+        if !seen.insert(piece) {
+            continue;
+        }
+        let (cx, cy) = geo.cell_center(file, rank);
+        let x0 = cx.saturating_sub(tw / 2);
+        let y0 = cy.saturating_sub(th / 2);
+        let img = frame
+            .crop(x0, y0, tw, th)
+            .ok_or_else(|| format!("crop out of bounds for piece {piece} at {file},{rank}"))?;
+        templates.push(Template {
+            id: piece.to_string(),
+            piece,
+            image: img,
+        });
+    }
+    Ok(templates)
+}
+
 pub struct ConnectSession<C: ScreenCapture> {
     pub active: bool,
     pub scheme: Option<ConnectSchemeMeta>,
@@ -275,7 +457,10 @@ pub struct ConnectSession<C: ScreenCapture> {
     pub last_grid: Option<[[char; 9]; 10]>,
     pub side_to_move: char,
     pub max_sad: u64,
+    pub click_interval_ms: u64,
+    pub hwnd: Option<usize>,
     capture: C,
+    input: Option<Box<dyn BoardInput>>,
 }
 
 impl<C: ScreenCapture> ConnectSession<C> {
@@ -289,12 +474,38 @@ impl<C: ScreenCapture> ConnectSession<C> {
             last_grid: None,
             side_to_move: 'w',
             max_sad: 80,
+            click_interval_ms: 150,
+            hwnd: None,
             capture,
+            input: None,
         }
+    }
+
+    pub fn set_input(&mut self, input: Option<Box<dyn BoardInput>>) {
+        self.input = input;
+    }
+
+    pub fn set_capture(&mut self, capture: C) {
+        self.capture = capture;
     }
 
     pub fn select_scheme(&mut self, scheme: ConnectSchemeMeta) {
         self.scheme = Some(scheme);
+    }
+
+    /// Load pack from disk into templates / optional geometry.
+    pub fn load_scheme_dir(&mut self, dir: &Path) -> Result<LoadedScheme, String> {
+        let loaded = load_scheme_pack(dir)?;
+        self.apply_loaded_scheme(loaded.clone());
+        Ok(loaded)
+    }
+
+    pub fn apply_loaded_scheme(&mut self, loaded: LoadedScheme) {
+        self.scheme = Some(loaded.meta);
+        self.templates = loaded.templates;
+        if let Some(geo) = loaded.geometry {
+            self.geometry = Some(geo);
+        }
     }
 
     pub fn calibrate(&mut self, geometry: BoardGeometry) {
@@ -314,6 +525,63 @@ impl<C: ScreenCapture> ConnectSession<C> {
 
     pub fn stop(&mut self) {
         self.active = false;
+    }
+
+    pub fn play_uci(&mut self, uci: &str) -> Result<(), String> {
+        let geo = self
+            .geometry
+            .clone()
+            .ok_or_else(|| "请先完成棋盘标定".to_string())?;
+        let input = self
+            .input
+            .as_mut()
+            .ok_or_else(|| "未附加目标窗口输入".to_string())?;
+        input.play_uci(&geo, uci, self.click_interval_ms)
+    }
+
+    /// Capture one frame, sample start-position templates, optionally save to dir.
+    pub fn sample_start_templates(&mut self, save_dir: Option<&Path>) -> Result<usize, String> {
+        let geo = self
+            .geometry
+            .clone()
+            .ok_or_else(|| "请先完成棋盘标定".to_string())?;
+        let frame = self.capture.capture()?;
+        let templates = sample_templates_from_start(&frame, &geo)?;
+        let n = templates.len();
+        if let Some(dir) = save_dir {
+            let platform = self
+                .scheme
+                .as_ref()
+                .map(|s| s.platform.clone())
+                .unwrap_or_else(|| "custom".into());
+            let name = self
+                .scheme
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "sampled".into());
+            let mut man = SchemeManifest {
+                name,
+                platform,
+                origin_x: Some(geo.origin_x),
+                origin_y: Some(geo.origin_y),
+                cell_w: Some(geo.cell_w),
+                cell_h: Some(geo.cell_h),
+                window_w: Some(frame.width),
+                window_h: Some(frame.height),
+                templates: Vec::new(),
+                template_hashes: Default::default(),
+            };
+            for t in &templates {
+                save_template_pgm(dir, t.piece, &t.image, &mut man)?;
+            }
+            self.scheme = Some(ConnectSchemeMeta {
+                name: man.name.clone(),
+                platform: man.platform.clone(),
+                templates_dir: dir.to_string_lossy().into_owned(),
+            });
+        }
+        self.templates = templates;
+        Ok(n)
     }
 
     pub fn poll(&mut self) -> Vec<ConnectEvent> {
@@ -434,9 +702,7 @@ mod tests {
 
     #[test]
     fn classify_and_session_fen() {
-        // 9x10 cells of 4px → 36x40 image
         let mut frame = GrayImage::new(36, 40, 0);
-        // Place a red rook template stamp at a0 center
         let geo = BoardGeometry {
             origin_x: 0,
             origin_y: 0,
@@ -491,6 +757,57 @@ mod tests {
         assert!(s.start().is_ok());
     }
 
+    #[test]
+    fn session_play_uci_with_mock_input() {
+        let mut s = ConnectSession::new(MockCapture {
+            frame: GrayImage::new(90, 100, 0),
+        });
+        s.select_scheme(ConnectSchemeMeta {
+            name: "demo".into(),
+            platform: "custom".into(),
+            templates_dir: ".".into(),
+        });
+        s.calibrate(BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 10,
+            cell_h: 10,
+        });
+        assert!(s.play_uci("a0b0").is_err());
+        s.set_input(Some(Box::new(MockBoardInput::default())));
+        s.play_uci("a0b0").unwrap();
+    }
+
+    #[test]
+    fn builtin_platforms_include_tiantian_jj() {
+        let ids: Vec<_> = builtin_platforms().into_iter().map(|p| p.id).collect();
+        assert!(ids.contains(&"tiantian_pc".to_string()));
+        assert!(ids.contains(&"jj_pc".to_string()));
+        assert!(ids.contains(&"custom".to_string()));
+    }
+
+    #[test]
+    fn filter_windows_title() {
+        let p = platform_by_id("tiantian_pc").unwrap();
+        let wins = vec![
+            WindowInfo {
+                hwnd: 1,
+                title: "天天象棋 - 对局".into(),
+                class_name: "Qt".into(),
+                pid: 1,
+            },
+            WindowInfo {
+                hwnd: 2,
+                title: "Notepad".into(),
+                class_name: "Notepad".into(),
+                pid: 2,
+            },
+        ];
+        let f = filter_windows_for_platform(&wins, &p);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].hwnd, 1);
+    }
+
     fn render_grid(grid: &[[char; 9]; 10], geo: &BoardGeometry, level: u8) -> GrayImage {
         let w = geo.origin_x + 9 * geo.cell_w;
         let h = geo.origin_y + 10 * geo.cell_h;
@@ -521,7 +838,6 @@ mod tests {
             piece: 'R',
             image: GrayImage::new(3, 3, 220),
         };
-        // 20 rook slides on rank 0 / file shuttle (fixed window size).
         let path: [(u8, u8); 21] = [
             (0, 0),
             (1, 0),

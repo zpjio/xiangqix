@@ -310,11 +310,100 @@ export type ConnectEventDto = {
   message?: string | null;
 };
 
-export async function connectSelectScheme(name: string): Promise<boolean> {
+export type ConnectPlatformDto = {
+  id: string;
+  displayName: string;
+  defaultSchemeDir: string;
+  defaultCell?: number | null;
+};
+
+export type ConnectWindowDto = {
+  hwnd: number;
+  title: string;
+  className: string;
+  pid: number;
+};
+
+export type ConnectSchemeDto = {
+  name: string;
+  platform: string;
+  path: string;
+};
+
+export async function connectListPlatforms(): Promise<ConnectPlatformDto[]> {
+  if (!inTauri()) {
+    return [
+      {
+        id: "tiantian_pc",
+        displayName: "天天象棋 (PC)",
+        defaultSchemeDir: "tiantian_pc",
+        defaultCell: 32,
+      },
+      {
+        id: "jj_pc",
+        displayName: "JJ象棋 (PC)",
+        defaultSchemeDir: "jj_pc",
+        defaultCell: 32,
+      },
+      {
+        id: "custom",
+        displayName: "自定义",
+        defaultSchemeDir: "custom",
+        defaultCell: 32,
+      },
+    ];
+  }
+  try {
+    return await invoke<ConnectPlatformDto[]>("connect_list_platforms");
+  } catch {
+    return [];
+  }
+}
+
+export async function connectListWindows(
+  platform?: string,
+): Promise<ConnectWindowDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectWindowDto[]>("connect_list_windows", {
+      platform: platform ?? null,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function connectListSchemes(): Promise<ConnectSchemeDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectSchemeDto[]>("connect_list_schemes");
+  } catch {
+    return [];
+  }
+}
+
+export async function connectAttachWindow(hwnd: number): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string>("connect_attach_window", { args: { hwnd } });
+  } catch (e) {
+    return String(e);
+  }
+}
+
+export async function connectSelectScheme(opts: {
+  name: string;
+  platform: string;
+  templatesDir?: string;
+}): Promise<boolean> {
   if (!inTauri()) return false;
   try {
     await invoke("connect_select_scheme", {
-      args: { name, platform: "mock", templates_dir: "." },
+      args: {
+        name: opts.name,
+        platform: opts.platform,
+        templates_dir: opts.templatesDir ?? "",
+      },
     });
     return true;
   } catch {
@@ -343,13 +432,12 @@ export async function connectCalibrate(opts: {
   }
 }
 
-export async function connectStart(): Promise<boolean> {
-  if (!inTauri()) return false;
+export async function connectStart(): Promise<string | null> {
+  if (!inTauri()) return null;
   try {
-    await invoke("connect_start");
-    return true;
+    return await invoke<string>("connect_start");
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -368,5 +456,46 @@ export async function connectPoll(): Promise<ConnectEventDto[]> {
     return await invoke<ConnectEventDto[]>("connect_poll");
   } catch {
     return [];
+  }
+}
+
+export async function connectPlayMove(uci: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_play_move", { args: { uci } });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectSetClickInterval(ms: number): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_click_interval", { ms });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectSampleTemplates(
+  save = true,
+): Promise<number | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<number>("connect_sample_templates", {
+      args: { save },
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function connectCaptureMode(): Promise<string> {
+  if (!inTauri()) return "mock";
+  try {
+    return await invoke<string>("connect_capture_mode");
+  } catch {
+    return "mock";
   }
 }

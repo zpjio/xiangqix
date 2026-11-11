@@ -1,10 +1,11 @@
 # xq_connect_win
 
-连线 sidecar（P3）清洁室实现。
+Clean-room connect / 连线 sidecar for XiangqiX.
 
-- `GrayImage` + SAD 模板匹配（可测）
-- `ScreenCapture` / `MockCapture`
-- `ConnectSession`：方案 → 标定 → poll → `ConnectEvent`
-- 真实 Win32 `PrintWindow` / BitBlt：后续 feature `win32-capture`
+- SAD template match → FEN / move diff
+- Platform registry: `tiantian_pc`, `jj_pc`, `custom`
+- Scheme packs under repo `schemes/` (`manifest.json` + PGM)
+- Feature `win32-capture`: PrintWindow/BitBlt, EnumWindows, SendInput auto-move
+- Tests use `MockCapture` / `MockBoardInput`
 
-不捆绑鲨鱼 `.skcc` / `Connect.dat`。见 `docs/connect-parity.md`。
+Does **not** ship Shark `.skcc` / `Connect.dat`. See `docs/connect-parity.md`.

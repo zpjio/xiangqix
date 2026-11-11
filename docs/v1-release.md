@@ -10,7 +10,7 @@
 ## 非范围（OUT / 非正式表面）
 
 - 移动 Flutter：仓库内 **预览**，不进 v1.0 发布物与商店上架
-- 连线 / connect：侧栏标 **实验**；MockCapture 非生产截窗；Win32 真窗门槛属 v1.1+
+- 连线 / connect：侧栏可用；非 Windows 为 Mock；Win32 真窗 + 天天/JJ 人工 20 手门槛属持续验收（见 connect-parity）
 - 捆绑 Pikafish/NNUE、鲨鱼商标/方案包、Enigma/注册、Electron、`.xqb`
 
 ## 验收门槛

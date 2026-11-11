@@ -2,8 +2,10 @@ mod connect_cmd;
 mod engine_cmd;
 
 use connect_cmd::{
-    connect_calibrate, connect_poll, connect_select_scheme, connect_start, connect_stop,
-    ConnectState,
+    connect_attach_window, connect_calibrate, connect_capture_mode, connect_list_platforms,
+    connect_list_schemes, connect_list_windows, connect_play_move, connect_poll,
+    connect_sample_templates, connect_schemes_root, connect_select_scheme,
+    connect_set_click_interval, connect_start, connect_stop, ConnectState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
@@ -39,11 +41,20 @@ pub fn run() {
             pgn_export,
             cloud_query,
             parity_thinktype_help,
+            connect_list_platforms,
+            connect_list_windows,
+            connect_list_schemes,
+            connect_attach_window,
             connect_select_scheme,
             connect_calibrate,
             connect_start,
             connect_stop,
             connect_poll,
+            connect_play_move,
+            connect_set_click_interval,
+            connect_sample_templates,
+            connect_capture_mode,
+            connect_schemes_root,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

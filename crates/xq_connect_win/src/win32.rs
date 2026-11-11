@@ -1,9 +1,9 @@
-//! Win32 PrintWindow / BitBlt capture (feature `win32-capture`, Windows only).
+//! Win32 PrintWindow / BitBlt capture + window enumeration (feature `win32-capture`).
 //! Clean-room: uses public Win32 APIs; no Shark code.
 
 #![allow(non_snake_case)]
 
-use crate::{GrayImage, ScreenCapture};
+use crate::{GrayImage, ScreenCapture, WindowInfo};
 use std::mem::size_of;
 
 type BOOL = i32;
@@ -11,6 +11,8 @@ type HWND = *mut std::ffi::c_void;
 type HDC = *mut std::ffi::c_void;
 type HBITMAP = *mut std::ffi::c_void;
 type HGDIOBJ = *mut std::ffi::c_void;
+type LPARAM = isize;
+type WNDENUMPROC = Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>;
 
 #[repr(C)]
 struct RECT {
@@ -48,6 +50,11 @@ unsafe extern "system" {
     fn GetDC(hwnd: HWND) -> HDC;
     fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
     fn PrintWindow(hwnd: HWND, hdc_b: HDC, flags: u32) -> BOOL;
+    fn EnumWindows(lpEnumFunc: WNDENUMPROC, lParam: LPARAM) -> BOOL;
+    fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    fn GetWindowTextW(hwnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
+    fn GetClassNameW(hwnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: HWND, lpdwProcessId: *mut u32) -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -134,7 +141,6 @@ impl ScreenCapture for Win32Capture {
 
             let printed = PrintWindow(hwnd, hdc_mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
             if printed == 0 {
-                // Fallback BitBlt from window DC
                 let _ = BitBlt(hdc_mem, 0, 0, w, h, hdc_win, 0, 0, SRCCOPY);
             }
 
@@ -171,7 +177,6 @@ impl ScreenCapture for Win32Capture {
 
             let mut pixels = Vec::with_capacity((w * h) as usize);
             for px in bgra.chunks_exact(4) {
-                // BGRA → luma
                 let b = px[0] as u32;
                 let g = px[1] as u32;
                 let r = px[2] as u32;
@@ -184,4 +189,48 @@ impl ScreenCapture for Win32Capture {
             })
         }
     }
+}
+
+fn wide_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+struct EnumState {
+    out: Vec<WindowInfo>,
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = &mut *(lparam as *mut EnumState);
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut title_buf = [0u16; 512];
+        let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if tlen <= 0 {
+            return 1;
+        }
+        let mut class_buf = [0u16; 256];
+        let _ = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+        state.out.push(WindowInfo {
+            hwnd: hwnd as usize,
+            title: wide_to_string(&title_buf),
+            class_name: wide_to_string(&class_buf),
+            pid,
+        });
+    }
+    1
+}
+
+pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
+    let mut state = EnumState { out: Vec::new() };
+    unsafe {
+        if EnumWindows(Some(enum_proc), &mut state as *mut _ as LPARAM) == 0 {
+            return Err("EnumWindows failed".into());
+        }
+    }
+    Ok(state.out)
 }
