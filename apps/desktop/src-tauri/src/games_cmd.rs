@@ -1,5 +1,6 @@
 //! Local game history + library (SQLite in app data).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -40,6 +41,9 @@ pub struct GameRecord {
     pub start_fen: String,
     pub moves_uci: String,
     pub ply_count: i64,
+    /// Full PGN-XQ headers (Site, Opening, ECCO, …) as JSON object.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -56,6 +60,7 @@ pub struct GameUpsert {
     pub result: Option<String>,
     pub start_fen: Option<String>,
     pub moves_uci: Vec<String>,
+    pub headers: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -108,6 +113,11 @@ fn open_db(app: &AppHandle) -> Result<Connection, String> {
         "#,
     )
     .map_err(|e| e.to_string())?;
+    // Migrate older DBs that lack headers_json.
+    let _ = conn.execute(
+        "ALTER TABLE games ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
+        [],
+    );
     Ok(conn)
 }
 
@@ -148,7 +158,48 @@ fn today_pgn_date() -> String {
     format!("{y:04}.{m:02}.{d:02}")
 }
 
+fn parse_headers_json(raw: &str) -> BTreeMap<String, String> {
+    serde_json::from_str::<BTreeMap<String, String>>(raw).unwrap_or_default()
+}
+
+fn headers_to_json(headers: &BTreeMap<String, String>) -> String {
+    serde_json::to_string(headers).unwrap_or_else(|_| "{}".into())
+}
+
+fn merge_column_headers(
+    mut headers: BTreeMap<String, String>,
+    red: &str,
+    black: &str,
+    event: &str,
+    date: &str,
+    result: &str,
+    start_fen: &str,
+) -> BTreeMap<String, String> {
+    if !red.is_empty() {
+        headers.insert("Red".into(), red.to_string());
+    }
+    if !black.is_empty() {
+        headers.insert("Black".into(), black.to_string());
+    }
+    if !event.is_empty() {
+        headers.insert("Event".into(), event.to_string());
+    }
+    if !date.is_empty() {
+        headers.insert("Date".into(), date.to_string());
+    }
+    if !result.is_empty() {
+        headers.insert("Result".into(), result.to_string());
+    }
+    if start_fen != START_FEN {
+        headers.insert("FEN".into(), start_fen.to_string());
+    } else {
+        headers.remove("FEN");
+    }
+    headers
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
+    let headers_raw: String = row.get(14).unwrap_or_else(|_| "{}".into());
     Ok(GameRecord {
         id: row.get(0)?,
         source: row.get(1)?,
@@ -164,10 +215,11 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
         start_fen: row.get(11)?,
         moves_uci: row.get(12)?,
         ply_count: row.get(13)?,
+        headers: parse_headers_json(&headers_raw),
     })
 }
 
-const SELECT_COLS: &str = "id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count";
+const SELECT_COLS: &str = "id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json";
 
 fn prune_history(conn: &Connection) -> Result<(), String> {
     // Keep up to HISTORY_CAP unpinned history rows; pinned rows are never pruned.
@@ -204,14 +256,15 @@ fn insert_game(
     start_fen: &str,
     moves_uci: &str,
     ply_count: i64,
+    headers_json: &str,
 ) -> Result<i64, String> {
     let ts = now_secs();
     conn.execute(
         r#"
         INSERT INTO games (
             source, origin, pinned, created_at, updated_at,
-            red, black, event, date, result, start_fen, moves_uci, ply_count
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         "#,
         params![
             source,
@@ -227,13 +280,26 @@ fn insert_game(
             start_fen,
             moves_uci,
             ply_count,
+            headers_json,
         ],
     )
     .map_err(|e| e.to_string())?;
     Ok(conn.last_insert_rowid())
 }
 
-fn game_from_pgn(g: &Game) -> (String, String, String, String, String, String, String, i64) {
+struct PgnColumns {
+    red: String,
+    black: String,
+    event: String,
+    date: String,
+    result: String,
+    start_fen: String,
+    moves_uci: String,
+    ply_count: i64,
+    headers: BTreeMap<String, String>,
+}
+
+fn game_from_pgn(g: &Game) -> PgnColumns {
     let red = g.header("Red").unwrap_or("").to_string();
     let black = g.header("Black").unwrap_or("").to_string();
     let event = g.header("Event").unwrap_or("").to_string();
@@ -252,9 +318,26 @@ fn game_from_pgn(g: &Game) -> (String, String, String, String, String, String, S
         .unwrap_or_else(|| START_FEN.to_string());
     let moves_uci = g.moves.join(" ");
     let ply_count = g.moves.len() as i64;
-    (
-        red, black, event, date, result, start_fen, moves_uci, ply_count,
-    )
+    let headers = merge_column_headers(
+        g.headers.clone(),
+        &red,
+        &black,
+        &event,
+        &date,
+        &result,
+        &start_fen,
+    );
+    PgnColumns {
+        red,
+        black,
+        event,
+        date,
+        result,
+        start_fen,
+        moves_uci,
+        ply_count,
+        headers,
+    }
 }
 
 #[tauri::command]
@@ -385,6 +468,16 @@ pub fn games_upsert(
     } else {
         game.origin
     };
+    let headers = merge_column_headers(
+        game.headers.unwrap_or_default(),
+        &red,
+        &black,
+        &event,
+        &date,
+        &result,
+        &start_fen,
+    );
+    let headers_json = headers_to_json(&headers);
 
     with_conn(&app, &state, |conn| {
         let id = if let Some(existing) = game.id {
@@ -395,8 +488,8 @@ pub fn games_upsert(
                     UPDATE games SET
                         source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
                         red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
-                        start_fen = ?10, moves_uci = ?11, ply_count = ?12
-                    WHERE id = ?13
+                        start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13
+                    WHERE id = ?14
                     "#,
                     params![
                         game.source,
@@ -411,6 +504,7 @@ pub fn games_upsert(
                         start_fen,
                         moves_uci,
                         ply_count,
+                        headers_json,
                         existing,
                     ],
                 )
@@ -421,8 +515,8 @@ pub fn games_upsert(
                     UPDATE games SET
                         source = ?1, origin = ?2, updated_at = ?3,
                         red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
-                        start_fen = ?9, moves_uci = ?10, ply_count = ?11
-                    WHERE id = ?12
+                        start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12
+                    WHERE id = ?13
                     "#,
                     params![
                         game.source,
@@ -436,6 +530,7 @@ pub fn games_upsert(
                         start_fen,
                         moves_uci,
                         ply_count,
+                        headers_json,
                         existing,
                     ],
                 )
@@ -459,6 +554,7 @@ pub fn games_upsert(
                 &start_fen,
                 &moves_uci,
                 ply_count,
+                &headers_json,
             )?;
             if game.source == "history" {
                 prune_history(conn)?;
@@ -538,25 +634,37 @@ pub fn games_import_pgn(
         return Err("未解析到对局".into());
     }
     with_conn(&app, &state, |conn| {
-        let mut ids = Vec::with_capacity(games.len());
+        let mut ids = Vec::new();
+        let mut skipped = 0usize;
         for g in &games {
-            let (red, black, event, date, result, start_fen, moves_uci, ply_count) =
-                game_from_pgn(g);
+            let cols = game_from_pgn(g);
+            if cols.ply_count == 0 {
+                skipped += 1;
+                continue;
+            }
             let id = insert_game(
                 conn,
                 &source,
                 "imported",
                 false,
-                &red,
-                &black,
-                &event,
-                &date,
-                &result,
-                &start_fen,
-                &moves_uci,
-                ply_count,
+                &cols.red,
+                &cols.black,
+                &cols.event,
+                &cols.date,
+                &cols.result,
+                &cols.start_fen,
+                &cols.moves_uci,
+                cols.ply_count,
+                &headers_to_json(&cols.headers),
             )?;
             ids.push(id);
+        }
+        if ids.is_empty() {
+            return Err(if skipped > 0 {
+                format!("未导入：{skipped} 局为空棋谱")
+            } else {
+                "未导入对局".into()
+            });
         }
         if source == "history" {
             prune_history(conn)?;
@@ -584,22 +692,15 @@ pub fn games_export_pgn(
                     row_to_record,
                 )
                 .map_err(|e| format!("对局 {id}：{e}"))?;
-            let mut headers = std::collections::BTreeMap::new();
-            if !rec.event.is_empty() {
-                headers.insert("Event".into(), rec.event);
-            }
-            if !rec.date.is_empty() {
-                headers.insert("Date".into(), rec.date);
-            }
-            if !rec.red.is_empty() {
-                headers.insert("Red".into(), rec.red);
-            }
-            if !rec.black.is_empty() {
-                headers.insert("Black".into(), rec.black);
-            }
-            if rec.start_fen != START_FEN {
-                headers.insert("FEN".into(), rec.start_fen);
-            }
+            let headers = merge_column_headers(
+                rec.headers,
+                &rec.red,
+                &rec.black,
+                &rec.event,
+                &rec.date,
+                &rec.result,
+                &rec.start_fen,
+            );
             let moves: Vec<String> = if rec.moves_uci.trim().is_empty() {
                 Vec::new()
             } else {

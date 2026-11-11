@@ -320,6 +320,7 @@ export async function parsePgn(text: string): Promise<{
   startFen?: string;
   headers?: Record<string, string>;
   result?: string | null;
+  gameCount?: number;
 } | null> {
   if (!inTauri()) return null;
   try {
@@ -357,6 +358,7 @@ export type GameRecord = {
   startFen: string;
   movesUci: string;
   plyCount: number;
+  headers?: Record<string, string>;
 };
 
 export type GamesListFilter = {
@@ -381,6 +383,7 @@ export type GameUpsertPayload = {
   result?: string;
   startFen?: string;
   movesUci: string[];
+  headers?: Record<string, string>;
 };
 
 export async function gamesList(

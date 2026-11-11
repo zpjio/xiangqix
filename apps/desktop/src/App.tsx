@@ -40,6 +40,7 @@ import {
   applyMoveFen,
   cloudQuery,
   exportPgn,
+  gamesImportPgnFile,
   gamesSavePgnText,
   gamesSetPinned,
   gamesUpsert,
@@ -163,12 +164,13 @@ function initialState(): GameState {
 }
 
 function headersFromRecord(g: GameRecord): Record<string, string> {
-  const h: Record<string, string> = {};
+  const h: Record<string, string> = { ...(g.headers ?? {}) };
   if (g.event) h.Event = g.event;
   if (g.date) h.Date = g.date;
   if (g.red) h.Red = g.red;
   if (g.black) h.Black = g.black;
   if (g.startFen && g.startFen !== START_FEN) h.FEN = g.startFen;
+  else delete h.FEN;
   if (g.result) h.Result = g.result;
   return h;
 }
@@ -325,6 +327,7 @@ function App() {
     mode: "spectate",
   });
   const [explore, setExplore] = useState<ExploreState | null>(null);
+  const resettingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
@@ -681,6 +684,7 @@ function App() {
     const saved = await gamesUpsert({
       source: "history",
       origin,
+      pinned: g.pinned,
       red: g.headers.Red ?? "",
       black: g.headers.Black ?? "",
       event: g.headers.Event ?? "",
@@ -688,6 +692,7 @@ function App() {
       result: g.result || g.headers.Result || "*",
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
+      headers: g.headers,
     });
     return Boolean(saved);
   }, []);
@@ -714,6 +719,7 @@ function App() {
       result: g.result || g.headers.Result || "*",
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
+      headers: g.headers,
     });
     if (!saved) {
       setStatus("保存失败（需桌面端）");
@@ -750,6 +756,7 @@ function App() {
       result: g.result || g.headers.Result || "*",
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
+      headers: g.headers,
     });
     if (!saved) {
       setStatus("另存失败（需桌面端）");
@@ -768,8 +775,8 @@ function App() {
   const toggleFavorite = useCallback(async () => {
     const g = gameRef.current;
     const wantPinned = !g.pinned;
-    let storeId = g.storeId;
-    let storeSource: "history" | "library" =
+    const storeId = g.storeId;
+    const storeSource: "history" | "library" =
       g.storeSource === "history" || g.storeSource === "library"
         ? g.storeSource
         : "library";
@@ -790,6 +797,7 @@ function App() {
         result: g.result || g.headers.Result || "*",
         startFen: g.startFen,
         movesUci: g.moves.map((m) => m.uci),
+        headers: g.headers,
       });
       if (!saved) {
         setStatus("收藏失败（需桌面端）");
@@ -815,26 +823,44 @@ function App() {
   }, []);
 
   const resetPosition = useCallback(() => {
+    if (resettingRef.current) return;
+    resettingRef.current = true;
     void (async () => {
-      const g = gameRef.current;
-      if (g.moves.length >= 1) {
-        const ok = await saveCurrentToHistory("played");
-        if (ok) setStatus("已保存到历史并新开一局");
-        else setStatus("已新开一局（历史保存失败或非桌面端）");
-      } else {
-        setStatus("已新开一局");
+      try {
+        const snapshot = gameRef.current;
+        if (snapshot.moves.length >= 1) {
+          const saved = await gamesUpsert({
+            source: "history",
+            origin: "played",
+            pinned: snapshot.pinned,
+            red: snapshot.headers.Red ?? "",
+            black: snapshot.headers.Black ?? "",
+            event: snapshot.headers.Event ?? "",
+            date: snapshot.headers.Date ?? "",
+            result: snapshot.result || snapshot.headers.Result || "*",
+            startFen: snapshot.startFen,
+            movesUci: snapshot.moves.map((m) => m.uci),
+            headers: snapshot.headers,
+          });
+          if (saved) setStatus("已保存到历史并新开一局");
+          else setStatus("已新开一局（历史保存失败或非桌面端）");
+        } else {
+          setStatus("已新开一局");
+        }
+        setGame(initialState());
+        setExplore(null);
+        setSelected(null);
+        setHints([]);
+        setAnalyzing(false);
+        setLiveLines([]);
+        setMoveAnim(null);
+        setMateBanner(null);
+        void stopEngine();
+      } finally {
+        resettingRef.current = false;
       }
-      setGame(initialState());
-      setExplore(null);
-      setSelected(null);
-      setHints([]);
-      setAnalyzing(false);
-      setLiveLines([]);
-      setMoveAnim(null);
-      setMateBanner(null);
-      void stopEngine();
     })();
-  }, [saveCurrentToHistory]);
+  }, []);
 
   const selectPly = useCallback(
     async (ply: number) => {
@@ -1495,7 +1521,11 @@ function App() {
     setSelected(null);
     setHints([]);
     setMateBanner(null);
-    setStatus(`已导入 ${moves.length} 手 · 可点着法复盘`);
+    const extra =
+      (parsed.gameCount ?? 1) > 1
+        ? ` · 文件含 ${parsed.gameCount} 局，已载入第 1 局（多局请用棋谱库导入）`
+        : "";
+    setStatus(`已导入 ${moves.length} 手 · 可点着法复盘${extra}`);
   }, []);
 
   const openGameRecord = useCallback((rec: GameRecord) => {
@@ -1663,8 +1693,7 @@ function App() {
     }
     const path = await gamesSavePgnText(text);
     if (!path) {
-      void navigator.clipboard?.writeText(text);
-      setStatus("已取消保存或对话框不可用，已复制到剪贴板");
+      setStatus("已取消导出");
       return;
     }
     setStatus(`已导出：${path}`);
@@ -1907,7 +1936,17 @@ function App() {
         id: "games.importLibrary",
         label: "导入到棋谱库",
         hint: "棋谱库",
-        run: () => openLibrary("library"),
+        run: () => {
+          void (async () => {
+            const ids = await gamesImportPgnFile("library");
+            if (ids.length === 0) {
+              setStatus("已取消或未导入");
+              return;
+            }
+            setStatus(`已导入 ${ids.length} 局到棋谱库`);
+            openLibrary("library");
+          })();
+        },
       },
       {
         id: "games.saveHistory",

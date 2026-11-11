@@ -194,6 +194,8 @@ export function GameInfoDialog({
                 try {
                   await onSave(fields);
                   onClose();
+                } catch {
+                  /* keep dialog open; caller reports status */
                 } finally {
                   setBusy(false);
                 }

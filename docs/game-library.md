@@ -45,6 +45,10 @@
 
 从库/历史打开的对局会绑定 `storeId`，再保存写回同一行。
 
+完整 PGN 标签（含 Site/Opening/ECCO 等）存在 `headers_json`；列上的 red/black/event/date/result 为筛选索引。
+
+多局 PGN「导入到当前」只载入第一局；「导入到棋谱库」走文件选择并跳过空棋谱。
+
 ## 存储位置
 
 应用数据目录下 `games.sqlite`（与引擎安装目录同属 `app_data_dir`）。

@@ -52,6 +52,7 @@ export function GameLibraryDialog({
   const [scope, setScope] = useState<GameLibraryScope>(initialScope);
   const [player, setPlayer] = useState("");
   const [event, setEvent] = useState("");
+  const [date, setDate] = useState("");
   const [result, setResult] = useState("");
   const [rows, setRows] = useState<GameRecord[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -62,14 +63,15 @@ export function GameLibraryDialog({
 
   const editInitial = useMemo((): GameInfoFields => {
     if (!editTarget) return emptyGameInfo();
+    const h = editTarget.headers ?? {};
     return {
-      red: editTarget.red,
-      black: editTarget.black,
-      event: editTarget.event,
-      site: "",
-      date: editTarget.date,
-      result: editTarget.result || "*",
-      opening: "",
+      red: editTarget.red || h.Red || "",
+      black: editTarget.black || h.Black || "",
+      event: editTarget.event || h.Event || "",
+      site: h.Site || "",
+      date: editTarget.date || h.Date || "",
+      result: editTarget.result || h.Result || "*",
+      opening: h.Opening || "",
     };
   }, [editTarget]);
 
@@ -80,6 +82,7 @@ export function GameLibraryDialog({
       pinnedOnly: scope === "pinned" ? true : undefined,
       player: player.trim() || undefined,
       event: event.trim() || undefined,
+      date: date.trim() || undefined,
       result: result.trim() || undefined,
       limit: 300,
     };
@@ -88,7 +91,7 @@ export function GameLibraryDialog({
     if (selected != null && !list.some((g) => g.id === selected)) {
       setSelected(null);
     }
-  }, [event, player, result, scope, selected]);
+  }, [date, event, player, result, scope, selected]);
 
   useEffect(() => {
     if (!open) return;
@@ -169,6 +172,20 @@ export function GameLibraryDialog({
     const movesUci = editTarget.movesUci.trim()
       ? editTarget.movesUci.trim().split(/\s+/)
       : [];
+    const headers = { ...(editTarget.headers ?? {}) };
+    if (fields.red.trim()) headers.Red = fields.red.trim();
+    else delete headers.Red;
+    if (fields.black.trim()) headers.Black = fields.black.trim();
+    else delete headers.Black;
+    if (fields.event.trim()) headers.Event = fields.event.trim();
+    else delete headers.Event;
+    if (fields.site.trim()) headers.Site = fields.site.trim();
+    else delete headers.Site;
+    if (fields.date.trim()) headers.Date = fields.date.trim();
+    else delete headers.Date;
+    if (fields.opening.trim()) headers.Opening = fields.opening.trim();
+    else delete headers.Opening;
+    headers.Result = fields.result.trim() || "*";
     const saved = await gamesUpsert({
       id: editTarget.id,
       source,
@@ -181,10 +198,11 @@ export function GameLibraryDialog({
       result: fields.result || "*",
       startFen: editTarget.startFen,
       movesUci,
+      headers,
     });
     if (!saved) {
       onStatus("保存失败（需桌面端）");
-      return;
+      throw new Error("save failed");
     }
     onStatus("棋局信息已更新");
     setEditTarget(null);
@@ -263,6 +281,13 @@ export function GameLibraryDialog({
             value={event}
             onChange={(e) => setEvent(e.target.value)}
             aria-label="按赛事筛选"
+          />
+          <input
+            className="xq-input"
+            placeholder="日期"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            aria-label="按日期筛选"
           />
           <select
             className="xq-input"

@@ -529,7 +529,12 @@ pub fn rules_replay(
 
 #[tauri::command]
 pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
-    let g = Game::parse(&text)?;
+    let mut games = Game::parse_multi(&text)?;
+    if games.is_empty() {
+        return Err("未解析到对局".into());
+    }
+    let game_count = games.len();
+    let g = games.remove(0);
     let end = g.replay_from_start()?;
     Ok(serde_json::json!({
         "headers": g.headers,
@@ -537,6 +542,7 @@ pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
         "result": g.result,
         "endFen": end.to_fen(),
         "startFen": g.headers.get("FEN").cloned().unwrap_or_else(|| START_FEN.to_string()),
+        "gameCount": game_count,
     }))
 }
 
