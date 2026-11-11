@@ -241,6 +241,27 @@ button {
   flex-direction: column;
   width: min(100%, calc((100vh - 6.5rem) * 0.92));
   max-width: 720px;
+  gap: 0.45rem;
+}
+
+.xq-board-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+}
+
+.xq-board-nav__group {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.xq-board-nav .xq-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
 }
 
 .xq-board-with-eval {
