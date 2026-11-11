@@ -15,6 +15,7 @@ import {
   type MultiPvLine,
   type ThinkMode,
 } from "./components/EnginePanel";
+import { EvalBar } from "./components/EvalBar";
 import { MoveList, type MoveEntry } from "./components/MoveList";
 import type { ConnectActiveInfo } from "./components/ConnectPanel";
 import { EngineOnboard } from "./components/EngineOnboard";
@@ -335,6 +336,15 @@ function App() {
         .filter((a): a is NonNullable<typeof a> => !!a),
     [lines],
   );
+
+  /** MultiPV 1 UCI score for the board eval bar (null when no lines). */
+  const mainEvalCp = useMemo(() => {
+    if (lines.length === 0) return null;
+    const primary =
+      lines.find((l) => l.multipv === 1) ??
+      [...lines].sort((a, b) => a.multipv - b.multipv)[0];
+    return primary?.scoreCp ?? null;
+  }, [lines]);
 
   useEffect(() => {
     setFenDraft(fen);
@@ -1204,21 +1214,34 @@ function App() {
       <div className="xq-shell">
         <main className="xq-canvas" aria-label="棋盘区">
           <div className="xq-board-stage">
-            <Board
-              board={game.board}
-              selected={selected}
-              lastMove={game.lastMove}
-              hints={hints}
-              arrows={arrows}
-              flipped={flipped}
-              sideToMove={game.side}
-              rejectSq={rejectSq}
-              moveAnim={moveAnim}
-              interactive={
-                !(connectActive.running && connectActive.mode === "spectate")
+            <div
+              className={
+                mainEvalCp != null
+                  ? "xq-board-with-eval xq-board-with-eval--bar"
+                  : "xq-board-with-eval"
               }
-              onSquareClick={(sq) => void onSquareClick(sq)}
-            />
+            >
+              <EvalBar
+                scoreCp={mainEvalCp}
+                sideToMove={game.side}
+                flipped={flipped}
+              />
+              <Board
+                board={game.board}
+                selected={selected}
+                lastMove={game.lastMove}
+                hints={hints}
+                arrows={arrows}
+                flipped={flipped}
+                sideToMove={game.side}
+                rejectSq={rejectSq}
+                moveAnim={moveAnim}
+                interactive={
+                  !(connectActive.running && connectActive.mode === "spectate")
+                }
+                onSquareClick={(sq) => void onSquareClick(sq)}
+              />
+            </div>
             {mateBanner ? (
               <div className="xq-mate-banner" role="alertdialog" aria-live="assertive">
                 <p className="xq-mate-banner__text">{mateBanner}</p>

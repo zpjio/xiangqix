@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatEval } from "../formatEval";
 import { formatChinesePv } from "../notation";
 
 export type MultiPvLine = {
@@ -71,11 +72,6 @@ export function useMockAnalysis(analyzing: boolean): MultiPvLine[] {
   }, [analyzing]);
 
   return lines;
-}
-
-function formatScore(cp: number): string {
-  const pawns = (cp / 100).toFixed(2);
-  return cp >= 0 ? `+${pawns}` : pawns;
 }
 
 function statusLabel(
@@ -163,7 +159,7 @@ export function EnginePanel({
               <div className="xq-engine__line-head">
                 <span className="xq-engine__mpv">{line.multipv}</span>
                 <span className="xq-engine__score">
-                  {formatScore(line.scoreCp)}
+                  {formatEval(line.scoreCp)}
                 </span>
               </div>
               <p className="xq-engine__pv">{line.pvZh || "—"}</p>
