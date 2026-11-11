@@ -9,8 +9,9 @@
 
 ## 引擎（终用户）
 
-- **v1.0 不捆绑** Pikafish / NNUE；用户自行下载并在「配置引擎」中指定路径
-- 若日后捆绑 Pikafish：须附 GPLv3 **源码要约**（source offer）及版本钉扎；当前版本不适用
+- **安装包不捆绑** Pikafish / NNUE
+- 桌面端可提供 **一键下载**：从官方 GitHub Release 拉取到用户本机数据目录并自动配置（非随包分发）
+- 若日后安装包内捆绑 Pikafish：须附 GPLv3 **源码要约**（source offer）及版本钉扎
 - 不分发鲨鱼象棋 / ChessShark 二进制或方案包
 
 ## 商标与素材

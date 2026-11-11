@@ -3,7 +3,7 @@
 ## 范围（IN）
 
 - **桌面分析宿主**（Tauri）：UCI 流式 MultiPV、FEN/PGN、ply 复盘、云库、引擎配置、偏好持久化
-- **外置引擎**：用户自备 Pikafish（或兼容 UCI）+ NNUE；安装包不捆绑引擎
+- **外置引擎**：安装包不捆绑；桌面端支持一键下载官方 Pikafish 到本机并自动配置（亦可手动指定）
 - **安装包**：Windows NSIS（主渠道）+ Linux deb/AppImage（次要）
 - **许可**：壳 MIT OR Apache-2.0；见根目录 `LICENSE*` / `NOTICE`
 

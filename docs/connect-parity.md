@@ -5,8 +5,11 @@
 ## 管线
 
 1. 选择**平台**（`tiantian_pc` / `jj_pc` / `custom`；可扩展）与方案目录
-2. 枚举/附加目标窗口（PC 客户端 HWND）
-3. 棋盘标定（原点 + 格宽；可选开局一键采样模板）
+2. **选窗**（对标鲨鱼「左键点目标棋盘」）：
+   - **自动检测**：标题启发式 **或** 进程名（`process_names`）→ 唯一命中则附加
+   - **点选目标窗**：武装后左键 → `GetCursorPos` + `WindowFromPoint` + `GetAncestor(GA_ROOT)`
+   - 高级：HWND 短列表后备
+3. **标定**：点左下角「車」中心 → 客户区坐标反推 `origin`（格宽用方案默认）；或高级区手填
 4. 截窗：`PrintWindow` / BitBlt（`win32-capture`，Windows）
 5. 找图 / 模板匹配 → 局面 FEN / 着法差分
 6. 推送到桌面分析壳（`ConnectEvent`）
@@ -21,11 +24,11 @@
 
 | id | 说明 |
 |----|------|
-| `tiantian_pc` | 天天象棋 PC；标题启发式含「天天象棋」等 |
-| `jj_pc` | JJ象棋 PC；标题启发式含「JJ象棋」/「JJ棋牌」 |
-| `custom` | 任意窗口；无标题过滤 |
+| `tiantian_pc` | 天天象棋 PC；标题 + 进程名占位（如 `QQXiangqi.exe`） |
+| `jj_pc` | JJ象棋 PC；标题 + 进程名占位（如 `JJChess.exe`） |
+| `custom` | 任意窗口；无过滤 |
 
-新增客户端：加平台描述符 + `schemes/<id>/` 骨架，无需改匹配核心。
+新增客户端：加平台描述符（`window_matchers` / `process_names`）+ `schemes/<id>/` 骨架。
 
 ## 方案格式
 
@@ -39,6 +42,8 @@
 
 | Shark | 象棋X |
 |-------|--------|
+| 左键点目标棋盘 | `connect_arm_pick_window` + `connect_poll_pick` |
+| 靶心拖到左下角車 | `connect_arm_pick_origin`（轻量一键） |
 | `curconnect` / name | 平台 id + 方案目录 |
 | 自动走棋点击间隔 | `click_interval_ms`（UI / `connect_set_click_interval`） |
 | `mintime` / `antishade` / `forbidminimized` | 未全量建模；后续按需 |
@@ -50,16 +55,17 @@
   - [x] `MockCapture` + SAD 模板匹配（单测）
   - [x] `ConnectSession`（方案 / 标定 / poll / play_uci）
   - [x] 平台注册 + 方案包加载 + 开局采样
+  - [x] 进程名 / 标题过滤 + 点选 HWND / 点車标定
   - [x] `BoardInput` / Mock + Win32 `SendInput`
   - [x] 真实 Win32 `PrintWindow` / BitBlt / `EnumWindows`（`win32-capture`）
   - [x] IPC 常驻进程 `xq-connect`（stdio JSON lines）
-  - [x] 桌面连线面板（平台 / 窗口 / 标定 / 观棋·对弈 / 自动走棋）
+  - [x] 桌面连线面板（自动检测 / 点选 / 标定 / 观棋·对弈 / 自动走棋）
   - [x] Tauri `connect_*` 命令（`DynCapture` Mock|Win32；`connect_set_side`）
 
 ## 产品说明
 
-- **Windows** + feature `win32-capture`：真窗截取与点击
-- **Linux/macOS** 或未开 feature：MockCapture 预览；自动走棋点击为 Mock 记录
+- **Windows** + feature `win32-capture`：真窗截取、点选与点击
+- **Linux/macOS** 或未开 feature：MockCapture 预览；点选返回明确错误
 - **观棋**：镜像 + 持续分析，不点客户端；观战窗布局若异于对局，请重新标定
 - **对弈**：自动走棋默认关；需引擎已配置
 - 移动端：不做连线（见 `mobile-scope.md`）
@@ -69,7 +75,8 @@
 自采模板，固定窗口尺寸下连续 **20** 手：格子分类 + FEN/着法差分正确率 ≥ **90%**（18/20）。记录模板哈希、窗口客户区尺寸与 `BoardGeometry` 于方案目录；失败局保留截帧。
 
 - [x] 合成帧单测：`synthetic_twenty_move_accuracy_gate`（`xq_connect_win`）
-- [ ] Windows 真窗：天天 PC、JJ PC 各 20 手人工门槛；自动走棋抽检若干手
+- [x] 进程名过滤 / `origin_from_a0_center` 单测
+- [ ] Windows 真窗：天天 PC、JJ PC 各「自动检测或点棋盘 → 点車 → 开始」；20 手识别门槛
 
 ## 非目标
 

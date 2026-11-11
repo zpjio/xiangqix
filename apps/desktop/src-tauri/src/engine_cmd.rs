@@ -101,7 +101,7 @@ pub struct EngineConfigDto {
     pub available: bool,
 }
 
-fn configured_program(state: &EngineState) -> Option<PathBuf> {
+pub(crate) fn configured_program(state: &EngineState) -> Option<PathBuf> {
     state
         .program
         .lock()

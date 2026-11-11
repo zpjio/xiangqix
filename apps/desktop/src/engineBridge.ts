@@ -88,6 +88,55 @@ export async function pickEvalFile(): Promise<string | null> {
   }
 }
 
+export type EngineInstallStatus = {
+  tag: string;
+  installed: boolean;
+  path?: string | null;
+  evalFile?: string | null;
+  installDir: string;
+};
+
+export type EngineInstallProgress = {
+  phase: string;
+  message: string;
+  loaded: number;
+  total: number;
+};
+
+export async function getEngineInstallStatus(): Promise<EngineInstallStatus | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<EngineInstallStatus>("engine_install_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function installRecommendedEngine(): Promise<EngineConfigDto> {
+  return invoke<EngineConfigDto>("engine_install_recommended");
+}
+
+export async function openPikafishReleasePage(): Promise<void> {
+  if (!inTauri()) {
+    window.open(
+      "https://github.com/official-pikafish/Pikafish/releases/latest",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    return;
+  }
+  await invoke("engine_open_pikafish_page");
+}
+
+export async function onEngineInstallProgress(
+  handler: (ev: EngineInstallProgress) => void,
+): Promise<UnlistenFn | null> {
+  if (!inTauri()) return null;
+  return listen<EngineInstallProgress>("engine://install-progress", (e) => {
+    handler(e.payload);
+  });
+}
+
 export function isTauriRuntime(): boolean {
   return inTauri();
 }
@@ -322,6 +371,22 @@ export type ConnectWindowDto = {
   title: string;
   className: string;
   pid: number;
+  exeName?: string;
+};
+
+export type ConnectAutoDetectDto = {
+  hwnd?: number | null;
+  windows: ConnectWindowDto[];
+  message: string;
+};
+
+export type ConnectPickResultDto = {
+  status: string;
+  hwnd?: number | null;
+  title?: string | null;
+  originX?: number | null;
+  originY?: number | null;
+  message?: string | null;
 };
 
 export type ConnectSchemeDto = {
@@ -388,6 +453,63 @@ export async function connectAttachWindow(hwnd: number): Promise<string | null> 
     return await invoke<string>("connect_attach_window", { args: { hwnd } });
   } catch (e) {
     return String(e);
+  }
+}
+
+export async function connectAutoDetect(
+  platform: string,
+): Promise<ConnectAutoDetectDto | null> {
+  if (!inTauri()) {
+    return {
+      hwnd: null,
+      windows: [],
+      message: "预览模式无法自动检测客户端",
+    };
+  }
+  try {
+    return await invoke<ConnectAutoDetectDto>("connect_auto_detect", {
+      platform,
+    });
+  } catch (e) {
+    return { hwnd: null, windows: [], message: String(e) };
+  }
+}
+
+export async function connectArmPickWindow(): Promise<string | null> {
+  if (!inTauri()) return "点选仅在桌面壳 Windows 可用";
+  try {
+    return await invoke<string>("connect_arm_pick_window");
+  } catch (e) {
+    return String(e);
+  }
+}
+
+export async function connectArmPickOrigin(
+  cell?: number,
+): Promise<string | null> {
+  if (!inTauri()) return "点选标定仅在桌面壳 Windows 可用";
+  try {
+    return await invoke<string>("connect_arm_pick_origin", { cell: cell ?? null });
+  } catch (e) {
+    return String(e);
+  }
+}
+
+export async function connectCancelPick(): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_cancel_pick");
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectPollPick(): Promise<ConnectPickResultDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectPickResultDto>("connect_poll_pick");
+  } catch {
+    return null;
   }
 }
 

@@ -9,7 +9,9 @@ mod platform;
 mod scheme;
 
 pub use input::{parse_uci_move, uci_to_cell_centers, BoardInput, MockBoardInput, Win32BoardInput};
-pub use platform::{builtin_platforms, platform_by_id, PlatformDescriptor, WindowMatcher};
+pub use platform::{
+    builtin_platforms, platform_by_id, window_matches_platform, PlatformDescriptor, WindowMatcher,
+};
 pub use scheme::{
     list_scheme_dirs, load_pgm, load_scheme_pack, save_manifest, save_pgm, save_template_pgm,
     LoadedScheme, SchemeManifest, SchemeTemplateEntry,
@@ -39,6 +41,9 @@ pub struct WindowInfo {
     pub title: String,
     pub class_name: String,
     pub pid: u32,
+    /// Executable base name when known (e.g. `QQXiangqi.exe`).
+    #[serde(default)]
+    pub exe_name: String,
 }
 
 /// 8-bit grayscale frame.
@@ -160,6 +165,42 @@ pub fn list_top_windows() -> Result<Vec<WindowInfo>, String> {
     win32::list_windows()
 }
 
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub fn pick_root_hwnd_at_cursor() -> Result<(usize, i32, i32), String> {
+    let (x, y) = win32::get_cursor_pos()?;
+    let hwnd = win32::root_hwnd_from_point(x, y)?;
+    Ok((hwnd, x, y))
+}
+
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub fn screen_to_client_xy(hwnd: usize, sx: i32, sy: i32) -> Result<(i32, i32), String> {
+    win32::screen_to_client(hwnd, sx, sy)
+}
+
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub fn pick_lbutton_edge() -> PickPoll {
+    if win32::escape_down() || win32::rbutton_down() {
+        return PickPoll::Cancelled;
+    }
+    if win32::lbutton_down() {
+        match pick_root_hwnd_at_cursor() {
+            Ok((hwnd, sx, sy)) => PickPoll::Picked {
+                hwnd,
+                screen_x: sx,
+                screen_y: sy,
+            },
+            Err(e) => PickPoll::Error(e),
+        }
+    } else {
+        PickPoll::Idle
+    }
+}
+
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub fn window_info_for_hwnd(hwnd: usize) -> Option<WindowInfo> {
+    win32::window_info_for_hwnd(hwnd)
+}
+
 /// Non-Windows / feature-off placeholder so callers can feature-gate uniformly.
 #[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
 #[derive(Clone, Debug, Default)]
@@ -190,26 +231,62 @@ pub fn list_top_windows() -> Result<Vec<WindowInfo>, String> {
     Ok(Vec::new())
 }
 
-/// Filter windows by platform matchers (OR across matchers; empty matchers → all titled).
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+pub fn pick_root_hwnd_at_cursor() -> Result<(usize, i32, i32), String> {
+    Err("点选目标窗仅在 Windows + win32-capture 可用".into())
+}
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+pub fn screen_to_client_xy(_hwnd: usize, _sx: i32, _sy: i32) -> Result<(i32, i32), String> {
+    Err("ScreenToClient 仅在 Windows + win32-capture 可用".into())
+}
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+pub fn pick_lbutton_edge() -> PickPoll {
+    PickPoll::Error("点选仅在 Windows + win32-capture 可用".into())
+}
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+pub fn window_info_for_hwnd(_hwnd: usize) -> Option<WindowInfo> {
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickPoll {
+    Idle,
+    Cancelled,
+    Picked {
+        hwnd: usize,
+        screen_x: i32,
+        screen_y: i32,
+    },
+    Error(String),
+}
+
+/// Filter windows by title/class OR process name.
 pub fn filter_windows_for_platform(
     windows: &[WindowInfo],
     platform: &PlatformDescriptor,
 ) -> Vec<WindowInfo> {
-    if platform.window_matchers.is_empty() {
-        return windows.to_vec();
-    }
     windows
         .iter()
-        .filter(|w| {
-            platform.window_matchers.iter().any(|m| {
-                let title_ok = m.title_contains.is_empty() || w.title.contains(&m.title_contains);
-                let class_ok =
-                    m.class_contains.is_empty() || w.class_name.contains(&m.class_contains);
-                title_ok && class_ok
-            })
-        })
+        .filter(|w| window_matches_platform(w, platform))
         .cloned()
         .collect()
+}
+
+pub fn find_platform_windows(platform: &PlatformDescriptor) -> Result<Vec<WindowInfo>, String> {
+    let wins = list_top_windows()?;
+    Ok(filter_windows_for_platform(&wins, platform))
+}
+
+/// Given a click on the center of bottom-left 車 (a0), derive board origin.
+pub fn origin_from_a0_center(cx: u32, cy: u32, cell_w: u32, cell_h: u32) -> (u32, u32) {
+    let cw = cell_w.max(1);
+    let ch = cell_h.max(1);
+    let origin_x = cx.saturating_sub(cw / 2);
+    let origin_y = cy.saturating_sub(9 * ch + ch / 2);
+    (origin_x, origin_y)
 }
 
 #[derive(Clone, Debug)]
@@ -846,17 +923,57 @@ mod tests {
                 title: "天天象棋 - 对局".into(),
                 class_name: "Qt".into(),
                 pid: 1,
+                exe_name: String::new(),
             },
             WindowInfo {
                 hwnd: 2,
                 title: "Notepad".into(),
                 class_name: "Notepad".into(),
                 pid: 2,
+                exe_name: "notepad.exe".into(),
             },
         ];
         let f = filter_windows_for_platform(&wins, &p);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].hwnd, 1);
+    }
+
+    #[test]
+    fn filter_windows_by_process_name() {
+        let p = platform_by_id("jj_pc").unwrap();
+        let wins = vec![
+            WindowInfo {
+                hwnd: 3,
+                title: "Game Lobby".into(),
+                class_name: "Qt".into(),
+                pid: 3,
+                exe_name: "JJChess.exe".into(),
+            },
+            WindowInfo {
+                hwnd: 4,
+                title: "Other".into(),
+                class_name: "X".into(),
+                pid: 4,
+                exe_name: "other.exe".into(),
+            },
+        ];
+        let f = filter_windows_for_platform(&wins, &p);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].hwnd, 3);
+    }
+
+    #[test]
+    fn origin_from_car_click() {
+        let (ox, oy) = origin_from_a0_center(16, 9 * 32 + 16, 32, 32);
+        assert_eq!(ox, 0);
+        assert_eq!(oy, 0);
+        let geo = BoardGeometry {
+            origin_x: ox,
+            origin_y: oy,
+            cell_w: 32,
+            cell_h: 32,
+        };
+        assert_eq!(geo.cell_center(0, 0), (16, 9 * 32 + 16));
     }
 
     fn render_grid(grid: &[[char; 9]; 10], geo: &BoardGeometry, level: u8) -> GrayImage {

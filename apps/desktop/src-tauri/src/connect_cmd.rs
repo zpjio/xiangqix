@@ -7,16 +7,33 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use xq_connect_win::{
-    builtin_platforms, filter_windows_for_platform, list_scheme_dirs, list_top_windows,
-    load_scheme_pack, platform_by_id, BoardGeometry, ConnectEvent, ConnectSchemeMeta,
-    ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture, Template, Win32BoardInput,
-    Win32Capture, WindowInfo,
+    builtin_platforms, filter_windows_for_platform, find_platform_windows, list_scheme_dirs,
+    list_top_windows, load_scheme_pack, origin_from_a0_center, pick_lbutton_edge,
+    platform_by_id, screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ConnectEvent,
+    ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture,
+    PickPoll, Template, Win32BoardInput, Win32Capture, WindowInfo,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickMode {
+    None,
+    Window,
+    Origin,
+}
+
+struct PickArmed {
+    mode: PickMode,
+    /// Wait until LBUTTON is released before accepting the next press (edge).
+    wait_release: bool,
+    cell_w: u32,
+    cell_h: u32,
+}
 
 pub struct ConnectState {
     pub session: Mutex<Option<ConnectSession<DynCapture>>>,
     pub schemes_root: Mutex<PathBuf>,
     pub capture_mode: Mutex<String>,
+    pick: Mutex<PickArmed>,
 }
 
 impl Default for ConnectState {
@@ -25,6 +42,12 @@ impl Default for ConnectState {
             session: Mutex::new(None),
             schemes_root: Mutex::new(default_schemes_root()),
             capture_mode: Mutex::new("mock".into()),
+            pick: Mutex::new(PickArmed {
+                mode: PickMode::None,
+                wait_release: false,
+                cell_w: 32,
+                cell_h: 32,
+            }),
         }
     }
 }
@@ -95,6 +118,27 @@ pub struct WindowDto {
     pub title: String,
     pub class_name: String,
     pub pid: u32,
+    pub exe_name: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoDetectDto {
+    pub hwnd: Option<usize>,
+    pub windows: Vec<WindowDto>,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickResultDto {
+    /// idle | cancelled | picked | error | waiting
+    pub status: String,
+    pub hwnd: Option<usize>,
+    pub title: Option<String>,
+    pub origin_x: Option<u32>,
+    pub origin_y: Option<u32>,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -179,6 +223,34 @@ fn window_to_dto(w: WindowInfo) -> WindowDto {
         title: w.title,
         class_name: w.class_name,
         pid: w.pid,
+        exe_name: w.exe_name,
+    }
+}
+
+fn attach_hwnd(state: &ConnectState, hwnd: usize) -> Result<String, String> {
+    ensure_session(state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.hwnd = Some(hwnd);
+
+    let title = window_info_for_hwnd(hwnd)
+        .map(|w| w.title)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("HWND {hwnd:#x}"));
+
+    if win32_enabled() {
+        session.set_capture(DynCapture::Win32(Win32Capture::from_hwnd(hwnd)));
+        session.set_input(Some(Box::new(Win32BoardInput { hwnd })));
+        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
+        *mode = "win32".into();
+        Ok(format!("已附加「{title}」({hwnd:#x}) · Win32 截窗"))
+    } else {
+        session.set_input(Some(Box::new(MockBoardInput::default())));
+        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
+        *mode = "mock".into();
+        Ok(format!(
+            "已记录「{title}」({hwnd:#x}) · 当前为 MockCapture"
+        ))
     }
 }
 
@@ -244,26 +316,261 @@ pub fn connect_attach_window(
     state: State<'_, ConnectState>,
     args: ConnectAttachArgs,
 ) -> Result<String, String> {
-    ensure_session(&state)?;
-    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    let session = guard.as_mut().ok_or("no session")?;
-    session.hwnd = Some(args.hwnd);
+    attach_hwnd(&state, args.hwnd)
+}
 
-    if win32_enabled() {
-        session.set_capture(DynCapture::Win32(Win32Capture::from_hwnd(args.hwnd)));
-        session.set_input(Some(Box::new(Win32BoardInput { hwnd: args.hwnd })));
-        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
-        *mode = "win32".into();
-        Ok(format!("已附加 HWND {0:#x}（Win32 截窗）", args.hwnd))
-    } else {
-        // Keep mock frame; input records clicks for dry-run.
-        session.set_input(Some(Box::new(MockBoardInput::default())));
-        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
-        *mode = "mock".into();
-        Ok(format!(
-            "已记录 HWND {0:#x}（当前环境为 MockCapture，非真截窗）",
-            args.hwnd
-        ))
+#[tauri::command]
+pub fn connect_auto_detect(
+    state: State<'_, ConnectState>,
+    platform: String,
+) -> Result<AutoDetectDto, String> {
+    let _ = ensure_session(&state);
+    let Some(desc) = platform_by_id(&platform) else {
+        return Ok(AutoDetectDto {
+            hwnd: None,
+            windows: vec![],
+            message: format!("未知平台 {platform}"),
+        });
+    };
+    let wins = find_platform_windows(&desc)?;
+    let dtos: Vec<_> = wins.iter().cloned().map(window_to_dto).collect();
+    match wins.len() {
+        0 => Ok(AutoDetectDto {
+            hwnd: None,
+            windows: dtos,
+            message: "未检测到客户端，请点选目标棋盘或检查是否已启动".into(),
+        }),
+        1 => {
+            let hwnd = wins[0].hwnd;
+            let msg = attach_hwnd(&state, hwnd)?;
+            Ok(AutoDetectDto {
+                hwnd: Some(hwnd),
+                windows: dtos,
+                message: msg,
+            })
+        }
+        _ => Ok(AutoDetectDto {
+            hwnd: None,
+            windows: dtos,
+            message: format!("检测到 {} 个窗口，请在列表中选择或点选棋盘", wins.len()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn connect_arm_pick_window(state: State<'_, ConnectState>) -> Result<String, String> {
+    if !win32_enabled() {
+        return Err("点选目标窗仅在 Windows + win32-capture 可用".into());
+    }
+    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+    pick.mode = PickMode::Window;
+    pick.wait_release = true;
+    Ok("请左键点击目标棋盘任意位置（右键/Esc 取消）".into())
+}
+
+#[tauri::command]
+pub fn connect_arm_pick_origin(
+    state: State<'_, ConnectState>,
+    cell: Option<u32>,
+) -> Result<String, String> {
+    if !win32_enabled() {
+        return Err("点选标定仅在 Windows + win32-capture 可用".into());
+    }
+    let cell = cell.unwrap_or(32).max(1);
+    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+    pick.mode = PickMode::Origin;
+    pick.wait_release = true;
+    pick.cell_w = cell;
+    pick.cell_h = cell;
+    Ok("请左键点击棋盘左下角「車」中心（右键/Esc 取消）".into())
+}
+
+#[tauri::command]
+pub fn connect_cancel_pick(state: State<'_, ConnectState>) -> Result<(), String> {
+    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+    pick.mode = PickMode::None;
+    pick.wait_release = false;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_poll_pick(state: State<'_, ConnectState>) -> Result<PickResultDto, String> {
+    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+    if pick.mode == PickMode::None {
+        return Ok(PickResultDto {
+            status: "idle".into(),
+            hwnd: None,
+            title: None,
+            origin_x: None,
+            origin_y: None,
+            message: None,
+        });
+    }
+
+    if pick.wait_release {
+        match pick_lbutton_edge() {
+            PickPoll::Picked { .. } => {
+                // Still holding from the arm click — wait for release.
+                return Ok(PickResultDto {
+                    status: "waiting".into(),
+                    hwnd: None,
+                    title: None,
+                    origin_x: None,
+                    origin_y: None,
+                    message: Some("请松开鼠标后点击目标".into()),
+                });
+            }
+            PickPoll::Cancelled => {
+                pick.mode = PickMode::None;
+                pick.wait_release = false;
+                return Ok(PickResultDto {
+                    status: "cancelled".into(),
+                    hwnd: None,
+                    title: None,
+                    origin_x: None,
+                    origin_y: None,
+                    message: Some("已取消点选".into()),
+                });
+            }
+            PickPoll::Idle => {
+                pick.wait_release = false;
+            }
+            PickPoll::Error(e) => {
+                pick.mode = PickMode::None;
+                pick.wait_release = false;
+                return Ok(PickResultDto {
+                    status: "error".into(),
+                    hwnd: None,
+                    title: None,
+                    origin_x: None,
+                    origin_y: None,
+                    message: Some(e),
+                });
+            }
+        }
+        return Ok(PickResultDto {
+            status: "waiting".into(),
+            hwnd: None,
+            title: None,
+            origin_x: None,
+            origin_y: None,
+            message: Some("等待点击…".into()),
+        });
+    }
+
+    let mode = pick.mode;
+    let cell_w = pick.cell_w;
+    let cell_h = pick.cell_h;
+    drop(pick);
+
+    match pick_lbutton_edge() {
+        PickPoll::Idle => Ok(PickResultDto {
+            status: "waiting".into(),
+            hwnd: None,
+            title: None,
+            origin_x: None,
+            origin_y: None,
+            message: Some("等待点击…".into()),
+        }),
+        PickPoll::Cancelled => {
+            let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+            pick.mode = PickMode::None;
+            Ok(PickResultDto {
+                status: "cancelled".into(),
+                hwnd: None,
+                title: None,
+                origin_x: None,
+                origin_y: None,
+                message: Some("已取消点选".into()),
+            })
+        }
+        PickPoll::Error(e) => {
+            let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+            pick.mode = PickMode::None;
+            Ok(PickResultDto {
+                status: "error".into(),
+                hwnd: None,
+                title: None,
+                origin_x: None,
+                origin_y: None,
+                message: Some(e),
+            })
+        }
+        PickPoll::Picked {
+            hwnd,
+            screen_x,
+            screen_y,
+        } => {
+            let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+            pick.mode = PickMode::None;
+            pick.wait_release = true; // consume until release so we don't re-fire
+            drop(pick);
+
+            match mode {
+                PickMode::Window => {
+                    let msg = attach_hwnd(&state, hwnd)?;
+                    let title = window_info_for_hwnd(hwnd).map(|w| w.title);
+                    Ok(PickResultDto {
+                        status: "picked".into(),
+                        hwnd: Some(hwnd),
+                        title,
+                        origin_x: None,
+                        origin_y: None,
+                        message: Some(msg),
+                    })
+                }
+                PickMode::Origin => {
+                    // Prefer attached session hwnd; else use clicked root.
+                    ensure_session(&state)?;
+                    let session_hwnd = {
+                        let guard = state.session.lock().map_err(|e| e.to_string())?;
+                        guard.as_ref().and_then(|s| s.hwnd)
+                    };
+                    let target = session_hwnd.unwrap_or(hwnd);
+                    if session_hwnd.is_none() {
+                        let _ = attach_hwnd(&state, hwnd)?;
+                    }
+                    let (cx, cy) = screen_to_client_xy(target, screen_x, screen_y)?;
+                    if cx < 0 || cy < 0 {
+                        return Ok(PickResultDto {
+                            status: "error".into(),
+                            hwnd: Some(target),
+                            title: None,
+                            origin_x: None,
+                            origin_y: None,
+                            message: Some("点击不在目标窗口客户区内".into()),
+                        });
+                    }
+                    let (ox, oy) = origin_from_a0_center(cx as u32, cy as u32, cell_w, cell_h);
+                    {
+                        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+                        let session = guard.as_mut().ok_or("no session")?;
+                        session.calibrate(BoardGeometry {
+                            origin_x: ox,
+                            origin_y: oy,
+                            cell_w,
+                            cell_h,
+                        });
+                    }
+                    Ok(PickResultDto {
+                        status: "picked".into(),
+                        hwnd: Some(target),
+                        title: window_info_for_hwnd(target).map(|w| w.title),
+                        origin_x: Some(ox),
+                        origin_y: Some(oy),
+                        message: Some(format!("已标定原点 ({ox},{oy}) · 格宽 {cell_w}")),
+                    })
+                }
+                PickMode::None => Ok(PickResultDto {
+                    status: "idle".into(),
+                    hwnd: None,
+                    title: None,
+                    origin_x: None,
+                    origin_y: None,
+                    message: None,
+                }),
+            }
+        }
     }
 }
 
