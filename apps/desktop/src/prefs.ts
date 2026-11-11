@@ -2,6 +2,8 @@ import type { ThinkMode } from "./components/EnginePanel";
 
 const KEY = "xiangqix.desktop.prefs.v1";
 
+export type UiScale = "standard" | "large" | "xlarge";
+
 export type DesktopPrefs = {
   multipv: number;
   thinkMode: ThinkMode;
@@ -16,6 +18,8 @@ export type DesktopPrefs = {
   hashMb: string;
   rememberFen: boolean;
   lastFen: string;
+  uiScale: UiScale;
+  sidebarOpen: boolean;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -32,7 +36,14 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   hashMb: "",
   rememberFen: false,
   lastFen: "",
+  uiScale: "standard",
+  sidebarOpen: true,
 };
+
+function parseUiScale(v: unknown): UiScale {
+  if (v === "large" || v === "xlarge" || v === "standard") return v;
+  return DEFAULT_PREFS.uiScale;
+}
 
 export function loadPrefs(): DesktopPrefs {
   try {
@@ -60,6 +71,11 @@ export function loadPrefs(): DesktopPrefs {
       hashMb: String(parsed.hashMb ?? ""),
       rememberFen: Boolean(parsed.rememberFen),
       lastFen: String(parsed.lastFen ?? ""),
+      uiScale: parseUiScale(parsed.uiScale),
+      sidebarOpen:
+        typeof parsed.sidebarOpen === "boolean"
+          ? parsed.sidebarOpen
+          : DEFAULT_PREFS.sidebarOpen,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -72,4 +88,8 @@ export function savePrefs(prefs: DesktopPrefs): void {
   } catch {
     /* ignore quota */
   }
+}
+
+export function applyUiScale(scale: UiScale): void {
+  document.documentElement.dataset.uiScale = scale;
 }

@@ -10,14 +10,20 @@ import {
 export type ConnectPanelProps = {
   onApplyFen: (fen: string) => void;
   onStatus: (msg: string) => void;
+  /** When true, always show controls (used inside Settings). */
+  embedded?: boolean;
 };
 
 /**
  * 连线面板 — v1.0 标为实验（进程内 MockCapture，非生产截窗）。
  * Win32 真窗 / 方案包属 v1.1+。
  */
-export function ConnectPanel({ onApplyFen, onStatus }: ConnectPanelProps) {
-  const [open, setOpen] = useState(false);
+export function ConnectPanel({
+  onApplyFen,
+  onStatus,
+  embedded = false,
+}: ConnectPanelProps) {
+  const [open, setOpen] = useState(embedded);
   const [scheme, setScheme] = useState("demo-mock");
   const [originX, setOriginX] = useState(0);
   const [originY, setOriginY] = useState(0);
@@ -83,26 +89,33 @@ export function ConnectPanel({ onApplyFen, onStatus }: ConnectPanelProps) {
     onStatus("连线（实验）→ 分析壳：样例 FEN");
   };
 
+  const showBody = embedded || open;
+
   return (
-    <section className="xq-panel" aria-label="连线实验">
-      <header className="xq-panel__head">
-        <h2>连线（实验）</h2>
-        <button
-          type="button"
-          className="xq-btn"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-        >
-          {open ? "收起" : "展开"}
-        </button>
-      </header>
-      {!open ? (
+    <section
+      className={embedded ? "xq-connect xq-connect--embedded" : "xq-panel xq-connect"}
+      aria-label="连线实验"
+    >
+      {!embedded ? (
+        <header className="xq-panel__head">
+          <h2>连线（实验）</h2>
+          <button
+            type="button"
+            className="xq-btn"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+          >
+            {open ? "收起" : "展开"}
+          </button>
+        </header>
+      ) : null}
+      {!showBody ? (
         <p className="xq-engine__hint">
           v1.0 非正式功能：当前为 Mock 演示。真截窗见后续版本。
         </p>
       ) : (
         <>
-          <div className="xq-engine__actions" style={{ marginBottom: "0.5rem" }}>
+          <div className="xq-engine__actions xq-connect__actions">
             <button
               type="button"
               className="xq-btn xq-btn--primary"
