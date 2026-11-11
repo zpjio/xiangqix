@@ -1,6 +1,6 @@
-/// Mobile lite analysis — pure Dart material/heuristic (no bundled GPLv3 engine).
-/// Optional native path: load `xq_rules` via flutter_rust_bridge / prebuilt FFI later.
-/// Optional UCI: point [LiteEngineConfig.uciBinary] at a user-installed Pikafish.
+// Mobile lite analysis — pure Dart material/heuristic (no bundled GPLv3 engine).
+// Optional native path: load `xq_rules` via flutter_rust_bridge / prebuilt FFI later.
+// Optional UCI: point LiteEngineConfig.uciBinary at a user-installed Pikafish.
 
 class LiteEngineConfig {
   const LiteEngineConfig({this.uciBinary, this.nnuePath});
