@@ -59,16 +59,18 @@ import {
   type Side,
 } from "./fen";
 import { playMoveSound, unlockMoveSounds } from "./moveSound";
+import { formatChineseMove } from "./notation";
 import {
   applyUiScale,
   loadPrefs,
   savePrefs,
   type UiScale,
 } from "./prefs";
+import { localOutcome } from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
-const MOVE_ANIM_MS = 160;
+const MOVE_ANIM_MS = 180;
 
 type GameState = {
   board: BoardGrid;
@@ -112,6 +114,69 @@ function lastMoveFromUci(uci: string | undefined): {
   return { from, to };
 }
 
+/** Attach Chinese notation (`san`) to each UCI ply from `startFen`. */
+function annotateMoves(startFen: string, ucis: string[]): MoveEntry[] {
+  let fen = startFen;
+  const out: MoveEntry[] = [];
+  for (let i = 0; i < ucis.length; i++) {
+    const uci = ucis[i]!;
+    let san = uci;
+    try {
+      const { board } = parseFen(fen);
+      san = formatChineseMove(board, uci);
+    } catch {
+      /* keep uci */
+    }
+    out.push({ ply: i + 1, uci, san });
+    const next = localApplyUnchecked(fen, uci);
+    if (!next) break;
+    fen = next;
+  }
+  return out;
+}
+
+/** Apply UCI without re-checking legality (for replaying known lines). */
+function localApplyUnchecked(fen: string, uci: string): string | null {
+  try {
+    const { board, side } = parseFen(fen);
+    if (uci.length < 4) return null;
+    const from = uciToSq(uci.slice(0, 2));
+    const to = uciToSq(uci.slice(2, 4));
+    if (!from || !to) return null;
+    const piece = board[from.rank][from.file];
+    if (!piece) return null;
+    const next = board.map((row) => [...row]) as BoardGrid;
+    next[from.rank][from.file] = null;
+    next[to.rank][to.file] = piece;
+    return boardToFen(next, side === "red" ? "black" : "red");
+  } catch {
+    return null;
+  }
+}
+
+function statusForOutcome(
+  moveLabel: string,
+  fenAfter: string,
+): { text: string; sound: "move" | "capture" | "check" | "mate" | null } {
+  const outcome = localOutcome(fenAfter);
+  if (outcome.kind === "checkmate") {
+    return {
+      text: `将死 · ${outcome.winner === "red" ? "红" : "黑"}方胜 · ${moveLabel}`,
+      sound: "mate",
+    };
+  }
+  if (outcome.kind === "stalemate") {
+    return {
+      text: `困毙 · 对方无子可动 · ${moveLabel}`,
+      sound: "mate",
+    };
+  }
+  if (outcome.check) {
+    return { text: `将军 · ${moveLabel}`, sound: "check" };
+  }
+  return { text: moveLabel, sound: null };
+}
+
 function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const [game, setGame] = useState<GameState>(initialState);
@@ -153,6 +218,7 @@ function App() {
     null,
   );
   const [installError, setInstallError] = useState<string | null>(null);
+  const [mateBanner, setMateBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
@@ -392,6 +458,7 @@ function App() {
       setHints([]);
       setLiveLines([]);
       setMoveAnim(null);
+      setMateBanner(null);
       setStatus("已载入局面");
     } catch (e) {
       setStatus(`局面无效：${String(e)}`);
@@ -405,6 +472,7 @@ function App() {
     setAnalyzing(false);
     setLiveLines([]);
     setMoveAnim(null);
+    setMateBanner(null);
     void stopEngine();
     setStatus("已复位到开局");
   }, []);
@@ -694,8 +762,12 @@ function App() {
         setStatus(`不合规着法 ${uci}`);
         return;
       }
+      const san = formatChineseMove(game.board, uci);
       const { board, side } = parseFen(applied);
-      const nextMoves = [...baseMoves, { ply: baseMoves.length + 1, uci }];
+      const nextMoves = [
+        ...baseMoves,
+        { ply: baseMoves.length + 1, uci, san },
+      ];
       setGame({
         board,
         side,
@@ -707,8 +779,19 @@ function App() {
       setSelected(null);
       setHints([]);
       if (movingPiece) playMoveAnim(selected, sq, movingPiece);
-      playMoveSound(captured ? "capture" : "move");
-      setStatus(`走子 ${uci}`);
+      const outcome = statusForOutcome(san, applied);
+      if (outcome.sound === "mate" || outcome.sound === "check") {
+        playMoveSound(captured ? "capture" : "move");
+        window.setTimeout(() => {
+          if (outcome.sound) playMoveSound(outcome.sound);
+        }, 90);
+      } else {
+        playMoveSound(captured ? "capture" : "move");
+      }
+      setStatus(outcome.text);
+      if (outcome.sound === "mate") {
+        setMateBanner(outcome.text);
+      }
     },
     [fen, flashReject, game, playMoveAnim, selectPiece, selected],
   );
@@ -721,11 +804,12 @@ function App() {
     }
     const start = parsed.startFen ?? START_FEN;
     const { board, side } = parseFen(parsed.endFen);
+    const moves = annotateMoves(start, parsed.moves);
     setGame({
       board,
       side,
-      moves: parsed.moves.map((uci, i) => ({ ply: i + 1, uci })),
-      viewPly: parsed.moves.length,
+      moves,
+      viewPly: moves.length,
       startFen: start,
       lastMove: lastMoveFromUci(
         parsed.moves.length > 0
@@ -733,7 +817,8 @@ function App() {
           : undefined,
       ),
     });
-    setStatus(`已导入 ${parsed.moves.length} 手 · 可点着法复盘`);
+    setMateBanner(null);
+    setStatus(`已导入 ${moves.length} 手 · 可点着法复盘`);
   }, []);
 
   const importPgn = useCallback(() => {
@@ -1027,6 +1112,18 @@ function App() {
               moveAnim={moveAnim}
               onSquareClick={(sq) => void onSquareClick(sq)}
             />
+            {mateBanner ? (
+              <div className="xq-mate-banner" role="alertdialog" aria-live="assertive">
+                <p className="xq-mate-banner__text">{mateBanner}</p>
+                <button
+                  type="button"
+                  className="xq-btn"
+                  onClick={() => setMateBanner(null)}
+                >
+                  知道了
+                </button>
+              </div>
+            ) : null}
           </div>
         </main>
 

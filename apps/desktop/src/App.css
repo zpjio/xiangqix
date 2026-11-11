@@ -151,10 +151,39 @@ button {
 }
 
 .xq-board-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: min(100%, calc((100vh - 6.5rem) * 0.92));
   max-width: 720px;
+}
+
+.xq-mate-banner {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: min(80%, 16rem);
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--xq-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--xq-bg-elevated) 94%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+
+.xq-mate-banner__text {
+  margin: 0;
+  font-family: var(--xq-font);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--xq-accent-soft);
+  letter-spacing: 0.04em;
 }
 
 .xq-app--sidebar-collapsed .xq-board-stage {
@@ -465,6 +494,10 @@ button {
   border: 3px solid var(--xq-board-rim);
   border-radius: 2px;
   overflow: hidden;
+  /* Size pieces from the board, not the viewport — avoids shake when the
+     sidebar/scrollbar changes layout width (esp. short 兵 moves). */
+  container-type: inline-size;
+  contain: layout style;
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--xq-board-rim) 70%, #000),
     0 16px 36px rgba(0, 0, 0, 0.4);
@@ -635,7 +668,7 @@ button {
   display: grid;
   place-items: center;
   font-family: var(--xq-font);
-  font-size: clamp(0.8rem, 2.7vw, 1.25rem);
+  font-size: clamp(0.7rem, 8cqi, 1.25rem);
   font-weight: 700;
   line-height: 1;
   user-select: none;
@@ -643,22 +676,24 @@ button {
     radial-gradient(circle at 32% 28%, #fff8ec 0%, var(--xq-piece-face) 55%);
   border: 2px solid var(--xq-piece-rim);
   box-shadow: 0 1px 2px rgba(40, 24, 8, 0.35);
-  transition: transform 100ms ease;
 }
 
-.xq-square--own:hover .xq-piece {
+.xq-square--own:hover .xq-piece:not(.xq-piece--fly) {
   transform: translateY(-2px) scale(1.04);
+  transition: transform 100ms ease;
 }
 
 .xq-piece--fly {
   position: absolute;
   z-index: 4;
   width: calc(100% / 9 * 0.82);
+  aspect-ratio: 1;
   pointer-events: none;
   transform: translate(-50%, -50%);
   transition:
-    left 150ms ease,
-    top 150ms ease;
+    left 140ms linear,
+    top 140ms linear;
+  will-change: left, top;
 }
 
 .xq-piece--red {
