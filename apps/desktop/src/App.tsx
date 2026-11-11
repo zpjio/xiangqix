@@ -7,8 +7,15 @@ import {
 import {
   EnginePanel,
   useMockAnalysis,
+  type MultiPvLine,
 } from "./components/EnginePanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
+import {
+  analyzeFen,
+  probeEngine,
+  startEngine,
+  stopEngine,
+} from "./engineBridge";
 import {
   START_FEN,
   boardToFen,
@@ -37,26 +44,82 @@ function App() {
   const [selected, setSelected] = useState<SquareRef | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [status, setStatus] = useState("就绪 · 本地 FEN 棋盘（无引擎）");
+  const [status, setStatus] = useState("就绪");
+  const [useRealEngine, setUseRealEngine] = useState(false);
+  const [liveLines, setLiveLines] = useState<MultiPvLine[]>([]);
 
-  const lines = useMockAnalysis(analyzing);
+  const mockLines = useMockAnalysis(analyzing && !useRealEngine);
+  const lines = useRealEngine ? liveLines : mockLines;
+
   const fen = useMemo(
     () => boardToFen(game.board, game.side),
     [game.board, game.side],
   );
 
+  useEffect(() => {
+    void probeEngine().then((s) => {
+      if (s) {
+        setUseRealEngine(true);
+        setStatus(`引擎可用 · ${s}`);
+      } else {
+        setUseRealEngine(false);
+        setStatus("就绪 · 浏览器/无引擎时使用模拟分析");
+      }
+    });
+  }, []);
+
   const resetPosition = useCallback(() => {
     setGame(initialState());
     setSelected(null);
     setAnalyzing(false);
+    setLiveLines([]);
     setStatus("已复位到开局");
   }, []);
 
   const flipSideHint = useCallback(() => {
-    setStatus(
-      game.side === "red" ? "轮到红方" : "轮到黑方",
-    );
+    setStatus(game.side === "red" ? "轮到红方" : "轮到黑方");
   }, [game.side]);
+
+  const runAnalysis = useCallback(async () => {
+    setAnalyzing(true);
+    if (!useRealEngine) {
+      setStatus("模拟分析中…");
+      return;
+    }
+    setStatus("引擎分析中…");
+    setLiveLines([]);
+    try {
+      await startEngine();
+      const result = await analyzeFen(fen, 500);
+      setLiveLines([
+        {
+          multipv: result.multipv,
+          depth: result.depth,
+          scoreCp: result.scoreCp,
+          nodes: result.nodes,
+          pv: result.pv || result.bestmove,
+        },
+      ]);
+      setStatus(`bestmove ${result.bestmove} · depth ${result.depth}`);
+    } catch (e) {
+      setUseRealEngine(false);
+      setStatus(`引擎失败，回退模拟：${String(e)}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  }, [fen, useRealEngine]);
+
+  const stopAnalysis = useCallback(async () => {
+    setAnalyzing(false);
+    if (useRealEngine) {
+      try {
+        await stopEngine();
+      } catch {
+        /* ignore */
+      }
+    }
+    setStatus("已停止分析");
+  }, [useRealEngine]);
 
   const onSquareClick = useCallback(
     (sq: SquareRef) => {
@@ -74,7 +137,6 @@ function App() {
         return;
       }
 
-      // Client-side mock move: relocate piece, no legality yet (wasm/FFI later).
       const fromPiece = game.board[selected.rank][selected.file];
       if (!fromPiece) {
         setSelected(null);
@@ -108,8 +170,7 @@ function App() {
         label: "开始分析",
         hint: "引擎",
         run: () => {
-          setAnalyzing(true);
-          setStatus("模拟分析中…");
+          void runAnalysis();
         },
       },
       {
@@ -117,8 +178,7 @@ function App() {
         label: "停止分析",
         hint: "引擎",
         run: () => {
-          setAnalyzing(false);
-          setStatus("已停止分析");
+          void stopAnalysis();
         },
       },
       {
@@ -144,7 +204,7 @@ function App() {
         run: flipSideHint,
       },
     ],
-    [fen, flipSideHint, resetPosition],
+    [fen, flipSideHint, resetPosition, runAnalysis, stopAnalysis],
   );
 
   useEffect(() => {
@@ -197,12 +257,10 @@ function App() {
           <EnginePanel
             analyzing={analyzing}
             onStart={() => {
-              setAnalyzing(true);
-              setStatus("模拟分析中…");
+              void runAnalysis();
             }}
             onStop={() => {
-              setAnalyzing(false);
-              setStatus("已停止分析");
+              void stopAnalysis();
             }}
             lines={lines}
           />

@@ -6,6 +6,9 @@ members = [
     "crates/xq_uci_wire",
     "crates/xq_uci_host_desktop",
 ]
+exclude = [
+    "apps/desktop/src-tauri",
+]
 
 [workspace.package]
 edition = "2021"
