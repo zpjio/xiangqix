@@ -1,8 +1,11 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
+use xq_cloudbook::{query_board_at, CloudQueryResult, DEFAULT_CLOUD_ADDR};
+use xq_pgn::Game;
+use xq_rules::{Move, Position, START_FEN};
 use xq_uci_host_desktop::{engine_dir, resolve_default_engine, EngineConfig, EngineHost};
 use xq_uci_wire::Score;
 
@@ -16,8 +19,28 @@ pub struct AnalysisLineDto {
     pub depth: u32,
     pub score_cp: i32,
     pub nodes: u64,
+    pub hashfull: Option<u32>,
     pub pv: String,
     pub bestmove: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct AnalysisResultDto {
+    pub lines: Vec<AnalysisLineDto>,
+    pub bestmove: String,
+    pub ponder: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AnalyzeOpts {
+    pub fen: String,
+    pub movetime_ms: Option<u64>,
+    pub multipv: Option<u32>,
+    pub ponder: Option<bool>,
+    /// 0=movetime (Shark thinktype), 1=depth
+    pub thinktype: Option<u8>,
+    pub thinktime_sec: Option<u64>,
+    pub thinkdepth: Option<u32>,
 }
 
 fn start_host(state: &EngineState) -> Result<String, String> {
@@ -36,13 +59,36 @@ fn start_host(state: &EngineState) -> Result<String, String> {
     Ok(format!("started {}", program.display()))
 }
 
+fn ensure_host(state: &EngineState) -> Result<(), String> {
+    let need = {
+        let guard = state.host.lock().map_err(|e| e.to_string())?;
+        guard.is_none()
+    };
+    if need {
+        start_host(state)?;
+    }
+    Ok(())
+}
+
+fn score_to_cp(score: Option<Score>) -> i32 {
+    match score {
+        Some(Score::Cp(cp)) => cp,
+        Some(Score::Mate(m)) => {
+            if m >= 0 {
+                100_000 - m
+            } else {
+                -100_000 - m
+            }
+        }
+        None => 0,
+    }
+}
+
 #[tauri::command]
 pub fn engine_status() -> Result<String, String> {
     match resolve_default_engine() {
         Some(p) => Ok(format!("engine={}", p.display())),
-        None => Err(
-            "未找到引擎。请设置环境变量 XIANGQIX_ENGINE 指向 Pikafish 可执行文件。".into(),
-        ),
+        None => Err("未找到引擎。请设置 XIANGQIX_ENGINE。".into()),
     }
 }
 
@@ -54,58 +100,75 @@ pub fn engine_start(state: State<'_, EngineState>) -> Result<String, String> {
 #[tauri::command]
 pub fn engine_analyze(
     state: State<'_, EngineState>,
-    fen: String,
-    movetime_ms: u64,
-) -> Result<AnalysisLineDto, String> {
-    {
-        let guard = state.host.lock().map_err(|e| e.to_string())?;
-        if guard.is_none() {
-            drop(guard);
-            start_host(&state)?;
-        }
-    }
+    opts: AnalyzeOpts,
+) -> Result<AnalysisResultDto, String> {
+    ensure_host(&state)?;
+    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+    let thinktype = opts.thinktype.unwrap_or(0);
+    let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
+    let thinkdepth = opts.thinkdepth.unwrap_or(12);
+    let movetime = opts.movetime_ms.unwrap_or(thinktime.saturating_mul(1000));
 
     let mut guard = state.host.lock().map_err(|e| e.to_string())?;
     let host = guard.as_mut().ok_or("engine not started")?;
-    host.new_game().map_err(|e| e.to_string())?;
-    host.position_fen(&fen, &[])
+    host.set_option("MultiPV", &multipv.to_string())
         .map_err(|e| e.to_string())?;
-    let timeout = Duration::from_millis(movetime_ms.saturating_add(15_000));
-    let (bm, info) = host
-        .go_movetime(movetime_ms, timeout)
+    if let Some(p) = opts.ponder {
+        host.set_option("Ponder", if p { "true" } else { "false" })
+            .map_err(|e| e.to_string())?;
+    }
+    host.new_game().map_err(|e| e.to_string())?;
+    host.position_fen(&opts.fen, &[])
         .map_err(|e| e.to_string())?;
 
-    let (depth, score_cp, nodes, pv, multipv) = match info {
-        Some(i) => {
-            let score_cp = match i.score {
-                Some(Score::Cp(cp)) => cp,
-                Some(Score::Mate(m)) => {
-                    if m >= 0 {
-                        100_000 - m
-                    } else {
-                        -100_000 - m
-                    }
-                }
-                None => 0,
-            };
-            (
-                i.depth.unwrap_or(0),
-                score_cp,
-                i.nodes.unwrap_or(0),
-                i.pv.join(" "),
-                i.multipv.unwrap_or(1),
-            )
-        }
-        None => (0, 0, 0, String::new(), 1),
+    let timeout = Duration::from_secs(30);
+    let (bm, infos) = if thinktype == 1 {
+        host.go_thinktype(1, thinktime, thinkdepth, timeout)
+            .map_err(|e| e.to_string())?
+    } else {
+        host.go_movetime_infos(movetime, timeout)
+            .map_err(|e| e.to_string())?
     };
 
-    Ok(AnalysisLineDto {
-        multipv,
-        depth,
-        score_cp,
-        nodes,
-        pv,
+    // Keep latest info per multipv index
+    let mut best_by_pv: Vec<Option<xq_uci_wire::Info>> = vec![None; multipv as usize];
+    for info in infos {
+        let idx = info.multipv.unwrap_or(1).saturating_sub(1) as usize;
+        if idx < best_by_pv.len() {
+            best_by_pv[idx] = Some(info);
+        }
+    }
+
+    let mut lines = Vec::new();
+    for (i, slot) in best_by_pv.into_iter().enumerate() {
+        if let Some(info) = slot {
+            lines.push(AnalysisLineDto {
+                multipv: (i as u32) + 1,
+                depth: info.depth.unwrap_or(0),
+                score_cp: score_to_cp(info.score),
+                nodes: info.nodes.unwrap_or(0),
+                hashfull: info.hashfull,
+                pv: info.pv.join(" "),
+                bestmove: info.pv.first().cloned().unwrap_or_default(),
+            });
+        }
+    }
+    if lines.is_empty() {
+        lines.push(AnalysisLineDto {
+            multipv: 1,
+            depth: 0,
+            score_cp: 0,
+            nodes: 0,
+            hashfull: None,
+            pv: bm.mv.clone(),
+            bestmove: bm.mv.clone(),
+        });
+    }
+
+    Ok(AnalysisResultDto {
+        lines,
         bestmove: bm.mv,
+        ponder: bm.ponder,
     })
 }
 
@@ -116,4 +179,64 @@ pub fn engine_stop(state: State<'_, EngineState>) -> Result<(), String> {
         host.stop().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn rules_start_fen() -> String {
+    START_FEN.to_string()
+}
+
+#[tauri::command]
+pub fn rules_legal_moves(fen: String) -> Result<Vec<String>, String> {
+    let pos = Position::from_fen(&fen)?;
+    Ok(pos.legal_moves().into_iter().map(|m| m.to_uci()).collect())
+}
+
+#[tauri::command]
+pub fn rules_apply_move(fen: String, uci: String) -> Result<String, String> {
+    let mut pos = Position::from_fen(&fen)?;
+    let mv = Move::from_uci(&uci).ok_or_else(|| format!("bad uci {uci}"))?;
+    pos.apply(mv)?;
+    Ok(pos.to_fen())
+}
+
+#[tauri::command]
+pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
+    let g = Game::parse(&text)?;
+    let end = g.replay_from_start()?;
+    Ok(serde_json::json!({
+        "headers": g.headers,
+        "moves": g.moves,
+        "result": g.result,
+        "endFen": end.to_fen(),
+    }))
+}
+
+#[tauri::command]
+pub fn pgn_export(moves: Vec<String>, result: Option<String>) -> String {
+    let mut out = String::from("[Event \"XiangqiX\"]\n[Result \"");
+    out.push_str(result.as_deref().unwrap_or("*"));
+    out.push_str("\"]\n\n");
+    for (i, mv) in moves.iter().enumerate() {
+        if i % 2 == 0 {
+            out.push_str(&format!("{}. ", i / 2 + 1));
+        }
+        out.push_str(mv);
+        out.push(' ');
+    }
+    out.push_str(result.as_deref().unwrap_or("*"));
+    out.push('\n');
+    out
+}
+
+#[tauri::command]
+pub fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult, String> {
+    let base = addr.unwrap_or_else(|| DEFAULT_CLOUD_ADDR.to_string());
+    query_board_at(&base, &fen)
+}
+
+/// Shark Config.ini thinktype mapping note for L3 parity.
+#[tauri::command]
+pub fn parity_thinktype_help() -> String {
+    "Shark engineset.thinktype: 0=movetime(thinktime sec), 1=depth(thinkdepth), ponder=engineset.ponder, showhashfull=1. XiangqiX maps via AnalyzeOpts.thinktype / ponder / MultiPV.".into()
 }

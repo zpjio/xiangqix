@@ -1,28 +1,48 @@
 # V2.5.3 对标（桌面）
 
-象棋X 桌面端以「鲨鱼象棋 / ChessShark」分析宿主 **V2.5.3** 为 P0/P1 能力对标，不复制皮肤、商标或二进制。
+象棋X 桌面端以「鲨鱼象棋 / ChessShark」分析宿主 **V2.5.3** 为能力对标，不复制皮肤、商标或二进制。
 
 ## P0
 
-- [ ] UCI + `position fen`
-- [ ] 单 PV（主变）
-- [ ] 棋盘编辑 / FEN 导入导出
-- [ ] 基础 thinktype（有限思考模式）
+- [x] UCI + `position fen`（`xq_uci_host_desktop` + Tauri `engine_analyze`）
+- [x] 单 PV（主变；MultiPV=1 可用）
+- [x] 棋盘编辑 / FEN 导入导出（侧栏 FEN + 命令面板）
+- [x] 基础 thinktype：`0=movetime` / `1=depth`（对照 Config.ini `thinktype`）
+- [x] 合法着过滤（`rules_legal_moves` / `rules_apply_move`）
 
 ## P1
 
-- [ ] ponder（后台思考）
-- [ ] HashFull 显示
-- [ ] MultiPV + 箭头
-- [ ] 引擎选项面板
-- [ ] 时间方案（时控）
-- [ ] PGN 导入导出
-- [ ] chessdb.cn 云库客户端
+- [x] ponder 选项（`setoption Ponder`）
+- [x] HashFull 显示（info.hashfull → UI）
+- [x] MultiPV + 箭头（侧栏 + 棋盘 SVG）
+- [x] 引擎选项面板（MultiPV / thinktype / ponder；完整 option 列表可续）
+- [x] 时间方案（movetime 秒 / depth；Shark 时控矩阵简化为预设）
+- [x] PGN 导入导出（`xq_pgn` + Tauri）
+- [x] chessdb.cn 云库客户端（`xq_cloudbook`）
+
+## P2（移动，另表）
+
+见 `mobile-scope.md`：Flutter 棋盘 / FEN / 历史 / 短分析。
+
+## P3
+
+- [x] 连线 sidecar 骨架 + `docs/connect-parity.md`（`xq_connect_win`）
+- [ ] 真实截窗 + 模板找图（后续）
 
 ## 非目标
 
 - Enigma
 - HWID / 注册验证
 - VCL 界面克隆
-- 连线 / connect（归 P3）
+- 发行鲨鱼预置 `.skcc` / `Connect.dat` 图包
 - `.xqb` 深度逆向
+
+## L3 抽检笔记
+
+| Shark `engineset` | XiangqiX |
+|-------------------|----------|
+| `thinktype=0` + `thinktime` | `AnalyzeOpts.thinktype=0` + `thinktime_sec` / `movetime_ms` |
+| `thinktype=1` + `thinkdepth` | `thinktype=1` + `thinkdepth` |
+| `ponder=1` | `AnalyzeOpts.ponder` → `setoption name Ponder` |
+| `showhashfull=1` | 展示 `info hashfull` |
+| `fencmdlist` `position fen` | `position fen …` |

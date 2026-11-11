@@ -1,5 +1,11 @@
-# XiangqiX mobile (Flutter)
+# XiangqiX Mobile / 象棋X
 
-Placeholder for the Flutter mobile app. Flutter SDK was not available when this scaffold was created — replace with `flutter create` when ready.
+Flutter 独立 App（P2）：棋盘浏览、FEN 导入、历史、短时分析占位。
 
-Product: XiangqiX / 象棋X
+```bash
+export PATH="$HOME/flutter-sdk/bin:$PATH"
+cd apps/mobile
+flutter run -d linux   # or android / ios
+```
+
+不复用桌面多窗格壳。Lite 引擎接线后续可接 `pikafish` Flutter plugin。
