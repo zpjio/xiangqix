@@ -245,6 +245,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(initialPrefs.sidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
+  const [checkUpdateNonce, setCheckUpdateNonce] = useState(0);
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
   const [fenEditOpen, setFenEditOpen] = useState(false);
@@ -1369,6 +1370,21 @@ function App() {
         run: () => openSettings("connect"),
       },
       {
+        id: "settings.about",
+        label: "关于 / 版本",
+        hint: "关于",
+        run: () => openSettings("about"),
+      },
+      {
+        id: "app.checkUpdate",
+        label: "检查更新",
+        hint: "关于",
+        run: () => {
+          openSettings("about");
+          setCheckUpdateNonce((n) => n + 1);
+        },
+      },
+      {
         id: "sidebar.toggle",
         label: sidebarOpen ? "隐藏侧栏" : "显示侧栏",
         hint: "布局",
@@ -1827,6 +1843,7 @@ function App() {
         open={settingsOpen}
         tab={settingsTab}
         onTab={setSettingsTab}
+        checkUpdateNonce={checkUpdateNonce}
         path={enginePath}
         workDir={engineWorkDir}
         evalFile={evalFile}

@@ -11,7 +11,8 @@ mod scheme;
 
 pub use image_classify::{
     classify_gray_frame, classify_image_bytes, classify_image_path, decode_image_bytes,
-    decode_image_path, geometry_full_bleed, gray_image_from_bytes, rgba_to_luma, ClassifyImageResult,
+    decode_image_path, geometry_full_bleed, gray_image_from_bytes, rgba_to_luma,
+    ClassifyImageResult,
 };
 pub use input::{parse_uci_move, uci_to_cell_centers, BoardInput, MockBoardInput, Win32BoardInput};
 pub use platform::{
