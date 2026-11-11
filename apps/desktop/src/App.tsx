@@ -51,6 +51,8 @@ import {
   type EngineOptionDto,
 } from "./engineBridge";
 import {
+  FILES,
+  RANKS,
   START_FEN,
   boardToFen,
   parseFen,
@@ -72,7 +74,18 @@ import { localOutcome } from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
-const MOVE_ANIM_MS = 180;
+/** Keep in sync with `--xq-move-ms` in App.css. */
+const MOVE_ANIM_MS = 250;
+
+function findKing(board: BoardGrid, side: Side): SquareRef | null {
+  const target: PieceChar = side === "red" ? "K" : "k";
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      if (board[rank][file] === target) return { file, rank };
+    }
+  }
+  return null;
+}
 
 type GameState = {
   board: BoardGrid;
@@ -288,6 +301,15 @@ function App() {
     [game.board, game.side],
   );
 
+  const checkSq = useMemo(() => {
+    const outcome = localOutcome(fen);
+    const inCheck =
+      (outcome.kind === "ongoing" && outcome.check) ||
+      outcome.kind === "checkmate";
+    if (!inCheck) return null;
+    return findKing(game.board, game.side);
+  }, [fen, game.board, game.side]);
+
   useEffect(() => {
     fenRef.current = fen;
     if (rememberFen) {
@@ -440,11 +462,16 @@ function App() {
   }, []);
 
   const playMoveAnim = useCallback(
-    (from: SquareRef, to: SquareRef, piece: PieceChar) => {
+    (
+      from: SquareRef,
+      to: SquareRef,
+      piece: PieceChar,
+      captured: PieceChar | null = null,
+    ) => {
       if (moveAnimTimer.current != null) {
         window.clearTimeout(moveAnimTimer.current);
       }
-      setMoveAnim({ from, to, piece });
+      setMoveAnim({ from, to, piece, captured });
       moveAnimTimer.current = window.setTimeout(() => {
         setMoveAnim(null);
         moveAnimTimer.current = null;
@@ -835,7 +862,8 @@ function App() {
       }
 
       const movingPiece = game.board[selected.rank][selected.file] as PieceChar | null;
-      const captured = !!targetPiece;
+      const capturedPiece = (targetPiece as PieceChar | null) ?? null;
+      const captured = !!capturedPiece;
       const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
       const applied = await applyMoveFen(fen, uci);
       if (!applied) {
@@ -860,7 +888,7 @@ function App() {
       });
       setSelected(null);
       setHints([]);
-      if (movingPiece) playMoveAnim(selected, sq, movingPiece);
+      if (movingPiece) playMoveAnim(selected, sq, movingPiece, capturedPiece);
       const outcome = statusForOutcome(san, applied);
       if (outcome.sound === "mate" || outcome.sound === "check") {
         playMoveSound(captured ? "capture" : "move");
@@ -1260,6 +1288,7 @@ function App() {
               flipped={flipped}
               sideToMove={game.side}
               rejectSq={rejectSq}
+              checkSq={checkSq}
               moveAnim={moveAnim}
               interactive={
                 !(connectActive.running && connectActive.mode === "spectate")
