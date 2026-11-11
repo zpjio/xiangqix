@@ -98,7 +98,19 @@ button {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 0.55rem;
+}
+
+.xq-titlebar__group {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 0.4rem;
+}
+
+.xq-titlebar__group + .xq-titlebar__group {
+  padding-left: 0.55rem;
+  border-left: 1px solid var(--xq-border-soft);
 }
 
 .xq-brand {

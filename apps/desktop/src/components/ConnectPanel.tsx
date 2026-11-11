@@ -37,7 +37,7 @@ export type ConnectPanelProps = {
   requestBestmove?: (fen: string) => Promise<string | null>;
   /** Spectate: load FEN then continuous engine analysis (no clicks). */
   onSpectateFen?: (fen: string) => void;
-  /** Notify parent when connect running/mode changes (board lock). */
+  /** Notify parent when connect running/mode changes (board lock / 连线中). */
   onConnectActiveChange?: (info: ConnectActiveInfo) => void;
 };
 
