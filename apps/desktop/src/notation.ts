@@ -9,6 +9,8 @@ import {
   type BoardGrid,
   type PieceChar,
   type Side,
+  boardToFen,
+  parseFen,
   pieceLabel,
   pieceSide,
 } from "./fen";
@@ -193,4 +195,51 @@ export function formatChineseMove(board: BoardGrid, uci: string): string {
   }
   const file = digit(side, fileNum(side, from.file));
   return `${name}${file}${dir}${last}`;
+}
+
+function applyUciUnchecked(fen: string, uci: string): string | null {
+  const parsed = parseUci(uci);
+  if (!parsed) return null;
+  try {
+    const { board, side } = parseFen(fen);
+    const piece = board[parsed.from.rank][parsed.from.file];
+    if (!piece) return null;
+    const next = board.map((row) => row.slice()) as BoardGrid;
+    next[parsed.from.rank][parsed.from.file] = null;
+    next[parsed.to.rank][parsed.to.file] = piece;
+    return boardToFen(next, side === "red" ? "black" : "red");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Convert a UCI PV string to Chinese notation from `startFen`.
+ * Truncates with … after `maxPly` plies (default 10).
+ */
+export function formatChinesePv(
+  startFen: string,
+  pv: string,
+  maxPly = 10,
+): string {
+  const moves = pv.trim().split(/\s+/).filter(Boolean);
+  if (moves.length === 0) return "";
+  let fen = startFen;
+  const parts: string[] = [];
+  const limit = Math.min(moves.length, Math.max(1, maxPly));
+  for (let i = 0; i < limit; i++) {
+    const uci = moves[i]!;
+    try {
+      const { board } = parseFen(fen);
+      parts.push(formatChineseMove(board, uci));
+    } catch {
+      parts.push(uci);
+      break;
+    }
+    const next = applyUciUnchecked(fen, uci);
+    if (!next) break;
+    fen = next;
+  }
+  if (moves.length > limit) parts.push("…");
+  return parts.join(" ");
 }
