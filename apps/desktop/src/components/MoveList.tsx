@@ -15,6 +15,8 @@ type MoveListProps = {
   emptyHint?: string;
   onCommit?: () => void;
   onExit?: () => void;
+  /** Label for onExit button (default 退出推演). */
+  exitLabel?: string;
   /** e.g. 红 vs 黑 · 结果 — click opens 编辑棋局 */
   summary?: string;
   onEditGame?: () => void;
@@ -30,6 +32,7 @@ export function MoveList({
   emptyHint = "点击己方棋子再点目标格走子",
   onCommit,
   onExit,
+  exitLabel = "退出推演",
   summary,
   onEditGame,
   pinned = false,
@@ -84,7 +87,7 @@ export function MoveList({
           ) : null}
           {onExit ? (
             <button type="button" className="xq-btn xq-btn--mode" onClick={onExit}>
-              退出推演
+              {exitLabel}
             </button>
           ) : null}
         </div>

@@ -1,15 +1,18 @@
+mod app_update;
 mod connect_cmd;
 mod engine_cmd;
 mod engine_install;
 mod games_cmd;
 
+use app_update::{app_check_update, app_get_version, app_open_url, app_product_links};
 use connect_cmd::{
     connect_arm_pick_origin, connect_arm_pick_window, connect_attach_window, connect_auto_detect,
     connect_calibrate, connect_cancel_pick, connect_capture_mode, connect_classify_board_image,
     connect_classify_image, connect_list_platforms, connect_list_schemes, connect_list_windows,
-    connect_pick_and_classify_board_image, connect_pick_board_image, connect_play_move, connect_poll,
-    connect_poll_pick, connect_sample_templates, connect_schemes_root, connect_select_scheme,
-    connect_set_click_interval, connect_set_side, connect_start, connect_stop, ConnectState,
+    connect_pick_and_classify_board_image, connect_pick_board_image, connect_play_move,
+    connect_poll, connect_poll_pick, connect_sample_templates, connect_schemes_root,
+    connect_select_scheme, connect_set_click_interval, connect_set_side, connect_start,
+    connect_stop, ConnectState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
@@ -35,6 +38,10 @@ pub fn run() {
         .manage(ConnectState::default())
         .manage(GamesState::default())
         .invoke_handler(tauri::generate_handler![
+            app_get_version,
+            app_product_links,
+            app_open_url,
+            app_check_update,
             engine_status,
             engine_start,
             engine_analyze,

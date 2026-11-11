@@ -35,6 +35,11 @@ import {
   headersFromGameInfo,
 } from "./components/GameInfoDialog";
 import {
+  NewGameDialog,
+  type NewGameMode,
+  type NewGamePlayOpts,
+} from "./components/NewGameDialog";
+import {
   analyzeFen,
   analyzeFenStream,
   applyMoveFen,
@@ -68,6 +73,15 @@ import {
   type EngineOptionDto,
   type GameRecord,
 } from "./engineBridge";
+import {
+  analyzeOptsForDifficulty,
+  difficultyById,
+  resolveHumanSide,
+  takebackPlyCount,
+  type PlayDifficultyId,
+  type PlayHumanSideChoice,
+  type PlayState,
+} from "./playVsEngine";
 import {
   FILES,
   RANKS,
@@ -300,6 +314,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(initialPrefs.sidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
+  const [checkUpdateNonce, setCheckUpdateNonce] = useState(0);
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -328,12 +343,24 @@ function App() {
   });
   const [explore, setExplore] = useState<ExploreState | null>(null);
   const resettingRef = useRef(false);
+  const [play, setPlay] = useState<PlayState | null>(null);
+  const [newGameOpen, setNewGameOpen] = useState(false);
+  const [newGameInitialMode, setNewGameInitialMode] =
+    useState<NewGameMode>("analysis");
+  const [playHumanSidePref, setPlayHumanSidePref] =
+    useState<PlayHumanSideChoice>(initialPrefs.playHumanSide);
+  const [playDifficultyPref, setPlayDifficultyPref] =
+    useState<PlayDifficultyId>(initialPrefs.playDifficulty);
+  const [playPeekPref, setPlayPeekPref] = useState(
+    initialPrefs.playPeekAnalysis,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
   const selectPlyRef = useRef<(ply: number) => void>(() => undefined);
   const gameRef = useRef(game);
   const exploreRef = useRef<ExploreState | null>(null);
+  const playRef = useRef<PlayState | null>(null);
   const moveAnimTimer = useRef<number | null>(null);
   const rejectTimer = useRef<number | null>(null);
   const spectateDebounce = useRef<number | null>(null);
@@ -341,6 +368,7 @@ function App() {
   const linesRef = useRef<MultiPvLine[]>([]);
   gameRef.current = game;
   exploreRef.current = explore;
+  playRef.current = play;
   spectateActiveRef.current =
     connectActive.running && connectActive.mode === "spectate";
 
@@ -370,6 +398,9 @@ function App() {
       uiScale,
       sidebarOpen,
       soundEnabled,
+      playHumanSide: playHumanSidePref,
+      playDifficulty: playDifficultyPref,
+      playPeekAnalysis: playPeekPref,
     });
   }, [
     multipv,
@@ -387,6 +418,9 @@ function App() {
     uiScale,
     sidebarOpen,
     soundEnabled,
+    playHumanSidePref,
+    playDifficultyPref,
+    playPeekPref,
   ]);
 
   const allowMock = !IS_TAURI;
@@ -437,6 +471,9 @@ function App() {
         uiScale,
         sidebarOpen,
         soundEnabled,
+        playHumanSide: playHumanSidePref,
+        playDifficulty: playDifficultyPref,
+        playPeekAnalysis: playPeekPref,
       });
     }
   }, [
@@ -456,28 +493,32 @@ function App() {
     uiScale,
     sidebarOpen,
     soundEnabled,
+    playHumanSidePref,
+    playDifficultyPref,
+    playPeekPref,
   ]);
 
   useEffect(() => {
     analyzingRef.current = analyzing;
   }, [analyzing]);
 
-  const arrows = useMemo(
-    () =>
-      lines
-        .map((l, i) => pvToArrow(l.pv, i))
-        .filter((a): a is NonNullable<typeof a> => !!a),
-    [lines],
-  );
+  const showPlayEngineUi = !play || play.peekAnalysis;
+
+  const arrows = useMemo(() => {
+    if (!showPlayEngineUi) return [];
+    return lines
+      .map((l, i) => pvToArrow(l.pv, i))
+      .filter((a): a is NonNullable<typeof a> => !!a);
+  }, [lines, showPlayEngineUi]);
 
   /** MultiPV 1 UCI score for the board eval bar (null when no lines). */
   const mainEvalCp = useMemo(() => {
-    if (lines.length === 0) return null;
+    if (!showPlayEngineUi || lines.length === 0) return null;
     const primary =
       lines.find((l) => l.multipv === 1) ??
       [...lines].sort((a, b) => a.multipv - b.multipv)[0];
     return primary?.scoreCp ?? null;
-  }, [lines]);
+  }, [lines, showPlayEngineUi]);
 
   useEffect(() => {
     setFenDraft(fen);
@@ -616,6 +657,7 @@ function App() {
     try {
       const { board, side } = parseFen(text.trim());
       setExplore(null);
+      setPlay(null);
       setGame({
         board,
         side,
@@ -849,6 +891,8 @@ function App() {
         }
         setGame(initialState());
         setExplore(null);
+        playRef.current = null;
+        setPlay(null);
         setSelected(null);
         setHints([]);
         setAnalyzing(false);
@@ -861,6 +905,320 @@ function App() {
       }
     })();
   }, []);
+
+  const openNewGameDialog = useCallback((mode: NewGameMode = "analysis") => {
+    setNewGameInitialMode(mode);
+    setNewGameOpen(true);
+  }, []);
+
+  const applyMainlineMove = useCallback(
+    async (
+      fromFen: string,
+      boardBefore: BoardGrid,
+      uci: string,
+      base: GameState,
+      statusPrefix?: string,
+    ): Promise<{ ok: boolean; fenAfter: string | null; mate: boolean }> => {
+      const applied = await applyMoveFen(fromFen, uci);
+      if (!applied) return { ok: false, fenAfter: null, mate: false };
+      const san = formatChineseMove(boardBefore, uci);
+      const { board: nextBoard, side: nextSide } = parseFen(applied);
+      const from = uciToSq(uci.slice(0, 2));
+      const to = uciToSq(uci.slice(2, 4));
+      if (!from || !to) return { ok: false, fenAfter: null, mate: false };
+      const movingPiece = boardBefore[from.rank][from.file] as PieceChar | null;
+      const capturedPiece = boardBefore[to.rank][to.file] as PieceChar | null;
+      const baseMoves = base.moves.slice(0, base.viewPly);
+      const nextMoves = [
+        ...baseMoves,
+        { ply: baseMoves.length + 1, uci, san },
+      ];
+      setGame({
+        ...base,
+        board: nextBoard,
+        side: nextSide,
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        startFen: base.startFen,
+        lastMove: { from, to },
+      });
+      setSelected(null);
+      setHints([]);
+      if (!playRef.current?.peekAnalysis) setLiveLines([]);
+      if (movingPiece) {
+        playMoveAnim(from, to, movingPiece, capturedPiece);
+      }
+      const outcome = statusForOutcome(san, applied);
+      const captured = !!capturedPiece;
+      if (outcome.sound === "mate" || outcome.sound === "check") {
+        playMoveSound(captured ? "capture" : "move");
+        window.setTimeout(() => {
+          if (outcome.sound) playMoveSound(outcome.sound);
+        }, 90);
+      } else {
+        playMoveSound(captured ? "capture" : "move");
+      }
+      const text = statusPrefix
+        ? `${statusPrefix}${outcome.text}`
+        : outcome.text;
+      setStatus(text);
+      const mate = outcome.sound === "mate";
+      if (mate) setMateBanner(text);
+      return { ok: true, fenAfter: applied, mate };
+    },
+    [playMoveAnim],
+  );
+
+  const exitPlay = useCallback((message = "已退出人机对弈") => {
+    const p = playRef.current;
+    if (p) {
+      playRef.current = null;
+      setPlay(null);
+      void stopEngine();
+      setAnalyzing(false);
+      setSelected(null);
+      setHints([]);
+      setStatus(message);
+    }
+  }, []);
+
+  const requestEnginePlayMove = useCallback(async () => {
+    const p = playRef.current;
+    const g = gameRef.current;
+    if (!p || exploreRef.current) return;
+    if (g.viewPly !== g.moves.length) return;
+    if (g.side === p.humanSide) return;
+    const outcome = localOutcome(boardToFen(g.board, g.side));
+    if (outcome.kind !== "ongoing") return;
+    if (p.engineThinking) return;
+
+    const gen = p.searchGen + 1;
+    const nextPlay: PlayState = {
+      ...p,
+      engineThinking: true,
+      searchGen: gen,
+    };
+    playRef.current = nextPlay;
+    setPlay(nextPlay);
+    setStatus("引擎思考中…");
+
+    const fromFen = boardToFen(g.board, g.side);
+    const boardBefore = g.board;
+    const diff = difficultyById(p.difficultyId);
+    const opts = analyzeOptsForDifficulty(p.difficultyId);
+
+    try {
+      let bestmove: string | null = null;
+      if (IS_TAURI && useRealEngine) {
+        await startEngine();
+        if (threads.trim()) await setEngineOption("Threads", threads.trim());
+        if (hashMb.trim()) await setEngineOption("Hash", hashMb.trim());
+        if (!playRef.current || playRef.current.searchGen !== gen) return;
+        const result = await analyzeFen({
+          fen: fromFen,
+          ...opts,
+        });
+        if (!playRef.current || playRef.current.searchGen !== gen) return;
+        bestmove = result.bestmove || null;
+        if (playRef.current.peekAnalysis && result.lines.length) {
+          setLiveLines(result.lines);
+        }
+      } else if (allowMock) {
+        const legal = await legalMoves(fromFen);
+        await new Promise((r) =>
+          window.setTimeout(r, Math.min(600, Math.max(120, diff.movetimeMs / 4))),
+        );
+        if (!playRef.current || playRef.current.searchGen !== gen) return;
+        bestmove = legal[0] ?? null;
+      } else {
+        playRef.current = null;
+        setPlay(null);
+        setStatus("人机对弈需要已配置引擎");
+        return;
+      }
+
+      if (!bestmove || bestmove === "(none)" || bestmove === "0000") {
+        const idle = {
+          ...(playRef.current ?? p),
+          engineThinking: false,
+          suppressEngineReply: true,
+        };
+        playRef.current = idle;
+        setPlay(idle);
+        setStatus("引擎无着可走");
+        return;
+      }
+
+      const applied = await applyMainlineMove(
+        fromFen,
+        boardBefore,
+        bestmove,
+        gameRef.current,
+        "引擎 · ",
+      );
+      const after = playRef.current;
+      if (after && after.searchGen === gen) {
+        const idle = {
+          ...after,
+          engineThinking: false,
+          suppressEngineReply: !applied.ok,
+        };
+        playRef.current = idle;
+        setPlay(idle);
+      }
+      if (!applied.ok) {
+        setStatus(`引擎着法无效 ${bestmove}`);
+      }
+    } catch (e) {
+      if (playRef.current && playRef.current.searchGen === gen) {
+        const idle = {
+          ...playRef.current,
+          engineThinking: false,
+          suppressEngineReply: true,
+        };
+        playRef.current = idle;
+        setPlay(idle);
+      }
+      setStatus(`引擎失败：${String(e)}`);
+    }
+  }, [
+    allowMock,
+    applyMainlineMove,
+    hashMb,
+    threads,
+    useRealEngine,
+  ]);
+
+  const forceEngineMove = useCallback(async () => {
+    const p = playRef.current;
+    if (!p?.engineThinking) return;
+    setStatus("立即走棋…");
+    await stopEngine();
+    // Blocking analyzeFen returns after stop; effect/searchGen handles apply.
+  }, []);
+
+  const takebackPlay = useCallback(async () => {
+    const p = playRef.current;
+    const g = gameRef.current;
+    if (!p) {
+      setStatus("当前不在人机对弈");
+      return;
+    }
+    const drop = takebackPlyCount({
+      moveCount: g.moves.length,
+      sideToMove: g.side,
+      humanSide: p.humanSide,
+    });
+    if (drop <= 0) {
+      setStatus("无法再悔棋");
+      return;
+    }
+    const gen = p.searchGen + 1;
+    const nextPlay: PlayState = {
+      ...p,
+      engineThinking: false,
+      searchGen: gen,
+      suppressEngineReply: false,
+    };
+    playRef.current = nextPlay;
+    setPlay(nextPlay);
+    void stopEngine();
+    const target = g.moves.length - drop;
+    const ucis = g.moves.map((m) => m.uci);
+    const nextFen = await replayToPly(g.startFen, ucis, target);
+    if (!nextFen) {
+      setStatus("悔棋失败");
+      return;
+    }
+    const { board, side } = parseFen(nextFen);
+    const kept = g.moves.slice(0, target);
+    const lm =
+      target > 0 ? lastMoveFromUci(kept[target - 1]?.uci) : null;
+    setGame({
+      ...g,
+      board,
+      side,
+      moves: kept,
+      viewPly: kept.length,
+      lastMove: lm,
+    });
+    setSelected(null);
+    setHints([]);
+    setLiveLines([]);
+    setMateBanner(null);
+    setMoveAnim(null);
+    setStatus(`悔棋 · 回至第 ${kept.length} 手`);
+  }, []);
+
+  const runAnalysisRef = useRef<(() => Promise<void>) | null>(null);
+
+  const analyzeThisGame = useCallback(() => {
+    exitPlay("已结束人机 · 开始分析本局");
+    setMateBanner(null);
+    window.setTimeout(() => {
+      void runAnalysisRef.current?.();
+    }, 0);
+  }, [exitPlay]);
+
+  const enterPlay = useCallback(
+    (opts: NewGamePlayOpts) => {
+      if (connectActive.running) {
+        setStatus("连线运行中 · 请先停止连线再人机对弈");
+        return;
+      }
+      if (exploreRef.current) {
+        exploreRef.current = null;
+        setExplore(null);
+      }
+      void stopEngine();
+      setAnalyzing(false);
+      setLiveLines([]);
+      setMateBanner(null);
+      setSelected(null);
+      setHints([]);
+
+      setPlayHumanSidePref(opts.humanSide);
+      setPlayDifficultyPref(opts.difficultyId);
+
+      const humanSide = resolveHumanSide(opts.humanSide);
+      if (!opts.fromCurrent) {
+        setGame(initialState());
+      } else {
+        const g = gameRef.current;
+        // Truncate future plies after scrub so play starts from viewed position.
+        if (g.viewPly < g.moves.length) {
+          setGame({
+            ...g,
+            moves: g.moves.slice(0, g.viewPly),
+            viewPly: g.viewPly,
+          });
+        }
+      }
+
+      // Human plays black → flip so black is at bottom (Wizard default).
+      if (humanSide === "black") {
+        setFlipped(true);
+      } else if (humanSide === "red") {
+        setFlipped(false);
+      }
+
+      const next: PlayState = {
+        humanSide,
+        difficultyId: opts.difficultyId,
+        engineThinking: false,
+        peekAnalysis: playPeekPref,
+        searchGen: 0,
+        suppressEngineReply: false,
+      };
+      playRef.current = next;
+      setPlay(next);
+      const label = difficultyById(opts.difficultyId).label;
+      setStatus(
+        `人机对弈 · 我方${humanSide === "red" ? "红" : "黑"} · ${label}`,
+      );
+    },
+    [connectActive.running, playPeekPref],
+  );
 
   const selectPly = useCallback(
     async (ply: number) => {
@@ -1033,6 +1391,10 @@ function App() {
         setStatus("观棋连线中 · 请先暂停连线再推演");
         return;
       }
+      if (playRef.current) {
+        setStatus("人机对弈中 · 请先退出人机再推演");
+        return;
+      }
       const g = gameRef.current;
       const rootFen = boardToFen(g.board, g.side);
       let next: ExploreState = {
@@ -1084,6 +1446,10 @@ function App() {
     (line: MultiPvLine) => {
       if (spectateLocked) {
         setStatus("观棋连线中 · 请先暂停连线再推演");
+        return;
+      }
+      if (playRef.current) {
+        setStatus("人机对弈中 · 请先退出人机再推演");
         return;
       }
       const uci = line.pv.trim().split(/\s+/)[0];
@@ -1207,6 +1573,10 @@ function App() {
   }, [applyInstalledEngine]);
 
   const runAnalysis = useCallback(async () => {
+    if (playRef.current) {
+      setStatus("人机对弈中 · 请用「偷看思路」或先退出人机");
+      return;
+    }
     if (IS_TAURI && !useRealEngine) {
       setStatus("未配置引擎 · 可一键安装 Pikafish");
       setOnboardOpen(true);
@@ -1262,12 +1632,74 @@ function App() {
     engineOptions.length,
     fen,
     multipv,
-    openSettings,
     ponder,
     thinkMode,
     thinkdepth,
     thinktimeSec,
     useRealEngine,
+  ]);
+
+  runAnalysisRef.current = runAnalysis;
+
+  const togglePlayPeek = useCallback(() => {
+    const p = playRef.current;
+    if (!p) return;
+    const next = { ...p, peekAnalysis: !p.peekAnalysis };
+    playRef.current = next;
+    setPlay(next);
+    setPlayPeekPref(next.peekAnalysis);
+    if (!next.peekAnalysis) setLiveLines([]);
+    setStatus(next.peekAnalysis ? "已开启偷看思路" : "已关闭偷看思路");
+  }, []);
+
+  /** Pref only — does not swap seats mid-game. */
+  const onPlayHumanSidePref = useCallback((v: PlayHumanSideChoice) => {
+    setPlayHumanSidePref(v);
+  }, []);
+
+  const onPlayDifficultyPref = useCallback((v: PlayDifficultyId) => {
+    setPlayDifficultyPref(v);
+    const p = playRef.current;
+    if (!p) return;
+    const next: PlayState = {
+      ...p,
+      difficultyId: v,
+      suppressEngineReply: false,
+    };
+    playRef.current = next;
+    setPlay(next);
+    setStatus(`人机难度 · ${difficultyById(v).label}（下一手生效）`);
+  }, []);
+
+  const onPlayPeekPref = useCallback((v: boolean) => {
+    setPlayPeekPref(v);
+    const p = playRef.current;
+    if (!p) return;
+    const next: PlayState = { ...p, peekAnalysis: v };
+    playRef.current = next;
+    setPlay(next);
+    if (!v) setLiveLines([]);
+    setStatus(v ? "已开启偷看思路" : "已关闭偷看思路");
+  }, []);
+
+  // Engine replies when it is the engine's turn in 人机对弈.
+  useEffect(() => {
+    if (!play) return;
+    if (play.engineThinking || play.suppressEngineReply) return;
+    if (explore) return;
+    if (game.viewPly !== game.moves.length) return;
+    if (game.side === play.humanSide) return;
+    const outcome = localOutcome(boardToFen(game.board, game.side));
+    if (outcome.kind !== "ongoing") return;
+    void requestEnginePlayMove();
+  }, [
+    play,
+    explore,
+    game.side,
+    game.viewPly,
+    game.moves.length,
+    game.board,
+    requestEnginePlayMove,
   ]);
 
   useEffect(() => {
@@ -1373,6 +1805,19 @@ function App() {
         setStatus(`轮到${side === "red" ? "红" : "黑"}方`);
         return;
       }
+      const p = playRef.current;
+      if (p && !explore && pieceSide(piece) !== p.humanSide) {
+        setStatus(`人机对弈 · 请走${p.humanSide === "red" ? "红" : "黑"}方`);
+        return;
+      }
+      if (p && !explore && p.engineThinking) {
+        setStatus("引擎思考中…");
+        return;
+      }
+      if (p && !explore && game.viewPly !== game.moves.length) {
+        setStatus("请先回到最新手再走子");
+        return;
+      }
       setSelected(sq);
       playMoveSound("select");
       const fromUci = squareToUci(sq.file, sq.rank);
@@ -1383,17 +1828,35 @@ function App() {
           .map((m) => uciToSq(m.slice(2, 4)))
           .filter((s): s is SquareRef => !!s),
       );
-      setStatus(explore ? `推演 · 已选 ${fromUci}` : `已选 ${fromUci}`);
+      setStatus(
+        explore
+          ? `推演 · 已选 ${fromUci}`
+          : p
+            ? `人机 · 已选 ${fromUci}`
+            : `已选 ${fromUci}`,
+      );
     },
-    [explore, fen, game.board, game.side],
+    [explore, fen, game.board, game.moves.length, game.side, game.viewPly],
   );
 
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
       unlockMoveSounds();
       const ex = exploreRef.current;
+      const p = playRef.current;
       const board = ex?.board ?? game.board;
       const side = ex?.side ?? game.side;
+
+      if (p && !ex && (p.engineThinking || side !== p.humanSide)) {
+        if (!selected) {
+          setStatus(
+            p.engineThinking
+              ? "引擎思考中…"
+              : `轮到引擎（${side === "red" ? "红" : "黑"}方）`,
+          );
+          return;
+        }
+      }
 
       if (!selected) {
         await selectPiece(sq);
@@ -1430,59 +1893,34 @@ function App() {
         return;
       }
 
-      const baseMoves = game.moves.slice(0, game.viewPly);
-      const movingPiece = board[selected.rank][selected.file] as PieceChar | null;
-      const capturedPiece = (targetPiece as PieceChar | null) ?? null;
-      const captured = !!capturedPiece;
-      const applied = await applyMoveFen(fen, uci);
-      if (!applied) {
+      if (p) {
+        if (p.engineThinking || side !== p.humanSide) {
+          playMoveSound("illegal");
+          flashReject(sq);
+          setStatus("人机对弈中不可代走引擎方");
+          return;
+        }
+        if (game.viewPly !== game.moves.length) {
+          playMoveSound("illegal");
+          flashReject(sq);
+          setStatus("请先回到最新手再走子");
+          return;
+        }
+      }
+
+      const result = await applyMainlineMove(fen, board, uci, game);
+      if (!result.ok) {
         playMoveSound("illegal");
         flashReject(sq);
         setStatus(`不合规着法 ${uci}`);
-        return;
-      }
-      const san = formatChineseMove(board, uci);
-      const { board: nextBoard, side: nextSide } = parseFen(applied);
-      const nextMoves = [
-        ...baseMoves,
-        { ply: baseMoves.length + 1, uci, san },
-      ];
-      setGame({
-        board: nextBoard,
-        side: nextSide,
-        moves: nextMoves,
-        viewPly: nextMoves.length,
-        startFen: game.startFen,
-        lastMove: { from: selected, to: sq },
-        headers: game.headers,
-        result: game.result,
-        storeId: game.storeId,
-        storeSource: game.storeSource,
-        pinned: game.pinned,
-      });
-      setSelected(null);
-      setHints([]);
-      if (movingPiece) playMoveAnim(selected, sq, movingPiece, capturedPiece);
-      const outcome = statusForOutcome(san, applied);
-      if (outcome.sound === "mate" || outcome.sound === "check") {
-        playMoveSound(captured ? "capture" : "move");
-        window.setTimeout(() => {
-          if (outcome.sound) playMoveSound(outcome.sound);
-        }, 90);
-      } else {
-        playMoveSound(captured ? "capture" : "move");
-      }
-      setStatus(outcome.text);
-      if (outcome.sound === "mate") {
-        setMateBanner(outcome.text);
       }
     },
     [
       applyExploreMove,
+      applyMainlineMove,
       fen,
       flashReject,
       game,
-      playMoveAnim,
       selectPiece,
       selected,
     ],
@@ -1498,9 +1936,12 @@ function App() {
     const { board, side } = parseFen(parsed.endFen);
     const moves = annotateMoves(start, parsed.moves);
     const headers = { ...(parsed.headers ?? {}) };
-    const result =
-      parsed.result ?? headers.Result ?? "*";
+    const result = parsed.result ?? headers.Result ?? "*";
     setExplore(null);
+    playRef.current = null;
+    setPlay(null);
+    void stopEngine();
+    setAnalyzing(false);
     setGame({
       board,
       side,
@@ -1557,10 +1998,14 @@ function App() {
         pinned: rec.pinned,
       });
       setExplore(null);
+      playRef.current = null;
+      setPlay(null);
       setSelected(null);
       setHints([]);
       setLiveLines([]);
       setMateBanner(null);
+      void stopEngine();
+      setAnalyzing(false);
       setStatus(
         `已打开 ${rec.red || "红方"} vs ${rec.black || "黑方"} · ${moves.length} 手${
           rec.pinned ? " · 已收藏" : ""
@@ -1762,6 +2207,39 @@ function App() {
         run: () => void playEngineBestInExplore(),
       },
       {
+        id: "play.start",
+        label: play ? "退出人机对弈" : "人机对弈",
+        hint: "人机",
+        run: () => {
+          if (play) exitPlay();
+          else openNewGameDialog("play");
+        },
+      },
+      {
+        id: "play.takeback",
+        label: "悔棋",
+        hint: "人机",
+        run: () => void takebackPlay(),
+      },
+      {
+        id: "play.peek",
+        label: play?.peekAnalysis ? "关闭偷看思路" : "偷看思路",
+        hint: "人机",
+        run: () => togglePlayPeek(),
+      },
+      {
+        id: "play.force",
+        label: "立即走棋",
+        hint: "人机 · Space",
+        run: () => void forceEngineMove(),
+      },
+      {
+        id: "play.analyze",
+        label: "分析本局",
+        hint: "人机",
+        run: () => analyzeThisGame(),
+      },
+      {
         id: "settings.open",
         label: "打开配置",
         hint: "设置",
@@ -1780,6 +2258,21 @@ function App() {
         run: () => openSettings("connect"),
       },
       {
+        id: "settings.about",
+        label: "关于 / 版本",
+        hint: "关于",
+        run: () => openSettings("about"),
+      },
+      {
+        id: "app.checkUpdate",
+        label: "检查更新",
+        hint: "关于",
+        run: () => {
+          openSettings("about");
+          setCheckUpdateNonce((n) => n + 1);
+        },
+      },
+      {
         id: "sidebar.toggle",
         label: sidebarOpen ? "隐藏侧栏" : "显示侧栏",
         hint: "布局",
@@ -1789,7 +2282,7 @@ function App() {
         id: "position.reset",
         label: "新开一局",
         hint: "棋盘",
-        run: resetPosition,
+        run: () => openNewGameDialog("analysis"),
       },
       {
         id: "ply.first",
@@ -1966,6 +2459,7 @@ function App() {
       },
     ],
     [
+      analyzeThisGame,
       commitExplore,
       deleteLastMove,
       doCloud,
@@ -1973,9 +2467,11 @@ function App() {
       doExportPgnFile,
       enterExplore,
       exitExplore,
+      exitPlay,
       explore,
       fen,
       fenDraft,
+      forceEngineMove,
       game.moves.length,
       game.viewPly,
       importBoardImageClipboard,
@@ -1983,9 +2479,10 @@ function App() {
       importPgnFile,
       loadFen,
       openLibrary,
+      openNewGameDialog,
       openSettings,
+      play,
       playEngineBestInExplore,
-      resetPosition,
       runAnalysis,
       saveAsLibrary,
       saveCurrentGame,
@@ -1993,8 +2490,10 @@ function App() {
       selectPly,
       sidebarOpen,
       stopAnalysis,
+      takebackPlay,
       toggleFavorite,
       toggleFlip,
+      togglePlayPeek,
       toggleSidebar,
       truncateToViewPly,
       game.pinned,
@@ -2035,6 +2534,9 @@ function App() {
       } else if (e.key === " " && ex) {
         e.preventDefault();
         void playEngineBestInExplore();
+      } else if (e.key === " " && playRef.current?.engineThinking) {
+        e.preventDefault();
+        void forceEngineMove();
       } else if (e.key.toLowerCase() === "f" && !mod) {
         e.preventDefault();
         toggleFlip();
@@ -2046,6 +2548,7 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    forceEngineMove,
     importBoardImageClipboard,
     paletteOpen,
     playEngineBestInExplore,
@@ -2056,7 +2559,7 @@ function App() {
     <div
       className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}${
         explore ? " xq-app--explore" : ""
-      }`}
+      }${play ? " xq-app--play" : ""}`}
     >
       <header className="xq-titlebar">
         <div className="xq-brand">
@@ -2070,39 +2573,78 @@ function App() {
         </div>
         <div className="xq-titlebar__actions">
           <div className="xq-titlebar__group" role="group" aria-label="分析">
-            <button
-              type="button"
-              className={
-                analyzing ? "xq-btn" : "xq-btn xq-btn--primary"
-              }
-              aria-pressed={analyzing}
-              title={analyzing ? "停止分析" : "开始分析"}
-              aria-label={analyzing ? "停止分析" : "开始分析"}
-              onClick={() =>
-                analyzing ? void stopAnalysis() : void runAnalysis()
-              }
-            >
-              {analyzing ? "停止分析" : "开始分析"}
-            </button>
-            <button
-              type="button"
-              className={explore ? "xq-btn xq-btn--mode" : "xq-btn"}
-              disabled={spectateLocked && !explore}
-              aria-pressed={!!explore}
-              title={
-                explore
-                  ? "退出推演（主谱不变）"
-                  : spectateLocked
-                    ? "观棋连线中不可推演"
-                    : "推演：替红黑双方试走，不改主谱"
-              }
-              onClick={() => {
-                if (explore) exitExplore();
-                else void enterExplore();
-              }}
-            >
-              {explore ? "退出推演" : "推演"}
-            </button>
+            {play ? (
+              <>
+                <button
+                  type="button"
+                  className={
+                    play.engineThinking ? "xq-btn xq-btn--primary" : "xq-btn"
+                  }
+                  disabled={!play.engineThinking}
+                  title="立即走棋 · Space"
+                  aria-label="立即走棋"
+                  onClick={() => void forceEngineMove()}
+                >
+                  立即走棋
+                </button>
+                <button
+                  type="button"
+                  className={
+                    play.peekAnalysis ? "xq-btn xq-btn--mode" : "xq-btn"
+                  }
+                  aria-pressed={play.peekAnalysis}
+                  title="偷看引擎思路（单 PV）"
+                  onClick={() => togglePlayPeek()}
+                >
+                  {play.peekAnalysis ? "关闭偷看" : "偷看思路"}
+                </button>
+                <button
+                  type="button"
+                  className="xq-btn xq-btn--mode"
+                  aria-pressed
+                  title="退出人机对弈"
+                  onClick={() => exitPlay()}
+                >
+                  退出人机
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={
+                    analyzing ? "xq-btn" : "xq-btn xq-btn--primary"
+                  }
+                  aria-pressed={analyzing}
+                  title={analyzing ? "停止分析" : "开始分析"}
+                  aria-label={analyzing ? "停止分析" : "开始分析"}
+                  onClick={() =>
+                    analyzing ? void stopAnalysis() : void runAnalysis()
+                  }
+                >
+                  {analyzing ? "停止分析" : "开始分析"}
+                </button>
+                <button
+                  type="button"
+                  className={explore ? "xq-btn xq-btn--mode" : "xq-btn"}
+                  disabled={(spectateLocked && !explore) || !!play}
+                  aria-pressed={!!explore}
+                  title={
+                    explore
+                      ? "退出推演（主谱不变）"
+                      : spectateLocked
+                        ? "观棋连线中不可推演"
+                        : "推演：替红黑双方试走，不改主谱"
+                  }
+                  onClick={() => {
+                    if (explore) exitExplore();
+                    else void enterExplore();
+                  }}
+                >
+                  {explore ? "退出推演" : "推演"}
+                </button>
+              </>
+            )}
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="编辑">
             <div className="xq-menu">
@@ -2241,7 +2783,10 @@ function App() {
                 rejectSq={rejectSq}
                 checkSq={checkSq}
                 moveAnim={moveAnim}
-                interactive={!spectateLocked}
+                interactive={
+                  !spectateLocked &&
+                  !(play?.engineThinking)
+                }
                 onSquareClick={(sq) => void onSquareClick(sq)}
               />
             </div>
@@ -2249,6 +2794,33 @@ function App() {
               <p className="xq-explore-cue" role="status">
                 推演中 · 退出不改主谱
               </p>
+            ) : null}
+            {play ? (
+              <div className="xq-play-cue" role="status">
+                <p>
+                  人机对弈 · 我方
+                  {play.humanSide === "red" ? "红" : "黑"} ·{" "}
+                  {difficultyById(play.difficultyId).label}
+                  {play.engineThinking ? " · 引擎思考中" : ""}
+                </p>
+                <div className="xq-play-cue__actions">
+                  <button
+                    type="button"
+                    className="xq-btn"
+                    disabled={game.moves.length === 0}
+                    onClick={() => void takebackPlay()}
+                  >
+                    悔棋
+                  </button>
+                  <button
+                    type="button"
+                    className="xq-btn"
+                    onClick={() => analyzeThisGame()}
+                  >
+                    分析本局
+                  </button>
+                </div>
+              </div>
             ) : null}
             <BoardNav
               viewPly={displayViewPly}
@@ -2263,11 +2835,20 @@ function App() {
               }
               onLast={() => void selectPly(displayMoves.length)}
               onFlip={toggleFlip}
-              onNewGame={resetPosition}
+              onNewGame={() => openNewGameDialog(play ? "play" : "analysis")}
             />
             {mateBanner ? (
               <div className="xq-mate-banner" role="alertdialog" aria-live="assertive">
                 <p className="xq-mate-banner__text">{mateBanner}</p>
+                {play ? (
+                  <button
+                    type="button"
+                    className="xq-btn xq-btn--primary"
+                    onClick={() => analyzeThisGame()}
+                  >
+                    分析本局
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="xq-btn"
@@ -2295,36 +2876,51 @@ function App() {
               moves={displayMoves}
               currentPly={displayViewPly}
               onSelectPly={(ply) => void selectPly(ply)}
-              badge={explore ? "推演" : undefined}
+              badge={explore ? "推演" : play ? "人机" : undefined}
               emptyHint={
                 explore
                   ? "推演中 · 点击棋子替红黑双方试走"
-                  : "点击己方棋子再点目标格走子"
+                  : play
+                    ? `人机对弈 · 请走${play.humanSide === "red" ? "红" : "黑"}方`
+                    : "点击己方棋子再点目标格走子"
               }
               onCommit={explore ? commitExplore : undefined}
-              onExit={explore ? exitExplore : undefined}
-              summary={
+              onExit={
                 explore
+                  ? exitExplore
+                  : play
+                    ? () => exitPlay()
+                    : undefined
+              }
+              exitLabel={play && !explore ? "退出人机" : "退出推演"}
+              summary={
+                explore || play
                   ? undefined
                   : gameSummary(game.headers, game.result, game.pinned)
               }
               onEditGame={
-                explore ? undefined : () => setGameInfoOpen(true)
+                explore || play ? undefined : () => setGameInfoOpen(true)
               }
-              pinned={explore ? false : game.pinned}
+              pinned={explore || play ? false : game.pinned}
               onToggleFavorite={
-                explore ? undefined : () => void toggleFavorite()
+                explore || play ? undefined : () => void toggleFavorite()
               }
             />
-            <EnginePanel
-              analyzing={analyzing}
-              onConfigure={() => openSettings("engine")}
-              lines={lines}
-              realEngine={useRealEngine}
-              thinkMode={thinkMode}
-              fen={fen}
-              onPvClick={onPvClick}
-            />
+            {play && !play.peekAnalysis ? (
+              <p className="xq-engine__hint">
+                人机对弈中 · 默认隐藏推荐箭头。顶栏可开「偷看思路」。
+              </p>
+            ) : (
+              <EnginePanel
+                analyzing={analyzing}
+                onConfigure={() => openSettings("engine")}
+                lines={lines}
+                realEngine={useRealEngine}
+                thinkMode={thinkMode}
+                fen={fen}
+                onPvClick={onPvClick}
+              />
+            )}
             {cloudText ? (
               <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>
             ) : null}
@@ -2345,7 +2941,7 @@ function App() {
       <footer className="xq-status" role="status">
         <span className="xq-status__msg">{status}</span>
         <span className="xq-status__meta" title={fen}>
-          {explore ? "推演 · " : ""}
+          {explore ? "推演 · " : play ? "人机 · " : ""}
           {displaySide === "red" ? "红走" : "黑走"} · {displayViewPly}/
           {displayMoves.length}
         </span>
@@ -2369,6 +2965,7 @@ function App() {
         open={settingsOpen}
         tab={settingsTab}
         onTab={setSettingsTab}
+        checkUpdateNonce={checkUpdateNonce}
         path={enginePath}
         workDir={engineWorkDir}
         evalFile={evalFile}
@@ -2382,6 +2979,9 @@ function App() {
         ponder={ponder}
         uiScale={uiScale}
         soundEnabled={soundEnabled}
+        playHumanSide={playHumanSidePref}
+        playDifficulty={playDifficultyPref}
+        playPeekAnalysis={playPeekPref}
         onPath={setEnginePath}
         onWorkDir={setEngineWorkDir}
         onEvalFile={setEvalFile}
@@ -2395,6 +2995,9 @@ function App() {
         onPonder={setPonder}
         onUiScale={setUiScale}
         onSoundEnabled={setSoundEnabled}
+        onPlayHumanSide={onPlayHumanSidePref}
+        onPlayDifficulty={onPlayDifficultyPref}
+        onPlayPeekAnalysis={onPlayPeekPref}
         onPickBinary={() => {
           void pickEngineBinary().then((p) => {
             if (p) setEnginePath(p);
@@ -2476,6 +3079,23 @@ function App() {
         }}
       />
 
+      <NewGameDialog
+        open={newGameOpen}
+        initialMode={newGameInitialMode}
+        humanSide={playHumanSidePref}
+        difficultyId={playDifficultyPref}
+        canFromCurrent={
+          game.moves.length > 0 || game.startFen.trim() !== START_FEN
+        }
+        onClose={() => setNewGameOpen(false)}
+        onStartAnalysis={() => {
+          resetPosition();
+        }}
+        onStartPlay={(opts) => {
+          enterPlay(opts);
+        }}
+      />
+
       {fenEditOpen ? (
         <div
           className="xq-modal"
@@ -2526,7 +3146,10 @@ function App() {
               <button
                 type="button"
                 className="xq-btn"
-                onClick={resetPosition}
+                onClick={() => {
+                  setFenEditOpen(false);
+                  openNewGameDialog("analysis");
+                }}
               >
                 新开一局
               </button>
