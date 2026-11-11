@@ -125,6 +125,13 @@ button {
   padding: 1rem 1.25rem 0.75rem;
 }
 
+.xq-board-stage {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, calc((100vh - 7.5rem) * 0.9));
+  max-width: 640px;
+}
+
 .xq-sidebar {
   display: flex;
   flex-direction: column;
@@ -361,8 +368,7 @@ button {
 }
 
 .xq-board-wrap {
-  width: min(100%, calc((100vh - 7.5rem) * 0.9));
-  max-width: 640px;
+  width: 100%;
 }
 
 .xq-board {
@@ -440,31 +446,46 @@ button {
 .xq-square--last::before {
   content: "";
   position: absolute;
-  inset: 18%;
+  /* Match piece footprint (circular even if cell is slightly non-square) */
+  width: 82%;
+  aspect-ratio: 1;
   border-radius: 50%;
   background: var(--xq-last);
   pointer-events: none;
   z-index: 0;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
 }
 
 .xq-square--selected::after {
   content: "";
   position: absolute;
-  inset: 10%;
+  /* Same diameter as .xq-piece so the ring is a true circle around the piece */
+  width: 82%;
+  aspect-ratio: 1;
   border-radius: 50%;
   border: 2.5px solid var(--xq-select);
+  box-sizing: border-box;
   pointer-events: none;
   z-index: 2;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
 }
 
 .xq-square--hint::after {
   content: "";
   position: absolute;
-  inset: 38%;
+  width: 22%;
+  aspect-ratio: 1;
   border-radius: 50%;
   background: var(--xq-hint);
   pointer-events: none;
   z-index: 2;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
 }
 
 .xq-piece {
@@ -485,6 +506,17 @@ button {
   border: 2px solid var(--xq-piece-rim);
   box-shadow: 0 1px 2px rgba(40, 24, 8, 0.35);
   transition: transform 80ms ease;
+}
+
+.xq-board-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.xq-board-toolbar .xq-btn {
+  min-width: 2.5rem;
 }
 
 .xq-square:hover .xq-piece {

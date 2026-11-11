@@ -39,8 +39,8 @@ import {
 import {
   START_FEN,
   boardToFen,
-  cloneBoard,
   parseFen,
+  pieceSide,
   squareToUci,
   type BoardGrid,
   type Side,
@@ -258,7 +258,7 @@ function App() {
         setStatus("未配置引擎 · 打开「配置引擎」选择 Pikafish");
       } else {
         setUseRealEngine(false);
-        setStatus("预览模式 · 浏览器无引擎（模拟 MultiPV）");
+        setStatus("预览模式 · 浏览器无引擎（模拟多变）");
       }
     })();
   }, [initialPrefs]);
@@ -297,9 +297,9 @@ function App() {
       setSelected(null);
       setHints([]);
       setLiveLines([]);
-      setStatus("已载入 FEN");
+      setStatus("已载入局面");
     } catch (e) {
-      setStatus(`FEN 无效：${String(e)}`);
+      setStatus(`局面无效：${String(e)}`);
     }
   }, []);
 
@@ -317,25 +317,10 @@ function App() {
     async (ply: number) => {
       const target = Math.max(0, Math.min(ply, game.moves.length));
       const ucis = game.moves.map((m) => m.uci);
-      let nextFen =
-        (await replayToPly(game.startFen, ucis, target)) ?? null;
+      const nextFen = await replayToPly(game.startFen, ucis, target);
       if (!nextFen) {
-        // Local fallback: re-parse start and skip rules if not in Tauri
-        try {
-          nextFen = game.startFen;
-          // Best-effort: only jump to start or end without rules
-          if (target === game.moves.length && game.moves.length > 0) {
-            nextFen = boardToFen(game.board, game.side);
-          } else if (target === 0) {
-            nextFen = game.startFen;
-          } else {
-            setStatus("ply 跳转需 Tauri / rules_replay");
-            return;
-          }
-        } catch {
-          setStatus("ply 跳转失败");
-          return;
-        }
+        setStatus("复盘跳转失败（着法不合规）");
+        return;
       }
       const { board, side } = parseFen(nextFen);
       const lm =
@@ -354,7 +339,7 @@ function App() {
       setLiveLines([]);
       setStatus(`复盘至第 ${target} 手`);
     },
-    [game.board, game.moves, game.side, game.startFen],
+    [game.moves, game.startFen],
   );
 
   const applyEngineOptions = useCallback(async () => {
@@ -417,7 +402,7 @@ function App() {
       }
       if (thinkMode === "infinite") {
         await analyzeFenStream({ fen, multipv, ponder });
-        setStatus("流式 MultiPV 运行中");
+        setStatus("流式多变分析中");
         return;
       }
       const result = await analyzeFen({
@@ -467,7 +452,7 @@ function App() {
           multipv,
           ponder,
         });
-        if (!cancelled) setStatus("局面已变 · 已重发 go infinite");
+        if (!cancelled) setStatus("局面已变 · 已重新开始持续分析");
       } catch {
         /* ignore */
       }
@@ -489,6 +474,29 @@ function App() {
     setStatus("已停止分析");
   }, [useRealEngine]);
 
+  const selectPiece = useCallback(
+    async (sq: SquareRef) => {
+      const piece = game.board[sq.rank][sq.file];
+      if (!piece) return;
+      if (pieceSide(piece) !== game.side) {
+        setStatus(`轮到${game.side === "red" ? "红" : "黑"}方`);
+        return;
+      }
+      setSelected(sq);
+      playMoveSound("select");
+      const fromUci = squareToUci(sq.file, sq.rank);
+      const legal = await legalMoves(fen);
+      setHints(
+        legal
+          .filter((m) => m.startsWith(fromUci))
+          .map((m) => uciToSq(m.slice(2, 4)))
+          .filter((s): s is SquareRef => !!s),
+      );
+      setStatus(`已选 ${fromUci}`);
+    },
+    [fen, game.board, game.side],
+  );
+
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
       unlockMoveSounds();
@@ -496,23 +504,7 @@ function App() {
       const baseMoves = game.moves.slice(0, game.viewPly);
 
       if (!selected) {
-        const piece = game.board[sq.rank][sq.file];
-        if (!piece) return;
-        setSelected(sq);
-        playMoveSound("select");
-        const fromUci = squareToUci(sq.file, sq.rank);
-        const legal = await legalMoves(fen);
-        if (legal) {
-          setHints(
-            legal
-              .filter((m) => m.startsWith(fromUci))
-              .map((m) => uciToSq(m.slice(2, 4)))
-              .filter((s): s is SquareRef => !!s),
-          );
-        } else {
-          setHints([]);
-        }
-        setStatus(`已选 ${fromUci}`);
+        await selectPiece(sq);
         return;
       }
 
@@ -523,43 +515,25 @@ function App() {
         return;
       }
 
-      const captured = !!game.board[sq.rank][sq.file];
-      const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
-      const applied = await applyMoveFen(fen, uci);
-      if (applied) {
-        const { board, side } = parseFen(applied);
-        const nextMoves = [
-          ...baseMoves,
-          { ply: baseMoves.length + 1, uci },
-        ];
-        setGame({
-          board,
-          side,
-          moves: nextMoves,
-          viewPly: nextMoves.length,
-          startFen: game.startFen,
-          lastMove: { from: selected, to: sq },
-        });
-        setSelected(null);
-        setHints([]);
-        playMoveSound(captured ? "capture" : "move");
-        setStatus(`走子 ${uci}`);
+      // Click another own piece → reselect
+      const targetPiece = game.board[sq.rank][sq.file];
+      if (targetPiece && pieceSide(targetPiece) === game.side) {
+        await selectPiece(sq);
         return;
       }
 
-      const fromPiece = game.board[selected.rank][selected.file];
-      if (!fromPiece) {
-        setSelected(null);
-        setHints([]);
+      const captured = !!targetPiece;
+      const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
+      const applied = await applyMoveFen(fen, uci);
+      if (!applied) {
+        setStatus(`不合规着法 ${uci}`);
         return;
       }
-      const next = cloneBoard(game.board);
-      next[selected.rank][selected.file] = null;
-      next[sq.rank][sq.file] = fromPiece;
+      const { board, side } = parseFen(applied);
       const nextMoves = [...baseMoves, { ply: baseMoves.length + 1, uci }];
       setGame({
-        board: next,
-        side: game.side === "red" ? "black" : "red",
+        board,
+        side,
         moves: nextMoves,
         viewPly: nextMoves.length,
         startFen: game.startFen,
@@ -568,16 +542,16 @@ function App() {
       setSelected(null);
       setHints([]);
       playMoveSound(captured ? "capture" : "move");
-      setStatus(`走子 ${uci}（本地 mock）`);
+      setStatus(`走子 ${uci}`);
     },
-    [fen, game, selected],
+    [fen, game, selectPiece, selected],
   );
 
   const importPgnText = useCallback(
     async (text: string) => {
       const parsed = await parsePgn(text);
       if (!parsed) {
-        setStatus("PGN 解析失败（需 Tauri）");
+        setStatus("棋谱解析失败（需桌面端）");
         return;
       }
       const start = parsed.startFen ?? START_FEN;
@@ -622,31 +596,36 @@ function App() {
       (await exportPgn(game.moves.map((m) => m.uci))) ??
       game.moves.map((m) => m.uci).join(" ");
     void navigator.clipboard?.writeText(text);
-    setStatus("PGN 已复制");
+    setStatus("棋谱已复制");
   }, [game.moves]);
 
   const doCloud = useCallback(async () => {
     const res = await cloudQuery(fen);
     if (!res) {
-      setStatus("云库需 Tauri + 网络");
+      setStatus("云库需桌面端与网络");
       return;
     }
     setCloudText(res.raw.slice(0, 200));
-    setStatus(`云库 ${res.status} · ${res.moves.length} moves`);
+    setStatus(`云库 ${res.status} · ${res.moves.length} 着`);
   }, [fen]);
 
   const onSetOption = useCallback(async (name: string, value: string) => {
     try {
       await setEngineOption(name, value);
-      setStatus(`setoption ${name}=${value}`);
+      setStatus(`已设置 ${name}=${value}`);
     } catch (e) {
-      setStatus(`setoption 失败：${String(e)}`);
+      setStatus(`设置失败：${String(e)}`);
     }
   }, []);
 
   selectPlyRef.current = (ply: number) => {
     void selectPly(ply);
   };
+
+  const toggleFlip = useCallback(() => {
+    setFlipped((f) => !f);
+    setStatus("已翻转棋盘");
+  }, []);
 
   const actions: PaletteAction[] = useMemo(
     () => [
@@ -662,35 +641,32 @@ function App() {
       {
         id: "board.flip",
         label: "翻转棋盘",
-        hint: "棋盘",
-        run: () => {
-          setFlipped((f) => !f);
-          setStatus("已翻转棋盘");
-        },
+        hint: "棋盘 · F",
+        run: () => toggleFlip(),
       },
       {
         id: "fen.apply",
-        label: "应用 FEN 草稿",
+        label: "应用局面草稿",
         hint: "棋盘",
         run: () => loadFen(fenDraft),
       },
       {
         id: "fen.copy",
-        label: "复制当前 FEN",
+        label: "复制当前局面",
         hint: "剪贴板",
         run: () => {
-          void navigator.clipboard?.writeText(fen).then(() => setStatus("FEN 已复制"));
+          void navigator.clipboard?.writeText(fen).then(() => setStatus("局面已复制"));
         },
       },
-      { id: "pgn.import", label: "导入 PGN", hint: "棋谱", run: () => void importPgn() },
+      { id: "pgn.import", label: "导入棋谱", hint: "棋谱", run: () => void importPgn() },
       {
         id: "pgn.importFile",
-        label: "导入 PGN 文件",
+        label: "导入棋谱文件",
         hint: "棋谱",
         run: importPgnFile,
       },
-      { id: "pgn.export", label: "导出 PGN", hint: "棋谱", run: () => void doExportPgn() },
-      { id: "cloud.query", label: "查询云库", hint: "chessdb", run: () => void doCloud() },
+      { id: "pgn.export", label: "导出棋谱", hint: "棋谱", run: () => void doExportPgn() },
+      { id: "cloud.query", label: "查询云库", hint: "云库", run: () => void doCloud() },
     ],
     [
       doCloud,
@@ -703,6 +679,7 @@ function App() {
       resetPosition,
       runAnalysis,
       stopAnalysis,
+      toggleFlip,
     ],
   );
 
@@ -736,13 +713,12 @@ function App() {
         selectPlyRef.current(g.moves.length);
       } else if (e.key.toLowerCase() === "f" && !mod) {
         e.preventDefault();
-        setFlipped((v) => !v);
-        setStatus("已翻转棋盘");
+        toggleFlip();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen]);
+  }, [paletteOpen, toggleFlip]);
 
   return (
     <div className="xq-app">
@@ -751,7 +727,7 @@ function App() {
           <span className="xq-brand__name">象棋X</span>
           <span className="xq-brand__sub">XiangqiX</span>
           {!IS_TAURI ? (
-            <span className="xq-brand__badge" title="Vite 无引擎预览">
+            <span className="xq-brand__badge" title="浏览器预览（无本机引擎）">
               预览
             </span>
           ) : null}
@@ -777,35 +753,37 @@ function App() {
 
       <div className="xq-shell">
         <main className="xq-canvas" aria-label="棋盘区">
-          <Board
-            board={game.board}
-            selected={selected}
-            lastMove={game.lastMove}
-            hints={hints}
-            arrows={arrows}
-            flipped={flipped}
-            onSquareClick={(sq) => void onSquareClick(sq)}
-          />
+          <div className="xq-board-stage">
+            <div className="xq-board-toolbar">
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={toggleFlip}
+                title="翻转棋盘（F）"
+                aria-pressed={flipped}
+              >
+                {flipped ? "红方在上" : "红方在下"}
+              </button>
+            </div>
+            <Board
+              board={game.board}
+              selected={selected}
+              lastMove={game.lastMove}
+              hints={hints}
+              arrows={arrows}
+              flipped={flipped}
+              onSquareClick={(sq) => void onSquareClick(sq)}
+            />
+          </div>
         </main>
 
         <aside className="xq-sidebar" aria-label="分析侧栏">
-          <section className="xq-panel" aria-label="FEN">
+          <section className="xq-panel" aria-label="局面">
             <header className="xq-panel__head">
               <h2>局面</h2>
               <div className="xq-engine__actions">
-                <button
-                  type="button"
-                  className="xq-btn"
-                  onClick={() => {
-                    setFlipped((f) => !f);
-                    setStatus("已翻转棋盘");
-                  }}
-                  title="F"
-                >
-                  翻转
-                </button>
                 <button type="button" className="xq-btn" onClick={() => loadFen(fenDraft)}>
-                  应用 FEN
+                  应用局面
                 </button>
               </div>
             </header>
@@ -848,7 +826,7 @@ function App() {
       <footer className="xq-status" role="status">
         <span>{status}</span>
         <span className="xq-status__fen" title={fen}>
-          {game.side === "red" ? "红" : "黑"} · ply {game.viewPly}/{game.moves.length} ·{" "}
+          {game.side === "red" ? "红" : "黑"} · 第 {game.viewPly}/{game.moves.length} 手 ·{" "}
           {fen.split(" ")[0]}
         </span>
       </footer>
@@ -896,10 +874,10 @@ function App() {
       />
 
       {pgnPasteOpen ? (
-        <div className="xq-modal" role="dialog" aria-modal="true" aria-label="导入 PGN">
+        <div className="xq-modal" role="dialog" aria-modal="true" aria-label="导入棋谱">
           <div className="xq-modal__card">
             <header className="xq-panel__head">
-              <h2>导入 PGN</h2>
+              <h2>导入棋谱</h2>
               <button
                 type="button"
                 className="xq-btn"
@@ -913,7 +891,7 @@ function App() {
               rows={8}
               value={pgnPaste}
               onChange={(e) => setPgnPaste(e.target.value)}
-              placeholder="粘贴 PGN / ICCS 着法"
+              placeholder="粘贴棋谱或 ICCS 着法"
             />
             <div className="xq-engine__actions">
               <button

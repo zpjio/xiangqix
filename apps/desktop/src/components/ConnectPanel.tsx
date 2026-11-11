@@ -124,12 +124,12 @@ export function ConnectPanel({ onApplyFen, onStatus }: ConnectPanelProps) {
             <label>
               方案
               <select value={scheme} onChange={(e) => setScheme(e.target.value)}>
-                <option value="demo-mock">demo-mock</option>
-                <option value="custom">custom</option>
+                <option value="demo-mock">演示模拟</option>
+                <option value="custom">自定义</option>
               </select>
             </label>
             <label>
-              originX
+              原点 X
               <input
                 type="number"
                 value={originX}
@@ -137,7 +137,7 @@ export function ConnectPanel({ onApplyFen, onStatus }: ConnectPanelProps) {
               />
             </label>
             <label>
-              originY
+              原点 Y
               <input
                 type="number"
                 value={originY}
@@ -145,7 +145,7 @@ export function ConnectPanel({ onApplyFen, onStatus }: ConnectPanelProps) {
               />
             </label>
             <label>
-              cell
+              格宽
               <input
                 type="number"
                 value={cell}

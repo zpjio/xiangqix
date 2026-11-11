@@ -218,25 +218,31 @@ export async function stopEngine(): Promise<void> {
   await invoke("engine_stop");
 }
 
-export async function legalMoves(fen: string): Promise<string[] | null> {
-  if (!inTauri()) return null;
-  try {
-    return await invoke<string[]>("rules_legal_moves", { fen });
-  } catch {
-    return null;
+export async function legalMoves(fen: string): Promise<string[]> {
+  if (inTauri()) {
+    try {
+      return await invoke<string[]>("rules_legal_moves", { fen });
+    } catch {
+      /* fall through to local rules */
+    }
   }
+  const { localLegalMoves } = await import("./rules");
+  return localLegalMoves(fen);
 }
 
 export async function applyMoveFen(
   fen: string,
   uci: string,
 ): Promise<string | null> {
-  if (!inTauri()) return null;
-  try {
-    return await invoke<string>("rules_apply_move", { fen, uci });
-  } catch {
-    return null;
+  if (inTauri()) {
+    try {
+      return await invoke<string>("rules_apply_move", { fen, uci });
+    } catch {
+      /* fall through to local rules */
+    }
   }
+  const { localApplyMove } = await import("./rules");
+  return localApplyMove(fen, uci);
 }
 
 export async function replayToPly(
@@ -244,19 +250,19 @@ export async function replayToPly(
   moves: string[],
   ply: number,
 ): Promise<string | null> {
-  if (!inTauri()) {
-    // Browser fallback: cannot apply rules; return null so caller uses local path
-    return null;
+  if (inTauri()) {
+    try {
+      return await invoke<string>("rules_replay", {
+        startFen,
+        moves,
+        ply,
+      });
+    } catch {
+      /* fall through */
+    }
   }
-  try {
-    return await invoke<string>("rules_replay", {
-      startFen,
-      moves,
-      ply,
-    });
-  } catch {
-    return null;
-  }
+  const { localReplay } = await import("./rules");
+  return localReplay(startFen, moves, ply);
 }
 
 export async function parsePgn(text: string): Promise<{
