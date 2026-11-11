@@ -10,9 +10,22 @@ type MoveListProps = {
   moves: MoveEntry[];
   currentPly: number;
   onSelectPly: (ply: number) => void;
+  /** e.g. 推演 — shown beside title */
+  badge?: string;
+  emptyHint?: string;
+  onCommit?: () => void;
+  onExit?: () => void;
 };
 
-export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
+export function MoveList({
+  moves,
+  currentPly,
+  onSelectPly,
+  badge,
+  emptyHint = "点击己方棋子再点目标格走子",
+  onCommit,
+  onExit,
+}: MoveListProps) {
   const activeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -22,11 +35,25 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
   return (
     <section className="xq-panel xq-moves" aria-label="棋谱">
       <header className="xq-panel__head">
-        <h2>棋谱</h2>
+        <h2>棋谱{badge ? <span className="xq-panel__badge">{badge}</span> : null}</h2>
         <span className="xq-panel__meta">{moves.length} 手</span>
       </header>
+      {badge && (onCommit || onExit) ? (
+        <div className="xq-engine__actions xq-moves__explore-actions">
+          {onCommit ? (
+            <button type="button" className="xq-btn xq-btn--primary" onClick={onCommit}>
+              采用到主线
+            </button>
+          ) : null}
+          {onExit ? (
+            <button type="button" className="xq-btn" onClick={onExit}>
+              退出推演
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {moves.length === 0 ? (
-        <p className="xq-moves__empty">点击己方棋子再点目标格走子</p>
+        <p className="xq-moves__empty">{emptyHint}</p>
       ) : (
         <ol className="xq-moves__list">
           <li className="xq-moves__row">

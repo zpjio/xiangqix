@@ -28,6 +28,8 @@ type EnginePanelProps = {
   thinkMode: ThinkMode;
   /** Current board FEN — used to render PV in Chinese notation. */
   fen: string;
+  /** Click a MultiPV line → enter explore and play first UCI. */
+  onPvClick?: (line: MultiPvLine) => void;
 };
 
 const MOCK_PVS = [
@@ -142,6 +144,7 @@ export function EnginePanel({
   realEngine,
   thinkMode,
   fen,
+  onPvClick,
 }: EnginePanelProps) {
   const sorted = useMemo(
     () => [...lines].sort((a, b) => a.multipv - b.multipv),
@@ -231,7 +234,18 @@ export function EnginePanel({
       ) : (
         <>
           {hero ? (
-            <div className="xq-engine__hero" aria-label="推荐着法">
+            <button
+              type="button"
+              className={
+                onPvClick
+                  ? "xq-engine__hero xq-engine__hero--clickable"
+                  : "xq-engine__hero"
+              }
+              aria-label="推荐着法"
+              title={onPvClick ? "进入推演并走此着" : undefined}
+              disabled={!onPvClick}
+              onClick={() => onPvClick?.(hero)}
+            >
               <div className="xq-engine__hero-top">
                 <span className="xq-engine__hero-label">推荐</span>
                 <span className="xq-engine__best">{bestMove ?? "—"}</span>
@@ -246,21 +260,36 @@ export function EnginePanel({
               {heroContinuation.length > 0 ? (
                 <PvTokens parts={heroContinuation} />
               ) : null}
-            </div>
+            </button>
           ) : null}
 
           {candidateRendered.length > 0 ? (
             <ul className="xq-engine__lines">
               {candidateRendered.map((line) => (
-                <li key={line.multipv} className="xq-engine__line">
-                  <span className="xq-engine__mpv">{line.multipv}</span>
-                  <span className="xq-engine__score">
-                    {formatEval(line.scoreCp, true)}
-                  </span>
-                  <span className="xq-engine__cand-move">
-                    {line.first ?? "—"}
-                  </span>
-                  <PvTokens parts={line.rest} />
+                <li key={line.multipv}>
+                  <button
+                    type="button"
+                    className={
+                      onPvClick
+                        ? "xq-engine__line xq-engine__line--clickable"
+                        : "xq-engine__line"
+                    }
+                    title={onPvClick ? "进入推演并走此着" : undefined}
+                    disabled={!onPvClick}
+                    onClick={() => {
+                      const raw = sorted.find((l) => l.multipv === line.multipv);
+                      if (raw) onPvClick?.(raw);
+                    }}
+                  >
+                    <span className="xq-engine__mpv">{line.multipv}</span>
+                    <span className="xq-engine__score">
+                      {formatEval(line.scoreCp, true)}
+                    </span>
+                    <span className="xq-engine__cand-move">
+                      {line.first ?? "—"}
+                    </span>
+                    <PvTokens parts={line.rest} />
+                  </button>
                 </li>
               ))}
             </ul>
