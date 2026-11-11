@@ -19,6 +19,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      - name: connect sidecar release smoke
+        run: cargo build -p xq_connect_win --release
 
   desktop:
     runs-on: ubuntu-latest

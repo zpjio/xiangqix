@@ -8,10 +8,8 @@
 # 一键开发窗
 ./scripts/dev-desktop.sh
 
-# 发布冒烟
-cd apps/desktop
-npm install
-npm run tauri build
+# 发布冒烟（xq-connect release + vite build；有 WebKit 时再 tauri build）
+./scripts/build-desktop.sh
 ```
 
 Tauri 2 在 Linux 上可产出：

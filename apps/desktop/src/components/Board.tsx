@@ -17,6 +17,8 @@ type BoardProps = {
   lastMove: { from: SquareRef; to: SquareRef } | null;
   hints?: SquareRef[];
   arrows?: Array<{ from: SquareRef; to: SquareRef; rank: number }>;
+  /** When true, black side is at the bottom (visual flip). */
+  flipped?: boolean;
   onSquareClick: (sq: SquareRef) => void;
 };
 
@@ -52,13 +54,15 @@ export function Board({
   lastMove,
   hints = [],
   arrows = [],
+  flipped = false,
   onSquareClick,
 }: BoardProps) {
   const cells: ReactNode[] = [];
 
   for (let displayRow = 0; displayRow < RANKS; displayRow++) {
-    const rank = RANKS - 1 - displayRow;
-    for (let file = 0; file < FILES; file++) {
+    const rank = flipped ? displayRow : RANKS - 1 - displayRow;
+    for (let displayFile = 0; displayFile < FILES; displayFile++) {
+      const file = flipped ? FILES - 1 - displayFile : displayFile;
       const piece = board[rank][file] as PieceChar | null;
       const sq = { file, rank };
       const isSelected = sameSq(selected, sq);
@@ -98,6 +102,10 @@ export function Board({
     }
   }
 
+  const fileLabels = flipped
+    ? "ihgfedcba".split("")
+    : "abcdefghi".split("");
+
   return (
     <div className="xq-board-wrap">
       <div
@@ -109,10 +117,10 @@ export function Board({
         {cells}
         <svg className="xq-arrows" viewBox="0 0 9 10" preserveAspectRatio="none">
           {arrows.map((a, i) => {
-            const x1 = a.from.file + 0.5;
-            const y1 = 9.5 - a.from.rank;
-            const x2 = a.to.file + 0.5;
-            const y2 = 9.5 - a.to.rank;
+            const x1 = (flipped ? 8 - a.from.file : a.from.file) + 0.5;
+            const y1 = flipped ? a.from.rank + 0.5 : 9.5 - a.from.rank;
+            const x2 = (flipped ? 8 - a.to.file : a.to.file) + 0.5;
+            const y2 = flipped ? a.to.rank + 0.5 : 9.5 - a.to.rank;
             const opacity = Math.max(0.35, 1 - a.rank * 0.2);
             return (
               <line
@@ -142,7 +150,7 @@ export function Board({
         </svg>
       </div>
       <div className="xq-board-files" aria-hidden>
-        {"abcdefghi".split("").map((f) => (
+        {fileLabels.map((f) => (
           <span key={f}>{f}</span>
         ))}
       </div>

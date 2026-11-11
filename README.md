@@ -56,7 +56,11 @@ cargo run -p xq_connect_win --bin xq-connect
 
 JieqiBox MIT pattern only — do not vendor third-party engine trees. No Shark binaries / NNUE in-repo.
 
-P4 进度：[docs/p4-roadmap.md](docs/p4-roadmap.md) · 打包：[docs/packaging.md](docs/packaging.md)
+P4：[docs/p4-roadmap.md](docs/p4-roadmap.md) · P5：[docs/p5-roadmap.md](docs/p5-roadmap.md) · 打包：[docs/packaging.md](docs/packaging.md)
+
+```bash
+./scripts/build-desktop.sh   # release 冒烟
+```
 
 ## License
 

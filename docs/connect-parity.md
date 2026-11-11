@@ -33,6 +33,9 @@
   - [x] 桌面壳连线面板（选方案 / 标定 / 开始 / 暂停 → 驱动分析 FEN）
   - [x] Tauri `connect_*` 命令内嵌 `ConnectSession`（与 `xq-connect` 同合同）
 
-## 验收门槛（P4）
+## 验收门槛（P4/P5）
 
 自采 **1** 个平台模板，固定窗口尺寸下连续 **20** 手：格子分类 + FEN/着法差分正确率 ≥ **90%**（18/20）视为通过。记录模板哈希、窗口客户区尺寸与 `BoardGeometry` 于方案目录；失败局保留截帧。不发行鲨鱼预置图包。
+
+- [x] 合成帧单测：`synthetic_twenty_move_accuracy_gate`（`xq_connect_win`）
+- [ ] Windows 真窗人工门槛（本机）

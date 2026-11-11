@@ -42,6 +42,15 @@
 - [x] CI + [packaging.md](packaging.md) 草案
 - [x] [p4-roadmap.md](p4-roadmap.md)
 
+## P5
+
+- [x] 着法键盘导航（← → Home End）
+- [x] 棋盘翻转 + 偏好 `localStorage` 持久化
+- [x] 连线合成 20 手正确率单测（≥90%）
+- [x] `rust-toolchain.toml` + `scripts/build-desktop.sh` + CI release 冒烟
+- [x] [p5-roadmap.md](p5-roadmap.md)
+- [ ] Windows 真窗 20 手人工门槛
+
 ## 非目标
 
 - Enigma
