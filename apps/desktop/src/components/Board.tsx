@@ -48,6 +48,117 @@ export function pvToArrow(
   return { from, to, rank };
 }
 
+/** Cell-center coords in the shared 9×10 viewBox (matches hit grid / arrows). */
+function BoardLines({ flipped }: { flipped: boolean }) {
+  const xOf = (file: number) => (flipped ? 8 - file : file) + 0.5;
+  const yOf = (rank: number) => (flipped ? rank : 9 - rank) + 0.5;
+
+  const lines: ReactNode[] = [];
+
+  for (let rank = 0; rank < RANKS; rank++) {
+    lines.push(
+      <line
+        key={`h${rank}`}
+        x1={xOf(0)}
+        y1={yOf(rank)}
+        x2={xOf(8)}
+        y2={yOf(rank)}
+        className="xq-board-line"
+      />,
+    );
+  }
+
+  for (let file = 0; file < FILES; file++) {
+    const x = xOf(file);
+    lines.push(
+      <line
+        key={`v0-${file}`}
+        x1={x}
+        y1={yOf(0)}
+        x2={x}
+        y2={yOf(4)}
+        className="xq-board-line"
+      />,
+      <line
+        key={`v1-${file}`}
+        x1={x}
+        y1={yOf(5)}
+        x2={x}
+        y2={yOf(9)}
+        className="xq-board-line"
+      />,
+    );
+  }
+
+  const palace = (
+    f0: number,
+    r0: number,
+    f1: number,
+    r1: number,
+    key: string,
+  ) => (
+    <g key={key}>
+      <line
+        x1={xOf(f0)}
+        y1={yOf(r0)}
+        x2={xOf(f1)}
+        y2={yOf(r1)}
+        className="xq-board-line"
+      />
+      <line
+        x1={xOf(f1)}
+        y1={yOf(r0)}
+        x2={xOf(f0)}
+        y2={yOf(r1)}
+        className="xq-board-line"
+      />
+    </g>
+  );
+
+  const riverMidY = (yOf(4) + yOf(5)) / 2;
+  const leftLabel = flipped ? "汉界" : "楚河";
+  const rightLabel = flipped ? "楚河" : "汉界";
+
+  return (
+    <svg
+      className="xq-board-svg"
+      viewBox="0 0 9 10"
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      {lines}
+      {palace(3, 0, 5, 2, "pal-red")}
+      {palace(3, 7, 5, 9, "pal-black")}
+      <rect
+        x={xOf(0)}
+        y={Math.min(yOf(0), yOf(9))}
+        width={Math.abs(xOf(8) - xOf(0))}
+        height={Math.abs(yOf(9) - yOf(0))}
+        fill="none"
+        className="xq-board-rim"
+      />
+      <text
+        x={(xOf(0) + xOf(3)) / 2}
+        y={riverMidY}
+        className="xq-board-river-text"
+        textAnchor="middle"
+        dominantBaseline="middle"
+      >
+        {leftLabel}
+      </text>
+      <text
+        x={(xOf(5) + xOf(8)) / 2}
+        y={riverMidY}
+        className="xq-board-river-text"
+        textAnchor="middle"
+        dominantBaseline="middle"
+      >
+        {rightLabel}
+      </text>
+    </svg>
+  );
+}
+
 export function Board({
   board,
   selected,
@@ -69,8 +180,6 @@ export function Board({
       const isLast =
         sameSq(lastMove?.from ?? null, sq) || sameSq(lastMove?.to ?? null, sq);
       const isHint = hints.some((h) => sameSq(h, sq));
-      const river = rank === 4 || rank === 5;
-      const dark = (file + rank) % 2 === 1;
 
       cells.push(
         <button
@@ -78,8 +187,6 @@ export function Board({
           type="button"
           className={[
             "xq-square",
-            dark ? "xq-square--dark" : "xq-square--light",
-            river ? "xq-square--river" : "",
             isSelected ? "xq-square--selected" : "",
             isLast ? "xq-square--last" : "",
             isHint ? "xq-square--hint" : "",
@@ -114,6 +221,7 @@ export function Board({
         aria-label="象棋棋盘"
         style={{ gridTemplateColumns: `repeat(${FILES}, 1fr)` }}
       >
+        <BoardLines flipped={flipped} />
         {cells}
         <svg className="xq-arrows" viewBox="0 0 9 10" preserveAspectRatio="none">
           {arrows.map((a, i) => {
@@ -129,7 +237,8 @@ export function Board({
                 y1={y1}
                 x2={x2}
                 y2={y2}
-                stroke={`rgba(196, 92, 38, ${opacity})`}
+                stroke="var(--xq-arrow)"
+                strokeOpacity={opacity}
                 strokeWidth={0.12}
                 markerEnd="url(#xqArrow)"
               />
@@ -144,7 +253,7 @@ export function Board({
               refY="2"
               orient="auto"
             >
-              <path d="M0,0 L4,2 L0,4 Z" fill="rgba(196, 92, 38, 0.9)" />
+              <path d="M0,0 L4,2 L0,4 Z" fill="var(--xq-arrow)" />
             </marker>
           </defs>
         </svg>

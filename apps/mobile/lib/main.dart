@@ -145,9 +145,13 @@ class BoardScreen extends StatelessWidget {
           aspectRatio: 9 / 10,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: const Color(0xFFD7C4A3),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFF5C4033)),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFD4B07A), Color(0xFFC49A5C)],
+              ),
+              borderRadius: BorderRadius.circular(2),
+              border: Border.all(color: const Color(0xFF2A1C10), width: 3),
             ),
             child: CustomPaint(painter: MiniBoardPainter(fen)),
           ),
@@ -257,28 +261,88 @@ class HistoryScreen extends StatelessWidget {
   }
 }
 
+const _redLabels = {
+  'K': '帅',
+  'A': '仕',
+  'B': '相',
+  'N': '马',
+  'R': '车',
+  'C': '炮',
+  'P': '兵',
+};
+
+const _blackLabels = {
+  'k': '将',
+  'a': '士',
+  'b': '象',
+  'n': '马',
+  'r': '车',
+  'c': '炮',
+  'p': '卒',
+};
+
 class MiniBoardPainter extends CustomPainter {
   MiniBoardPainter(this.fen);
   final String fen;
 
+  Offset _pt(double cellW, double cellH, int file, int rank) =>
+      Offset((file + 0.5) * cellW, (9 - rank + 0.5) * cellH);
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFF5C4033)
-      ..strokeWidth = 1;
     final cellW = size.width / 9;
     final cellH = size.height / 10;
-    for (var i = 0; i <= 9; i++) {
-      final y = i * cellH;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    final line = Paint()
+      ..color = const Color(0xFF3D2A18)
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    Offset p(int file, int rank) => _pt(cellW, cellH, file, rank);
+
+    for (var rank = 0; rank < 10; rank++) {
+      canvas.drawLine(p(0, rank), p(8, rank), line);
     }
-    for (var i = 0; i <= 9; i++) {
-      final x = i * cellW;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    for (var file = 0; file < 9; file++) {
+      canvas.drawLine(p(file, 0), p(file, 4), line);
+      canvas.drawLine(p(file, 5), p(file, 9), line);
     }
+    canvas.drawLine(p(3, 0), p(5, 2), line);
+    canvas.drawLine(p(5, 0), p(3, 2), line);
+    canvas.drawLine(p(3, 7), p(5, 9), line);
+    canvas.drawLine(p(5, 7), p(3, 9), line);
+    final rim = Paint()
+      ..color = const Color(0xFF3D2A18)
+      ..strokeWidth = 1.8
+      ..style = PaintingStyle.stroke;
+    canvas.drawRect(Rect.fromPoints(p(0, 0), p(8, 9)), rim);
+
+    final riverY = (p(0, 4).dy + p(0, 5).dy) / 2;
+    final riverStyle = TextStyle(
+      color: const Color(0xFF5A3D22).withOpacity(0.85),
+      fontSize: cellW * 0.42,
+      fontWeight: FontWeight.w700,
+      fontFamily: 'Noto Serif SC',
+    );
+    for (final entry in [
+      ('楚河', (p(0, 4).dx + p(3, 4).dx) / 2),
+      ('汉界', (p(5, 4).dx + p(8, 4).dx) / 2),
+    ]) {
+      final tp = TextPainter(
+        text: TextSpan(text: entry.$1, style: riverStyle),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(entry.$2 - tp.width / 2, riverY - tp.height / 2));
+    }
+
     final board = fen.split(' ').first;
     final ranks = board.split('/');
-    final tp = TextPainter(textDirection: TextDirection.ltr);
+    final pieceFace = Paint()..color = const Color(0xFFF3E6D0);
+    final pieceRim = Paint()
+      ..color = const Color(0xFF8A6A3E)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+
     for (var ri = 0; ri < ranks.length && ri < 10; ri++) {
       var file = 0;
       for (final unit in ranks[ri].codeUnits) {
@@ -288,23 +352,29 @@ class MiniBoardPainter extends CustomPainter {
           continue;
         }
         final rank = 9 - ri;
-        tp.text = TextSpan(
-          text: ch,
-          style: TextStyle(
-            fontSize: cellW * 0.55,
-            color: unit >= 65 && unit <= 90
-                ? const Color(0xFFB33A2B)
-                : const Color(0xFF1B1B1B),
-            fontWeight: FontWeight.w700,
+        final center = p(file, rank);
+        final radius = cellW * 0.38;
+        canvas.drawCircle(center, radius, pieceFace);
+        canvas.drawCircle(center, radius, pieceRim);
+        final isRed = unit >= 65 && unit <= 90;
+        final label = isRed ? (_redLabels[ch] ?? ch) : (_blackLabels[ch] ?? ch);
+        final tp = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(
+              fontSize: cellW * 0.42,
+              color: isRed
+                  ? const Color(0xFFB02020)
+                  : const Color(0xFF1A1512),
+              fontWeight: FontWeight.w700,
+              fontFamily: 'Noto Serif SC',
+            ),
           ),
-        );
-        tp.layout();
+          textDirection: TextDirection.ltr,
+        )..layout();
         tp.paint(
           canvas,
-          Offset(
-            file * cellW + (cellW - tp.width) / 2,
-            (9 - rank) * cellH + (cellH - tp.height) / 2,
-          ),
+          Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
         );
         file += 1;
       }
