@@ -24,4 +24,7 @@ else
   echo "    Install WebKitGTK/GTK dev packages, then re-run."
 fi
 
-echo "OK — see apps/desktop/src-tauri/target/release/bundle/ when tauri build ran"
+echo "OK — v1.0 bundles under apps/desktop/src-tauri/target/release/bundle/ when tauri build ran"
+echo "     Upload NSIS / deb / AppImage with docs/user-guide.md on GitHub Release."
+
+# Mark R1 complete and R2/R3, run checks

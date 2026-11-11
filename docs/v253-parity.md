@@ -51,6 +51,15 @@
 - [x] [p5-roadmap.md](p5-roadmap.md)
 - [ ] Windows 真窗 20 手人工门槛
 
+## v1.0
+
+- [x] 正式版范围文档 [v1-release.md](v1-release.md)
+- [x] 引擎配置 UI + 路径持久化；无引擎不静默 mock
+- [x] 连线标实验；去掉 Shark 商标向文案
+- [x] LICENSE / NOTICE / [user-guide.md](user-guide.md)
+- [x] 版本 `1.0.0` + bundle targets + CI tauri artifacts
+- [ ] GitHub Release 打 tag（发版操作）
+
 ## 非目标
 
 - Enigma

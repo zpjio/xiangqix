@@ -12,19 +12,25 @@ import {
   type ThinkMode,
 } from "./components/EnginePanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
+import { EngineSettings } from "./components/EngineSettings";
 import {
   analyzeFen,
   analyzeFenStream,
   applyMoveFen,
   cloudQuery,
   exportPgn,
+  getEngineConfig,
+  isTauriRuntime,
   legalMoves,
   listEngineOptions,
   onEngineBestmove,
   onEngineInfo,
   parsePgn,
+  pickEngineBinary,
+  pickEvalFile,
   probeEngine,
   replayToPly,
+  setEngineConfig,
   setEngineOption,
   startEngine,
   stopEngine,
@@ -41,6 +47,8 @@ import {
 } from "./fen";
 import { loadPrefs, savePrefs } from "./prefs";
 import "./App.css";
+
+const IS_TAURI = isTauriRuntime();
 
 type GameState = {
   board: BoardGrid;
@@ -100,6 +108,15 @@ function App() {
   const [thinkdepth, setThinkdepth] = useState(initialPrefs.thinkdepth);
   const [ponder, setPonder] = useState(initialPrefs.ponder);
   const [flipped, setFlipped] = useState(initialPrefs.flipped);
+  const [enginePath, setEnginePath] = useState(initialPrefs.enginePath);
+  const [engineWorkDir, setEngineWorkDir] = useState(initialPrefs.engineWorkDir);
+  const [evalFile, setEvalFile] = useState(initialPrefs.evalFile);
+  const [threads, setThreads] = useState(initialPrefs.threads);
+  const [hashMb, setHashMb] = useState(initialPrefs.hashMb);
+  const [rememberFen, setRememberFen] = useState(initialPrefs.rememberFen);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
+  const [pgnPaste, setPgnPaste] = useState("");
   const [fenDraft, setFenDraft] = useState(START_FEN);
   const [cloudText, setCloudText] = useState("");
   const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
@@ -118,10 +135,31 @@ function App() {
       thinkdepth,
       ponder,
       flipped,
+      enginePath,
+      engineWorkDir,
+      evalFile,
+      threads,
+      hashMb,
+      rememberFen,
+      lastFen: rememberFen ? fenRef.current : "",
     });
-  }, [multipv, thinkMode, thinktimeSec, thinkdepth, ponder, flipped]);
+  }, [
+    multipv,
+    thinkMode,
+    thinktimeSec,
+    thinkdepth,
+    ponder,
+    flipped,
+    enginePath,
+    engineWorkDir,
+    evalFile,
+    threads,
+    hashMb,
+    rememberFen,
+  ]);
 
-  const mockLines = useMockAnalysis(analyzing && !useRealEngine);
+  const allowMock = !IS_TAURI;
+  const mockLines = useMockAnalysis(analyzing && !useRealEngine && allowMock);
   const lines = useRealEngine ? liveLines : mockLines;
 
   const fen = useMemo(
@@ -131,7 +169,38 @@ function App() {
 
   useEffect(() => {
     fenRef.current = fen;
-  }, [fen]);
+    if (rememberFen) {
+      savePrefs({
+        multipv,
+        thinkMode,
+        thinktimeSec,
+        thinkdepth,
+        ponder,
+        flipped,
+        enginePath,
+        engineWorkDir,
+        evalFile,
+        threads,
+        hashMb,
+        rememberFen,
+        lastFen: fen,
+      });
+    }
+  }, [
+    fen,
+    rememberFen,
+    multipv,
+    thinkMode,
+    thinktimeSec,
+    thinkdepth,
+    ponder,
+    flipped,
+    enginePath,
+    engineWorkDir,
+    evalFile,
+    threads,
+    hashMb,
+  ]);
 
   useEffect(() => {
     analyzingRef.current = analyzing;
@@ -150,16 +219,48 @@ function App() {
   }, [fen]);
 
   useEffect(() => {
-    void probeEngine().then((s) => {
+    void (async () => {
+      if (initialPrefs.rememberFen && initialPrefs.lastFen) {
+        try {
+          const { board, side } = parseFen(initialPrefs.lastFen.trim());
+          setGame({
+            board,
+            side,
+            moves: [],
+            viewPly: 0,
+            startFen: initialPrefs.lastFen.trim(),
+            lastMove: null,
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      if (IS_TAURI && initialPrefs.enginePath) {
+        try {
+          await setEngineConfig({
+            path: initialPrefs.enginePath,
+            workingDir: initialPrefs.engineWorkDir || undefined,
+            evalFile: initialPrefs.evalFile || undefined,
+          });
+        } catch {
+          /* path may be stale */
+        }
+      }
+      const s = await probeEngine();
       if (s) {
         setUseRealEngine(true);
         setStatus(`引擎可用 · ${s}`);
+        const cfg = await getEngineConfig();
+        if (cfg?.resolved) setEnginePath((p) => p || cfg.resolved || "");
+      } else if (IS_TAURI) {
+        setUseRealEngine(false);
+        setStatus("未配置引擎 · 打开「配置引擎」选择 Pikafish");
       } else {
         setUseRealEngine(false);
-        setStatus("就绪 · 无引擎时使用模拟分析（浏览器 Vite = 无引擎预览）");
+        setStatus("预览模式 · 浏览器无引擎（模拟 MultiPV）");
       }
-    });
-  }, []);
+    })();
+  }, [initialPrefs]);
 
   useEffect(() => {
     let unInfo: (() => void) | undefined;
@@ -255,16 +356,60 @@ function App() {
     [game.board, game.moves, game.side, game.startFen],
   );
 
+  const applyEngineOptions = useCallback(async () => {
+    if (threads.trim()) await setEngineOption("Threads", threads.trim());
+    if (hashMb.trim()) await setEngineOption("Hash", hashMb.trim());
+  }, [hashMb, threads]);
+
+  const saveEngineSettings = useCallback(async () => {
+    if (!IS_TAURI) {
+      setStatus("浏览器预览无法配置本机引擎");
+      setSettingsOpen(false);
+      return;
+    }
+    if (!enginePath.trim()) {
+      setStatus("请填写引擎路径");
+      return;
+    }
+    try {
+      const cfg = await setEngineConfig({
+        path: enginePath.trim(),
+        workingDir: engineWorkDir.trim() || undefined,
+        evalFile: evalFile.trim() || undefined,
+      });
+      await startEngine();
+      await applyEngineOptions();
+      const opts = await listEngineOptions();
+      setEngineOptions(opts);
+      setUseRealEngine(Boolean(cfg.available));
+      setStatus(
+        cfg.resolved
+          ? `引擎已配置 · ${cfg.resolved}`
+          : "引擎配置已保存，但未能解析可执行文件",
+      );
+      setSettingsOpen(false);
+    } catch (e) {
+      setUseRealEngine(false);
+      setStatus(`配置失败：${String(e)}`);
+    }
+  }, [applyEngineOptions, enginePath, engineWorkDir, evalFile]);
+
   const runAnalysis = useCallback(async () => {
+    if (IS_TAURI && !useRealEngine) {
+      setStatus("未配置引擎 · 请先打开「配置引擎」");
+      setSettingsOpen(true);
+      return;
+    }
     setAnalyzing(true);
-    if (!useRealEngine) {
-      setStatus("模拟分析中…");
+    if (!useRealEngine && allowMock) {
+      setStatus("预览 · 模拟分析中…");
       return;
     }
     setStatus("引擎分析中…");
     setLiveLines([]);
     try {
       await startEngine();
+      await applyEngineOptions();
       if (engineOptions.length === 0) {
         const opts = await listEngineOptions();
         setEngineOptions(opts);
@@ -289,11 +434,12 @@ function App() {
       );
       setAnalyzing(false);
     } catch (e) {
-      setUseRealEngine(false);
       setAnalyzing(false);
-      setStatus(`引擎失败，回退模拟：${String(e)}`);
+      setStatus(`引擎失败：${String(e)}（未回退模拟）`);
     }
   }, [
+    allowMock,
+    applyEngineOptions,
     engineOptions.length,
     fen,
     multipv,
@@ -447,11 +593,10 @@ function App() {
     [],
   );
 
-  const importPgn = useCallback(async () => {
-    const text = window.prompt("粘贴 PGN / ICCS 着法");
-    if (!text) return;
-    await importPgnText(text);
-  }, [importPgnText]);
+  const importPgn = useCallback(() => {
+    setPgnPaste("");
+    setPgnPasteOpen(true);
+  }, []);
 
   const importPgnFile = useCallback(() => {
     fileInputRef.current?.click();
@@ -501,6 +646,12 @@ function App() {
     () => [
       { id: "analysis.start", label: "开始分析", hint: "引擎", run: () => void runAnalysis() },
       { id: "analysis.stop", label: "停止分析", hint: "引擎", run: () => void stopAnalysis() },
+      {
+        id: "engine.configure",
+        label: "配置引擎",
+        hint: "引擎",
+        run: () => setSettingsOpen(true),
+      },
       { id: "position.reset", label: "复位开局", hint: "棋盘", run: resetPosition },
       {
         id: "board.flip",
@@ -593,15 +744,29 @@ function App() {
         <div className="xq-brand">
           <span className="xq-brand__name">象棋X</span>
           <span className="xq-brand__sub">XiangqiX</span>
+          {!IS_TAURI ? (
+            <span className="xq-brand__badge" title="Vite 无引擎预览">
+              预览
+            </span>
+          ) : null}
         </div>
-        <button
-          type="button"
-          className="xq-btn xq-btn--ghost"
-          onClick={() => setPaletteOpen(true)}
-          title="Ctrl/Cmd+K"
-        >
-          命令面板
-        </button>
+        <div className="xq-engine__actions">
+          <button
+            type="button"
+            className="xq-btn xq-btn--ghost"
+            onClick={() => setSettingsOpen(true)}
+          >
+            配置引擎
+          </button>
+          <button
+            type="button"
+            className="xq-btn xq-btn--ghost"
+            onClick={() => setPaletteOpen(true)}
+            title="Ctrl/Cmd+K"
+          >
+            命令面板
+          </button>
+        </div>
       </header>
 
       <div className="xq-shell">
@@ -695,6 +860,79 @@ function App() {
         actions={actions}
         onClose={() => setPaletteOpen(false)}
       />
+
+      <EngineSettings
+        open={settingsOpen}
+        path={enginePath}
+        workDir={engineWorkDir}
+        evalFile={evalFile}
+        threads={threads}
+        hashMb={hashMb}
+        rememberFen={rememberFen}
+        onPath={setEnginePath}
+        onWorkDir={setEngineWorkDir}
+        onEvalFile={setEvalFile}
+        onThreads={setThreads}
+        onHashMb={setHashMb}
+        onRememberFen={setRememberFen}
+        onPickBinary={() => {
+          void pickEngineBinary().then((p) => {
+            if (p) setEnginePath(p);
+          });
+        }}
+        onPickEval={() => {
+          void pickEvalFile().then((p) => {
+            if (p) setEvalFile(p);
+          });
+        }}
+        onSave={() => void saveEngineSettings()}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      {pgnPasteOpen ? (
+        <div className="xq-modal" role="dialog" aria-modal="true" aria-label="导入 PGN">
+          <div className="xq-modal__card">
+            <header className="xq-panel__head">
+              <h2>导入 PGN</h2>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => setPgnPasteOpen(false)}
+              >
+                关闭
+              </button>
+            </header>
+            <textarea
+              className="xq-fen"
+              rows={8}
+              value={pgnPaste}
+              onChange={(e) => setPgnPaste(e.target.value)}
+              placeholder="粘贴 PGN / ICCS 着法"
+            />
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                onClick={() => {
+                  void importPgnText(pgnPaste).then(() => setPgnPasteOpen(false));
+                }}
+              >
+                导入
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  setPgnPasteOpen(false);
+                  importPgnFile();
+                }}
+              >
+                选择文件…
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

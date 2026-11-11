@@ -392,7 +392,7 @@ impl WaitSoft for Child {
     }
 }
 
-/// Resolve engine from `XIANGQIX_ENGINE` or common Shark-adjacent path (dev only).
+/// Resolve engine from `XIANGQIX_ENGINE` or local `engines/` / cwd (never vendored).
 pub fn resolve_default_engine() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("XIANGQIX_ENGINE") {
         let path = PathBuf::from(p);
@@ -403,13 +403,24 @@ pub fn resolve_default_engine() -> Option<PathBuf> {
     let candidates = [
         "./engines/Pikafish-Linux-x86-64-universal",
         "./engines/pikafish",
+        "./engines/Pikafish.exe",
         "./Pikafish",
-        "/mnt/sharkchess/engine/pikafish/Pikafish-Linux-x86-64-universal",
+        "./Pikafish.exe",
     ];
     candidates
         .into_iter()
         .map(PathBuf::from)
         .find(|p| p.exists())
+}
+
+/// Prefer an explicit user path when it exists; else [`resolve_default_engine`].
+pub fn resolve_engine(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        if p.exists() {
+            return Some(p.to_path_buf());
+        }
+    }
+    resolve_default_engine()
 }
 
 pub fn engine_dir(program: &Path) -> PathBuf {

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -8,13 +9,17 @@ use tauri::{AppHandle, Emitter, State};
 use xq_cloudbook::{query_board_at, CloudQueryResult, DEFAULT_CLOUD_ADDR};
 use xq_pgn::Game;
 use xq_rules::{Move, Position, START_FEN};
-use xq_uci_host_desktop::{engine_dir, resolve_default_engine, EngineConfig, EngineHost};
+use xq_uci_host_desktop::{engine_dir, resolve_engine, EngineConfig, EngineHost};
 use xq_uci_wire::{EngineLine, EngineOption, Score};
 
 pub struct EngineState {
     pub host: Mutex<Option<EngineHost>>,
     /// Bumped to cancel in-flight stream loops.
     pub stream_gen: AtomicU64,
+    /// User-configured engine binary (prefs / dialog).
+    pub program: Mutex<Option<PathBuf>>,
+    pub working_dir: Mutex<Option<PathBuf>>,
+    pub eval_file: Mutex<Option<String>>,
 }
 
 impl Default for EngineState {
@@ -22,6 +27,9 @@ impl Default for EngineState {
         Self {
             host: Mutex::new(None),
             stream_gen: AtomicU64::new(0),
+            program: Mutex::new(None),
+            working_dir: Mutex::new(None),
+            eval_file: Mutex::new(None),
         }
     }
 }
@@ -76,18 +84,63 @@ pub struct SetOptionArgs {
     pub value: String,
 }
 
+#[derive(Deserialize)]
+pub struct EngineConfigArgs {
+    pub path: String,
+    pub working_dir: Option<String>,
+    pub eval_file: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineConfigDto {
+    pub path: Option<String>,
+    pub working_dir: Option<String>,
+    pub eval_file: Option<String>,
+    pub resolved: Option<String>,
+    pub available: bool,
+}
+
+fn configured_program(state: &EngineState) -> Option<PathBuf> {
+    state
+        .program
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|p| p.exists())
+}
+
 fn start_host(state: &EngineState) -> Result<String, String> {
-    let program = resolve_default_engine().ok_or_else(|| {
-        "未找到引擎。请设置 XIANGQIX_ENGINE 指向 Pikafish 可执行文件。".to_string()
+    let explicit = configured_program(state);
+    let program = resolve_engine(explicit.as_deref()).ok_or_else(|| {
+        "未找到引擎。请在「配置引擎」中选择可执行文件，或设置 XIANGQIX_ENGINE。".to_string()
     })?;
+    let work = state
+        .working_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| engine_dir(&program));
+    let eval = state
+        .eval_file
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+
     let mut cfg = EngineConfig::new(program.clone());
-    cfg.working_dir = Some(engine_dir(&program));
+    cfg.working_dir = Some(work);
 
     let mut guard = state.host.lock().map_err(|e| e.to_string())?;
     if let Some(old) = guard.take() {
         let _ = old.quit();
     }
-    let host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
+    let mut host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
+    if let Some(ef) = eval {
+        if !ef.is_empty() {
+            let _ = host.set_option("EvalFile", &ef);
+        }
+    }
     *guard = Some(host);
     Ok(format!("started {}", program.display()))
 }
@@ -154,11 +207,101 @@ fn fold_infos(
 }
 
 #[tauri::command]
-pub fn engine_status() -> Result<String, String> {
-    match resolve_default_engine() {
+pub fn engine_status(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
+    let explicit = configured_program(&state);
+    match resolve_engine(explicit.as_deref()) {
         Some(p) => Ok(format!("engine={}", p.display())),
-        None => Err("未找到引擎。请设置 XIANGQIX_ENGINE。".into()),
+        None => Err("未找到引擎。请配置引擎路径或设置 XIANGQIX_ENGINE。".into()),
     }
+}
+
+#[tauri::command]
+pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineConfigDto, String> {
+    let path = state
+        .program
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let working_dir = state
+        .working_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let eval_file = state.eval_file.lock().map_err(|e| e.to_string())?.clone();
+    let explicit = configured_program(&state);
+    let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
+    let available = resolved.is_some();
+    Ok(EngineConfigDto {
+        path,
+        working_dir,
+        eval_file,
+        resolved,
+        available,
+    })
+}
+
+#[tauri::command]
+pub fn engine_set_config(
+    state: State<'_, Arc<EngineState>>,
+    args: EngineConfigArgs,
+) -> Result<EngineConfigDto, String> {
+    let path = PathBuf::from(args.path.trim());
+    if !path.exists() {
+        return Err(format!("引擎路径不存在：{}", path.display()));
+    }
+    *state.program.lock().map_err(|e| e.to_string())? = Some(path.clone());
+    *state.working_dir.lock().map_err(|e| e.to_string())? = args
+        .working_dir
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(engine_dir(&path)));
+    *state.eval_file.lock().map_err(|e| e.to_string())? = args
+        .eval_file
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    // Force restart on next ensure
+    state.stream_gen.fetch_add(1, Ordering::SeqCst);
+    {
+        let mut guard = state.host.lock().map_err(|e| e.to_string())?;
+        if let Some(old) = guard.take() {
+            let _ = old.quit();
+        }
+    }
+    let explicit = configured_program(&state);
+    let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
+    Ok(EngineConfigDto {
+        path: Some(path.display().to_string()),
+        working_dir: state
+            .working_dir
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        eval_file: state.eval_file.lock().map_err(|e| e.to_string())?.clone(),
+        available: resolved.is_some(),
+        resolved,
+    })
+}
+
+#[tauri::command]
+pub fn engine_pick_binary() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择 UCI 引擎可执行文件")
+        .pick_file();
+    Ok(picked.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+pub fn engine_pick_eval_file() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择 NNUE / EvalFile")
+        .add_filter("NNUE", &["nnue"])
+        .pick_file();
+    Ok(picked.map(|p| p.display().to_string()))
 }
 
 #[tauri::command]

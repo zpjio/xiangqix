@@ -95,6 +95,16 @@ button {
   text-transform: uppercase;
 }
 
+.xq-brand__badge {
+  margin-left: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  color: var(--xq-bg);
+  background: var(--xq-accent-soft);
+  border-radius: var(--xq-radius);
+}
+
 .xq-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
@@ -544,6 +554,28 @@ button {
   padding: 0.75rem;
   color: var(--xq-text-muted);
   font-size: 0.85rem;
+}
+
+.xq-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(12, 10, 8, 0.55);
+}
+
+.xq-modal__card {
+  width: min(480px, 100%);
+  max-height: min(90vh, 640px);
+  overflow: auto;
+  padding: 0.85rem 1rem 1rem;
+  border: 1px solid var(--xq-border);
+  border-radius: var(--xq-radius);
+  background: var(--xq-bg-panel);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
 
 @media (max-width: 860px) {

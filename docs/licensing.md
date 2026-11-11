@@ -1,16 +1,17 @@
 # 许可
 
-产品：象棋X / XiangqiX。本仓库不附带第三方引擎二进制。
+产品：象棋X / XiangqiX。本仓库**不附带**第三方引擎二进制。
 
 ## 应用壳
 
-- 优先 **MIT / Apache-2.0** 依赖与自有壳代码
-- 若采用 xiangqiground / chessground 系：壳可切 **GPLv3** 以兼容
+- 双许可：**MIT OR Apache-2.0**（见根目录 `LICENSE-MIT`、`LICENSE-APACHE`、`NOTICE`）
+- 优先 MIT/Apache 兼容依赖
 
-## 引擎
+## 引擎（终用户）
 
-- **Pikafish**：GPLv3；捆绑分发须附源码要约（source offer）
-- 不捆绑、不分发鲨鱼象棋 / ChessShark 二进制
+- **v1.0 不捆绑** Pikafish / NNUE；用户自行下载并在「配置引擎」中指定路径
+- 若日后捆绑 Pikafish：须附 GPLv3 **源码要约**（source offer）及版本钉扎；当前版本不适用
+- 不分发鲨鱼象棋 / ChessShark 二进制或方案包
 
 ## 商标与素材
 
@@ -18,4 +19,4 @@
 
 ## 脚手架参考
 
-- **JieqiBox**：MIT，优先作结构参考（非抄袭代码时仍尊重其许可）
+- **JieqiBox**：MIT，结构参考（非抄袭代码时仍尊重其许可）

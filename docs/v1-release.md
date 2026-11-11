@@ -1,0 +1,50 @@
+# 象棋X v1.0 正式版
+
+## 范围（IN）
+
+- **桌面分析宿主**（Tauri）：UCI 流式 MultiPV、FEN/PGN、ply 复盘、云库、引擎配置、偏好持久化
+- **外置引擎**：用户自备 Pikafish（或兼容 UCI）+ NNUE；安装包不捆绑引擎
+- **安装包**：Windows NSIS（主渠道）+ Linux deb/AppImage（次要）
+- **许可**：壳 MIT OR Apache-2.0；见根目录 `LICENSE*` / `NOTICE`
+
+## 非范围（OUT / 非正式表面）
+
+- 移动 Flutter：仓库内 **预览**，不进 v1.0 发布物与商店上架
+- 连线 / connect：侧栏标 **实验**；MockCapture 非生产截窗；Win32 真窗门槛属 v1.1+
+- 捆绑 Pikafish/NNUE、鲨鱼商标/方案包、Enigma/注册、Electron、`.xqb`
+
+## 验收门槛
+
+- [x] 版本号 `1.0.0`（`package.json` / `tauri.conf.json`）
+- [x] Tauri 正式运行：无引擎时**不可**静默模拟分析；须提示配置引擎
+- [x] 浏览器 Vite 预览可模拟，且硬标签「预览」
+- [x] 引擎路径 / EvalFile / Threads / Hash 可配置并持久化
+- [x] CI 产出 Linux / Windows bundle artifacts（`desktop-tauri` / `desktop-windows`）
+- [x] 根 LICENSE + [user-guide.md](user-guide.md)
+- [x] 连线默认实验；移动标明非 v1.0
+- [ ] 冒烟：`./scripts/check.sh`；有引擎时 start → stream → stop → ply → PGN（发版机）
+- [ ] GitHub Release `v1.0.0` 附安装包 + 用户指南链接
+
+## 发布冒烟清单
+
+### 无引擎负面路径
+
+1. 清除/未设置引擎路径，启动桌面壳
+2. 「开始分析」不可伪装成功；状态提示配置引擎
+3. 命令面板可打开「配置引擎」
+
+### 有引擎正向路径
+
+1. 配置 Pikafish + NNUE（EvalFile 或同目录）
+2. 开始持续分析 → MultiPV / HashFull 刷新
+3. 走子或跳 ply → 自动 stop 并重发
+4. 停止分析；导入/导出 PGN；复制 FEN
+
+### 包装
+
+1. `./scripts/build-desktop.sh`（或 CI artifact）
+2. 安装/解压后冷启动一次
+
+## 版本之后
+
+- **v1.1+**：连线 Win32 真窗产品化、可选引擎捆绑+GPLv3 offer、移动 FFI

@@ -39,6 +39,59 @@ export async function startEngine(): Promise<string> {
   return invoke<string>("engine_start");
 }
 
+export type EngineConfigDto = {
+  path?: string | null;
+  workingDir?: string | null;
+  evalFile?: string | null;
+  resolved?: string | null;
+  available: boolean;
+};
+
+export async function getEngineConfig(): Promise<EngineConfigDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<EngineConfigDto>("engine_get_config");
+  } catch {
+    return null;
+  }
+}
+
+export async function setEngineConfig(opts: {
+  path: string;
+  workingDir?: string;
+  evalFile?: string;
+}): Promise<EngineConfigDto> {
+  return invoke<EngineConfigDto>("engine_set_config", {
+    args: {
+      path: opts.path,
+      working_dir: opts.workingDir || null,
+      eval_file: opts.evalFile || null,
+    },
+  });
+}
+
+export async function pickEngineBinary(): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("engine_pick_binary");
+  } catch {
+    return null;
+  }
+}
+
+export async function pickEvalFile(): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("engine_pick_eval_file");
+  } catch {
+    return null;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return inTauri();
+}
+
 export async function listEngineOptions(): Promise<EngineOptionDto[]> {
   if (!inTauri()) return [];
   try {

@@ -1,0 +1,12 @@
+XiangqiX / 象棋X
+Copyright (c) 2026 XiangqiX contributors
+
+This product is dual-licensed under MIT OR Apache-2.0.
+See LICENSE-MIT and LICENSE-APACHE.
+
+Not affiliated with 鲨鱼象棋 / ChessShark.
+
+Engines (e.g. Pikafish) are NOT bundled with this release.
+If you obtain and run a GPLv3 engine yourself, that engine's license
+applies to the engine binary/weights you download — not to this shell.
+See docs/licensing.md and docs/user-guide.md.
