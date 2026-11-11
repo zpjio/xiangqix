@@ -1,4 +1,12 @@
 import type { ThinkMode } from "./components/EnginePanel";
+import {
+  DEFAULT_PLAY_DIFFICULTY,
+  DEFAULT_PLAY_SIDE,
+  isPlayDifficultyId,
+  isPlayHumanSideChoice,
+  type PlayDifficultyId,
+  type PlayHumanSideChoice,
+} from "./playVsEngine";
 
 const KEY = "xiangqix.desktop.prefs.v1";
 
@@ -22,6 +30,10 @@ export type DesktopPrefs = {
   sidebarOpen: boolean;
   /** Procedural move SFX; default on. */
   soundEnabled: boolean;
+  /** Last 人机对弈 seat choice in the new-game dialog. */
+  playHumanSide: PlayHumanSideChoice;
+  playDifficulty: PlayDifficultyId;
+  playPeekAnalysis: boolean;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -41,6 +53,9 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   uiScale: "standard",
   sidebarOpen: true,
   soundEnabled: true,
+  playHumanSide: DEFAULT_PLAY_SIDE,
+  playDifficulty: DEFAULT_PLAY_DIFFICULTY,
+  playPeekAnalysis: false,
 };
 
 function parseUiScale(v: unknown): UiScale {
@@ -83,6 +98,16 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.soundEnabled === "boolean"
           ? parsed.soundEnabled
           : DEFAULT_PREFS.soundEnabled,
+      playHumanSide: isPlayHumanSideChoice(parsed.playHumanSide)
+        ? parsed.playHumanSide
+        : DEFAULT_PREFS.playHumanSide,
+      playDifficulty: isPlayDifficultyId(parsed.playDifficulty)
+        ? parsed.playDifficulty
+        : DEFAULT_PREFS.playDifficulty,
+      playPeekAnalysis:
+        typeof parsed.playPeekAnalysis === "boolean"
+          ? parsed.playPeekAnalysis
+          : DEFAULT_PREFS.playPeekAnalysis,
     };
   } catch {
     return { ...DEFAULT_PREFS };

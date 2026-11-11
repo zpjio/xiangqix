@@ -12,6 +12,7 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/v253-parity.md](docs/v253-parity.md) | Desktop P0/P1 and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
 | [docs/agent-skills.md](docs/agent-skills.md) | When (not) to add Skills |
+| [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
 
 ## Cursor rules
 

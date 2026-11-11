@@ -245,7 +245,8 @@ button {
   gap: 0.45rem;
 }
 
-.xq-app--explore .xq-board-stage {
+.xq-app--explore .xq-board-stage,
+.xq-app--play .xq-board-stage {
   padding: 0.45rem 0.5rem 0.55rem;
   border-radius: var(--xq-radius);
   border: 1px solid
@@ -253,13 +254,72 @@ button {
   background: color-mix(in srgb, var(--xq-accent) 8%, transparent);
 }
 
-.xq-explore-cue {
+.xq-explore-cue,
+.xq-play-cue {
   margin: 0;
   text-align: center;
   font-size: 0.82rem;
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--xq-accent-soft);
+}
+
+.xq-play-cue__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.xq-newgame__modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.75rem;
+}
+
+.xq-newgame__play {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 0.5rem;
+}
+
+.xq-newgame__fieldset {
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--xq-border-soft);
+  border-radius: var(--xq-radius);
+}
+
+.xq-newgame__fieldset legend {
+  padding-inline: 0.25rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--xq-text-muted);
+}
+
+.xq-newgame__row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.75rem 1rem;
+}
+
+.xq-newgame__row--wrap {
+  flex-wrap: wrap;
+}
+
+.xq-newgame__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.xq-newgame__from-current {
+  margin-top: 0.15rem;
 }
 
 .xq-board-nav {
@@ -1384,6 +1444,7 @@ button {
   cursor: help;
 }
 
+.xq-app--play .xq-status__fen,
 .xq-app--explore .xq-status__fen {
   color: var(--xq-accent-soft);
   font-weight: 650;
