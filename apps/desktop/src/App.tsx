@@ -643,7 +643,7 @@ function App() {
       }
       if (thinkMode === "infinite") {
         await analyzeFenStream({ fen, multipv, ponder });
-        setStatus("流式多变分析中");
+        setStatus("分析中");
         return;
       }
       const result = await analyzeFen({
@@ -1235,6 +1235,7 @@ function App() {
               lines={lines}
               realEngine={useRealEngine}
               thinkMode={thinkMode}
+              fen={fen}
             />
             {cloudText ? (
               <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>

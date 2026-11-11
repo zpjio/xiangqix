@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatChinesePv } from "../notation";
 
 export type MultiPvLine = {
   multipv: number;
@@ -19,6 +20,8 @@ type EnginePanelProps = {
   lines: MultiPvLine[];
   realEngine: boolean;
   thinkMode: ThinkMode;
+  /** Current board FEN — used to render PV in Chinese notation. */
+  fen: string;
 };
 
 const MOCK_PVS = [
@@ -75,6 +78,33 @@ function formatScore(cp: number): string {
   return cp >= 0 ? `+${pawns}` : pawns;
 }
 
+/** UCI hashfull is 0–1000 (permille). */
+function formatHashfull(h: number): string {
+  return `${(h / 10).toFixed(h >= 100 ? 0 : 1)}%`;
+}
+
+function formatNodes(n: number): string {
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`;
+  if (n >= 10_000) {
+    const wan = n / 10_000;
+    return `${wan >= 100 ? wan.toFixed(0) : wan.toFixed(1)}万`;
+  }
+  return n.toLocaleString("zh-CN");
+}
+
+function statusLabel(
+  analyzing: boolean,
+  realEngine: boolean,
+  thinkMode: ThinkMode,
+): string {
+  if (!analyzing) {
+    return realEngine ? "引擎已就绪" : "未配置引擎 · 请打开配置";
+  }
+  if (!realEngine) return "预览 · 模拟多变";
+  if (thinkMode === "infinite") return "分析中";
+  return "计算中";
+}
+
 export function EnginePanel({
   analyzing,
   onStart,
@@ -83,8 +113,20 @@ export function EnginePanel({
   lines,
   realEngine,
   thinkMode,
+  fen,
 }: EnginePanelProps) {
   const hashfull = lines[0]?.hashfull;
+  const depth = lines[0]?.depth;
+  const nodes = lines[0]?.nodes;
+
+  const rendered = useMemo(
+    () =>
+      lines.map((line) => ({
+        ...line,
+        pvZh: formatChinesePv(fen, line.pv, 12),
+      })),
+    [fen, lines],
+  );
 
   return (
     <section className="xq-panel xq-engine" aria-label="引擎分析">
@@ -119,31 +161,39 @@ export function EnginePanel({
         </div>
       </header>
 
-      <p className="xq-engine__hint">
-        {analyzing
-          ? realEngine
-            ? thinkMode === "infinite"
-              ? "流式多变分析中…"
-              : "引擎计算中…"
-            : "预览 · 模拟多变"
-          : realEngine
-            ? "引擎已就绪"
-            : "未配置引擎 · 请打开配置"}
-        {hashfull != null ? ` · 哈希占用 ${hashfull}` : ""}
-      </p>
+      <div className="xq-engine__status" aria-live="polite">
+        <span className="xq-engine__status-main">
+          {statusLabel(analyzing, realEngine, thinkMode)}
+        </span>
+        {analyzing || lines.length > 0 ? (
+          <span className="xq-engine__status-stats">
+            {depth != null ? <span>深度 {depth}</span> : null}
+            {nodes != null ? <span>{formatNodes(nodes)} 节点</span> : null}
+            {hashfull != null ? (
+              <span>哈希 {formatHashfull(hashfull)}</span>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+
       <ul className="xq-engine__lines">
-        {lines.length === 0 ? (
+        {rendered.length === 0 ? (
           <li className="xq-engine__empty">等待引擎输出…</li>
         ) : (
-          lines.map((line) => (
+          rendered.map((line) => (
             <li key={line.multipv} className="xq-engine__line">
-              <span className="xq-engine__mpv">#{line.multipv}</span>
-              <span className="xq-engine__score">{formatScore(line.scoreCp)}</span>
-              <span className="xq-engine__meta">
-                深度{line.depth} · {line.nodes.toLocaleString()}节点
-                {line.hashfull != null ? ` · 哈希${line.hashfull}` : ""}
-              </span>
-              <span className="xq-engine__pv">{line.pv}</span>
+              <div className="xq-engine__line-head">
+                <span className="xq-engine__mpv">{line.multipv}</span>
+                <span className="xq-engine__score">
+                  {formatScore(line.scoreCp)}
+                </span>
+                {line.depth !== depth ? (
+                  <span className="xq-engine__meta">d{line.depth}</span>
+                ) : null}
+              </div>
+              <p className="xq-engine__pv" title={line.pv}>
+                {line.pvZh || line.pv}
+              </p>
             </li>
           ))
         )}

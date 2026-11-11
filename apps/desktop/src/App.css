@@ -397,6 +397,29 @@ button {
   margin-bottom: 0.55rem;
 }
 
+.xq-engine__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  margin-top: 0.15rem;
+  font-size: 0.85rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-engine__status-main {
+  color: var(--xq-text);
+  font-weight: 500;
+}
+
+.xq-engine__status-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .xq-engine__lines {
   list-style: none;
   margin: 0.55rem 0 0;
@@ -406,45 +429,58 @@ button {
 }
 
 .xq-engine__line {
-  display: grid;
-  grid-template-columns: 1.8rem 3.6rem 1fr;
-  grid-template-rows: auto auto;
-  gap: 0.15rem 0.45rem;
-  padding: 0.45rem 0.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.55rem 0.2rem;
   border-bottom: 1px solid var(--xq-border-soft);
-  font-size: 0.9rem;
+  font-size: 0.92rem;
 }
 
 .xq-engine__line:nth-child(even) {
   background: color-mix(in srgb, var(--xq-bg-panel) 35%, transparent);
 }
 
+.xq-engine__line-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+
 .xq-engine__mpv {
+  flex: 0 0 1.35rem;
   color: var(--xq-accent-soft);
-  font-weight: 600;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .xq-engine__score {
   font-family: var(--xq-mono);
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: 700;
+  font-size: 1.02rem;
+  min-width: 3.6rem;
 }
 
 .xq-engine__meta {
-  grid-column: 3;
-  justify-self: end;
+  margin-left: auto;
   color: var(--xq-text-muted);
   font-variant-numeric: tabular-nums;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
 }
 
 .xq-engine__pv {
-  grid-column: 1 / -1;
-  font-family: var(--xq-mono);
-  color: var(--xq-text-muted);
+  margin: 0;
+  padding-left: 1.9rem;
+  font-family: var(--xq-font);
+  color: var(--xq-text);
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .xq-btn {
