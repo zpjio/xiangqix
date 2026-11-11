@@ -1211,6 +1211,9 @@ function App() {
           });
         }}
         onInstallRecommended={() => void runInstallRecommended()}
+        onOpenReleasePage={() => {
+          void openPikafishReleasePage();
+        }}
         installBusy={installBusy}
         engineReady={useRealEngine}
         onSave={() => void saveEngineSettings()}

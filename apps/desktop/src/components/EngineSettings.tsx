@@ -36,6 +36,7 @@ type EngineSettingsProps = {
   onPickBinary: () => void;
   onPickEval: () => void;
   onInstallRecommended: () => void;
+  onOpenReleasePage: () => void;
   installBusy?: boolean;
   engineReady?: boolean;
   onSave: () => void;
@@ -101,6 +102,7 @@ export function EngineSettings({
   onPickBinary,
   onPickEval,
   onInstallRecommended,
+  onOpenReleasePage,
   installBusy = false,
   engineReady = false,
   onSave,
@@ -160,7 +162,19 @@ export function EngineSettings({
                       ? "重新安装推荐引擎"
                       : "一键安装并启用 Pikafish"}
                 </button>
+                <button
+                  type="button"
+                  className="xq-btn xq-btn--ghost"
+                  onClick={onOpenReleasePage}
+                  disabled={installBusy}
+                  title="https://github.com/official-pikafish/Pikafish/releases/latest"
+                >
+                  官方下载页
+                </button>
               </div>
+              <p className="xq-engine__hint">
+                一键安装失败时，可打开官方下载页自行获取，再在下方「高级」中选择可执行文件。
+              </p>
             </Section>
             <Section title="分析参数" hint="开始分析时使用；也可随时在此调整。">
               <div className="xq-engine__opts">

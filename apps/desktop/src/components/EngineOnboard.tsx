@@ -67,10 +67,14 @@ export function EngineOnboard({
             className="xq-btn xq-btn--ghost"
             onClick={onOpenRelease}
             disabled={busy}
+            title="https://github.com/official-pikafish/Pikafish/releases/latest"
           >
-            打开官方发布页
+            官方下载页
           </button>
         </div>
+        <p className="xq-engine__hint">
+          一键安装是推荐路径；「官方下载页」仅作失败或需自选版本时的退路。
+        </p>
         {busy || progressText ? (
           <div className="xq-onboard__progress" aria-live="polite">
             <p>{progressText || "准备中…"}</p>
@@ -90,7 +94,7 @@ export function EngineOnboard({
         {error ? <p className="xq-onboard__error">{error}</p> : null}
         <p className="xq-engine__hint">
           安装到本机应用数据目录；NNUE 权重遵循 Pikafish
-          许可，仅供合法个人使用。也可稍后在「配置 → 引擎」中操作。
+          许可，仅供合法个人使用。稍后也可在「配置 → 引擎」操作。
         </p>
       </div>
     </div>

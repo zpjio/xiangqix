@@ -22,9 +22,9 @@
 1. 点 **一键安装并启用 Pikafish**（从官方 GitHub Release 下载到本机应用数据目录，自动校验 SHA-256 并配置）
 2. 状态栏显示「引擎已启用」后即可分析
 
-也可在 **配置 → 引擎** 使用同一按钮，或展开「高级」手动指定已有二进制 / EvalFile。
+也可在 **配置 → 引擎** 使用同一按钮。若一键失败或需自选版本，点旁侧 **官方下载页**（GitHub Releases），再展开「高级」手动指定可执行文件 / EvalFile。
 
-高级备选：
+环境变量备选：
 
 ```bash
 export XIANGQIX_ENGINE=/path/to/Pikafish
