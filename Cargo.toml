@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xq_rules",
+    "crates/xq_pgn",
+    "crates/xq_uci_wire",
+    "crates/xq_uci_host_desktop",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"

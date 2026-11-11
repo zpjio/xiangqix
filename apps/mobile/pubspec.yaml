@@ -1,0 +1,19 @@
+# TODO: replace with `flutter create` output when Flutter SDK is available.
+name: xiangqix_mobile
+description: XiangqiX / 象棋X mobile placeholder
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
