@@ -148,14 +148,10 @@ pub fn classify_image_bytes(
     side: char,
     geometry_override: Option<BoardGeometry>,
 ) -> Result<ClassifyImageResult, String> {
-    let platform = platform_by_id(platform_id)
-        .ok_or_else(|| format!("未知平台：{platform_id}"))?;
+    let platform = platform_by_id(platform_id).ok_or_else(|| format!("未知平台：{platform_id}"))?;
     let dir = schemes_root.join(&platform.default_scheme_dir);
     if !dir.join("manifest.json").is_file() {
-        return Err(format!(
-            "未找到方案目录 {}",
-            dir.display()
-        ));
+        return Err(format!("未找到方案目录 {}", dir.display()));
     }
     let loaded = load_scheme_pack(&dir)?;
     let frame = gray_image_from_bytes(bytes)?;

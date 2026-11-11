@@ -646,7 +646,7 @@ function App() {
       }
       if (thinkMode === "infinite") {
         await analyzeFenStream({ fen, multipv, ponder });
-        setStatus("流式多变分析中");
+        setStatus("分析中");
         return;
       }
       const result = await analyzeFen({
@@ -970,8 +970,8 @@ function App() {
       },
       {
         id: "settings.connect",
-        label: "连线（实验）",
-        hint: "实验",
+        label: "连线",
+        hint: "连线",
         run: () => openSettings("connect"),
       },
       {
@@ -1111,101 +1111,126 @@ function App() {
           ) : null}
         </div>
         <div className="xq-titlebar__actions">
-          <button
-            type="button"
-            className="xq-btn xq-btn--primary"
-            disabled={analyzing}
-            onClick={() => void runAnalysis()}
-          >
-            开始分析
-          </button>
-          <button
-            type="button"
-            className="xq-btn"
-            disabled={!analyzing}
-            onClick={() => void stopAnalysis()}
-          >
-            停止
-          </button>
-          <div className="xq-menu">
+          <div className="xq-titlebar__group" role="group" aria-label="分析">
+            <button
+              type="button"
+              className="xq-btn xq-btn--primary"
+              disabled={analyzing}
+              onClick={() => void runAnalysis()}
+            >
+              开始分析
+            </button>
             <button
               type="button"
               className="xq-btn"
-              aria-expanded={editMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setEditMenuOpen((o) => !o)}
-              onBlur={(e) => {
-                const next = e.relatedTarget as Node | null;
-                if (!e.currentTarget.parentElement?.contains(next)) {
-                  setEditMenuOpen(false);
-                }
-              }}
+              disabled={!analyzing}
+              onClick={() => void stopAnalysis()}
             >
-              编辑
+              停止
             </button>
-            {editMenuOpen ? (
-              <div className="xq-menu__list" role="menu">
-                <button
-                  type="button"
-                  className="xq-menu__item"
-                  role="menuitem"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setEditMenuOpen(false);
-                    setFenEditOpen(true);
-                  }}
-                >
-                  编辑局面
-                </button>
-                <button
-                  type="button"
-                  className="xq-menu__item"
-                  role="menuitem"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setEditMenuOpen(false);
-                    setImageBoardOpen(true);
-                  }}
-                >
-                  从图片识别
-                </button>
-              </div>
-            ) : null}
           </div>
-          <button
-            type="button"
-            className="xq-btn"
-            onClick={toggleFlip}
-            title="翻转棋盘（F）"
-            aria-pressed={flipped}
-          >
-            {flipped ? "红方在上" : "红方在下"}
-          </button>
-          <button
-            type="button"
-            className="xq-btn"
-            onClick={toggleSidebar}
-            aria-pressed={sidebarOpen}
-          >
-            {sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
-          </button>
-          <button
-            type="button"
-            className="xq-btn xq-btn--icon"
-            onClick={() => openSettings("engine")}
-            title="配置"
-            aria-label="配置"
-          >
-            ⚙
-          </button>
-          <button
-            type="button"
-            className="xq-btn xq-btn--ghost"
-            onClick={() => setPaletteOpen(true)}
-            title="Ctrl/Cmd+K"
-          >
-            命令面板
-          </button>
+          <div className="xq-titlebar__group" role="group" aria-label="连线">
+            <button
+              type="button"
+              className="xq-btn"
+              onClick={() => openSettings("connect")}
+              aria-pressed={connectActive.running}
+              title={
+                connectActive.running
+                  ? "连线运行中 · 打开连线面板"
+                  : "打开连线"
+              }
+            >
+              {connectActive.running ? "连线中" : "连线"}
+            </button>
+          </div>
+          <div className="xq-titlebar__group" role="group" aria-label="棋盘">
+            <div className="xq-menu">
+              <button
+                type="button"
+                className="xq-btn"
+                aria-expanded={editMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setEditMenuOpen((o) => !o)}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as Node | null;
+                  if (!e.currentTarget.parentElement?.contains(next)) {
+                    setEditMenuOpen(false);
+                  }
+                }}
+              >
+                编辑
+              </button>
+              {editMenuOpen ? (
+                <div className="xq-menu__list" role="menu">
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      setFenEditOpen(true);
+                    }}
+                  >
+                    编辑局面
+                  </button>
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      setImageBoardOpen(true);
+                    }}
+                  >
+                    从图片识别
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="xq-btn"
+              onClick={toggleFlip}
+              title={flipped ? "红方在上 · F" : "红方在下 · F"}
+              aria-pressed={flipped}
+              aria-label="翻转棋盘"
+            >
+              翻转
+            </button>
+            <button
+              type="button"
+              className="xq-btn"
+              onClick={toggleSidebar}
+              aria-pressed={sidebarOpen}
+              aria-label={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
+              title={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
+            >
+              侧栏
+            </button>
+          </div>
+          <div className="xq-titlebar__group" role="group" aria-label="工具">
+            <button
+              type="button"
+              className="xq-btn xq-btn--icon"
+              onClick={() => openSettings("engine")}
+              title="配置"
+              aria-label="配置"
+            >
+              ⚙
+            </button>
+            <button
+              type="button"
+              className="xq-btn xq-btn--icon"
+              onClick={() => setPaletteOpen(true)}
+              title="命令面板 · Ctrl/Cmd+K"
+              aria-label="命令面板 · Ctrl/Cmd+K"
+            >
+              ⌘
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1257,6 +1282,7 @@ function App() {
               lines={lines}
               realEngine={useRealEngine}
               thinkMode={thinkMode}
+              fen={fen}
             />
             {cloudText ? (
               <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>
