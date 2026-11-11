@@ -78,20 +78,6 @@ function formatScore(cp: number): string {
   return cp >= 0 ? `+${pawns}` : pawns;
 }
 
-/** UCI hashfull is 0–1000 (permille). */
-function formatHashfull(h: number): string {
-  return `${(h / 10).toFixed(h >= 100 ? 0 : 1)}%`;
-}
-
-function formatNodes(n: number): string {
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`;
-  if (n >= 10_000) {
-    const wan = n / 10_000;
-    return `${wan >= 100 ? wan.toFixed(0) : wan.toFixed(1)}万`;
-  }
-  return n.toLocaleString("zh-CN");
-}
-
 function statusLabel(
   analyzing: boolean,
   realEngine: boolean,
@@ -115,9 +101,7 @@ export function EnginePanel({
   thinkMode,
   fen,
 }: EnginePanelProps) {
-  const hashfull = lines[0]?.hashfull;
   const depth = lines[0]?.depth;
-  const nodes = lines[0]?.nodes;
 
   const rendered = useMemo(
     () =>
@@ -165,14 +149,8 @@ export function EnginePanel({
         <span className="xq-engine__status-main">
           {statusLabel(analyzing, realEngine, thinkMode)}
         </span>
-        {analyzing || lines.length > 0 ? (
-          <span className="xq-engine__status-stats">
-            {depth != null ? <span>深度 {depth}</span> : null}
-            {nodes != null ? <span>{formatNodes(nodes)} 节点</span> : null}
-            {hashfull != null ? (
-              <span>哈希 {formatHashfull(hashfull)}</span>
-            ) : null}
-          </span>
+        {depth != null && (analyzing || lines.length > 0) ? (
+          <span className="xq-engine__status-stats">深度 {depth}</span>
         ) : null}
       </div>
 
@@ -187,13 +165,8 @@ export function EnginePanel({
                 <span className="xq-engine__score">
                   {formatScore(line.scoreCp)}
                 </span>
-                {line.depth !== depth ? (
-                  <span className="xq-engine__meta">d{line.depth}</span>
-                ) : null}
               </div>
-              <p className="xq-engine__pv" title={line.pv}>
-                {line.pvZh || line.pv}
-              </p>
+              <p className="xq-engine__pv">{line.pvZh || "—"}</p>
             </li>
           ))
         )}

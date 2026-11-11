@@ -414,9 +414,6 @@ button {
 }
 
 .xq-engine__status-stats {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 0.55rem;
   font-variant-numeric: tabular-nums;
 }
 
