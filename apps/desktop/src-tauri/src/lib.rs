@@ -4,10 +4,11 @@ mod engine_install;
 
 use connect_cmd::{
     connect_arm_pick_origin, connect_arm_pick_window, connect_attach_window, connect_auto_detect,
-    connect_calibrate, connect_cancel_pick, connect_capture_mode, connect_list_platforms,
-    connect_list_schemes, connect_list_windows, connect_play_move, connect_poll, connect_poll_pick,
-    connect_sample_templates, connect_schemes_root, connect_select_scheme,
-    connect_set_click_interval, connect_set_side, connect_start, connect_stop, ConnectState,
+    connect_calibrate, connect_cancel_pick, connect_capture_mode, connect_classify_image,
+    connect_list_platforms, connect_list_schemes, connect_list_windows, connect_pick_board_image,
+    connect_play_move, connect_poll, connect_poll_pick, connect_sample_templates,
+    connect_schemes_root, connect_select_scheme, connect_set_click_interval, connect_set_side,
+    connect_start, connect_stop, ConnectState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
@@ -69,6 +70,8 @@ pub fn run() {
             connect_sample_templates,
             connect_capture_mode,
             connect_schemes_root,
+            connect_pick_board_image,
+            connect_classify_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

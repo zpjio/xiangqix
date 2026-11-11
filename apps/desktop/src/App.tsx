@@ -22,6 +22,7 @@ import {
   EngineSettings,
   type SettingsTab,
 } from "./components/EngineSettings";
+import { ImageBoardDialog } from "./components/ImageBoardDialog";
 import {
   analyzeFen,
   analyzeFenStream,
@@ -207,6 +208,8 @@ function App() {
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
   const [fenEditOpen, setFenEditOpen] = useState(false);
+  const [imageBoardOpen, setImageBoardOpen] = useState(false);
+  const [editMenuOpen, setEditMenuOpen] = useState(false);
   const [fenDraft, setFenDraft] = useState(START_FEN);
   const [cloudText, setCloudText] = useState("");
   const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
@@ -1010,6 +1013,12 @@ function App() {
         run: () => setFenEditOpen(true),
       },
       {
+        id: "fen.fromImage",
+        label: "从图片导入局面",
+        hint: "棋盘",
+        run: () => setImageBoardOpen(true),
+      },
+      {
         id: "fen.apply",
         label: "应用局面草稿",
         hint: "棋盘",
@@ -1150,13 +1159,51 @@ function App() {
             </button>
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="棋盘">
-            <button
-              type="button"
-              className="xq-btn"
-              onClick={() => setFenEditOpen(true)}
-            >
-              编辑局面
-            </button>
+            <div className="xq-menu">
+              <button
+                type="button"
+                className="xq-btn"
+                aria-expanded={editMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setEditMenuOpen((o) => !o)}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as Node | null;
+                  if (!e.currentTarget.parentElement?.contains(next)) {
+                    setEditMenuOpen(false);
+                  }
+                }}
+              >
+                编辑
+              </button>
+              {editMenuOpen ? (
+                <div className="xq-menu__list" role="menu">
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      setFenEditOpen(true);
+                    }}
+                  >
+                    编辑局面
+                  </button>
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      setImageBoardOpen(true);
+                    }}
+                  >
+                    从图片识别
+                  </button>
+                </div>
+              ) : null}
+            </div>
             <button
               type="button"
               className="xq-btn"
@@ -1373,6 +1420,20 @@ function App() {
           void openPikafishReleasePage();
         }}
         onDismiss={() => setOnboardOpen(false)}
+      />
+
+      <ImageBoardDialog
+        open={imageBoardOpen}
+        onClose={() => setImageBoardOpen(false)}
+        onStatus={setStatus}
+        onLoaded={(nextFen, startAnalysis) => {
+          loadFen(nextFen);
+          if (startAnalysis) {
+            window.setTimeout(() => {
+              void runAnalysis();
+            }, 0);
+          }
+        }}
       />
 
       {fenEditOpen ? (

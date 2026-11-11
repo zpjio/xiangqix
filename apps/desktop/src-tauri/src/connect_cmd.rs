@@ -7,11 +7,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use xq_connect_win::{
-    builtin_platforms, filter_windows_for_platform, find_platform_windows, list_scheme_dirs,
-    list_top_windows, load_scheme_pack, origin_from_a0_center, pick_lbutton_edge,
-    platform_by_id, screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ConnectEvent,
-    ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture,
-    PickPoll, Template, Win32BoardInput, Win32Capture, WindowInfo,
+    builtin_platforms, classify_image_path, filter_windows_for_platform, find_platform_windows,
+    list_scheme_dirs, list_top_windows, load_scheme_pack, origin_from_a0_center, pick_lbutton_edge,
+    platform_by_id, screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ClassifyImageResult,
+    ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput,
+    MockCapture, PickPoll, Template, Win32BoardInput, Win32Capture, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +177,43 @@ pub struct ConnectPlayArgs {
 #[derive(Deserialize)]
 pub struct ConnectSampleArgs {
     pub save: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectClassifyImageArgs {
+    pub path: String,
+    pub platform: String,
+    pub side: String,
+    pub origin_x: Option<u32>,
+    pub origin_y: Option<u32>,
+    pub cell: Option<u32>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifyImageDto {
+    pub fen: String,
+    pub piece_count: u32,
+    pub empty_count: u32,
+    pub origin_x: u32,
+    pub origin_y: u32,
+    pub cell_w: u32,
+    pub cell_h: u32,
+}
+
+impl From<ClassifyImageResult> for ClassifyImageDto {
+    fn from(r: ClassifyImageResult) -> Self {
+        Self {
+            fen: r.fen,
+            piece_count: r.piece_count,
+            empty_count: r.empty_count,
+            origin_x: r.origin_x,
+            origin_y: r.origin_y,
+            cell_w: r.cell_w,
+            cell_h: r.cell_h,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -729,4 +766,44 @@ pub fn connect_schemes_root(state: State<'_, ConnectState>) -> Result<String, St
         .map_err(|e| e.to_string())?
         .to_string_lossy()
         .into_owned())
+}
+
+#[tauri::command]
+pub fn connect_pick_board_image() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择棋盘截图")
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp"])
+        .pick_file();
+    Ok(picked.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+pub fn connect_classify_image(
+    state: State<'_, ConnectState>,
+    args: ConnectClassifyImageArgs,
+) -> Result<ClassifyImageDto, String> {
+    let side = args
+        .side
+        .chars()
+        .next()
+        .filter(|c| *c == 'w' || *c == 'b')
+        .ok_or_else(|| "side must be \"w\" or \"b\"".to_string())?;
+    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let geo = match (args.origin_x, args.origin_y, args.cell) {
+        (Some(ox), Some(oy), Some(cell)) if cell > 0 => Some(BoardGeometry {
+            origin_x: ox,
+            origin_y: oy,
+            cell_w: cell,
+            cell_h: cell,
+        }),
+        _ => None,
+    };
+    let result = classify_image_path(
+        PathBuf::from(&args.path).as_path(),
+        root.as_path(),
+        &args.platform,
+        side,
+        geo,
+    )?;
+    Ok(result.into())
 }

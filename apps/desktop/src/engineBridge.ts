@@ -609,6 +609,48 @@ export async function connectSetSide(side: "w" | "b"): Promise<void> {
   }
 }
 
+export type ClassifyImageDto = {
+  fen: string;
+  pieceCount: number;
+  emptyCount: number;
+  originX: number;
+  originY: number;
+  cellW: number;
+  cellH: number;
+};
+
+export async function connectPickBoardImage(): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("connect_pick_board_image");
+  } catch {
+    return null;
+  }
+}
+
+export async function connectClassifyImage(opts: {
+  path: string;
+  platform: string;
+  side: "w" | "b";
+  originX?: number;
+  originY?: number;
+  cell?: number;
+}): Promise<ClassifyImageDto> {
+  if (!inTauri()) {
+    throw new Error("浏览器预览无法识图，请使用桌面壳");
+  }
+  return await invoke<ClassifyImageDto>("connect_classify_image", {
+    args: {
+      path: opts.path,
+      platform: opts.platform,
+      side: opts.side,
+      originX: opts.originX ?? null,
+      originY: opts.originY ?? null,
+      cell: opts.cell ?? null,
+    },
+  });
+}
+
 export async function connectSampleTemplates(
   save = true,
 ): Promise<number | null> {

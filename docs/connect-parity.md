@@ -18,6 +18,13 @@
    - **对弈识别**：仅镜像局面；可选自动走棋（`bestmove` → `SendInput`）
 8. 行棋方：`connect_set_side` / UI「下一手」纠正 FEN 中 `w`/`b`（观战评分依赖）
 
+## 静态截图识局（非 HWND）
+
+- 入口：桌面顶栏 **编辑 → 从图片识别**（命令面板同名）
+- 复用方案包模板 + `classify_board`；`connect_pick_board_image` / `connect_classify_image`
+- 仅面向客户端截图；实体照片 / 透视矫正非本管线目标
+- 无模板或匹配棋子过少时返回明确错误，不静默空局
+
 ## 平台注册
 
 `xq_connect_win::builtin_platforms()`：
