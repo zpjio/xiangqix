@@ -35,6 +35,10 @@ type EngineSettingsProps = {
   onUiScale: (s: UiScale) => void;
   onPickBinary: () => void;
   onPickEval: () => void;
+  onInstallRecommended: () => void;
+  onOpenReleasePage: () => void;
+  installBusy?: boolean;
+  engineReady?: boolean;
   onSave: () => void;
   onClose: () => void;
   onApplyFen: (fen: string) => void;
@@ -97,6 +101,10 @@ export function EngineSettings({
   onUiScale,
   onPickBinary,
   onPickEval,
+  onInstallRecommended,
+  onOpenReleasePage,
+  installBusy = false,
+  engineReady = false,
   onSave,
   onClose,
   onApplyFen,
@@ -134,66 +142,39 @@ export function EngineSettings({
         {tab === "engine" ? (
           <>
             <Section
-              title="引擎文件"
-              hint="引擎与 NNUE 需自备（不随安装包分发）。推荐 Pikafish + pikafish.nnue。"
+              title="推荐引擎"
+              hint={
+                engineReady
+                  ? "引擎已就绪。也可重新安装官方推荐版本，或展开下方高级选项手动指定。"
+                  : "安装包不捆绑引擎。一键从官方 GitHub 下载 Pikafish 到本机并自动启用。"
+              }
             >
-              <div className="xq-engine__opts xq-engine__opts--engine">
-                <label>
-                  可执行文件
-                  <input
-                    type="text"
-                    value={path}
-                    onChange={(e) => onPath(e.target.value)}
-                  />
-                </label>
-                <button type="button" className="xq-btn" onClick={onPickBinary}>
-                  浏览…
+              <div className="xq-engine__actions">
+                <button
+                  type="button"
+                  className="xq-btn xq-btn--primary"
+                  onClick={onInstallRecommended}
+                  disabled={installBusy}
+                >
+                  {installBusy
+                    ? "安装中…"
+                    : engineReady
+                      ? "重新安装推荐引擎"
+                      : "一键安装并启用 Pikafish"}
                 </button>
-                <label>
-                  工作目录
-                  <input
-                    type="text"
-                    value={workDir}
-                    onChange={(e) => onWorkDir(e.target.value)}
-                    placeholder="默认同引擎目录"
-                  />
-                </label>
-                <label>
-                  评估文件（NNUE）
-                  <input
-                    type="text"
-                    value={evalFile}
-                    onChange={(e) => onEvalFile(e.target.value)}
-                  />
-                </label>
-                <button type="button" className="xq-btn" onClick={onPickEval}>
-                  浏览评估文件…
+                <button
+                  type="button"
+                  className="xq-btn xq-btn--ghost"
+                  onClick={onOpenReleasePage}
+                  disabled={installBusy}
+                  title="https://github.com/official-pikafish/Pikafish/releases/latest"
+                >
+                  官方下载页
                 </button>
-                <label>
-                  线程数
-                  <input
-                    type="text"
-                    value={threads}
-                    onChange={(e) => onThreads(e.target.value)}
-                  />
-                </label>
-                <label>
-                  哈希（MB）
-                  <input
-                    type="text"
-                    value={hashMb}
-                    onChange={(e) => onHashMb(e.target.value)}
-                  />
-                </label>
-                <label className="xq-engine__check">
-                  <input
-                    type="checkbox"
-                    checked={rememberFen}
-                    onChange={(e) => onRememberFen(e.target.checked)}
-                  />
-                  记住最后局面
-                </label>
               </div>
+              <p className="xq-engine__hint">
+                一键安装失败时，可打开官方下载页自行获取，再在下方「高级」中选择可执行文件。
+              </p>
             </Section>
             <Section title="分析参数" hint="开始分析时使用；也可随时在此调整。">
               <div className="xq-engine__opts">
@@ -249,6 +230,24 @@ export function EngineSettings({
                     />
                   </label>
                 ) : null}
+                <label>
+                  线程数
+                  <input
+                    type="text"
+                    value={threads}
+                    onChange={(e) => onThreads(e.target.value)}
+                    placeholder="默认"
+                  />
+                </label>
+                <label>
+                  哈希（MB）
+                  <input
+                    type="text"
+                    value={hashMb}
+                    onChange={(e) => onHashMb(e.target.value)}
+                    placeholder="默认"
+                  />
+                </label>
                 <label className="xq-engine__check">
                   <input
                     type="checkbox"
@@ -257,8 +256,52 @@ export function EngineSettings({
                   />
                   后台思考
                 </label>
+                <label className="xq-engine__check">
+                  <input
+                    type="checkbox"
+                    checked={rememberFen}
+                    onChange={(e) => onRememberFen(e.target.checked)}
+                  />
+                  记住最后局面
+                </label>
               </div>
             </Section>
+            <details className="xq-settings__advanced">
+              <summary>高级：手动指定引擎路径</summary>
+              <div className="xq-engine__opts xq-engine__opts--engine">
+                <label>
+                  可执行文件
+                  <input
+                    type="text"
+                    value={path}
+                    onChange={(e) => onPath(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickBinary}>
+                  浏览…
+                </button>
+                <label>
+                  工作目录
+                  <input
+                    type="text"
+                    value={workDir}
+                    onChange={(e) => onWorkDir(e.target.value)}
+                    placeholder="默认同引擎目录"
+                  />
+                </label>
+                <label>
+                  评估文件（NNUE）
+                  <input
+                    type="text"
+                    value={evalFile}
+                    onChange={(e) => onEvalFile(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickEval}>
+                  浏览评估文件…
+                </button>
+              </div>
+            </details>
             <div className="xq-engine__actions">
               <button
                 type="button"
