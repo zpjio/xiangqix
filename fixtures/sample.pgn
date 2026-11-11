@@ -1,8 +1,10 @@
+[Game "Chinese Chess"]
 [Event "XiangqiX fixture"]
 [Site "?"]
 [Date "2026.11.11"]
 [Red "Red"]
 [Black "Black"]
 [Result "*"]
+[Format "ICCS"]
 
-1. h2e2 h9g7 2. e2e6
+1. h2e2 h9g7 2. e2e6 *

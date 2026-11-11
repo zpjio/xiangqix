@@ -11,6 +11,7 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/mobile-scope.md](docs/mobile-scope.md) | Mobile do / don't |
 | [docs/v253-parity.md](docs/v253-parity.md) | Desktop P0/P1 and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
+| [docs/game-library.md](docs/game-library.md) | History + local PGN library |
 | [docs/agent-skills.md](docs/agent-skills.md) | When (not) to add Skills |
 
 ## Cursor rules

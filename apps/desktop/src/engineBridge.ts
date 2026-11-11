@@ -318,6 +318,8 @@ export async function parsePgn(text: string): Promise<{
   moves: string[];
   endFen: string;
   startFen?: string;
+  headers?: Record<string, string>;
+  result?: string | null;
 } | null> {
   if (!inTauri()) return null;
   try {
@@ -330,10 +332,160 @@ export async function parsePgn(text: string): Promise<{
 export async function exportPgn(
   moves: string[],
   result = "*",
+  headers?: Record<string, string>,
 ): Promise<string | null> {
   if (!inTauri()) return null;
   try {
-    return await invoke<string>("pgn_export", { moves, result });
+    return await invoke<string>("pgn_export", { moves, result, headers });
+  } catch {
+    return null;
+  }
+}
+
+export type GameRecord = {
+  id: number;
+  source: "history" | "library" | string;
+  origin: string;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  red: string;
+  black: string;
+  event: string;
+  date: string;
+  result: string;
+  startFen: string;
+  movesUci: string;
+  plyCount: number;
+};
+
+export type GamesListFilter = {
+  source?: string | null;
+  pinnedOnly?: boolean;
+  player?: string;
+  event?: string;
+  result?: string;
+  date?: string;
+  limit?: number;
+};
+
+export type GameUpsertPayload = {
+  id?: number | null;
+  source: "history" | "library";
+  origin: string;
+  pinned?: boolean;
+  red?: string;
+  black?: string;
+  event?: string;
+  date?: string;
+  result?: string;
+  startFen?: string;
+  movesUci: string[];
+};
+
+export async function gamesList(
+  filter?: GamesListFilter,
+): Promise<GameRecord[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<GameRecord[]>("games_list", { filter: filter ?? null });
+  } catch {
+    return [];
+  }
+}
+
+export async function gamesGet(id: number): Promise<GameRecord | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<GameRecord>("games_get", { id });
+  } catch {
+    return null;
+  }
+}
+
+export async function gamesUpsert(
+  game: GameUpsertPayload,
+): Promise<GameRecord | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<GameRecord>("games_upsert", { game });
+  } catch (e) {
+    console.warn("games_upsert", e);
+    return null;
+  }
+}
+
+export async function gamesDelete(id: number): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("games_delete", { id });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function gamesSetPinned(
+  id: number,
+  pinned: boolean,
+): Promise<GameRecord | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<GameRecord>("games_set_pinned", { id, pinned });
+  } catch {
+    return null;
+  }
+}
+
+export async function gamesImportPgn(
+  text: string,
+  source: "history" | "library" = "library",
+): Promise<number[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<number[]>("games_import_pgn", { text, source });
+  } catch {
+    return [];
+  }
+}
+
+export async function gamesImportPgnFile(
+  source: "history" | "library" = "library",
+): Promise<number[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<number[]>("games_import_pgn_file", { source });
+  } catch {
+    return [];
+  }
+}
+
+export async function gamesExportPgn(ids: number[]): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string>("games_export_pgn", { ids });
+  } catch {
+    return null;
+  }
+}
+
+export async function gamesExportPgnFile(
+  ids: number[],
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("games_export_pgn_file", { ids });
+  } catch {
+    return null;
+  }
+}
+
+export async function gamesSavePgnText(
+  text: string,
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("games_save_pgn_text", { text });
   } catch {
     return null;
   }

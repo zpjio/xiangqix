@@ -26,11 +26,17 @@ import {
 } from "./components/EngineSettings";
 import { ImageBoardDialog } from "./components/ImageBoardDialog";
 import {
+  GameLibraryDialog,
+  type GameLibraryScope,
+} from "./components/GameLibraryDialog";
+import {
   analyzeFen,
   analyzeFenStream,
   applyMoveFen,
   cloudQuery,
   exportPgn,
+  gamesSavePgnText,
+  gamesUpsert,
   getEngineConfig,
   getEngineInstallStatus,
   installRecommendedEngine,
@@ -53,6 +59,7 @@ import {
   startEngine,
   stopEngine,
   type EngineOptionDto,
+  type GameRecord,
 } from "./engineBridge";
 import {
   FILES,
@@ -111,6 +118,9 @@ type GameState = {
   viewPly: number;
   startFen: string;
   lastMove: { from: SquareRef; to: SquareRef } | null;
+  /** PGN-XQ headers for export / library (Red, Black, Event, …). */
+  headers: Record<string, string>;
+  result: string;
 };
 
 /** Sandbox line forked from mainline (推演). */
@@ -133,7 +143,19 @@ function initialState(): GameState {
     viewPly: 0,
     startFen: START_FEN,
     lastMove: null,
+    headers: {},
+    result: "*",
   };
+}
+
+function headersFromRecord(g: GameRecord): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (g.event) h.Event = g.event;
+  if (g.date) h.Date = g.date;
+  if (g.red) h.Red = g.red;
+  if (g.black) h.Black = g.black;
+  if (g.startFen && g.startFen !== START_FEN) h.FEN = g.startFen;
+  return h;
 }
 
 function uciToSq(uci: string): SquareRef | null {
@@ -247,6 +269,9 @@ function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryScope, setLibraryScope] =
+    useState<GameLibraryScope>("history");
   const [fenEditOpen, setFenEditOpen] = useState(false);
   const [imageBoardOpen, setImageBoardOpen] = useState(false);
   const [editMenuOpen, setEditMenuOpen] = useState(false);
@@ -442,6 +467,8 @@ function App() {
             viewPly: 0,
             startFen: initialPrefs.lastFen.trim(),
             lastMove: null,
+            headers: {},
+            result: "*",
           });
         } catch {
           /* ignore */
@@ -558,6 +585,8 @@ function App() {
         viewPly: 0,
         startFen: text.trim(),
         lastMove: null,
+        headers: text.trim() !== START_FEN ? { FEN: text.trim() } : {},
+        result: "*",
       });
       setSelected(null);
       setHints([]);
@@ -608,18 +637,44 @@ function App() {
     }
   }, [loadFen]);
 
-  const resetPosition = useCallback(() => {
-    setGame(initialState());
-    setExplore(null);
-    setSelected(null);
-    setHints([]);
-    setAnalyzing(false);
-    setLiveLines([]);
-    setMoveAnim(null);
-    setMateBanner(null);
-    void stopEngine();
-    setStatus("已新开一局");
+  const saveCurrentToHistory = useCallback(async (origin = "played") => {
+    const g = gameRef.current;
+    if (g.moves.length < 1) return false;
+    const saved = await gamesUpsert({
+      source: "history",
+      origin,
+      red: g.headers.Red ?? "",
+      black: g.headers.Black ?? "",
+      event: g.headers.Event ?? "",
+      date: g.headers.Date ?? "",
+      result: g.result || g.headers.Result || "*",
+      startFen: g.startFen,
+      movesUci: g.moves.map((m) => m.uci),
+    });
+    return Boolean(saved);
   }, []);
+
+  const resetPosition = useCallback(() => {
+    void (async () => {
+      const g = gameRef.current;
+      if (g.moves.length >= 1) {
+        const ok = await saveCurrentToHistory("played");
+        if (ok) setStatus("已保存到历史并新开一局");
+        else setStatus("已新开一局（历史保存失败或非桌面端）");
+      } else {
+        setStatus("已新开一局");
+      }
+      setGame(initialState());
+      setExplore(null);
+      setSelected(null);
+      setHints([]);
+      setAnalyzing(false);
+      setLiveLines([]);
+      setMoveAnim(null);
+      setMateBanner(null);
+      void stopEngine();
+    })();
+  }, [saveCurrentToHistory]);
 
   const selectPly = useCallback(
     async (ply: number) => {
@@ -720,6 +775,8 @@ function App() {
       viewPly: merged.length,
       startFen: g.startFen,
       lastMove: ex.lastMove,
+      headers: g.headers,
+      result: g.result,
     });
     setExplore(null);
     setSelected(null);
@@ -1208,6 +1265,8 @@ function App() {
         viewPly: nextMoves.length,
         startFen: game.startFen,
         lastMove: { from: selected, to: sq },
+        headers: game.headers,
+        result: game.result,
       });
       setSelected(null);
       setHints([]);
@@ -1246,6 +1305,9 @@ function App() {
     const start = parsed.startFen ?? START_FEN;
     const { board, side } = parseFen(parsed.endFen);
     const moves = annotateMoves(start, parsed.moves);
+    const headers = { ...(parsed.headers ?? {}) };
+    const result =
+      parsed.result ?? headers.Result ?? "*";
     setGame({
       board,
       side,
@@ -1257,9 +1319,43 @@ function App() {
           ? parsed.moves[parsed.moves.length - 1]
           : undefined,
       ),
+      headers,
+      result,
     });
     setMateBanner(null);
     setStatus(`已导入 ${moves.length} 手 · 可点着法复盘`);
+  }, []);
+
+  const openGameRecord = useCallback((rec: GameRecord) => {
+    const start = rec.startFen || START_FEN;
+    const ucis = rec.movesUci.trim()
+      ? rec.movesUci.trim().split(/\s+/)
+      : [];
+    const moves = annotateMoves(start, ucis);
+    void (async () => {
+      const end = (await replayToPly(start, ucis, ucis.length)) ?? start;
+      const p = parseFen(end);
+      setGame({
+        board: p.board,
+        side: p.side,
+        moves,
+        viewPly: moves.length,
+        startFen: start,
+        lastMove: lastMoveFromUci(
+          ucis.length > 0 ? ucis[ucis.length - 1] : undefined,
+        ),
+        headers: headersFromRecord(rec),
+        result: rec.result || "*",
+      });
+      setExplore(null);
+      setSelected(null);
+      setHints([]);
+      setLiveLines([]);
+      setMateBanner(null);
+      setStatus(
+        `已打开 ${rec.red || "红方"} vs ${rec.black || "黑方"} · ${moves.length} 手`,
+      );
+    })();
   }, []);
 
   const importPgn = useCallback(() => {
@@ -1280,13 +1376,45 @@ function App() {
     [importPgnText],
   );
 
+  const openLibrary = useCallback((scope: GameLibraryScope = "all") => {
+    setLibraryScope(scope);
+    setLibraryOpen(true);
+  }, []);
+
   const doExportPgn = useCallback(async () => {
     const text =
-      (await exportPgn(game.moves.map((m) => m.uci))) ??
-      game.moves.map((m) => m.uci).join(" ");
+      (await exportPgn(
+        game.moves.map((m) => m.uci),
+        game.result || "*",
+        game.headers,
+      )) ?? game.moves.map((m) => m.uci).join(" ");
     void navigator.clipboard?.writeText(text);
     setStatus("棋谱已复制");
-  }, [game.moves]);
+  }, [game.headers, game.moves, game.result]);
+
+  const doExportPgnFile = useCallback(async () => {
+    if (game.moves.length < 1) {
+      setStatus("当前无着法可导出");
+      return;
+    }
+    const text =
+      (await exportPgn(
+        game.moves.map((m) => m.uci),
+        game.result || "*",
+        game.headers,
+      )) ?? "";
+    if (!text) {
+      setStatus("导出失败（需桌面端）");
+      return;
+    }
+    const path = await gamesSavePgnText(text);
+    if (!path) {
+      void navigator.clipboard?.writeText(text);
+      setStatus("已取消保存或对话框不可用，已复制到剪贴板");
+      return;
+    }
+    setStatus(`已导出：${path}`);
+  }, [game]);
 
   const doCloud = useCallback(async () => {
     const res = await cloudQuery(fen);
@@ -1458,8 +1586,42 @@ function App() {
       {
         id: "pgn.export",
         label: "导出棋谱",
-        hint: "棋谱",
+        hint: "剪贴板",
         run: () => void doExportPgn(),
+      },
+      {
+        id: "pgn.exportFile",
+        label: "导出棋谱文件",
+        hint: "棋谱库",
+        run: () => void doExportPgnFile(),
+      },
+      {
+        id: "games.history",
+        label: "历史对局",
+        hint: "棋谱库",
+        run: () => openLibrary("history"),
+      },
+      {
+        id: "games.library",
+        label: "棋谱库",
+        hint: "棋谱库",
+        run: () => openLibrary("library"),
+      },
+      {
+        id: "games.importLibrary",
+        label: "导入到棋谱库",
+        hint: "棋谱库",
+        run: () => openLibrary("library"),
+      },
+      {
+        id: "games.saveHistory",
+        label: "保存到历史",
+        hint: "历史",
+        run: () => {
+          void saveCurrentToHistory("played").then((ok) => {
+            setStatus(ok ? "已保存到历史" : "保存失败（空棋谱或非桌面端）");
+          });
+        },
       },
       {
         id: "cloud.query",
@@ -1472,6 +1634,7 @@ function App() {
       commitExplore,
       doCloud,
       doExportPgn,
+      doExportPgnFile,
       enterExplore,
       exitExplore,
       explore,
@@ -1483,10 +1646,12 @@ function App() {
       importPgn,
       importPgnFile,
       loadFen,
+      openLibrary,
       openSettings,
       playEngineBestInExplore,
       resetPosition,
       runAnalysis,
+      saveCurrentToHistory,
       selectPly,
       sidebarOpen,
       stopAnalysis,
@@ -2026,7 +2191,7 @@ function App() {
                   void importPgnText(pgnPaste).then(() => setPgnPasteOpen(false));
                 }}
               >
-                导入
+                导入到当前
               </button>
               <button
                 type="button"
@@ -2038,10 +2203,28 @@ function App() {
               >
                 选择文件…
               </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  setPgnPasteOpen(false);
+                  openLibrary("library");
+                }}
+              >
+                打开棋谱库…
+              </button>
             </div>
           </div>
         </div>
       ) : null}
+
+      <GameLibraryDialog
+        open={libraryOpen}
+        initialScope={libraryScope}
+        onClose={() => setLibraryOpen(false)}
+        onOpenGame={openGameRecord}
+        onStatus={setStatus}
+      />
     </div>
   );
 }

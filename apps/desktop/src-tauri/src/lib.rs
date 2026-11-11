@@ -1,6 +1,7 @@
 mod connect_cmd;
 mod engine_cmd;
 mod engine_install;
+mod games_cmd;
 
 use connect_cmd::{
     connect_arm_pick_origin, connect_arm_pick_window, connect_attach_window, connect_auto_detect,
@@ -19,6 +20,11 @@ use engine_cmd::{
 use engine_install::{
     engine_install_recommended, engine_install_status, engine_open_pikafish_page,
 };
+use games_cmd::{
+    games_delete, games_export_pgn, games_export_pgn_file, games_get, games_import_pgn,
+    games_import_pgn_file, games_list, games_save_pgn_text, games_set_pinned, games_upsert,
+    GamesState,
+};
 use std::sync::Arc;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -27,6 +33,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(EngineState::default()))
         .manage(ConnectState::default())
+        .manage(GamesState::default())
         .invoke_handler(tauri::generate_handler![
             engine_status,
             engine_start,
@@ -50,6 +57,16 @@ pub fn run() {
             pgn_export,
             cloud_query,
             parity_thinktype_help,
+            games_list,
+            games_get,
+            games_upsert,
+            games_delete,
+            games_set_pinned,
+            games_import_pgn,
+            games_import_pgn_file,
+            games_export_pgn,
+            games_export_pgn_file,
+            games_save_pgn_text,
             connect_list_platforms,
             connect_list_windows,
             connect_list_schemes,
