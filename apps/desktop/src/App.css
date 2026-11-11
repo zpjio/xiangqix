@@ -36,13 +36,19 @@
   --xq-check: rgba(196, 48, 40, 0.48);
   --xq-check-ring: #d4453a;
   --xq-arrow: #c45c26;
-  --xq-red-ink: #c62828;
-  --xq-black-ink: #161210;
+  --xq-red-ink: #c41e1e;
+  --xq-red-ink-deep: #7a1010;
+  --xq-black-ink: #12100e;
+  --xq-black-ink-soft: #3a342e;
   --xq-danger: #a8483a;
   --xq-move-ms: 240ms;
   --xq-radius: 6px;
   --xq-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun",
     "Georgia", serif;
+  /* Heavier face for piece glyphs (JJ/天天-class stamp look; not brand fonts). */
+  --xq-piece-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun",
+    "STSong", serif;
+  --xq-piece-glyph-stroke: 0.055em;
   --xq-mono: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace,
     monospace;
   --xq-ui: "IBM Plex Sans", "Noto Sans SC", "Segoe UI", sans-serif;
@@ -804,11 +810,16 @@ button {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-family: var(--xq-font);
-  font-size: clamp(0.78rem, 8.6cqi, 1.38rem);
-  font-weight: 700;
+  font-family: var(--xq-piece-font);
+  font-size: clamp(0.88rem, 9.6cqi, 1.52rem);
+  font-weight: 900;
+  font-synthesis: weight;
   line-height: 1;
+  letter-spacing: -0.04em;
   user-select: none;
+  /* Fat stamp stroke + fill (popular Xiangqi disc glyph weight). */
+  -webkit-text-stroke: var(--xq-piece-glyph-stroke) currentColor;
+  paint-order: stroke fill;
   background:
     radial-gradient(
       circle at 30% 24%,
@@ -910,9 +921,13 @@ button {
 
 .xq-piece--red {
   color: var(--xq-red-ink);
+  /* Carved / stamped relief: light rim up-left, deep ink down-right. */
   text-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.35),
-    0 -0.5px 0 rgba(80, 10, 10, 0.25);
+    -0.5px -0.5px 0 color-mix(in srgb, var(--xq-piece-highlight) 80%, transparent),
+    0 -1px 0 rgba(255, 255, 255, 0.55),
+    1px 1px 0 var(--xq-red-ink-deep),
+    1.5px 1.5px 0 rgba(60, 8, 8, 0.35),
+    0 0 0.5px var(--xq-red-ink-deep);
   box-shadow:
     inset 0 0 0 2px color-mix(in srgb, var(--xq-red-ink) 22%, transparent),
     inset 0 -3px 5px rgba(90, 58, 24, 0.18),
@@ -924,8 +939,11 @@ button {
 .xq-piece--black {
   color: var(--xq-black-ink);
   text-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.28),
-    0 -0.5px 0 rgba(0, 0, 0, 0.22);
+    -0.5px -0.5px 0 color-mix(in srgb, var(--xq-piece-highlight) 75%, transparent),
+    0 -1px 0 rgba(255, 255, 255, 0.5),
+    1px 1px 0 var(--xq-black-ink-soft),
+    1.5px 1.5px 0 rgba(0, 0, 0, 0.4),
+    0 0 0.5px #000;
   box-shadow:
     inset 0 0 0 2px color-mix(in srgb, var(--xq-black-ink) 18%, transparent),
     inset 0 -3px 5px rgba(90, 58, 24, 0.18),
