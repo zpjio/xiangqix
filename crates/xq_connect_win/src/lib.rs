@@ -489,6 +489,17 @@ impl<C: ScreenCapture> ConnectSession<C> {
         self.capture = capture;
     }
 
+    /// Set side to move for the next classified FEN (`w` or `b`).
+    pub fn set_side_to_move(&mut self, side: char) -> Result<(), String> {
+        if side != 'w' && side != 'b' {
+            return Err("side must be 'w' or 'b'".into());
+        }
+        self.side_to_move = side;
+        // Force next poll to re-emit BoardFen with updated side.
+        self.last_fen = None;
+        Ok(())
+    }
+
     pub fn select_scheme(&mut self, scheme: ConnectSchemeMeta) {
         self.scheme = Some(scheme);
     }
@@ -784,6 +795,46 @@ mod tests {
         assert!(ids.contains(&"tiantian_pc".to_string()));
         assert!(ids.contains(&"jj_pc".to_string()));
         assert!(ids.contains(&"custom".to_string()));
+    }
+
+    #[test]
+    fn set_side_to_move_updates_fen_side() {
+        let mut frame = GrayImage::new(36, 40, 0);
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 4,
+            cell_h: 4,
+        };
+        let (cx, cy) = geo.cell_center(0, 0);
+        frame.stamp_rect(cx - 1, cy - 1, 3, 3, 200);
+        let tmpl = Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 200),
+        };
+        let mut s = ConnectSession::new(MockCapture { frame });
+        s.select_scheme(ConnectSchemeMeta {
+            name: "demo".into(),
+            platform: "mock".into(),
+            templates_dir: ".".into(),
+        });
+        s.calibrate(geo);
+        s.templates.push(tmpl);
+        s.start().unwrap();
+        let ev1 = s.poll();
+        let fen1 = ev1.iter().find_map(|e| match e {
+            ConnectEvent::BoardFen { fen } => Some(fen.clone()),
+            _ => None,
+        });
+        assert!(fen1.as_deref().unwrap().contains(" w "));
+        s.set_side_to_move('b').unwrap();
+        let ev2 = s.poll();
+        let fen2 = ev2.iter().find_map(|e| match e {
+            ConnectEvent::BoardFen { fen } => Some(fen.clone()),
+            _ => None,
+        });
+        assert!(fen2.as_deref().unwrap().contains(" b "));
     }
 
     #[test]

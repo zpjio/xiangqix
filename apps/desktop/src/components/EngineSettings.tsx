@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import type { ThinkMode } from "./EnginePanel";
 import type { UiScale } from "../prefs";
-import { ConnectPanel } from "./ConnectPanel";
+import {
+  ConnectPanel,
+  type ConnectActiveInfo,
+} from "./ConnectPanel";
 
 export type SettingsTab = "engine" | "display" | "connect" | "help";
 
@@ -40,6 +43,8 @@ type EngineSettingsProps = {
   onApplyFen: (fen: string) => void;
   onStatus: (msg: string) => void;
   requestBestmove?: (fen: string) => Promise<string | null>;
+  onSpectateFen?: (fen: string) => void;
+  onConnectActiveChange?: (info: ConnectActiveInfo) => void;
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -102,6 +107,8 @@ export function EngineSettings({
   onApplyFen,
   onStatus,
   requestBestmove,
+  onSpectateFen,
+  onConnectActiveChange,
 }: EngineSettingsProps) {
   if (!open) return null;
   return (
@@ -295,13 +302,15 @@ export function EngineSettings({
         {tab === "connect" ? (
           <Section
             title="连线"
-            hint="天天 / JJ PC 方案；Windows 真窗需 win32-capture。自动走棋默认关闭。"
+            hint="默认观棋：镜像局面并持续引擎分析。对弈模式可选手动分析或自动走棋。"
           >
             <ConnectPanel
               embedded
               onApplyFen={onApplyFen}
               onStatus={onStatus}
               requestBestmove={requestBestmove}
+              onSpectateFen={onSpectateFen}
+              onConnectActiveChange={onConnectActiveChange}
             />
           </Section>
         ) : null}

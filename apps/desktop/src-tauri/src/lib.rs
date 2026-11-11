@@ -5,7 +5,7 @@ use connect_cmd::{
     connect_attach_window, connect_calibrate, connect_capture_mode, connect_list_platforms,
     connect_list_schemes, connect_list_windows, connect_play_move, connect_poll,
     connect_sample_templates, connect_schemes_root, connect_select_scheme,
-    connect_set_click_interval, connect_start, connect_stop, ConnectState,
+    connect_set_click_interval, connect_set_side, connect_start, connect_stop, ConnectState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
@@ -52,6 +52,7 @@ pub fn run() {
             connect_poll,
             connect_play_move,
             connect_set_click_interval,
+            connect_set_side,
             connect_sample_templates,
             connect_capture_mode,
             connect_schemes_root,
