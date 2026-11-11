@@ -16,6 +16,7 @@ import {
   type ThinkMode,
 } from "./components/EnginePanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
+import type { ConnectActiveInfo } from "./components/ConnectPanel";
 import { EngineOnboard } from "./components/EngineOnboard";
 import {
   EngineSettings,
@@ -203,7 +204,6 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(initialPrefs.sidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
-  const [connectRunning, setConnectRunning] = useState(false);
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
   const [fenEditOpen, setFenEditOpen] = useState(false);
@@ -220,6 +220,10 @@ function App() {
   );
   const [installError, setInstallError] = useState<string | null>(null);
   const [mateBanner, setMateBanner] = useState<string | null>(null);
+  const [connectActive, setConnectActive] = useState<ConnectActiveInfo>({
+    running: false,
+    mode: "spectate",
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
@@ -227,7 +231,11 @@ function App() {
   const gameRef = useRef(game);
   const moveAnimTimer = useRef<number | null>(null);
   const rejectTimer = useRef<number | null>(null);
+  const spectateDebounce = useRef<number | null>(null);
+  const spectateActiveRef = useRef(false);
   gameRef.current = game;
+  spectateActiveRef.current =
+    connectActive.running && connectActive.mode === "spectate";
 
   useEffect(() => {
     applyUiScale(uiScale);
@@ -707,6 +715,62 @@ function App() {
     setStatus("已停止分析");
   }, [useRealEngine]);
 
+  const onSpectateFen = useCallback(
+    (connectFen: string) => {
+      if (IS_TAURI && !useRealEngine) {
+        setStatus("观棋分析需要已配置引擎");
+        return;
+      }
+      if (!useRealEngine && allowMock) {
+        setStatus("预览模式 · 观棋仅镜像局面（无引擎）");
+        return;
+      }
+      if (spectateDebounce.current != null) {
+        window.clearTimeout(spectateDebounce.current);
+      }
+      spectateDebounce.current = window.setTimeout(() => {
+        void (async () => {
+          try {
+            setThinkMode("infinite");
+            setAnalyzing(true);
+            await startEngine();
+            await applyEngineOptions();
+            await stopEngine();
+            setLiveLines([]);
+            await analyzeFenStream({
+              fen: connectFen,
+              multipv,
+              ponder,
+            });
+            setStatus("观棋 · 流式分析中");
+          } catch (e) {
+            setAnalyzing(false);
+            setStatus(`观棋分析失败：${String(e)}`);
+          }
+        })();
+      }, 120);
+    },
+    [allowMock, applyEngineOptions, multipv, ponder, useRealEngine],
+  );
+
+  const onConnectActiveChange = useCallback(
+    (info: ConnectActiveInfo) => {
+      const wasSpectateRunning = spectateActiveRef.current;
+      setConnectActive(info);
+      const nowSpectate = info.running && info.mode === "spectate";
+      if (!nowSpectate) {
+        if (spectateDebounce.current != null) {
+          window.clearTimeout(spectateDebounce.current);
+          spectateDebounce.current = null;
+        }
+        if (wasSpectateRunning && analyzingRef.current) {
+          void stopAnalysis();
+        }
+      }
+    },
+    [stopAnalysis],
+  );
+
   const selectPiece = useCallback(
     async (sq: SquareRef) => {
       const piece = game.board[sq.rank][sq.file];
@@ -1061,10 +1125,14 @@ function App() {
               type="button"
               className="xq-btn"
               onClick={() => openSettings("connect")}
-              aria-pressed={connectRunning}
-              title={connectRunning ? "连线运行中 · 打开连线面板" : "打开连线"}
+              aria-pressed={connectActive.running}
+              title={
+                connectActive.running
+                  ? "连线运行中 · 打开连线面板"
+                  : "打开连线"
+              }
             >
-              {connectRunning ? "连线中" : "连线"}
+              {connectActive.running ? "连线中" : "连线"}
             </button>
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="棋盘">
@@ -1132,6 +1200,9 @@ function App() {
               sideToMove={game.side}
               rejectSq={rejectSq}
               moveAnim={moveAnim}
+              interactive={
+                !(connectActive.running && connectActive.mode === "spectate")
+              }
               onSquareClick={(sq) => void onSquareClick(sq)}
             />
             {mateBanner ? (
@@ -1242,7 +1313,8 @@ function App() {
         onClose={() => setSettingsOpen(false)}
         onApplyFen={loadFen}
         onStatus={setStatus}
-        onConnectRunningChange={setConnectRunning}
+        onSpectateFen={onSpectateFen}
+        onConnectActiveChange={onConnectActiveChange}
         requestBestmove={async (connectFen) => {
           if (IS_TAURI && !useRealEngine) {
             setStatus("自动走棋需要已配置引擎");

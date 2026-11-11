@@ -600,6 +600,15 @@ export async function connectSetClickInterval(ms: number): Promise<void> {
   }
 }
 
+export async function connectSetSide(side: "w" | "b"): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_side", { side });
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function connectSampleTemplates(
   save = true,
 ): Promise<number | null> {

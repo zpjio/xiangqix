@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import type { ThinkMode } from "./EnginePanel";
 import type { UiScale } from "../prefs";
-import { ConnectPanel } from "./ConnectPanel";
+import {
+  ConnectPanel,
+  type ConnectActiveInfo,
+} from "./ConnectPanel";
 
 export type SettingsTab = "engine" | "display" | "connect" | "help";
 
@@ -44,7 +47,8 @@ type EngineSettingsProps = {
   onApplyFen: (fen: string) => void;
   onStatus: (msg: string) => void;
   requestBestmove?: (fen: string) => Promise<string | null>;
-  onConnectRunningChange?: (running: boolean) => void;
+  onSpectateFen?: (fen: string) => void;
+  onConnectActiveChange?: (info: ConnectActiveInfo) => void;
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -111,7 +115,8 @@ export function EngineSettings({
   onApplyFen,
   onStatus,
   requestBestmove,
-  onConnectRunningChange,
+  onSpectateFen,
+  onConnectActiveChange,
 }: EngineSettingsProps) {
   if (!open) return null;
   return (
@@ -340,14 +345,15 @@ export function EngineSettings({
         {tab === "connect" ? (
           <Section
             title="连线"
-            hint="选平台后自动检测客户端，或点选目标棋盘；点左下角「車」标定。Windows 真窗需 win32-capture。"
+            hint="默认观棋：镜像并持续分析。自动检测或点选目标窗，点左下角「車」标定；对弈模式可选自动走棋。"
           >
             <ConnectPanel
               embedded
               onApplyFen={onApplyFen}
               onStatus={onStatus}
               requestBestmove={requestBestmove}
-              onRunningChange={onConnectRunningChange}
+              onSpectateFen={onSpectateFen}
+              onConnectActiveChange={onConnectActiveChange}
             />
           </Section>
         ) : null}
