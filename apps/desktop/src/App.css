@@ -101,6 +101,45 @@ button {
   gap: 0.4rem;
 }
 
+.xq-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.xq-menu__list {
+  position: absolute;
+  top: calc(100% + 0.2rem);
+  left: 0;
+  z-index: 40;
+  min-width: 9.5rem;
+  padding: 0.25rem;
+  border: 1px solid var(--xq-border-soft);
+  border-radius: var(--xq-radius);
+  background: var(--xq-bg-elevated);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--xq-bg) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.xq-menu__item {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--xq-text);
+  text-align: left;
+  border-radius: var(--xq-radius);
+  padding: 0.45rem 0.65rem;
+  min-height: 2.1rem;
+  cursor: pointer;
+  font-size: 0.92rem;
+}
+
+.xq-menu__item:hover {
+  background: color-mix(in srgb, var(--xq-accent-soft) 18%, var(--xq-bg-panel));
+  border-color: color-mix(in srgb, var(--xq-accent-soft) 35%, transparent);
+}
+
 .xq-brand {
   display: flex;
   align-items: baseline;
