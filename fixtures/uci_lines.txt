@@ -1,0 +1,10 @@
+# Sample UCI engine lines
+id name Pikafish
+id author the Pikafish developers
+uciok
+option name Threads type spin default 1 min 1 max 1024
+option name Hash type spin default 16 min 1 max 33554432
+readyok
+info depth 8 seldepth 12 multipv 1 score cp 35 nodes 12345 nps 200000 hashfull 30 time 60 pv h2e2 h9g7
+info depth 8 multipv 2 score cp 20 pv b2c2
+bestmove h2e2 ponder h9g7

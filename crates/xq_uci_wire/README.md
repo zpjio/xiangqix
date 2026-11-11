@@ -1,3 +1,3 @@
 # xq_uci_wire
 
-UCI wire parse helpers for XiangqiX (scaffold stub).
+Parse UCI `info` / `bestmove` / `option` lines. No process spawning (see `xq_uci_host_desktop`).

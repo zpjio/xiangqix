@@ -1,3 +1,3 @@
 # xq_pgn
 
-Xiangqi PGN helpers for XiangqiX (scaffold stub).
+Minimal PGN headers + ICCS move-list parse/replay (depends on `xq_rules`).

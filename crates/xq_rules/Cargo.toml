@@ -1,8 +1,10 @@
 [package]
 name = "xq_rules"
 version = "0.1.0"
-edition = "2021"
-description = "Xiangqi rules helpers for XiangqiX (stub)"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+license.workspace = true
+description = "Xiangqi board, FEN, and legal moves for XiangqiX"
 
 [dependencies]
+
+[dev-dependencies]

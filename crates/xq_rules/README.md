@@ -1,3 +1,3 @@
 # xq_rules
 
-Shared Xiangqi rules helpers for XiangqiX (scaffold stub).
+Xiangqi board, FEN round-trip, and legal move generation for XiangqiX.
