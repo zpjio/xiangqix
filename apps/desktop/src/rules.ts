@@ -248,7 +248,7 @@ function applyUnchecked(
   return next;
 }
 
-function inCheck(board: BoardGrid, side: Side): boolean {
+export function boardInCheck(board: BoardGrid, side: Side): boolean {
   const king = findKing(board, side);
   if (!king) return false;
   const enemy: Side = side === "red" ? "black" : "red";
@@ -265,6 +265,28 @@ function inCheck(board: BoardGrid, side: Side): boolean {
   return false;
 }
 
+export type GameOutcome =
+  | { kind: "ongoing"; check: boolean }
+  | { kind: "checkmate"; winner: Side }
+  | { kind: "stalemate" };
+
+/** Terminal / check state for the side to move in `fen`. */
+export function localOutcome(fen: string): GameOutcome {
+  const { board, side } = parseFen(fen);
+  const legal = localLegalMoves(fen);
+  const check = boardInCheck(board, side);
+  if (legal.length === 0) {
+    if (check) {
+      return {
+        kind: "checkmate",
+        winner: side === "red" ? "black" : "red",
+      };
+    }
+    return { kind: "stalemate" };
+  }
+  return { kind: "ongoing", check };
+}
+
 function isLegalAfter(
   board: BoardGrid,
   side: Side,
@@ -272,7 +294,7 @@ function isLegalAfter(
 ): boolean {
   const next = applyUnchecked(board, uci);
   if (!next) return false;
-  return !kingsFacing(next) && !inCheck(next, side);
+  return !kingsFacing(next) && !boardInCheck(next, side);
 }
 
 /** All legal UCI moves for the side to move. */

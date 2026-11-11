@@ -73,7 +73,13 @@ function tone(
   osc.stop(when + duration + 0.02);
 }
 
-export type MoveSoundKind = "move" | "capture" | "select" | "illegal";
+export type MoveSoundKind =
+  | "move"
+  | "capture"
+  | "select"
+  | "illegal"
+  | "check"
+  | "mate";
 
 export function playMoveSound(kind: MoveSoundKind = "move"): void {
   const c = getCtx();
@@ -95,6 +101,19 @@ export function playMoveSound(kind: MoveSoundKind = "move"): void {
     tone(c, t, 160, 0.09, 0.07, "square");
     tone(c, t + 0.05, 110, 0.1, 0.05, "sawtooth");
     noiseBurst(c, t, 0.06, 0.08, 400);
+    return;
+  }
+  if (kind === "check") {
+    tone(c, t, 660, 0.08, 0.07, "triangle");
+    tone(c, t + 0.07, 880, 0.1, 0.06, "sine");
+    noiseBurst(c, t, 0.05, 0.1, 1600);
+    return;
+  }
+  if (kind === "mate") {
+    noiseBurst(c, t, 0.12, 0.2, 700);
+    tone(c, t, 220, 0.14, 0.1, "triangle");
+    tone(c, t + 0.12, 330, 0.16, 0.09, "sine");
+    tone(c, t + 0.28, 440, 0.22, 0.08, "triangle");
     return;
   }
   if (kind === "capture") {
