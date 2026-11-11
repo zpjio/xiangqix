@@ -267,14 +267,14 @@ button {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.45rem 0.75rem;
+  gap: 0.55rem 1rem;
 }
 
 .xq-board-nav__group {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.35rem;
 }
 
 .xq-board-nav .xq-btn:disabled {
@@ -1360,20 +1360,28 @@ button {
 .xq-status {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: 1rem;
   padding: 0.4rem 0.9rem;
   border-top: 1px solid var(--xq-border-soft);
   background: var(--xq-bg-elevated);
   color: var(--xq-text-muted);
   font-size: 0.85rem;
-  font-family: var(--xq-mono);
+  font-family: var(--xq-font);
 }
 
-.xq-status__fen {
+.xq-status__msg {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 55%;
+}
+
+.xq-status__meta {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: help;
 }
 
 .xq-app--explore .xq-status__fen {

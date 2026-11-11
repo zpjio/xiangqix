@@ -82,6 +82,13 @@ import { localOutcome } from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
+
+/** Status-bar label: basename only, not a full engine= path. */
+function shortEngineLabel(raw: string): string {
+  const path = raw.replace(/^engine=/i, "").trim();
+  const base = path.split(/[/\\]/).filter(Boolean).pop();
+  return base && base.length > 0 ? base : path;
+}
 /** Keep in sync with `--xq-move-ms` in App.css. */
 const MOVE_ANIM_MS = 200;
 
@@ -468,7 +475,7 @@ function App() {
       const s = await probeEngine();
       if (s) {
         setUseRealEngine(true);
-        setStatus(`引擎可用 · ${s}`);
+        setStatus(`引擎可用 · ${shortEngineLabel(s)}`);
         const cfg = await getEngineConfig();
         if (cfg?.resolved) setEnginePath((p) => p || cfg.resolved || "");
       } else if (IS_TAURI) {
@@ -878,7 +885,7 @@ function App() {
       setUseRealEngine(Boolean(cfg.available));
       setStatus(
         cfg.resolved
-          ? `引擎已配置 · ${cfg.resolved}`
+          ? `引擎已配置 · ${shortEngineLabel(cfg.resolved)}`
           : "引擎配置已保存，但未能解析可执行文件",
       );
       setSettingsOpen(false);
@@ -910,7 +917,7 @@ function App() {
       }
       setStatus(
         cfg.resolved
-          ? `引擎已启用 · ${cfg.resolved}`
+          ? `引擎已启用 · ${shortEngineLabel(cfg.resolved)}`
           : "引擎已安装，请开始分析",
       );
       setOnboardOpen(false);
@@ -1559,19 +1566,17 @@ function App() {
           <div className="xq-titlebar__group" role="group" aria-label="分析">
             <button
               type="button"
-              className="xq-btn xq-btn--primary"
-              disabled={analyzing}
-              onClick={() => void runAnalysis()}
+              className={
+                analyzing ? "xq-btn" : "xq-btn xq-btn--primary"
+              }
+              aria-pressed={analyzing}
+              title={analyzing ? "停止分析" : "开始分析"}
+              aria-label={analyzing ? "停止分析" : "开始分析"}
+              onClick={() =>
+                analyzing ? void stopAnalysis() : void runAnalysis()
+              }
             >
-              开始分析
-            </button>
-            <button
-              type="button"
-              className="xq-btn"
-              disabled={!analyzing}
-              onClick={() => void stopAnalysis()}
-            >
-              停止
+              {analyzing ? "停止分析" : "开始分析"}
             </button>
             <button
               type="button"
@@ -1592,33 +1597,8 @@ function App() {
             >
               {explore ? "退出推演" : "推演"}
             </button>
-            {explore ? (
-              <button
-                type="button"
-                className="xq-btn"
-                title="将推演着法接到主谱"
-                onClick={commitExplore}
-              >
-                采用
-              </button>
-            ) : null}
           </div>
-          <div className="xq-titlebar__group" role="group" aria-label="连线">
-            <button
-              type="button"
-              className="xq-btn"
-              onClick={() => openSettings("connect")}
-              aria-pressed={connectActive.running}
-              title={
-                connectActive.running
-                  ? "连线运行中 · 打开连线面板"
-                  : "打开连线"
-              }
-            >
-              {connectActive.running ? "连线中" : "连线"}
-            </button>
-          </div>
-          <div className="xq-titlebar__group" role="group" aria-label="棋盘">
+          <div className="xq-titlebar__group" role="group" aria-label="编辑">
             <div className="xq-menu">
               <button
                 type="button"
@@ -1664,15 +1644,20 @@ function App() {
                 </div>
               ) : null}
             </div>
+          </div>
+          <div className="xq-titlebar__group" role="group" aria-label="连线">
             <button
               type="button"
               className="xq-btn"
-              onClick={toggleFlip}
-              title={flipped ? "红方在上 · F" : "红方在下 · F"}
-              aria-pressed={flipped}
-              aria-label="翻转棋盘"
+              onClick={() => openSettings("connect")}
+              aria-pressed={connectActive.running}
+              title={
+                connectActive.running
+                  ? "连线运行中 · 打开连线面板"
+                  : "打开连线"
+              }
             >
-              翻转
+              {connectActive.running ? "连线中" : "连线"}
             </button>
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="工具">
@@ -1738,6 +1723,7 @@ function App() {
             <BoardNav
               viewPly={displayViewPly}
               moveCount={displayMoves.length}
+              flipped={flipped}
               onFirst={() => void selectPly(0)}
               onPrev={() => void selectPly(Math.max(0, displayViewPly - 1))}
               onNext={() =>
@@ -1746,6 +1732,7 @@ function App() {
                 )
               }
               onLast={() => void selectPly(displayMoves.length)}
+              onFlip={toggleFlip}
               onNewGame={resetPosition}
             />
             {mateBanner ? (
@@ -1789,8 +1776,6 @@ function App() {
             />
             <EnginePanel
               analyzing={analyzing}
-              onStart={() => void runAnalysis()}
-              onStop={() => void stopAnalysis()}
               onConfigure={() => openSettings("engine")}
               lines={lines}
               realEngine={useRealEngine}
@@ -1816,11 +1801,11 @@ function App() {
       </div>
 
       <footer className="xq-status" role="status">
-        <span>{status}</span>
-        <span className="xq-status__fen" title={fen}>
+        <span className="xq-status__msg">{status}</span>
+        <span className="xq-status__meta" title={fen}>
           {explore ? "推演 · " : ""}
-          {displaySide === "red" ? "红" : "黑"} · 第 {displayViewPly}/
-          {displayMoves.length} 手 · {fen.split(" ")[0]}
+          {displaySide === "red" ? "红走" : "黑走"} · {displayViewPly}/
+          {displayMoves.length}
         </span>
       </footer>
 

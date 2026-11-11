@@ -20,8 +20,6 @@ export type ThinkMode = "movetime" | "depth" | "infinite";
 
 type EnginePanelProps = {
   analyzing: boolean;
-  onStart: () => void;
-  onStop: () => void;
   onConfigure: () => void;
   lines: MultiPvLine[];
   realEngine: boolean;
@@ -137,8 +135,6 @@ function PvTokens({
 
 export function EnginePanel({
   analyzing,
-  onStart,
-  onStop,
   onConfigure,
   lines,
   realEngine,
@@ -189,22 +185,6 @@ export function EnginePanel({
       <header className="xq-panel__head">
         <h2>引擎</h2>
         <div className="xq-engine__actions">
-          <button
-            type="button"
-            className="xq-btn xq-btn--primary"
-            disabled={analyzing}
-            onClick={onStart}
-          >
-            开始分析
-          </button>
-          <button
-            type="button"
-            className="xq-btn"
-            disabled={!analyzing}
-            onClick={onStop}
-          >
-            停止
-          </button>
           <button
             type="button"
             className="xq-btn xq-btn--icon"
