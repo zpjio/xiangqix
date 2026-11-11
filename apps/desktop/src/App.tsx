@@ -370,6 +370,8 @@ function App() {
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
   const reviewPlayingRef = useRef(false);
+  /** Bumped on every pause/stop so in-flight auto selectPly is ignored. */
+  const reviewGenRef = useRef(0);
   const selectPlyRef = useRef<(ply: number) => Promise<void>>(async () => undefined);
   const gameRef = useRef(game);
   const exploreRef = useRef<ExploreState | null>(null);
@@ -677,7 +679,11 @@ function App() {
   const loadFen = useCallback((text: string) => {
     try {
       const { board, side } = parseFen(text.trim());
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
+      setReviewPlaying(false);
       setExplore(null);
+      playRef.current = null;
       setPlay(null);
       setGame({
         board,
@@ -910,6 +916,8 @@ function App() {
         } else {
           setStatus("已新开一局");
         }
+        reviewPlayingRef.current = false;
+        reviewGenRef.current += 1;
         setReviewPlaying(false);
         setGame(initialState());
         setExplore(null);
@@ -929,6 +937,9 @@ function App() {
   }, []);
 
   const openNewGameDialog = useCallback((mode: NewGameMode = "analysis") => {
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
+    setReviewPlaying(false);
     setNewGameInitialMode(mode);
     setNewGameOpen(true);
   }, []);
@@ -1188,6 +1199,8 @@ function App() {
         setStatus("连线运行中 · 请先停止连线再人机对弈");
         return;
       }
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
       setReviewPlaying(false);
       if (exploreRef.current) {
         exploreRef.current = null;
@@ -1305,13 +1318,20 @@ function App() {
     [game.moves, game.startFen, playMoveAnim],
   );
 
+  /** Sync pause/stop so in-flight auto ticks see it immediately. */
+  const pauseReview = useCallback(() => {
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
+    setReviewPlaying(false);
+  }, []);
+
   /** Manual navigation pauses auto-review; auto steps do not. */
   const navigatePly = useCallback(
     (ply: number, opts?: { auto?: boolean }) => {
-      if (!opts?.auto) setReviewPlaying(false);
+      if (!opts?.auto) pauseReview();
       return selectPly(ply);
     },
-    [selectPly],
+    [pauseReview, selectPly],
   );
 
   const cycleReviewSpeed = useCallback(() => {
@@ -1326,6 +1346,8 @@ function App() {
 
   const toggleReview = useCallback(async () => {
     if (reviewPlayingRef.current) {
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
       setReviewPlaying(false);
       setStatus("已暂停自动回放");
       return;
@@ -1357,6 +1379,8 @@ function App() {
         /* ignore */
       }
     }
+    reviewGenRef.current += 1;
+    reviewPlayingRef.current = true;
     setReviewPlaying(true);
     setStatus("自动回放中…");
   }, [connectActive.running, selectPly]);
@@ -1365,25 +1389,41 @@ function App() {
     if (!reviewPlaying) return;
     let cancelled = false;
     let timer: number | undefined;
+    const genAtStart = reviewGenRef.current;
     const schedule = () => {
       timer = window.setTimeout(() => {
         void (async () => {
-          if (cancelled || !reviewPlayingRef.current) return;
+          if (
+            cancelled ||
+            !reviewPlayingRef.current ||
+            genAtStart !== reviewGenRef.current
+          ) {
+            return;
+          }
           const ex = exploreRef.current;
           const g = gameRef.current;
           const ply = ex?.viewPly ?? g.viewPly;
           const len = ex?.moves.length ?? g.moves.length;
           if (ply >= len) {
+            reviewPlayingRef.current = false;
             setReviewPlaying(false);
             setStatus("回放结束");
             return;
           }
+          const stepGen = reviewGenRef.current;
           await selectPly(ply + 1);
-          if (cancelled || !reviewPlayingRef.current) return;
+          if (
+            cancelled ||
+            !reviewPlayingRef.current ||
+            stepGen !== reviewGenRef.current
+          ) {
+            return;
+          }
           const ply2 = exploreRef.current?.viewPly ?? gameRef.current.viewPly;
           const len2 =
             exploreRef.current?.moves.length ?? gameRef.current.moves.length;
           if (ply2 >= len2) {
+            reviewPlayingRef.current = false;
             setReviewPlaying(false);
             setStatus("回放结束");
             return;
@@ -1401,12 +1441,15 @@ function App() {
 
   useEffect(() => {
     if (connectActive.running && reviewPlayingRef.current) {
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
       setReviewPlaying(false);
       setStatus("连线已开始 · 已停止自动回放");
     }
   }, [connectActive.running]);
 
   const exitExplore = useCallback(() => {
+    pauseReview();
     const ex = exploreRef.current;
     // Clear ref before any selectPly so we restore mainline, not the sandbox.
     exploreRef.current = null;
@@ -1422,11 +1465,12 @@ function App() {
     } else {
       setStatus("已退出推演");
     }
-  }, [selectPly]);
+  }, [pauseReview, selectPly]);
 
   const commitExplore = useCallback(() => {
     const ex = exploreRef.current;
     if (!ex) return;
+    pauseReview();
     const g = gameRef.current;
     const prefix = g.moves.slice(0, ex.rootPly);
     const merged = [
@@ -1454,7 +1498,7 @@ function App() {
     setHints([]);
     setLiveLines([]);
     setStatus(`已采用推演 · 共 ${merged.length} 手`);
-  }, []);
+  }, [pauseReview]);
 
   const applyExploreMove = useCallback(
     async (
@@ -1519,6 +1563,8 @@ function App() {
         setStatus("人机对弈中 · 请先退出人机再推演");
         return;
       }
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
       setReviewPlaying(false);
       const g = gameRef.current;
       const rootFen = boardToFen(g.board, g.side);
@@ -1707,6 +1753,8 @@ function App() {
       setOnboardOpen(true);
       return;
     }
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
     setReviewPlaying(false);
     setAnalyzing(true);
     if (!useRealEngine && allowMock) {
@@ -2010,6 +2058,7 @@ function App() {
       const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
 
       if (ex) {
+        pauseReview();
         const ok = await applyExploreMove(
           boardToFen(ex.board, ex.side),
           ex.board,
@@ -2039,6 +2088,7 @@ function App() {
         }
       }
 
+      pauseReview();
       const result = await applyMainlineMove(fen, board, uci, game);
       if (!result.ok) {
         playMoveSound("illegal");
@@ -2052,6 +2102,7 @@ function App() {
       fen,
       flashReject,
       game,
+      pauseReview,
       selectPiece,
       selected,
     ],
@@ -2068,6 +2119,9 @@ function App() {
     const moves = annotateMoves(start, parsed.moves);
     const headers = { ...(parsed.headers ?? {}) };
     const result = parsed.result ?? headers.Result ?? "*";
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
+    setReviewPlaying(false);
     setExplore(null);
     playRef.current = null;
     setPlay(null);
@@ -2131,6 +2185,8 @@ function App() {
       setExplore(null);
       playRef.current = null;
       setPlay(null);
+      reviewPlayingRef.current = false;
+      reviewGenRef.current += 1;
       setReviewPlaying(false);
       setSelected(null);
       setHints([]);
@@ -2160,6 +2216,7 @@ function App() {
       setStatus("推演中请先退出再删主谱末手");
       return;
     }
+    pauseReview();
     const g = gameRef.current;
     if (g.moves.length < 1) {
       setStatus("没有可删除的着法");
@@ -2185,13 +2242,14 @@ function App() {
     setLiveLines([]);
     setMateBanner(null);
     setStatus(`已删除末手 · 剩 ${nextMoves.length} 手`);
-  }, [explore]);
+  }, [explore, pauseReview]);
 
   const truncateToViewPly = useCallback(async () => {
     if (explore) {
       setStatus("推演中请先退出再截断主谱");
       return;
     }
+    pauseReview();
     const g = gameRef.current;
     if (g.viewPly >= g.moves.length) {
       setStatus("已在末手，无需截断");
@@ -2217,7 +2275,7 @@ function App() {
     setLiveLines([]);
     setMateBanner(null);
     setStatus(`已截断到第 ${nextMoves.length} 手`);
-  }, [explore]);
+  }, [explore, pauseReview]);
 
   const importPgn = useCallback(() => {
     setPgnPaste("");
@@ -2424,27 +2482,29 @@ function App() {
         id: "ply.prev",
         label: "上一手局面",
         hint: "←",
-        run: () => void navigatePly(Math.max(0, game.viewPly - 1)),
+        run: () => void navigatePly(Math.max(0, displayViewPly - 1)),
       },
       {
         id: "ply.next",
         label: "下一手局面",
         hint: "→",
         run: () =>
-          void navigatePly(Math.min(game.moves.length, game.viewPly + 1)),
+          void navigatePly(
+            Math.min(displayMoves.length, displayViewPly + 1),
+          ),
       },
       {
         id: "ply.last",
         label: "到末手",
         hint: "End",
-        run: () => void navigatePly(game.moves.length),
+        run: () => void navigatePly(displayMoves.length),
       },
       {
         id: "ply.jumpBack",
         label: "回退十手",
         hint: "PageUp",
         run: () =>
-          void navigatePly(Math.max(0, game.viewPly - REVIEW_JUMP_PLIES)),
+          void navigatePly(Math.max(0, displayViewPly - REVIEW_JUMP_PLIES)),
       },
       {
         id: "ply.jumpForward",
@@ -2452,7 +2512,7 @@ function App() {
         hint: "PageDown",
         run: () =>
           void navigatePly(
-            Math.min(game.moves.length, game.viewPly + REVIEW_JUMP_PLIES),
+            Math.min(displayMoves.length, displayViewPly + REVIEW_JUMP_PLIES),
           ),
       },
       {
@@ -2629,9 +2689,9 @@ function App() {
       explore,
       fen,
       fenDraft,
+      displayMoves.length,
+      displayViewPly,
       forceEngineMove,
-      game.moves.length,
-      game.viewPly,
       importBoardImageClipboard,
       importPgn,
       importPgnFile,
@@ -2683,27 +2743,27 @@ function App() {
       const len = ex?.moves.length ?? g.moves.length;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(Math.max(0, ply - 1));
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(Math.min(len, ply + 1));
       } else if (e.key === "Home") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(0);
       } else if (e.key === "End") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(len);
       } else if (e.key === "PageUp") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(Math.max(0, ply - REVIEW_JUMP_PLIES));
       } else if (e.key === "PageDown") {
         e.preventDefault();
-        setReviewPlaying(false);
+        pauseReview();
         void selectPlyRef.current(Math.min(len, ply + REVIEW_JUMP_PLIES));
       } else if (e.key === " " && ex) {
         e.preventDefault();
@@ -2711,7 +2771,7 @@ function App() {
       } else if (e.key === " " && playRef.current?.engineThinking) {
         e.preventDefault();
         void forceEngineMove();
-      } else if (e.key === " " && !ex && !playRef.current?.engineThinking) {
+      } else if (e.key === " " && !ex && !playRef.current) {
         e.preventDefault();
         void toggleReview();
       } else if (e.key.toLowerCase() === "f" && !mod) {
@@ -2728,6 +2788,7 @@ function App() {
     forceEngineMove,
     importBoardImageClipboard,
     paletteOpen,
+    pauseReview,
     playEngineBestInExplore,
     toggleReview,
     toggleFlip,

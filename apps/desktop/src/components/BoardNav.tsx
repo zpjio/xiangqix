@@ -91,8 +91,8 @@ export function BoardNav({
           type="button"
           className={
             reviewPlaying
-              ? "xq-btn xq-btn--icon xq-btn--primary"
-              : "xq-btn xq-btn--icon"
+              ? "xq-btn xq-btn--primary xq-board-nav__review"
+              : "xq-btn xq-board-nav__review"
           }
           disabled={!canPlay}
           title={
@@ -104,7 +104,7 @@ export function BoardNav({
           aria-pressed={reviewPlaying}
           onClick={onToggleReview}
         >
-          {reviewPlaying ? "❚❚" : "▶"}
+          {reviewPlaying ? "暂停" : "回放"}
         </button>
         <button
           type="button"
