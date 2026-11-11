@@ -672,3 +672,73 @@ export async function connectCaptureMode(): Promise<string> {
     return "mock";
   }
 }
+
+export type ClassifyBoardImageDto = {
+  fen: string;
+  filledCells: number;
+  originX: number;
+  originY: number;
+  cellW: number;
+  cellH: number;
+};
+
+export type ClassifyBoardImageOpts = {
+  path?: string;
+  imageBase64?: string;
+  schemeDir?: string;
+  originX?: number;
+  originY?: number;
+  cellW?: number;
+  cellH?: number;
+  side?: "w" | "b";
+  maxSad?: number;
+};
+
+function classifyArgs(opts: ClassifyBoardImageOpts = {}) {
+  return {
+    path: opts.path ?? null,
+    imageBase64: opts.imageBase64 ?? null,
+    schemeDir: opts.schemeDir ?? null,
+    originX: opts.originX ?? null,
+    originY: opts.originY ?? null,
+    cellW: opts.cellW ?? null,
+    cellH: opts.cellH ?? null,
+    side: opts.side ?? null,
+    maxSad: opts.maxSad ?? null,
+  };
+}
+
+/** Classify a board PNG/JPEG (path or base64) via local SAD templates — no cloud. */
+export async function connectClassifyBoardImage(
+  opts: ClassifyBoardImageOpts = {},
+): Promise<ClassifyBoardImageDto> {
+  if (!inTauri()) {
+    throw new Error("导入棋盘图需桌面端（Tauri）");
+  }
+  return invoke<ClassifyBoardImageDto>("connect_classify_board_image", {
+    args: classifyArgs(opts),
+  });
+}
+
+/** Native file dialog then classify. `null` if cancelled. */
+export async function connectPickAndClassifyBoardImage(
+  opts: ClassifyBoardImageOpts = {},
+): Promise<ClassifyBoardImageDto | null> {
+  if (!inTauri()) {
+    throw new Error("导入棋盘图需桌面端（Tauri）");
+  }
+  return invoke<ClassifyBoardImageDto | null>(
+    "connect_pick_and_classify_board_image",
+    { args: classifyArgs(opts) },
+  );
+}
+
+/** Encode raw image bytes as base64 for `connectClassifyBoardImage`. */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}

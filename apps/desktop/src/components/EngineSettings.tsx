@@ -24,6 +24,7 @@ type EngineSettingsProps = {
   thinkdepth: number;
   ponder: boolean;
   uiScale: UiScale;
+  soundEnabled: boolean;
   onPath: (v: string) => void;
   onWorkDir: (v: string) => void;
   onEvalFile: (v: string) => void;
@@ -36,6 +37,7 @@ type EngineSettingsProps = {
   onThinkdepth: (n: number) => void;
   onPonder: (v: boolean) => void;
   onUiScale: (s: UiScale) => void;
+  onSoundEnabled: (v: boolean) => void;
   onPickBinary: () => void;
   onPickEval: () => void;
   onInstallRecommended: () => void;
@@ -92,6 +94,7 @@ export function EngineSettings({
   thinkdepth,
   ponder,
   uiScale,
+  soundEnabled,
   onPath,
   onWorkDir,
   onEvalFile,
@@ -104,6 +107,7 @@ export function EngineSettings({
   onThinkdepth,
   onPonder,
   onUiScale,
+  onSoundEnabled,
   onPickBinary,
   onPickEval,
   onInstallRecommended,
@@ -322,24 +326,39 @@ export function EngineSettings({
         ) : null}
 
         {tab === "display" ? (
-          <Section
-            title="界面字号"
-            hint="照顾阅读舒适度；棋盘格子随窗口自适应，不随字号强制放大。"
-          >
-            <div className="xq-engine__opts">
-              <label>
-                字号档位
-                <select
-                  value={uiScale}
-                  onChange={(e) => onUiScale(e.target.value as UiScale)}
-                >
-                  <option value="standard">标准</option>
-                  <option value="large">大</option>
-                  <option value="xlarge">特大</option>
-                </select>
+          <>
+            <Section
+              title="界面字号"
+              hint="照顾阅读舒适度；棋盘格子随窗口自适应，不随字号强制放大。"
+            >
+              <div className="xq-engine__opts">
+                <label>
+                  字号档位
+                  <select
+                    value={uiScale}
+                    onChange={(e) => onUiScale(e.target.value as UiScale)}
+                  >
+                    <option value="standard">标准</option>
+                    <option value="large">大</option>
+                    <option value="xlarge">特大</option>
+                  </select>
+                </label>
+              </div>
+            </Section>
+            <Section
+              title="走子音效"
+              hint="程序化木击音（选中 / 走子 / 吃子 / 非法 / 将军 / 将死）；可关。"
+            >
+              <label className="xq-engine__check">
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(e) => onSoundEnabled(e.target.checked)}
+                />
+                启用走子音效
               </label>
-            </div>
-          </Section>
+            </Section>
+          </>
         ) : null}
 
         {tab === "connect" ? (
@@ -369,6 +388,10 @@ export function EngineSettings({
                 <kbd>←</kbd>/<kbd>→</kbd> 复盘。
               </li>
               <li>开始/停止分析、编辑局面、翻转在顶栏常显，不依赖侧栏。</li>
+              <li>
+                命令面板「从图片导入局面」：本地模板匹配截图→FEN（需先采样方案模板）；也可粘贴剪贴板图片。
+              </li>
+              <li>未配置引擎时开始分析会提示配置，不会伪装成功。</li>
             </ul>
           </Section>
         ) : null}

@@ -20,6 +20,8 @@ export type DesktopPrefs = {
   lastFen: string;
   uiScale: UiScale;
   sidebarOpen: boolean;
+  /** Procedural move SFX; default on. */
+  soundEnabled: boolean;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -38,6 +40,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   lastFen: "",
   uiScale: "standard",
   sidebarOpen: true,
+  soundEnabled: true,
 };
 
 function parseUiScale(v: unknown): UiScale {
@@ -76,6 +79,10 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.sidebarOpen === "boolean"
           ? parsed.sidebarOpen
           : DEFAULT_PREFS.sidebarOpen,
+      soundEnabled:
+        typeof parsed.soundEnabled === "boolean"
+          ? parsed.soundEnabled
+          : DEFAULT_PREFS.soundEnabled,
     };
   } catch {
     return { ...DEFAULT_PREFS };
