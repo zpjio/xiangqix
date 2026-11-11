@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { ThinkMode } from "./EnginePanel";
 import type { UiScale } from "../prefs";
 import {
@@ -10,8 +16,17 @@ import {
   ConnectPanel,
   type ConnectActiveInfo,
 } from "./ConnectPanel";
+import {
+  checkAppUpdate,
+  getAppVersion,
+  getProductLinks,
+  openExternalUrl,
+  type ProductLinks,
+  type UpdateCheckResult,
+} from "../appBridge";
+import { SUPPORT_LABEL, hasUrl } from "../productLinks";
 
-export type SettingsTab = "engine" | "display" | "connect" | "help";
+export type SettingsTab = "engine" | "display" | "connect" | "help" | "about";
 
 type EngineSettingsProps = {
   open: boolean;
@@ -62,6 +77,8 @@ type EngineSettingsProps = {
   requestBestmove?: (fen: string) => Promise<string | null>;
   onSpectateFen?: (fen: string) => void;
   onConnectActiveChange?: (info: ConnectActiveInfo) => void;
+  /** When incremented while on about tab (or after open), auto-run update check. */
+  checkUpdateNonce?: number;
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -69,6 +86,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "display", label: "显示" },
   { id: "connect", label: "连线" },
   { id: "help", label: "说明" },
+  { id: "about", label: "关于" },
 ];
 
 function Section({
@@ -138,8 +156,87 @@ export function EngineSettings({
   requestBestmove,
   onSpectateFen,
   onConnectActiveChange,
+  checkUpdateNonce = 0,
 }: EngineSettingsProps) {
+  const [appVersion, setAppVersion] = useState("…");
+  const [links, setLinks] = useState<ProductLinks | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
+    null,
+  );
+  const handledUpdateNonce = useRef(0);
+  const appVersionRef = useRef(appVersion);
+  appVersionRef.current = appVersion;
+
+  const runCheckUpdate = useCallback(async () => {
+    setUpdateBusy(true);
+    try {
+      const result = await checkAppUpdate();
+      setUpdateResult(result);
+      onStatus(result.message);
+    } catch (e) {
+      const message = `检查更新失败：${String(e)}`;
+      setUpdateResult({
+        current: appVersionRef.current,
+        latest: null,
+        hasUpdate: false,
+        downloadUrl: null,
+        notes: null,
+        status: "error",
+        message,
+      });
+      onStatus(message);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [onStatus]);
+
+  const openLink = useCallback(
+    async (url: string, label: string) => {
+      if (!hasUrl(url)) {
+        onStatus(`${label}地址暂未开放`);
+        return;
+      }
+      try {
+        await openExternalUrl(url);
+      } catch (e) {
+        onStatus(`${label}：${String(e)}`);
+      }
+    },
+    [onStatus],
+  );
+
+  useEffect(() => {
+    if (!open || tab !== "about") return;
+    let cancelled = false;
+    void (async () => {
+      const [ver, product] = await Promise.all([
+        getAppVersion(),
+        getProductLinks(),
+      ]);
+      if (cancelled) return;
+      setAppVersion(ver);
+      setLinks(product);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab]);
+
+  useEffect(() => {
+    if (!open || tab !== "about" || checkUpdateNonce <= 0) return;
+    if (handledUpdateNonce.current === checkUpdateNonce) return;
+    handledUpdateNonce.current = checkUpdateNonce;
+    void runCheckUpdate();
+  }, [checkUpdateNonce, open, tab, runCheckUpdate]);
+
   if (!open) return null;
+
+  const websiteUrl = links?.websiteUrl ?? "";
+  const supportUrl = links?.supportUrl ?? "";
+  const downloadUrl =
+    updateResult?.downloadUrl?.trim() || links?.downloadUrl || "";
+
   return (
     <div className="xq-modal" role="dialog" aria-modal="true" aria-label="配置">
       <div className="xq-modal__card xq-modal__card--settings">
@@ -479,6 +576,82 @@ export function EngineSettings({
               <li>未配置引擎时开始分析会提示配置，不会伪装成功。</li>
             </ul>
           </Section>
+        ) : null}
+
+        {tab === "about" ? (
+          <>
+            <Section
+              title="象棋X / XiangqiX"
+              hint="跨平台象棋分析宿主。版本与官网、客服、下载入口集中于此；下载与更新清单地址后期补充。"
+            >
+              <p className="xq-about__version">
+                当前版本 <strong>{appVersion}</strong>
+              </p>
+              <div className="xq-engine__actions">
+                <button
+                  type="button"
+                  className="xq-btn xq-btn--primary"
+                  onClick={() => void runCheckUpdate()}
+                  disabled={updateBusy}
+                >
+                  {updateBusy ? "检查中…" : "检查更新"}
+                </button>
+              </div>
+              {updateResult ? (
+                <p
+                  className={
+                    updateResult.hasUpdate
+                      ? "xq-about__status xq-about__status--update"
+                      : "xq-about__status"
+                  }
+                  role="status"
+                >
+                  {updateResult.message}
+                  {updateResult.notes ? ` · ${updateResult.notes}` : null}
+                </p>
+              ) : (
+                <p className="xq-engine__hint">
+                  检查更新会拉取远程版本清单；未配置时提示暂未开放。
+                </p>
+              )}
+            </Section>
+            <Section title="链接" hint="未公布的地址按钮不可用，后期补常量即可启用。">
+              <div className="xq-about__links">
+                <button
+                  type="button"
+                  className="xq-btn"
+                  disabled={!hasUrl(websiteUrl)}
+                  onClick={() => void openLink(websiteUrl, "官方网站")}
+                  title={hasUrl(websiteUrl) ? websiteUrl : "地址暂未开放"}
+                >
+                  官方网站
+                </button>
+                <button
+                  type="button"
+                  className="xq-btn"
+                  disabled={!hasUrl(supportUrl)}
+                  onClick={() => void openLink(supportUrl, SUPPORT_LABEL)}
+                  title={hasUrl(supportUrl) ? supportUrl : "地址暂未开放"}
+                >
+                  {SUPPORT_LABEL}
+                </button>
+                <button
+                  type="button"
+                  className="xq-btn"
+                  disabled={!hasUrl(downloadUrl)}
+                  onClick={() => void openLink(downloadUrl, "下载")}
+                  title={hasUrl(downloadUrl) ? downloadUrl : "下载地址暂未开放"}
+                >
+                  前往下载
+                </button>
+              </div>
+              {!hasUrl(websiteUrl) &&
+              !hasUrl(supportUrl) &&
+              !hasUrl(downloadUrl) ? (
+                <p className="xq-engine__hint">官网、客服与下载地址暂未开放。</p>
+              ) : null}
+            </Section>
+          </>
         ) : null}
       </div>
     </div>

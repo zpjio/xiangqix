@@ -1668,6 +1668,34 @@ button {
   padding: 0.05rem 0.3rem;
 }
 
+.xq-about__version {
+  margin: 0.35rem 0 0.75rem;
+  font-size: 0.98rem;
+  color: var(--xq-text);
+}
+
+.xq-about__version strong {
+  font-family: var(--xq-mono);
+  font-weight: 600;
+}
+
+.xq-about__status {
+  margin: 0.55rem 0 0;
+  font-size: 0.92rem;
+  color: var(--xq-text-muted);
+  line-height: 1.45;
+}
+
+.xq-about__status--update {
+  color: var(--xq-text);
+}
+
+.xq-about__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
 .xq-connect--embedded {
   padding: 0;
 }

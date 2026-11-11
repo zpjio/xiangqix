@@ -40,3 +40,23 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 ## Release 清单
 
 见 [v1-release.md](v1-release.md)。
+
+## 应用更新清单（轻量检查）
+
+桌面端 **配置 → 关于 → 检查更新** 会 GET 远程 JSON（常量 `UPDATE_MANIFEST_URL`，与 `apps/desktop/src/productLinks.ts` / `src-tauri/src/app_update.rs` 同步；发版前填入）。
+
+约定字段：
+
+```json
+{
+  "version": "1.0.1",
+  "downloadUrl": "",
+  "notes": ""
+}
+```
+
+- `version`：最新 semver；高于本机则提示有更新
+- `downloadUrl`：可选；非空时覆盖本地 `DOWNLOAD_URL`；皆空则只提示、不跳转
+- `notes`：可选短说明
+
+官网 / 客服 / 默认下载页同在上述常量文件中占位，后期补齐即可。
