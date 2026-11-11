@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { MultiPvLine } from "./components/EnginePanel";
 
 export type AnalysisLine = MultiPvLine & {
@@ -10,6 +11,15 @@ export type AnalysisResult = {
   lines: AnalysisLine[];
   bestmove: string;
   ponder?: string | null;
+};
+
+export type EngineOptionDto = {
+  name: string;
+  opt_type: string;
+  default: string | null;
+  min: string | null;
+  max: string | null;
+  vars: string[];
 };
 
 function inTauri(): boolean {
@@ -27,6 +37,23 @@ export async function probeEngine(): Promise<string | null> {
 
 export async function startEngine(): Promise<string> {
   return invoke<string>("engine_start");
+}
+
+export async function listEngineOptions(): Promise<EngineOptionDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<EngineOptionDto[]>("engine_options");
+  } catch {
+    return [];
+  }
+}
+
+export async function setEngineOption(
+  name: string,
+  value: string,
+): Promise<void> {
+  if (!inTauri()) return;
+  await invoke("engine_set_option", { args: { name, value } });
 }
 
 export async function analyzeFen(opts: {
@@ -76,6 +103,63 @@ export async function analyzeFen(opts: {
   };
 }
 
+/** Continuous MultiPV; listen via onEngineInfo. */
+export async function analyzeFenStream(opts: {
+  fen: string;
+  multipv?: number;
+  ponder?: boolean;
+}): Promise<void> {
+  await invoke("engine_analyze_stream", {
+    opts: {
+      fen: opts.fen,
+      multipv: opts.multipv ?? 3,
+      ponder: opts.ponder ?? false,
+      thinktype: 2,
+    },
+  });
+}
+
+export async function onEngineInfo(
+  cb: (payload: { lines: AnalysisLine[]; hashfull?: number | null }) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => undefined;
+  return listen<{
+    lines: Array<{
+      multipv: number;
+      depth: number;
+      score_cp: number;
+      nodes: number;
+      hashfull: number | null;
+      pv: string;
+      bestmove: string;
+    }>;
+    hashfull: number | null;
+  }>("engine://info", (ev) => {
+    cb({
+      hashfull: ev.payload.hashfull,
+      lines: ev.payload.lines.map((l) => ({
+        multipv: l.multipv,
+        depth: l.depth,
+        scoreCp: l.score_cp,
+        nodes: l.nodes,
+        hashfull: l.hashfull ?? undefined,
+        pv: l.pv,
+        bestmove: l.bestmove,
+      })),
+    });
+  });
+}
+
+export async function onEngineBestmove(
+  cb: (payload: { bestmove: string; ponder?: string | null }) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => undefined;
+  return listen<{ bestmove: string; ponder: string | null }>(
+    "engine://bestmove",
+    (ev) => cb(ev.payload),
+  );
+}
+
 export async function stopEngine(): Promise<void> {
   if (!inTauri()) return;
   await invoke("engine_stop");
@@ -102,9 +186,30 @@ export async function applyMoveFen(
   }
 }
 
+export async function replayToPly(
+  startFen: string,
+  moves: string[],
+  ply: number,
+): Promise<string | null> {
+  if (!inTauri()) {
+    // Browser fallback: cannot apply rules; return null so caller uses local path
+    return null;
+  }
+  try {
+    return await invoke<string>("rules_replay", {
+      startFen,
+      moves,
+      ply,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function parsePgn(text: string): Promise<{
   moves: string[];
   endFen: string;
+  startFen?: string;
 } | null> {
   if (!inTauri()) return null;
   try {
@@ -136,5 +241,73 @@ export async function cloudQuery(fen: string): Promise<{
     return await invoke("cloud_query", { fen });
   } catch {
     return null;
+  }
+}
+
+export type ConnectEventDto = {
+  kind: string;
+  fen?: string | null;
+  uci?: string | null;
+  message?: string | null;
+};
+
+export async function connectSelectScheme(name: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_select_scheme", {
+      args: { name, platform: "mock", templates_dir: "." },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectCalibrate(opts: {
+  originX: number;
+  originY: number;
+  cell: number;
+}): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_calibrate", {
+      args: {
+        origin_x: opts.originX,
+        origin_y: opts.originY,
+        cell_w: opts.cell,
+        cell_h: opts.cell,
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectStart(): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_start");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectStop(): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_stop");
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectPoll(): Promise<ConnectEventDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectEventDto[]>("connect_poll");
+  } catch {
+    return [];
   }
 }

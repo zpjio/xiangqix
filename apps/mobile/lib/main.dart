@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'history_store.dart';
+import 'lite_engine.dart';
+
 void main() {
   runApp(const XiangqiXMobileApp());
 }
@@ -39,6 +42,37 @@ class _HomeShellState extends State<HomeShell> {
   final history = <String>[];
   String fen = startFen;
   String analysis = '未分析';
+  bool analyzing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    loadHistory().then((items) {
+      if (!mounted) return;
+      setState(() {
+        history
+          ..clear()
+          ..addAll(items);
+      });
+    });
+  }
+
+  Future<void> _persist() => saveHistory(history);
+
+  Future<void> _analyze() async {
+    setState(() {
+      analyzing = true;
+      analysis = '短时分析中…';
+    });
+    final result = await analyzeLite(fen);
+    if (!mounted) return;
+    setState(() {
+      analyzing = false;
+      final sign = result.scoreCp >= 0 ? '+' : '';
+      analysis =
+          '短时建议（${result.source}）：${result.bestmove} · eval $sign${(result.scoreCp / 100).toStringAsFixed(2)}';
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,14 +84,16 @@ class _HomeShellState extends State<HomeShell> {
           BoardScreen(
             fen: fen,
             analysis: analysis,
-            onFen: (f) => setState(() {
-              fen = f;
-              history.insert(0, f);
-              if (history.length > 30) history.removeLast();
-            }),
-            onAnalyze: () => setState(() {
-              analysis = '短时建议（lite）：h2e2 · 模拟';
-            }),
+            analyzing: analyzing,
+            onFen: (f) {
+              setState(() {
+                fen = f;
+                history.insert(0, f);
+                if (history.length > 30) history.removeLast();
+              });
+              _persist();
+            },
+            onAnalyze: () => _analyze(),
           ),
           HistoryScreen(
             items: history,
@@ -65,6 +101,10 @@ class _HomeShellState extends State<HomeShell> {
               fen = f;
               tab = 0;
             }),
+            onClear: () {
+              setState(history.clear);
+              _persist();
+            },
           ),
         ],
       ),
@@ -85,12 +125,14 @@ class BoardScreen extends StatelessWidget {
     super.key,
     required this.fen,
     required this.analysis,
+    required this.analyzing,
     required this.onFen,
     required this.onAnalyze,
   });
 
   final String fen;
   final String analysis;
+  final bool analyzing;
   final ValueChanged<String> onFen;
   final VoidCallback onAnalyze;
 
@@ -113,7 +155,10 @@ class BoardScreen extends StatelessWidget {
         const SizedBox(height: 12),
         Text(analysis, style: Theme.of(context).textTheme.bodyLarge),
         const SizedBox(height: 12),
-        FilledButton(onPressed: onAnalyze, child: const Text('短时分析')),
+        FilledButton(
+          onPressed: analyzing ? null : onAnalyze,
+          child: Text(analyzing ? '分析中…' : '短时分析'),
+        ),
         const SizedBox(height: 8),
         OutlinedButton(
           onPressed: () async {
@@ -167,27 +212,47 @@ class BoardScreen extends StatelessWidget {
 }
 
 class HistoryScreen extends StatelessWidget {
-  const HistoryScreen({super.key, required this.items, required this.onOpen});
+  const HistoryScreen({
+    super.key,
+    required this.items,
+    required this.onOpen,
+    required this.onClear,
+  });
 
   final List<String> items;
   final ValueChanged<String> onOpen;
+  final VoidCallback onClear;
 
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) {
       return const Center(child: Text('暂无历史局面'));
     }
-    return ListView.separated(
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (ctx, i) {
-        final f = items[i];
-        return ListTile(
-          title: Text(f.split(' ').first, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text(f, maxLines: 2, overflow: TextOverflow.ellipsis),
-          onTap: () => onOpen(f),
-        );
-      },
+    return Column(
+      children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(onPressed: onClear, child: const Text('清空')),
+        ),
+        Expanded(
+          child: ListView.separated(
+            itemCount: items.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (ctx, i) {
+              final f = items[i];
+              return ListTile(
+                title: Text(
+                  f.split(' ').first,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(f, maxLines: 2, overflow: TextOverflow.ellipsis),
+                onTap: () => onOpen(f),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -236,7 +301,10 @@ class MiniBoardPainter extends CustomPainter {
         tp.layout();
         tp.paint(
           canvas,
-          Offset(file * cellW + (cellW - tp.width) / 2, (9 - rank) * cellH + (cellH - tp.height) / 2),
+          Offset(
+            file * cellW + (cellW - tp.width) / 2,
+            (9 - rank) * cellH + (cellH - tp.height) / 2,
+          ),
         );
         file += 1;
       }
@@ -244,5 +312,6 @@ class MiniBoardPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant MiniBoardPainter oldDelegate) => oldDelegate.fen != fen;
+  bool shouldRepaint(covariant MiniBoardPainter oldDelegate) =>
+      oldDelegate.fen != fen;
 }

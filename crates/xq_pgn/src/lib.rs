@@ -20,10 +20,7 @@ impl Game {
                 continue;
             }
             if line.starts_with('[') {
-                let inner = line
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .trim();
+                let inner = line.trim_start_matches('[').trim_end_matches(']').trim();
                 let mut parts = inner.splitn(2, char::is_whitespace);
                 let key = parts.next().unwrap_or("").to_string();
                 let mut val = parts.next().unwrap_or("").trim().to_string();
@@ -48,7 +45,7 @@ impl Game {
                 game.result = Some(t.to_string());
                 continue;
             }
-            // skip move numbers: 1. 1... 
+            // skip move numbers: 1. 1...
             if t.chars().all(|c| c.is_ascii_digit() || c == '.') {
                 continue;
             }

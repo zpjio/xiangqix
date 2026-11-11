@@ -6,8 +6,7 @@ pub const FILES: u8 = 9;
 pub const RANKS: u8 = 10;
 
 /// Starting position used by Pikafish / common UCI hosts.
-pub const START_FEN: &str =
-    "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
+pub const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
@@ -26,13 +25,13 @@ impl Color {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PieceKind {
-    King,    // 帅/将 K/k
-    Advisor, // 仕/士 A/a
-    Elephant,// 相/象 B/b
-    Knight,  // 马 N/n
-    Rook,    // 车 R/r
-    Cannon,  // 炮 C/c
-    Pawn,    // 兵/卒 P/p
+    King,     // 帅/将 K/k
+    Advisor,  // 仕/士 A/a
+    Elephant, // 相/象 B/b
+    Knight,   // 马 N/n
+    Rook,     // 车 R/r
+    Cannon,   // 炮 C/c
+    Pawn,     // 兵/卒 P/p
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,8 +216,8 @@ impl Position {
                         .checked_add(ch.to_digit(10).unwrap() as u8)
                         .ok_or("file overflow")?;
                 } else {
-                    let piece = Piece::from_fen_char(ch)
-                        .ok_or_else(|| format!("bad piece {ch}"))?;
+                    let piece =
+                        Piece::from_fen_char(ch).ok_or_else(|| format!("bad piece {ch}"))?;
                     let sq = Square::new(file, fen_rank as u8).ok_or("bad square")?;
                     pos.set(sq, Some(piece));
                     file += 1;
@@ -294,7 +293,8 @@ impl Position {
     }
 
     fn kings_facing(&self) -> bool {
-        let (Some(rk), Some(bk)) = (self.find_king(Color::Red), self.find_king(Color::Black)) else {
+        let (Some(rk), Some(bk)) = (self.find_king(Color::Red), self.find_king(Color::Black))
+        else {
             return false;
         };
         if rk.file != bk.file {
@@ -473,21 +473,12 @@ impl Position {
         for (df, dr) in [(1i8, 0), (-1, 0), (0, 1), (0, -1)] {
             let mut jumped = false;
             let mut steps = 1i8;
-            loop {
-                let Some(to) = offset(from, df * steps, dr * steps) else {
-                    break;
-                };
+            while let Some(to) = offset(from, df * steps, dr * steps) {
                 match self.get(to) {
                     None => {
+                        // rook: empty always ok; cannon: empty only before screen
                         if !cannon || !jumped {
-                            if !cannon || !jumped {
-                                // rook: empty ok; cannon: empty only before screen
-                                if !cannon {
-                                    out.push(Move { from, to });
-                                } else if !jumped {
-                                    out.push(Move { from, to });
-                                }
-                            }
+                            out.push(Move { from, to });
                         }
                     }
                     Some(p) => {

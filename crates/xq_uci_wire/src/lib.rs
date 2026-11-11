@@ -25,7 +25,7 @@ pub struct BestMove {
     pub ponder: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EngineOption {
     pub name: String,
     pub opt_type: String,
@@ -113,7 +113,10 @@ fn parse_info(line: &str) -> Info {
                 i += 1;
                 let kind = tokens.get(i).copied().unwrap_or("");
                 i += 1;
-                let val = tokens.get(i).and_then(|t| t.parse::<i32>().ok()).unwrap_or(0);
+                let val = tokens
+                    .get(i)
+                    .and_then(|t| t.parse::<i32>().ok())
+                    .unwrap_or(0);
                 info.score = Some(match kind {
                     "mate" => Score::Mate(val),
                     _ => Score::Cp(val),

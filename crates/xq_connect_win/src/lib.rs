@@ -1,4 +1,4 @@
-//! Connect / 连线 sidecar (P3) — clean-room.
+//! Connect / 连线 sidecar (P3/P4) — clean-room.
 //!
 //! Target behavior (Shark V2.5.3): pick window → calibrate → capture →
 //! template match → board/move events over IPC.
@@ -59,6 +59,25 @@ impl GrayImage {
             }
         }
     }
+
+    /// Mean intensity in a small window around (cx, cy).
+    pub fn sample_mean(&self, cx: u32, cy: u32, radius: u32) -> u8 {
+        let mut sum = 0u32;
+        let mut n = 0u32;
+        let x0 = cx.saturating_sub(radius);
+        let y0 = cy.saturating_sub(radius);
+        let x1 = (cx + radius).min(self.width.saturating_sub(1));
+        let y1 = (cy + radius).min(self.height.saturating_sub(1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if let Some(v) = self.get(x, y) {
+                    sum += v as u32;
+                    n += 1;
+                }
+            }
+        }
+        sum.checked_div(n).unwrap_or(0) as u8
+    }
 }
 
 pub trait ScreenCapture: Send {
@@ -76,9 +95,29 @@ impl ScreenCapture for MockCapture {
     }
 }
 
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+mod win32;
+
+#[cfg(all(feature = "win32-capture", target_os = "windows"))]
+pub use win32::Win32Capture;
+
+/// Non-Windows / feature-off placeholder so callers can feature-gate uniformly.
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+#[derive(Clone, Debug, Default)]
+pub struct Win32Capture;
+
+#[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+impl Win32Capture {
+    pub fn try_foreground() -> Result<Self, String> {
+        Err("win32-capture only available on Windows with feature enabled; use MockCapture".into())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Template {
     pub id: String,
+    /// Single FEN piece letter (K/A/B/N/R/C/P / lower for black) or "." empty.
+    pub piece: char,
     pub image: GrayImage,
 }
 
@@ -98,11 +137,7 @@ pub fn match_sad(hay: &GrayImage, needle: &GrayImage, at_x: u32, at_y: u32) -> O
     Some(sum)
 }
 
-pub fn find_template(
-    hay: &GrayImage,
-    needle: &GrayImage,
-    max_sad: u64,
-) -> Option<(u32, u32, u64)> {
+pub fn find_template(hay: &GrayImage, needle: &GrayImage, max_sad: u64) -> Option<(u32, u32, u64)> {
     let mut best: Option<(u32, u32, u64)> = None;
     if needle.width > hay.width || needle.height > hay.height {
         return None;
@@ -110,10 +145,8 @@ pub fn find_template(
     for y in 0..=(hay.height - needle.height) {
         for x in 0..=(hay.width - needle.width) {
             if let Some(sad) = match_sad(hay, needle, x, y) {
-                if sad <= max_sad {
-                    if best.map(|(_, _, s)| sad < s).unwrap_or(true) {
-                        best = Some((x, y, sad));
-                    }
+                if sad <= max_sad && best.map(|(_, _, s)| sad < s).unwrap_or(true) {
+                    best = Some((x, y, sad));
                 }
             }
         }
@@ -139,6 +172,99 @@ impl BoardGeometry {
     }
 }
 
+/// Classify 90 cell centers against templates; empty if no match under max_sad.
+pub fn classify_board(
+    frame: &GrayImage,
+    geo: &BoardGeometry,
+    templates: &[Template],
+    max_sad: u64,
+) -> [[char; 9]; 10] {
+    let mut grid = [['.'; 9]; 10];
+    for rank in 0..10u8 {
+        for file in 0..9u8 {
+            let (cx, cy) = geo.cell_center(file, rank);
+            let mut best: Option<(u64, char)> = None;
+            for tmpl in templates {
+                let tw = tmpl.image.width;
+                let th = tmpl.image.height;
+                let at_x = cx.saturating_sub(tw / 2);
+                let at_y = cy.saturating_sub(th / 2);
+                if let Some(sad) = match_sad(frame, &tmpl.image, at_x, at_y) {
+                    if sad <= max_sad && best.map(|(s, _)| sad < s).unwrap_or(true) {
+                        best = Some((sad, tmpl.piece));
+                    }
+                }
+            }
+            if let Some((_, piece)) = best {
+                grid[rank as usize][file as usize] = piece;
+            }
+        }
+    }
+    grid
+}
+
+/// Build Xiangqi FEN board+side from a 10×9 piece grid (rank 9…0 top→bottom in FEN).
+pub fn grid_to_fen(grid: &[[char; 9]; 10], side_to_move: char) -> String {
+    let mut ranks = Vec::with_capacity(10);
+    for rank in (0..10).rev() {
+        let mut empty = 0u8;
+        let mut row = String::new();
+        for &c in &grid[rank] {
+            if c == '.' {
+                empty += 1;
+            } else {
+                if empty > 0 {
+                    row.push(char::from(b'0' + empty));
+                    empty = 0;
+                }
+                row.push(c);
+            }
+        }
+        if empty > 0 {
+            row.push(char::from(b'0' + empty));
+        }
+        ranks.push(row);
+    }
+    format!("{} {} - - 0 1", ranks.join("/"), side_to_move)
+}
+
+/// Diff two piece grids → single UCI move if exactly one piece relocated.
+pub fn diff_grids_to_uci(before: &[[char; 9]; 10], after: &[[char; 9]; 10]) -> Option<String> {
+    let mut from: Option<(u8, u8)> = None;
+    let mut to: Option<(u8, u8)> = None;
+    for rank in 0..10u8 {
+        for file in 0..9u8 {
+            let a = before[rank as usize][file as usize];
+            let b = after[rank as usize][file as usize];
+            if a == b {
+                continue;
+            }
+            if a != '.' && b == '.' {
+                if from.is_some() {
+                    return None;
+                }
+                from = Some((file, rank));
+            } else if b != '.' {
+                if to.is_some() {
+                    return None;
+                }
+                to = Some((file, rank));
+            } else {
+                return None;
+            }
+        }
+    }
+    let (ff, fr) = from?;
+    let (tf, tr) = to?;
+    Some(format!(
+        "{}{}{}{}",
+        (b'a' + ff) as char,
+        fr,
+        (b'a' + tf) as char,
+        tr
+    ))
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectSession<C: ScreenCapture> {
     pub active: bool,
@@ -146,6 +272,9 @@ pub struct ConnectSession<C: ScreenCapture> {
     pub geometry: Option<BoardGeometry>,
     pub templates: Vec<Template>,
     pub last_fen: Option<String>,
+    pub last_grid: Option<[[char; 9]; 10]>,
+    pub side_to_move: char,
+    pub max_sad: u64,
     capture: C,
 }
 
@@ -157,6 +286,9 @@ impl<C: ScreenCapture> ConnectSession<C> {
             geometry: None,
             templates: Vec::new(),
             last_fen: None,
+            last_grid: None,
+            side_to_move: 'w',
+            max_sad: 80,
             capture,
         }
     }
@@ -191,9 +323,7 @@ impl<C: ScreenCapture> ConnectSession<C> {
         let frame = match self.capture.capture() {
             Ok(f) => f,
             Err(e) => {
-                return vec![ConnectEvent::Error {
-                    message: e,
-                }];
+                return vec![ConnectEvent::Error { message: e }];
             }
         };
         let Some(geo) = self.geometry.clone() else {
@@ -202,32 +332,36 @@ impl<C: ScreenCapture> ConnectSession<C> {
             }];
         };
 
-        // Detect which templates appear near cell centers (demo: any match → note status).
-        let mut hits = 0u32;
-        for tmpl in &self.templates {
-            if find_template(&frame, &tmpl.image, 50).is_some() {
-                hits += 1;
-            }
-        }
-
         let mut ev = vec![ConnectEvent::Status {
             message: format!(
-                "capture {}x{} · template_hits={hits} · origin=({},{})",
-                frame.width, frame.height, geo.origin_x, geo.origin_y
+                "capture {}x{} · templates={} · origin=({},{})",
+                frame.width,
+                frame.height,
+                self.templates.len(),
+                geo.origin_x,
+                geo.origin_y
             ),
         }];
 
-        // If we have a prior fen and hits changed, emit a placeholder move event.
-        if hits > 0 {
-            let fen = self
-                .last_fen
-                .clone()
-                .unwrap_or_else(|| {
-                    "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1"
-                        .into()
-                });
+        if self.templates.is_empty() {
+            return ev;
+        }
+
+        let grid = classify_board(&frame, &geo, &self.templates, self.max_sad);
+        let fen = grid_to_fen(&grid, self.side_to_move);
+
+        if let Some(prev) = &self.last_grid {
+            if let Some(uci) = diff_grids_to_uci(prev, &grid) {
+                ev.push(ConnectEvent::MoveUci { uci });
+                self.side_to_move = if self.side_to_move == 'w' { 'b' } else { 'w' };
+            }
+        }
+
+        if self.last_fen.as_deref() != Some(fen.as_str()) {
+            self.last_fen = Some(fen.clone());
             ev.push(ConnectEvent::BoardFen { fen });
         }
+        self.last_grid = Some(grid);
         ev
     }
 }
@@ -281,6 +415,62 @@ mod tests {
     }
 
     #[test]
+    fn grid_to_fen_start_empty_side() {
+        let mut grid = [['.'; 9]; 10];
+        grid[0][0] = 'R';
+        grid[9][4] = 'k';
+        let fen = grid_to_fen(&grid, 'w');
+        assert!(fen.starts_with("4k4/9/9/9/9/9/9/9/9/R8 w"));
+    }
+
+    #[test]
+    fn diff_detects_single_move() {
+        let mut a = [['.'; 9]; 10];
+        let mut b = [['.'; 9]; 10];
+        a[0][0] = 'R';
+        b[0][1] = 'R';
+        assert_eq!(diff_grids_to_uci(&a, &b).as_deref(), Some("a0b0"));
+    }
+
+    #[test]
+    fn classify_and_session_fen() {
+        // 9x10 cells of 4px → 36x40 image
+        let mut frame = GrayImage::new(36, 40, 0);
+        // Place a red rook template stamp at a0 center
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 4,
+            cell_h: 4,
+        };
+        let (cx, cy) = geo.cell_center(0, 0);
+        frame.stamp_rect(cx - 1, cy - 1, 3, 3, 200);
+        let tmpl = Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 200),
+        };
+        let grid = classify_board(&frame, &geo, std::slice::from_ref(&tmpl), 10);
+        assert_eq!(grid[0][0], 'R');
+        let fen = grid_to_fen(&grid, 'w');
+        assert!(fen.contains('R'));
+
+        let mut s = ConnectSession::new(MockCapture { frame });
+        s.select_scheme(ConnectSchemeMeta {
+            name: "demo".into(),
+            platform: "mock".into(),
+            templates_dir: "./t".into(),
+        });
+        s.calibrate(geo);
+        s.templates.push(tmpl);
+        s.start().unwrap();
+        let ev = s.poll();
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, ConnectEvent::BoardFen { .. })));
+    }
+
+    #[test]
     fn session_requires_scheme_and_calib() {
         let mut s = ConnectSession::new(MockCapture {
             frame: GrayImage::new(10, 10, 0),
@@ -299,30 +489,5 @@ mod tests {
             cell_h: 1,
         });
         assert!(s.start().is_ok());
-    }
-
-    #[test]
-    fn session_poll_emits_board_when_template_hits() {
-        let mut frame = GrayImage::new(32, 32, 0);
-        frame.stamp_rect(2, 2, 3, 3, 200);
-        let mut s = ConnectSession::new(MockCapture { frame });
-        s.select_scheme(ConnectSchemeMeta {
-            name: "demo".into(),
-            platform: "mock".into(),
-            templates_dir: "./t".into(),
-        });
-        s.calibrate(BoardGeometry {
-            origin_x: 0,
-            origin_y: 0,
-            cell_w: 3,
-            cell_h: 3,
-        });
-        s.templates.push(Template {
-            id: "piece".into(),
-            image: GrayImage::new(3, 3, 200),
-        });
-        s.start().unwrap();
-        let ev = s.poll();
-        assert!(ev.iter().any(|e| matches!(e, ConnectEvent::BoardFen { .. })));
     }
 }

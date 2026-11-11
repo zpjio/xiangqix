@@ -9,6 +9,12 @@
 - [x] 可选短时 lite 分析（当前为模拟建议着；可接本地引擎）
 - [x] 单栏 + 底部导航
 
+## P4
+
+- [x] Dart lite 启发式短分析（`lite_engine.dart`；不捆绑 GPLv3 引擎）
+- [x] 历史 `shared_preferences` 持久化
+- [x] UCI 二进制 / `xq_rules` FFI 挂钩预留（后装）
+
 ## 不做
 
 - 多窗格布局

@@ -41,7 +41,7 @@ pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String>
 
     let mut moves = Vec::new();
     // Formats vary; collect tokens that look like uci moves (e2e4 style length 4+)
-    for part in raw.split(|c: char| c == '|' || c == ',' || c == ' ' || c == ':') {
+    for part in raw.split(['|', ',', ' ', ':']) {
         let p = part.trim();
         if p.len() >= 4
             && p.as_bytes()[0].is_ascii_lowercase()

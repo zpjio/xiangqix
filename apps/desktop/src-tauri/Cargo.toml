@@ -27,6 +27,7 @@ xq_uci_wire = { path = "../../../crates/xq_uci_wire" }
 xq_rules = { path = "../../../crates/xq_rules" }
 xq_pgn = { path = "../../../crates/xq_pgn" }
 xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
+xq_connect_win = { path = "../../../crates/xq_connect_win" }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

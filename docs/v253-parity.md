@@ -28,8 +28,19 @@
 
 - [x] 连线 sidecar + `docs/connect-parity.md`（`xq_connect_win`）
 - [x] 模板找图算法（SAD）+ `MockCapture` 可测闭环
-- [ ] 真实 Win32 截窗（后续 `win32-capture`）
-- [ ] 完整 FEN 重建 + 桌面 IPC 常驻进程（后续）
+- [x] 真实 Win32 截窗（`win32-capture` feature；非 Windows 用 Mock）
+- [x] 完整 FEN 重建 + `xq-connect` stdio IPC
+
+## P4
+
+- [x] `scripts/dev-desktop.sh` 一键 `tauri dev`
+- [x] 流式 MultiPV（`go infinite` + Tauri events）
+- [x] 着法 ply 复盘（`rules_replay`）
+- [x] 完整 UCI `option` 列表写回
+- [x] 桌面连线面板
+- [x] 移动 lite 短分析 + 历史持久化
+- [x] CI + [packaging.md](packaging.md) 草案
+- [x] [p4-roadmap.md](p4-roadmap.md)
 
 ## 非目标
 
