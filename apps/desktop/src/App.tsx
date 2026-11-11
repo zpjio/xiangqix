@@ -16,6 +16,7 @@ import {
   type ThinkMode,
 } from "./components/EnginePanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
+import { EngineOnboard } from "./components/EngineOnboard";
 import {
   EngineSettings,
   type SettingsTab,
@@ -27,11 +28,15 @@ import {
   cloudQuery,
   exportPgn,
   getEngineConfig,
+  getEngineInstallStatus,
+  installRecommendedEngine,
   isTauriRuntime,
   legalMoves,
   listEngineOptions,
   onEngineBestmove,
   onEngineInfo,
+  onEngineInstallProgress,
+  openPikafishReleasePage,
   parsePgn,
   pickEngineBinary,
   pickEvalFile,
@@ -141,6 +146,13 @@ function App() {
   const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
   const [rejectSq, setRejectSq] = useState<SquareRef | null>(null);
   const [moveAnim, setMoveAnim] = useState<MoveAnim | null>(null);
+  const [onboardOpen, setOnboardOpen] = useState(false);
+  const [installBusy, setInstallBusy] = useState(false);
+  const [installProgressText, setInstallProgressText] = useState("");
+  const [installProgressPct, setInstallProgressPct] = useState<number | null>(
+    null,
+  );
+  const [installError, setInstallError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
@@ -287,6 +299,20 @@ function App() {
         } catch {
           /* path may be stale */
         }
+      } else if (IS_TAURI) {
+        const installed = await getEngineInstallStatus();
+        if (installed?.installed && installed.path) {
+          try {
+            await setEngineConfig({
+              path: installed.path,
+              evalFile: installed.evalFile || undefined,
+            });
+            setEnginePath(installed.path);
+            if (installed.evalFile) setEvalFile(installed.evalFile);
+          } catch {
+            /* ignore */
+          }
+        }
       }
       const s = await probeEngine();
       if (s) {
@@ -296,7 +322,8 @@ function App() {
         if (cfg?.resolved) setEnginePath((p) => p || cfg.resolved || "");
       } else if (IS_TAURI) {
         setUseRealEngine(false);
-        setStatus("未配置引擎 · 打开「配置」选择 Pikafish");
+        setStatus("未配置引擎 · 可一键安装 Pikafish");
+        setOnboardOpen(true);
       } else {
         setUseRealEngine(false);
         setStatus("预览模式 · 浏览器无引擎（模拟多变）");
@@ -452,10 +479,75 @@ function App() {
     }
   }, [applyEngineOptions, enginePath, engineWorkDir, evalFile]);
 
+  const applyInstalledEngine = useCallback(
+    async (cfg: {
+      path?: string | null;
+      workingDir?: string | null;
+      evalFile?: string | null;
+      resolved?: string | null;
+      available: boolean;
+    }) => {
+      if (cfg.path) setEnginePath(cfg.path);
+      if (cfg.workingDir) setEngineWorkDir(cfg.workingDir);
+      if (cfg.evalFile) setEvalFile(cfg.evalFile);
+      setUseRealEngine(Boolean(cfg.available));
+      try {
+        await startEngine();
+        await applyEngineOptions();
+        const opts = await listEngineOptions();
+        setEngineOptions(opts);
+      } catch {
+        /* start may still succeed on next analyze */
+      }
+      setStatus(
+        cfg.resolved
+          ? `引擎已启用 · ${cfg.resolved}`
+          : "引擎已安装，请开始分析",
+      );
+      setOnboardOpen(false);
+      setInstallError(null);
+    },
+    [applyEngineOptions],
+  );
+
+  const runInstallRecommended = useCallback(async () => {
+    if (!IS_TAURI) {
+      setInstallError("请在桌面端安装包中使用一键安装");
+      setOnboardOpen(true);
+      return;
+    }
+    setInstallBusy(true);
+    setInstallError(null);
+    setInstallProgressText("准备下载…");
+    setInstallProgressPct(null);
+    const un = await onEngineInstallProgress((ev) => {
+      setInstallProgressText(ev.message);
+      if (ev.total > 0) {
+        setInstallProgressPct(
+          Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
+        );
+      } else {
+        setInstallProgressPct(null);
+      }
+    });
+    try {
+      const cfg = await installRecommendedEngine();
+      await applyInstalledEngine(cfg);
+      setSettingsOpen(false);
+    } catch (e) {
+      setInstallError(String(e));
+      setStatus(`安装失败：${String(e)}`);
+      setOnboardOpen(true);
+    } finally {
+      un?.();
+      setInstallBusy(false);
+    }
+  }, [applyInstalledEngine]);
+
   const runAnalysis = useCallback(async () => {
     if (IS_TAURI && !useRealEngine) {
-      setStatus("未配置引擎 · 请先打开「配置」");
-      openSettings("engine");
+      setStatus("未配置引擎 · 可一键安装 Pikafish");
+      setOnboardOpen(true);
       return;
     }
     setAnalyzing(true);
@@ -1021,6 +1113,9 @@ function App() {
             if (p) setEvalFile(p);
           });
         }}
+        onInstallRecommended={() => void runInstallRecommended()}
+        installBusy={installBusy}
+        engineReady={useRealEngine}
         onSave={() => void saveEngineSettings()}
         onClose={() => setSettingsOpen(false)}
         onApplyFen={loadFen}
@@ -1051,6 +1146,23 @@ function App() {
             return null;
           }
         }}
+      />
+
+      <EngineOnboard
+        open={onboardOpen}
+        busy={installBusy}
+        progressText={installProgressText}
+        progressPct={installProgressPct}
+        error={installError}
+        onInstall={() => void runInstallRecommended()}
+        onBrowse={() => {
+          setOnboardOpen(false);
+          openSettings("engine");
+        }}
+        onOpenRelease={() => {
+          void openPikafishReleasePage();
+        }}
+        onDismiss={() => setOnboardOpen(false)}
       />
 
       {fenEditOpen ? (

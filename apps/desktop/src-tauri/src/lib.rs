@@ -1,5 +1,6 @@
 mod connect_cmd;
 mod engine_cmd;
+mod engine_install;
 
 use connect_cmd::{
     connect_attach_window, connect_calibrate, connect_capture_mode, connect_list_platforms,
@@ -12,6 +13,9 @@ use engine_cmd::{
     engine_pick_binary, engine_pick_eval_file, engine_set_config, engine_set_option, engine_start,
     engine_status, engine_stop, parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move,
     rules_legal_moves, rules_replay, rules_start_fen, EngineState,
+};
+use engine_install::{
+    engine_install_recommended, engine_install_status, engine_open_pikafish_page,
 };
 use std::sync::Arc;
 
@@ -32,6 +36,9 @@ pub fn run() {
             engine_set_config,
             engine_pick_binary,
             engine_pick_eval_file,
+            engine_install_status,
+            engine_install_recommended,
+            engine_open_pikafish_page,
             engine_stop,
             rules_start_fen,
             rules_legal_moves,

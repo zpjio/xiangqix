@@ -29,6 +29,9 @@ xq_pgn = { path = "../../../crates/xq_pgn" }
 xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
 xq_connect_win = { path = "../../../crates/xq_connect_win" }
 rfd = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+sha2 = "0.10"
+sevenz-rust = "0.6"
 
 [features]
 default = []

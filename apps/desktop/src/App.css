@@ -805,6 +805,61 @@ button {
   width: min(560px, 100%);
 }
 
+.xq-onboard__lead {
+  margin: 0.35rem 0 0.85rem;
+  color: var(--xq-text);
+  line-height: 1.55;
+}
+
+.xq-onboard__actions {
+  flex-wrap: wrap;
+}
+
+.xq-onboard__progress {
+  margin: 0.85rem 0 0.35rem;
+  color: var(--xq-text-muted);
+  font-size: 0.9rem;
+}
+
+.xq-onboard__bar {
+  margin-top: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--xq-border-soft);
+  overflow: hidden;
+}
+
+.xq-onboard__bar > span {
+  display: block;
+  height: 100%;
+  background: var(--xq-accent-soft);
+  transition: width 120ms linear;
+}
+
+.xq-onboard__error {
+  margin: 0.65rem 0 0;
+  color: var(--xq-danger);
+  font-size: 0.9rem;
+}
+
+.xq-settings__advanced {
+  margin: 0.75rem 0 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--xq-border-soft);
+  border-radius: var(--xq-radius);
+}
+
+.xq-settings__advanced > summary {
+  cursor: pointer;
+  color: var(--xq-text-muted);
+  font-size: 0.92rem;
+}
+
+.xq-settings__advanced[open] > summary {
+  margin-bottom: 0.55rem;
+  color: var(--xq-text);
+}
+
 .xq-settings__tabs {
   display: flex;
   flex-wrap: wrap;

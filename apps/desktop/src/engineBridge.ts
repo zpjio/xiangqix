@@ -88,6 +88,55 @@ export async function pickEvalFile(): Promise<string | null> {
   }
 }
 
+export type EngineInstallStatus = {
+  tag: string;
+  installed: boolean;
+  path?: string | null;
+  evalFile?: string | null;
+  installDir: string;
+};
+
+export type EngineInstallProgress = {
+  phase: string;
+  message: string;
+  loaded: number;
+  total: number;
+};
+
+export async function getEngineInstallStatus(): Promise<EngineInstallStatus | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<EngineInstallStatus>("engine_install_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function installRecommendedEngine(): Promise<EngineConfigDto> {
+  return invoke<EngineConfigDto>("engine_install_recommended");
+}
+
+export async function openPikafishReleasePage(): Promise<void> {
+  if (!inTauri()) {
+    window.open(
+      "https://github.com/official-pikafish/Pikafish/releases/latest",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    return;
+  }
+  await invoke("engine_open_pikafish_page");
+}
+
+export async function onEngineInstallProgress(
+  handler: (ev: EngineInstallProgress) => void,
+): Promise<UnlistenFn | null> {
+  if (!inTauri()) return null;
+  return listen<EngineInstallProgress>("engine://install-progress", (e) => {
+    handler(e.payload);
+  });
+}
+
 export function isTauriRuntime(): boolean {
   return inTauri();
 }
