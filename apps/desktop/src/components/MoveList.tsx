@@ -46,7 +46,7 @@ export function MoveList({
             </button>
           ) : null}
           {onExit ? (
-            <button type="button" className="xq-btn" onClick={onExit}>
+            <button type="button" className="xq-btn xq-btn--mode" onClick={onExit}>
               退出推演
             </button>
           ) : null}

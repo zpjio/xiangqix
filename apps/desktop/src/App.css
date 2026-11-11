@@ -245,6 +245,23 @@ button {
   gap: 0.45rem;
 }
 
+.xq-app--explore .xq-board-stage {
+  padding: 0.45rem 0.5rem 0.55rem;
+  border-radius: var(--xq-radius);
+  border: 1px solid
+    color-mix(in srgb, var(--xq-accent-soft) 38%, var(--xq-border-soft));
+  background: color-mix(in srgb, var(--xq-accent) 8%, transparent);
+}
+
+.xq-explore-cue {
+  margin: 0;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--xq-accent-soft);
+}
+
 .xq-board-nav {
   display: flex;
   flex-wrap: wrap;
@@ -506,13 +523,13 @@ button {
 
 .xq-panel__badge {
   margin-left: 0.45rem;
-  padding: 0.1rem 0.4rem;
+  padding: 0.12rem 0.45rem;
   border-radius: var(--xq-radius);
   font-size: 0.75rem;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: 0.04em;
-  color: var(--xq-accent-soft);
-  background: color-mix(in srgb, var(--xq-accent) 14%, transparent);
+  color: var(--xq-bg);
+  background: var(--xq-accent-soft);
   vertical-align: middle;
 }
 
@@ -912,6 +929,21 @@ button {
 
 .xq-btn--primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--xq-accent-soft) 40%, var(--xq-bg-panel));
+}
+
+/* Mode-on / exit-explore: stronger than hover, softer than primary */
+.xq-btn--mode,
+.xq-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--xq-accent-soft) 32%, var(--xq-bg-panel));
+  border-color: color-mix(in srgb, var(--xq-accent-soft) 55%, var(--xq-border));
+  color: var(--xq-text);
+  font-weight: 650;
+}
+
+.xq-btn--mode:hover:not(:disabled),
+.xq-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--xq-accent-soft) 42%, var(--xq-bg-panel));
+  border-color: color-mix(in srgb, var(--xq-accent-soft) 70%, var(--xq-border));
 }
 
 .xq-btn--ghost {
@@ -1342,6 +1374,11 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 55%;
+}
+
+.xq-app--explore .xq-status__fen {
+  color: var(--xq-accent-soft);
+  font-weight: 650;
 }
 
 .xq-palette-backdrop {
