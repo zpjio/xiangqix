@@ -1,15 +1,22 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   FILES,
   RANKS,
   type BoardGrid,
   type PieceChar,
+  type Side,
   pieceLabel,
   pieceSide,
   squareToUci,
 } from "../fen";
 
 export type SquareRef = { file: number; rank: number };
+
+export type MoveAnim = {
+  from: SquareRef;
+  to: SquareRef;
+  piece: PieceChar;
+};
 
 type BoardProps = {
   board: BoardGrid;
@@ -19,6 +26,9 @@ type BoardProps = {
   arrows?: Array<{ from: SquareRef; to: SquareRef; rank: number }>;
   /** When true, black side is at the bottom (visual flip). */
   flipped?: boolean;
+  sideToMove?: Side;
+  rejectSq?: SquareRef | null;
+  moveAnim?: MoveAnim | null;
   onSquareClick: (sq: SquareRef) => void;
 };
 
@@ -46,6 +56,16 @@ export function pvToArrow(
   const to = uciToSq(first.slice(2, 4));
   if (!from || !to) return null;
   return { from, to, rank };
+}
+
+function displayPos(
+  sq: SquareRef,
+  flipped: boolean,
+): { col: number; row: number } {
+  return {
+    col: flipped ? 8 - sq.file : sq.file,
+    row: flipped ? sq.rank : 9 - sq.rank,
+  };
 }
 
 /** Cell-center coords in the shared 9×10 viewBox (matches hit grid / arrows). */
@@ -159,6 +179,38 @@ function BoardLines({ flipped }: { flipped: boolean }) {
   );
 }
 
+function FlyingPiece({
+  anim,
+  flipped,
+}: {
+  anim: MoveAnim;
+  flipped: boolean;
+}) {
+  const from = displayPos(anim.from, flipped);
+  const to = displayPos(anim.to, flipped);
+  const [phase, setPhase] = useState<"from" | "to">("from");
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setPhase("to"));
+    return () => cancelAnimationFrame(id);
+  }, [anim]);
+
+  const pos = phase === "from" ? from : to;
+
+  return (
+    <div
+      className={`xq-piece xq-piece--fly xq-piece--${pieceSide(anim.piece)}`}
+      style={{
+        left: `${((pos.col + 0.5) / FILES) * 100}%`,
+        top: `${((pos.row + 0.5) / RANKS) * 100}%`,
+      }}
+      aria-hidden
+    >
+      {pieceLabel(anim.piece)}
+    </div>
+  );
+}
+
 export function Board({
   board,
   selected,
@@ -166,9 +218,14 @@ export function Board({
   hints = [],
   arrows = [],
   flipped = false,
+  sideToMove = "red",
+  rejectSq = null,
+  moveAnim = null,
   onSquareClick,
 }: BoardProps) {
   const cells: ReactNode[] = [];
+  /** Board already has the piece on `to`; hide it while the flyer travels. */
+  const hideAt = moveAnim?.to ?? null;
 
   for (let displayRow = 0; displayRow < RANKS; displayRow++) {
     const rank = flipped ? displayRow : RANKS - 1 - displayRow;
@@ -180,6 +237,10 @@ export function Board({
       const isLast =
         sameSq(lastMove?.from ?? null, sq) || sameSq(lastMove?.to ?? null, sq);
       const isHint = hints.some((h) => sameSq(h, sq));
+      const isCaptureHint = isHint && !!piece;
+      const isReject = sameSq(rejectSq, sq);
+      const isOwn = !!piece && pieceSide(piece) === sideToMove;
+      const hidePiece = !!hideAt && sameSq(hideAt, sq);
 
       cells.push(
         <button
@@ -189,14 +250,17 @@ export function Board({
             "xq-square",
             isSelected ? "xq-square--selected" : "",
             isLast ? "xq-square--last" : "",
-            isHint ? "xq-square--hint" : "",
+            isHint && !isCaptureHint ? "xq-square--hint" : "",
+            isCaptureHint ? "xq-square--hint-capture" : "",
+            isReject ? "xq-square--reject" : "",
+            isOwn ? "xq-square--own" : "",
           ]
             .filter(Boolean)
             .join(" ")}
           aria-label={squareToUci(file, rank)}
           onClick={() => onSquareClick(sq)}
         >
-          {piece ? (
+          {piece && !hidePiece ? (
             <span
               className={`xq-piece xq-piece--${pieceSide(piece)}`}
               data-fen={piece}
@@ -213,6 +277,16 @@ export function Board({
     ? "ihgfedcba".split("")
     : "abcdefghi".split("");
 
+  const lastPath =
+    lastMove && !moveAnim
+      ? {
+          x1: (flipped ? 8 - lastMove.from.file : lastMove.from.file) + 0.5,
+          y1: flipped ? lastMove.from.rank + 0.5 : 9.5 - lastMove.from.rank,
+          x2: (flipped ? 8 - lastMove.to.file : lastMove.to.file) + 0.5,
+          y2: flipped ? lastMove.to.rank + 0.5 : 9.5 - lastMove.to.rank,
+        }
+      : null;
+
   return (
     <div className="xq-board-wrap">
       <div
@@ -223,7 +297,23 @@ export function Board({
       >
         <BoardLines flipped={flipped} />
         {cells}
+        {moveAnim ? (
+          <FlyingPiece
+            key={`${moveAnim.from.file}${moveAnim.from.rank}-${moveAnim.to.file}${moveAnim.to.rank}`}
+            anim={moveAnim}
+            flipped={flipped}
+          />
+        ) : null}
         <svg className="xq-arrows" viewBox="0 0 9 10" preserveAspectRatio="none">
+          {lastPath ? (
+            <line
+              className="xq-last-path"
+              x1={lastPath.x1}
+              y1={lastPath.y1}
+              x2={lastPath.x2}
+              y2={lastPath.y2}
+            />
+          ) : null}
           {arrows.map((a, i) => {
             const x1 = (flipped ? 8 - a.from.file : a.from.file) + 0.5;
             const y1 = flipped ? a.from.rank + 0.5 : 9.5 - a.from.rank;

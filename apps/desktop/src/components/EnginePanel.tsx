@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import type { EngineOptionDto } from "../engineBridge";
 
 export type MultiPvLine = {
   multipv: number;
@@ -16,20 +15,10 @@ type EnginePanelProps = {
   analyzing: boolean;
   onStart: () => void;
   onStop: () => void;
+  onConfigure: () => void;
   lines: MultiPvLine[];
   realEngine: boolean;
-  multipv: number;
-  onMultipv: (n: number) => void;
   thinkMode: ThinkMode;
-  onThinkMode: (m: ThinkMode) => void;
-  thinktimeSec: number;
-  onThinktimeSec: (n: number) => void;
-  thinkdepth: number;
-  onThinkdepth: (n: number) => void;
-  ponder: boolean;
-  onPonder: (v: boolean) => void;
-  options: EngineOptionDto[];
-  onSetOption: (name: string, value: string) => void;
 };
 
 const MOCK_PVS = [
@@ -86,37 +75,16 @@ function formatScore(cp: number): string {
   return cp >= 0 ? `+${pawns}` : pawns;
 }
 
-const OPTION_LABEL: Record<string, string> = {
-  Threads: "线程",
-  Hash: "哈希(MB)",
-  EvalFile: "评估文件",
-  MultiPV: "多变线路",
-  Ponder: "后台思考",
-};
-
 export function EnginePanel({
   analyzing,
   onStart,
   onStop,
+  onConfigure,
   lines,
   realEngine,
-  multipv,
-  onMultipv,
   thinkMode,
-  onThinkMode,
-  thinktimeSec,
-  onThinktimeSec,
-  thinkdepth,
-  onThinkdepth,
-  ponder,
-  onPonder,
-  options,
-  onSetOption,
 }: EnginePanelProps) {
   const hashfull = lines[0]?.hashfull;
-  const writable = options.filter((o) =>
-    ["Threads", "Hash", "EvalFile", "MultiPV", "Ponder"].includes(o.name),
-  );
 
   return (
     <section className="xq-panel xq-engine" aria-label="引擎分析">
@@ -139,89 +107,17 @@ export function EnginePanel({
           >
             停止
           </button>
+          <button
+            type="button"
+            className="xq-btn xq-btn--icon"
+            onClick={onConfigure}
+            title="配置"
+            aria-label="配置"
+          >
+            ⚙
+          </button>
         </div>
       </header>
-
-      <div className="xq-engine__opts">
-        <label>
-          多变线路
-          <select
-            value={multipv}
-            onChange={(e) => onMultipv(Number(e.target.value))}
-          >
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          思考方式
-          <select
-            value={thinkMode}
-            onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
-          >
-            <option value="infinite">持续分析</option>
-            <option value="movetime">限时</option>
-            <option value="depth">限深度</option>
-          </select>
-        </label>
-        {thinkMode === "movetime" ? (
-          <label>
-            秒数
-            <input
-              type="number"
-              min={1}
-              max={60}
-              value={thinktimeSec}
-              onChange={(e) => onThinktimeSec(Number(e.target.value) || 1)}
-            />
-          </label>
-        ) : null}
-        {thinkMode === "depth" ? (
-          <label>
-            深度
-            <input
-              type="number"
-              min={1}
-              max={40}
-              value={thinkdepth}
-              onChange={(e) => onThinkdepth(Number(e.target.value) || 8)}
-            />
-          </label>
-        ) : null}
-        <label className="xq-engine__check">
-          <input
-            type="checkbox"
-            checked={ponder}
-            onChange={(e) => onPonder(e.target.checked)}
-          />
-          后台思考
-        </label>
-      </div>
-
-      {writable.length > 0 ? (
-        <div className="xq-engine__opts xq-engine__opts--engine">
-          {writable.map((opt) => (
-            <label key={opt.name}>
-              {OPTION_LABEL[opt.name] ?? opt.name}
-              <input
-                type="text"
-                defaultValue={opt.default ?? ""}
-                title={`${opt.opt_type}${opt.min != null ? ` ${opt.min}..${opt.max}` : ""}`}
-                onBlur={(e) => {
-                  const v = e.target.value.trim();
-                  if (v) onSetOption(opt.name, v);
-                }}
-              />
-            </label>
-          ))}
-          <p className="xq-engine__hint">
-            共 {options.length} 项引擎选项 · 常用项失焦后写回
-          </p>
-        </div>
-      ) : null}
 
       <p className="xq-engine__hint">
         {analyzing
@@ -232,7 +128,7 @@ export function EnginePanel({
             : "预览 · 模拟多变"
           : realEngine
             ? "引擎已就绪"
-            : "未配置引擎 · 请「配置引擎」"}
+            : "未配置引擎 · 请打开配置"}
         {hashfull != null ? ` · 哈希占用 ${hashfull}` : ""}
       </p>
       <ul className="xq-engine__lines">

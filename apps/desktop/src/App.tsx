@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Board, pvToArrow, type SquareRef } from "./components/Board";
-import { ConnectPanel } from "./components/ConnectPanel";
+import {
+  Board,
+  pvToArrow,
+  type MoveAnim,
+  type SquareRef,
+} from "./components/Board";
 import {
   CommandPalette,
   type PaletteAction,
@@ -12,7 +16,10 @@ import {
   type ThinkMode,
 } from "./components/EnginePanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
-import { EngineSettings } from "./components/EngineSettings";
+import {
+  EngineSettings,
+  type SettingsTab,
+} from "./components/EngineSettings";
 import {
   analyzeFen,
   analyzeFenStream,
@@ -43,13 +50,20 @@ import {
   pieceSide,
   squareToUci,
   type BoardGrid,
+  type PieceChar,
   type Side,
 } from "./fen";
 import { playMoveSound, unlockMoveSounds } from "./moveSound";
-import { loadPrefs, savePrefs } from "./prefs";
+import {
+  applyUiScale,
+  loadPrefs,
+  savePrefs,
+  type UiScale,
+} from "./prefs";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
+const MOVE_ANIM_MS = 160;
 
 type GameState = {
   board: BoardGrid;
@@ -115,18 +129,30 @@ function App() {
   const [threads, setThreads] = useState(initialPrefs.threads);
   const [hashMb, setHashMb] = useState(initialPrefs.hashMb);
   const [rememberFen, setRememberFen] = useState(initialPrefs.rememberFen);
+  const [uiScale, setUiScale] = useState<UiScale>(initialPrefs.uiScale);
+  const [sidebarOpen, setSidebarOpen] = useState(initialPrefs.sidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
   const [pgnPasteOpen, setPgnPasteOpen] = useState(false);
   const [pgnPaste, setPgnPaste] = useState("");
+  const [fenEditOpen, setFenEditOpen] = useState(false);
   const [fenDraft, setFenDraft] = useState(START_FEN);
   const [cloudText, setCloudText] = useState("");
   const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
+  const [rejectSq, setRejectSq] = useState<SquareRef | null>(null);
+  const [moveAnim, setMoveAnim] = useState<MoveAnim | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
   const selectPlyRef = useRef<(ply: number) => void>(() => undefined);
   const gameRef = useRef(game);
+  const moveAnimTimer = useRef<number | null>(null);
+  const rejectTimer = useRef<number | null>(null);
   gameRef.current = game;
+
+  useEffect(() => {
+    applyUiScale(uiScale);
+  }, [uiScale]);
 
   useEffect(() => {
     savePrefs({
@@ -143,6 +169,8 @@ function App() {
       hashMb,
       rememberFen,
       lastFen: rememberFen ? fenRef.current : "",
+      uiScale,
+      sidebarOpen,
     });
   }, [
     multipv,
@@ -157,6 +185,8 @@ function App() {
     threads,
     hashMb,
     rememberFen,
+    uiScale,
+    sidebarOpen,
   ]);
 
   const allowMock = !IS_TAURI;
@@ -185,6 +215,8 @@ function App() {
         hashMb,
         rememberFen,
         lastFen: fen,
+        uiScale,
+        sidebarOpen,
       });
     }
   }, [
@@ -201,6 +233,8 @@ function App() {
     evalFile,
     threads,
     hashMb,
+    uiScale,
+    sidebarOpen,
   ]);
 
   useEffect(() => {
@@ -218,6 +252,13 @@ function App() {
   useEffect(() => {
     setFenDraft(fen);
   }, [fen]);
+
+  useEffect(() => {
+    return () => {
+      if (moveAnimTimer.current != null) window.clearTimeout(moveAnimTimer.current);
+      if (rejectTimer.current != null) window.clearTimeout(rejectTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -255,7 +296,7 @@ function App() {
         if (cfg?.resolved) setEnginePath((p) => p || cfg.resolved || "");
       } else if (IS_TAURI) {
         setUseRealEngine(false);
-        setStatus("未配置引擎 · 打开「配置引擎」选择 Pikafish");
+        setStatus("未配置引擎 · 打开「配置」选择 Pikafish");
       } else {
         setUseRealEngine(false);
         setStatus("预览模式 · 浏览器无引擎（模拟多变）");
@@ -271,9 +312,7 @@ function App() {
         setLiveLines(next);
       });
       unBm = await onEngineBestmove(({ bestmove, ponder: p }) => {
-        setStatus(
-          `bestmove ${bestmove}${p ? ` ponder ${p}` : ""}`,
-        );
+        setStatus(`bestmove ${bestmove}${p ? ` ponder ${p}` : ""}`);
         setAnalyzing(false);
       });
     })();
@@ -281,6 +320,34 @@ function App() {
       unInfo?.();
       unBm?.();
     };
+  }, []);
+
+  const openSettings = useCallback((tab: SettingsTab = "engine") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const playMoveAnim = useCallback(
+    (from: SquareRef, to: SquareRef, piece: PieceChar) => {
+      if (moveAnimTimer.current != null) {
+        window.clearTimeout(moveAnimTimer.current);
+      }
+      setMoveAnim({ from, to, piece });
+      moveAnimTimer.current = window.setTimeout(() => {
+        setMoveAnim(null);
+        moveAnimTimer.current = null;
+      }, MOVE_ANIM_MS);
+    },
+    [],
+  );
+
+  const flashReject = useCallback((sq: SquareRef) => {
+    if (rejectTimer.current != null) window.clearTimeout(rejectTimer.current);
+    setRejectSq(sq);
+    rejectTimer.current = window.setTimeout(() => {
+      setRejectSq(null);
+      rejectTimer.current = null;
+    }, 120);
   }, []);
 
   const loadFen = useCallback((text: string) => {
@@ -297,6 +364,7 @@ function App() {
       setSelected(null);
       setHints([]);
       setLiveLines([]);
+      setMoveAnim(null);
       setStatus("已载入局面");
     } catch (e) {
       setStatus(`局面无效：${String(e)}`);
@@ -309,6 +377,7 @@ function App() {
     setHints([]);
     setAnalyzing(false);
     setLiveLines([]);
+    setMoveAnim(null);
     void stopEngine();
     setStatus("已复位到开局");
   }, []);
@@ -324,9 +393,7 @@ function App() {
       }
       const { board, side } = parseFen(nextFen);
       const lm =
-        target > 0
-          ? lastMoveFromUci(game.moves[target - 1]?.uci)
-          : null;
+        target > 0 ? lastMoveFromUci(game.moves[target - 1]?.uci) : null;
       setGame((g) => ({
         ...g,
         board,
@@ -337,9 +404,14 @@ function App() {
       setSelected(null);
       setHints([]);
       setLiveLines([]);
+      setMoveAnim(null);
+      if (lm) {
+        const piece = board[lm.to.rank][lm.to.file] as PieceChar | null;
+        if (piece) playMoveAnim(lm.from, lm.to, piece);
+      }
       setStatus(`复盘至第 ${target} 手`);
     },
-    [game.moves, game.startFen],
+    [game.moves, game.startFen, playMoveAnim],
   );
 
   const applyEngineOptions = useCallback(async () => {
@@ -382,8 +454,8 @@ function App() {
 
   const runAnalysis = useCallback(async () => {
     if (IS_TAURI && !useRealEngine) {
-      setStatus("未配置引擎 · 请先打开「配置引擎」");
-      setSettingsOpen(true);
+      setStatus("未配置引擎 · 请先打开「配置」");
+      openSettings("engine");
       return;
     }
     setAnalyzing(true);
@@ -429,6 +501,7 @@ function App() {
     engineOptions.length,
     fen,
     multipv,
+    openSettings,
     ponder,
     thinkMode,
     thinkdepth,
@@ -436,7 +509,6 @@ function App() {
     useRealEngine,
   ]);
 
-  // On position change while streaming: stop + restart infinite analysis
   useEffect(() => {
     if (!useRealEngine || !analyzingRef.current || thinkMode !== "infinite") {
       return;
@@ -500,7 +572,6 @@ function App() {
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
       unlockMoveSounds();
-      // Truncate future if scrubbing mid-game then moving
       const baseMoves = game.moves.slice(0, game.viewPly);
 
       if (!selected) {
@@ -515,17 +586,19 @@ function App() {
         return;
       }
 
-      // Click another own piece → reselect
       const targetPiece = game.board[sq.rank][sq.file];
       if (targetPiece && pieceSide(targetPiece) === game.side) {
         await selectPiece(sq);
         return;
       }
 
+      const movingPiece = game.board[selected.rank][selected.file] as PieceChar | null;
       const captured = !!targetPiece;
       const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
       const applied = await applyMoveFen(fen, uci);
       if (!applied) {
+        playMoveSound("illegal");
+        flashReject(sq);
         setStatus(`不合规着法 ${uci}`);
         return;
       }
@@ -541,37 +614,35 @@ function App() {
       });
       setSelected(null);
       setHints([]);
+      if (movingPiece) playMoveAnim(selected, sq, movingPiece);
       playMoveSound(captured ? "capture" : "move");
       setStatus(`走子 ${uci}`);
     },
-    [fen, game, selectPiece, selected],
+    [fen, flashReject, game, playMoveAnim, selectPiece, selected],
   );
 
-  const importPgnText = useCallback(
-    async (text: string) => {
-      const parsed = await parsePgn(text);
-      if (!parsed) {
-        setStatus("棋谱解析失败（需桌面端）");
-        return;
-      }
-      const start = parsed.startFen ?? START_FEN;
-      const { board, side } = parseFen(parsed.endFen);
-      setGame({
-        board,
-        side,
-        moves: parsed.moves.map((uci, i) => ({ ply: i + 1, uci })),
-        viewPly: parsed.moves.length,
-        startFen: start,
-        lastMove: lastMoveFromUci(
-          parsed.moves.length > 0
-            ? parsed.moves[parsed.moves.length - 1]
-            : undefined,
-        ),
-      });
-      setStatus(`已导入 ${parsed.moves.length} 手 · 可点着法复盘`);
-    },
-    [],
-  );
+  const importPgnText = useCallback(async (text: string) => {
+    const parsed = await parsePgn(text);
+    if (!parsed) {
+      setStatus("棋谱解析失败（需桌面端）");
+      return;
+    }
+    const start = parsed.startFen ?? START_FEN;
+    const { board, side } = parseFen(parsed.endFen);
+    setGame({
+      board,
+      side,
+      moves: parsed.moves.map((uci, i) => ({ ply: i + 1, uci })),
+      viewPly: parsed.moves.length,
+      startFen: start,
+      lastMove: lastMoveFromUci(
+        parsed.moves.length > 0
+          ? parsed.moves[parsed.moves.length - 1]
+          : undefined,
+      ),
+    });
+    setStatus(`已导入 ${parsed.moves.length} 手 · 可点着法复盘`);
+  }, []);
 
   const importPgn = useCallback(() => {
     setPgnPaste("");
@@ -609,15 +680,6 @@ function App() {
     setStatus(`云库 ${res.status} · ${res.moves.length} 着`);
   }, [fen]);
 
-  const onSetOption = useCallback(async (name: string, value: string) => {
-    try {
-      await setEngineOption(name, value);
-      setStatus(`已设置 ${name}=${value}`);
-    } catch (e) {
-      setStatus(`设置失败：${String(e)}`);
-    }
-  }, []);
-
   selectPlyRef.current = (ply: number) => {
     void selectPly(ply);
   };
@@ -627,22 +689,69 @@ function App() {
     setStatus("已翻转棋盘");
   }, []);
 
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((o) => {
+      const next = !o;
+      setStatus(next ? "已显示侧栏" : "已隐藏侧栏");
+      return next;
+    });
+  }, []);
+
   const actions: PaletteAction[] = useMemo(
     () => [
-      { id: "analysis.start", label: "开始分析", hint: "引擎", run: () => void runAnalysis() },
-      { id: "analysis.stop", label: "停止分析", hint: "引擎", run: () => void stopAnalysis() },
       {
-        id: "engine.configure",
-        label: "配置引擎",
+        id: "analysis.start",
+        label: "开始分析",
         hint: "引擎",
-        run: () => setSettingsOpen(true),
+        run: () => void runAnalysis(),
       },
-      { id: "position.reset", label: "复位开局", hint: "棋盘", run: resetPosition },
+      {
+        id: "analysis.stop",
+        label: "停止分析",
+        hint: "引擎",
+        run: () => void stopAnalysis(),
+      },
+      {
+        id: "settings.open",
+        label: "打开配置",
+        hint: "设置",
+        run: () => openSettings("engine"),
+      },
+      {
+        id: "settings.display",
+        label: "界面字号",
+        hint: "显示",
+        run: () => openSettings("display"),
+      },
+      {
+        id: "settings.connect",
+        label: "连线（实验）",
+        hint: "实验",
+        run: () => openSettings("connect"),
+      },
+      {
+        id: "sidebar.toggle",
+        label: sidebarOpen ? "隐藏侧栏" : "显示侧栏",
+        hint: "布局",
+        run: () => toggleSidebar(),
+      },
+      {
+        id: "position.reset",
+        label: "复位开局",
+        hint: "棋盘",
+        run: resetPosition,
+      },
       {
         id: "board.flip",
         label: "翻转棋盘",
         hint: "棋盘 · F",
         run: () => toggleFlip(),
+      },
+      {
+        id: "fen.edit",
+        label: "编辑局面",
+        hint: "棋盘",
+        run: () => setFenEditOpen(true),
       },
       {
         id: "fen.apply",
@@ -658,15 +767,30 @@ function App() {
           void navigator.clipboard?.writeText(fen).then(() => setStatus("局面已复制"));
         },
       },
-      { id: "pgn.import", label: "导入棋谱", hint: "棋谱", run: () => void importPgn() },
+      {
+        id: "pgn.import",
+        label: "导入棋谱",
+        hint: "棋谱",
+        run: () => void importPgn(),
+      },
       {
         id: "pgn.importFile",
         label: "导入棋谱文件",
         hint: "棋谱",
         run: importPgnFile,
       },
-      { id: "pgn.export", label: "导出棋谱", hint: "棋谱", run: () => void doExportPgn() },
-      { id: "cloud.query", label: "查询云库", hint: "云库", run: () => void doCloud() },
+      {
+        id: "pgn.export",
+        label: "导出棋谱",
+        hint: "棋谱",
+        run: () => void doExportPgn(),
+      },
+      {
+        id: "cloud.query",
+        label: "查询云库",
+        hint: "云库",
+        run: () => void doCloud(),
+      },
     ],
     [
       doCloud,
@@ -676,10 +800,13 @@ function App() {
       importPgn,
       importPgnFile,
       loadFen,
+      openSettings,
       resetPosition,
       runAnalysis,
+      sidebarOpen,
       stopAnalysis,
       toggleFlip,
+      toggleSidebar,
     ],
   );
 
@@ -721,7 +848,7 @@ function App() {
   }, [paletteOpen, toggleFlip]);
 
   return (
-    <div className="xq-app">
+    <div className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}`}>
       <header className="xq-titlebar">
         <div className="xq-brand">
           <span className="xq-brand__name">象棋X</span>
@@ -732,13 +859,55 @@ function App() {
             </span>
           ) : null}
         </div>
-        <div className="xq-engine__actions">
+        <div className="xq-titlebar__actions">
           <button
             type="button"
-            className="xq-btn xq-btn--ghost"
-            onClick={() => setSettingsOpen(true)}
+            className="xq-btn xq-btn--primary"
+            disabled={analyzing}
+            onClick={() => void runAnalysis()}
           >
-            配置引擎
+            开始分析
+          </button>
+          <button
+            type="button"
+            className="xq-btn"
+            disabled={!analyzing}
+            onClick={() => void stopAnalysis()}
+          >
+            停止
+          </button>
+          <button
+            type="button"
+            className="xq-btn"
+            onClick={() => setFenEditOpen(true)}
+          >
+            编辑局面
+          </button>
+          <button
+            type="button"
+            className="xq-btn"
+            onClick={toggleFlip}
+            title="翻转棋盘（F）"
+            aria-pressed={flipped}
+          >
+            {flipped ? "红方在上" : "红方在下"}
+          </button>
+          <button
+            type="button"
+            className="xq-btn"
+            onClick={toggleSidebar}
+            aria-pressed={sidebarOpen}
+          >
+            {sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
+          </button>
+          <button
+            type="button"
+            className="xq-btn xq-btn--icon"
+            onClick={() => openSettings("engine")}
+            title="配置"
+            aria-label="配置"
+          >
+            ⚙
           </button>
           <button
             type="button"
@@ -754,17 +923,6 @@ function App() {
       <div className="xq-shell">
         <main className="xq-canvas" aria-label="棋盘区">
           <div className="xq-board-stage">
-            <div className="xq-board-toolbar">
-              <button
-                type="button"
-                className="xq-btn"
-                onClick={toggleFlip}
-                title="翻转棋盘（F）"
-                aria-pressed={flipped}
-              >
-                {flipped ? "红方在上" : "红方在下"}
-              </button>
-            </div>
             <Board
               board={game.board}
               selected={selected}
@@ -772,62 +930,42 @@ function App() {
               hints={hints}
               arrows={arrows}
               flipped={flipped}
+              sideToMove={game.side}
+              rejectSq={rejectSq}
+              moveAnim={moveAnim}
               onSquareClick={(sq) => void onSquareClick(sq)}
             />
           </div>
         </main>
 
-        <aside className="xq-sidebar" aria-label="分析侧栏">
-          <section className="xq-panel" aria-label="局面">
-            <header className="xq-panel__head">
-              <h2>局面</h2>
-              <div className="xq-engine__actions">
-                <button type="button" className="xq-btn" onClick={() => loadFen(fenDraft)}>
-                  应用局面
-                </button>
-              </div>
-            </header>
-            <textarea
-              className="xq-fen"
-              rows={3}
-              value={fenDraft}
-              onChange={(e) => setFenDraft(e.target.value)}
+        {sidebarOpen ? (
+          <aside className="xq-sidebar" aria-label="分析侧栏">
+            <MoveList
+              moves={game.moves}
+              currentPly={game.viewPly}
+              onSelectPly={(ply) => void selectPly(ply)}
             />
-            {cloudText ? <p className="xq-engine__hint">{cloudText}</p> : null}
-          </section>
-          <MoveList
-            moves={game.moves}
-            currentPly={game.viewPly}
-            onSelectPly={(ply) => void selectPly(ply)}
-          />
-          <EnginePanel
-            analyzing={analyzing}
-            onStart={() => void runAnalysis()}
-            onStop={() => void stopAnalysis()}
-            lines={lines}
-            realEngine={useRealEngine}
-            multipv={multipv}
-            onMultipv={setMultipv}
-            thinkMode={thinkMode}
-            onThinkMode={setThinkMode}
-            thinktimeSec={thinktimeSec}
-            onThinktimeSec={setThinktimeSec}
-            thinkdepth={thinkdepth}
-            onThinkdepth={setThinkdepth}
-            ponder={ponder}
-            onPonder={setPonder}
-            options={engineOptions}
-            onSetOption={(n, v) => void onSetOption(n, v)}
-          />
-          <ConnectPanel onApplyFen={loadFen} onStatus={setStatus} />
-        </aside>
+            <EnginePanel
+              analyzing={analyzing}
+              onStart={() => void runAnalysis()}
+              onStop={() => void stopAnalysis()}
+              onConfigure={() => openSettings("engine")}
+              lines={lines}
+              realEngine={useRealEngine}
+              thinkMode={thinkMode}
+            />
+            {cloudText ? (
+              <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>
+            ) : null}
+          </aside>
+        ) : null}
       </div>
 
       <footer className="xq-status" role="status">
         <span>{status}</span>
         <span className="xq-status__fen" title={fen}>
-          {game.side === "red" ? "红" : "黑"} · 第 {game.viewPly}/{game.moves.length} 手 ·{" "}
-          {fen.split(" ")[0]}
+          {game.side === "red" ? "红" : "黑"} · 第 {game.viewPly}/
+          {game.moves.length} 手 · {fen.split(" ")[0]}
         </span>
       </footer>
 
@@ -847,18 +985,32 @@ function App() {
 
       <EngineSettings
         open={settingsOpen}
+        tab={settingsTab}
+        onTab={setSettingsTab}
         path={enginePath}
         workDir={engineWorkDir}
         evalFile={evalFile}
         threads={threads}
         hashMb={hashMb}
         rememberFen={rememberFen}
+        multipv={multipv}
+        thinkMode={thinkMode}
+        thinktimeSec={thinktimeSec}
+        thinkdepth={thinkdepth}
+        ponder={ponder}
+        uiScale={uiScale}
         onPath={setEnginePath}
         onWorkDir={setEngineWorkDir}
         onEvalFile={setEvalFile}
         onThreads={setThreads}
         onHashMb={setHashMb}
         onRememberFen={setRememberFen}
+        onMultipv={setMultipv}
+        onThinkMode={setThinkMode}
+        onThinktimeSec={setThinktimeSec}
+        onThinkdepth={setThinkdepth}
+        onPonder={setPonder}
+        onUiScale={setUiScale}
         onPickBinary={() => {
           void pickEngineBinary().then((p) => {
             if (p) setEnginePath(p);
@@ -871,10 +1023,76 @@ function App() {
         }}
         onSave={() => void saveEngineSettings()}
         onClose={() => setSettingsOpen(false)}
+        onApplyFen={loadFen}
+        onStatus={setStatus}
       />
 
+      {fenEditOpen ? (
+        <div
+          className="xq-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="编辑局面"
+        >
+          <div className="xq-modal__card">
+            <header className="xq-panel__head">
+              <h2>编辑局面</h2>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => setFenEditOpen(false)}
+              >
+                关闭
+              </button>
+            </header>
+            <p className="xq-engine__hint">粘贴 FEN 后应用；也可复制当前局面。</p>
+            <textarea
+              className="xq-fen"
+              rows={4}
+              value={fenDraft}
+              onChange={(e) => setFenDraft(e.target.value)}
+            />
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                onClick={() => {
+                  loadFen(fenDraft);
+                  setFenEditOpen(false);
+                }}
+              >
+                应用局面
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(fen).then(() => {
+                    setStatus("局面已复制");
+                  });
+                }}
+              >
+                复制当前
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={resetPosition}
+              >
+                复位开局
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {pgnPasteOpen ? (
-        <div className="xq-modal" role="dialog" aria-modal="true" aria-label="导入棋谱">
+        <div
+          className="xq-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="导入棋谱"
+        >
           <div className="xq-modal__card">
             <header className="xq-panel__head">
               <h2>导入棋谱</h2>

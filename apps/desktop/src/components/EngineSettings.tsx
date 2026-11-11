@@ -1,105 +1,322 @@
+import type { ReactNode } from "react";
+import type { ThinkMode } from "./EnginePanel";
+import type { UiScale } from "../prefs";
+import { ConnectPanel } from "./ConnectPanel";
+
+export type SettingsTab = "engine" | "display" | "connect" | "help";
+
 type EngineSettingsProps = {
   open: boolean;
+  tab: SettingsTab;
+  onTab: (t: SettingsTab) => void;
   path: string;
   workDir: string;
   evalFile: string;
   threads: string;
   hashMb: string;
   rememberFen: boolean;
+  multipv: number;
+  thinkMode: ThinkMode;
+  thinktimeSec: number;
+  thinkdepth: number;
+  ponder: boolean;
+  uiScale: UiScale;
   onPath: (v: string) => void;
   onWorkDir: (v: string) => void;
   onEvalFile: (v: string) => void;
   onThreads: (v: string) => void;
   onHashMb: (v: string) => void;
   onRememberFen: (v: boolean) => void;
+  onMultipv: (n: number) => void;
+  onThinkMode: (m: ThinkMode) => void;
+  onThinktimeSec: (n: number) => void;
+  onThinkdepth: (n: number) => void;
+  onPonder: (v: boolean) => void;
+  onUiScale: (s: UiScale) => void;
   onPickBinary: () => void;
   onPickEval: () => void;
   onSave: () => void;
   onClose: () => void;
+  onApplyFen: (fen: string) => void;
+  onStatus: (msg: string) => void;
 };
+
+const TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "engine", label: "引擎" },
+  { id: "display", label: "显示" },
+  { id: "connect", label: "连线" },
+  { id: "help", label: "说明" },
+];
+
+function Section({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="xq-settings__section">
+      <h3>{title}</h3>
+      {hint ? <p className="xq-engine__hint">{hint}</p> : null}
+      {children}
+    </section>
+  );
+}
 
 export function EngineSettings({
   open,
+  tab,
+  onTab,
   path,
   workDir,
   evalFile,
   threads,
   hashMb,
   rememberFen,
+  multipv,
+  thinkMode,
+  thinktimeSec,
+  thinkdepth,
+  ponder,
+  uiScale,
   onPath,
   onWorkDir,
   onEvalFile,
   onThreads,
   onHashMb,
   onRememberFen,
+  onMultipv,
+  onThinkMode,
+  onThinktimeSec,
+  onThinkdepth,
+  onPonder,
+  onUiScale,
   onPickBinary,
   onPickEval,
   onSave,
   onClose,
+  onApplyFen,
+  onStatus,
 }: EngineSettingsProps) {
   if (!open) return null;
   return (
-    <div className="xq-modal" role="dialog" aria-modal="true" aria-label="配置引擎">
-      <div className="xq-modal__card">
+    <div className="xq-modal" role="dialog" aria-modal="true" aria-label="配置">
+      <div className="xq-modal__card xq-modal__card--settings">
         <header className="xq-panel__head">
-          <h2>配置引擎</h2>
+          <h2>配置</h2>
           <button type="button" className="xq-btn" onClick={onClose}>
             关闭
           </button>
         </header>
-        <p className="xq-engine__hint">
-          引擎与 NNUE 需自备（不随安装包分发）。推荐 Pikafish + pikafish.nnue。
-        </p>
-        <div className="xq-engine__opts xq-engine__opts--engine">
-          <label>
-            可执行文件
-            <input type="text" value={path} onChange={(e) => onPath(e.target.value)} />
-          </label>
-          <button type="button" className="xq-btn" onClick={onPickBinary}>
-            浏览…
-          </button>
-          <label>
-            工作目录
-            <input
-              type="text"
-              value={workDir}
-              onChange={(e) => onWorkDir(e.target.value)}
-              placeholder="默认同引擎目录"
+
+        <nav className="xq-settings__tabs" aria-label="配置分区">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={
+                tab === t.id
+                  ? "xq-settings__tab xq-settings__tab--active"
+                  : "xq-settings__tab"
+              }
+              onClick={() => onTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        {tab === "engine" ? (
+          <>
+            <Section
+              title="引擎文件"
+              hint="引擎与 NNUE 需自备（不随安装包分发）。推荐 Pikafish + pikafish.nnue。"
+            >
+              <div className="xq-engine__opts xq-engine__opts--engine">
+                <label>
+                  可执行文件
+                  <input
+                    type="text"
+                    value={path}
+                    onChange={(e) => onPath(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickBinary}>
+                  浏览…
+                </button>
+                <label>
+                  工作目录
+                  <input
+                    type="text"
+                    value={workDir}
+                    onChange={(e) => onWorkDir(e.target.value)}
+                    placeholder="默认同引擎目录"
+                  />
+                </label>
+                <label>
+                  评估文件（NNUE）
+                  <input
+                    type="text"
+                    value={evalFile}
+                    onChange={(e) => onEvalFile(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickEval}>
+                  浏览评估文件…
+                </button>
+                <label>
+                  线程数
+                  <input
+                    type="text"
+                    value={threads}
+                    onChange={(e) => onThreads(e.target.value)}
+                  />
+                </label>
+                <label>
+                  哈希（MB）
+                  <input
+                    type="text"
+                    value={hashMb}
+                    onChange={(e) => onHashMb(e.target.value)}
+                  />
+                </label>
+                <label className="xq-engine__check">
+                  <input
+                    type="checkbox"
+                    checked={rememberFen}
+                    onChange={(e) => onRememberFen(e.target.checked)}
+                  />
+                  记住最后局面
+                </label>
+              </div>
+            </Section>
+            <Section title="分析参数" hint="开始分析时使用；也可随时在此调整。">
+              <div className="xq-engine__opts">
+                <label>
+                  多变线路
+                  <select
+                    value={multipv}
+                    onChange={(e) => onMultipv(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  思考方式
+                  <select
+                    value={thinkMode}
+                    onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
+                  >
+                    <option value="infinite">持续分析</option>
+                    <option value="movetime">限时</option>
+                    <option value="depth">限深度</option>
+                  </select>
+                </label>
+                {thinkMode === "movetime" ? (
+                  <label>
+                    秒数
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={thinktimeSec}
+                      onChange={(e) =>
+                        onThinktimeSec(Number(e.target.value) || 1)
+                      }
+                    />
+                  </label>
+                ) : null}
+                {thinkMode === "depth" ? (
+                  <label>
+                    深度
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={thinkdepth}
+                      onChange={(e) =>
+                        onThinkdepth(Number(e.target.value) || 8)
+                      }
+                    />
+                  </label>
+                ) : null}
+                <label className="xq-engine__check">
+                  <input
+                    type="checkbox"
+                    checked={ponder}
+                    onChange={(e) => onPonder(e.target.checked)}
+                  />
+                  后台思考
+                </label>
+              </div>
+            </Section>
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                onClick={onSave}
+              >
+                保存并应用
+              </button>
+            </div>
+          </>
+        ) : null}
+
+        {tab === "display" ? (
+          <Section
+            title="界面字号"
+            hint="照顾阅读舒适度；棋盘格子随窗口自适应，不随字号强制放大。"
+          >
+            <div className="xq-engine__opts">
+              <label>
+                字号档位
+                <select
+                  value={uiScale}
+                  onChange={(e) => onUiScale(e.target.value as UiScale)}
+                >
+                  <option value="standard">标准</option>
+                  <option value="large">大</option>
+                  <option value="xlarge">特大</option>
+                </select>
+              </label>
+            </div>
+          </Section>
+        ) : null}
+
+        {tab === "connect" ? (
+          <Section
+            title="连线（实验）"
+            hint="非正式功能：当前为进程内 Mock，非真截窗。"
+          >
+            <ConnectPanel
+              embedded
+              onApplyFen={onApplyFen}
+              onStatus={onStatus}
             />
-          </label>
-          <label>
-            评估文件（NNUE）
-            <input
-              type="text"
-              value={evalFile}
-              onChange={(e) => onEvalFile(e.target.value)}
-            />
-          </label>
-          <button type="button" className="xq-btn" onClick={onPickEval}>
-            浏览评估文件…
-          </button>
-          <label>
-            线程数
-            <input type="text" value={threads} onChange={(e) => onThreads(e.target.value)} />
-          </label>
-          <label>
-            哈希（MB）
-            <input type="text" value={hashMb} onChange={(e) => onHashMb(e.target.value)} />
-          </label>
-          <label className="xq-engine__check">
-            <input
-              type="checkbox"
-              checked={rememberFen}
-              onChange={(e) => onRememberFen(e.target.checked)}
-            />
-            记住最后局面
-          </label>
-        </div>
-        <div className="xq-engine__actions">
-          <button type="button" className="xq-btn xq-btn--primary" onClick={onSave}>
-            保存并应用
-          </button>
-        </div>
+          </Section>
+        ) : null}
+
+        {tab === "help" ? (
+          <Section title="操作说明">
+            <ul className="xq-settings__help">
+              <li>单击己方棋子选中，再点目标格走子；再点同一格取消。</li>
+              <li>空位合法点为圆点，可吃子目标为圆环。</li>
+              <li>非法落子会提示并播放错误音，选中保留以便改点。</li>
+              <li>
+                快捷键：<kbd>Ctrl/Cmd+K</kbd> 命令面板 · <kbd>F</kbd> 翻转 ·{" "}
+                <kbd>←</kbd>/<kbd>→</kbd> 复盘。
+              </li>
+              <li>开始/停止分析、编辑局面、翻转在顶栏常显，不依赖侧栏。</li>
+            </ul>
+          </Section>
+        ) : null}
       </div>
     </div>
   );
