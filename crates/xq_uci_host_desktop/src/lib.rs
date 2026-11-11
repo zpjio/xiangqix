@@ -230,21 +230,59 @@ impl EngineHost {
         Ok(())
     }
 
-    /// Go movetime; return bestmove and last info (if any observed before bestmove).
+    pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), HostError> {
+        self.ensure_alive()?;
+        self.write_line(&format!("setoption name {name} value {value}"))
+    }
+
+    /// Shark-style thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
+    pub fn go_thinktype(
+        &mut self,
+        thinktype: u8,
+        thinktime_sec: u64,
+        thinkdepth: u32,
+        timeout: Duration,
+    ) -> Result<(BestMove, Vec<Info>), HostError> {
+        self.ensure_alive()?;
+        let cmd = match thinktype {
+            1 => format!("go depth {thinkdepth}"),
+            _ => {
+                let ms = thinktime_sec.saturating_mul(1000).max(50);
+                format!("go movetime {ms}")
+            }
+        };
+        self.write_line(&cmd)?;
+        self.collect_go(timeout)
+    }
+
+    /// Go movetime; return bestmove and infos collected (MultiPV friendly).
     pub fn go_movetime(
         &mut self,
         movetime_ms: u64,
         timeout: Duration,
     ) -> Result<(BestMove, Option<Info>), HostError> {
+        let (bm, infos) = self.go_movetime_infos(movetime_ms, timeout)?;
+        Ok((bm, infos.into_iter().next_back()))
+    }
+
+    pub fn go_movetime_infos(
+        &mut self,
+        movetime_ms: u64,
+        timeout: Duration,
+    ) -> Result<(BestMove, Vec<Info>), HostError> {
         self.ensure_alive()?;
         self.write_line(&format!("go movetime {movetime_ms}"))?;
+        self.collect_go(timeout)
+    }
+
+    fn collect_go(&mut self, timeout: Duration) -> Result<(BestMove, Vec<Info>), HostError> {
         let deadline = Instant::now() + timeout;
-        let mut last_info = None;
+        let mut infos = Vec::new();
         loop {
             let line = self.recv_until(deadline, |_| true)?;
             match line {
-                EngineLine::Info(info) => last_info = Some(info),
-                EngineLine::BestMove(bm) => return Ok((bm, last_info)),
+                EngineLine::Info(info) => infos.push(info),
+                EngineLine::BestMove(bm) => return Ok((bm, infos)),
                 _ => {}
             }
         }

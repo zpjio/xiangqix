@@ -24,6 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xq_uci_host_desktop = { path = "../../../crates/xq_uci_host_desktop" }
 xq_uci_wire = { path = "../../../crates/xq_uci_wire" }
+xq_rules = { path = "../../../crates/xq_rules" }
+xq_pgn = { path = "../../../crates/xq_pgn" }
+xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

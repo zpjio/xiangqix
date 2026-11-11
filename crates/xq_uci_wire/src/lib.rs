@@ -1,6 +1,6 @@
 //! Parse UCI engine → GUI lines (XiangqiX). No process I/O here.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Score {
     Cp(i32),
     Mate(i32),
