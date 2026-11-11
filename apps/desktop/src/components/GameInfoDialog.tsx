@@ -1,0 +1,214 @@
+import { useEffect, useState, type ChangeEvent } from "react";
+
+export type GameInfoFields = {
+  red: string;
+  black: string;
+  event: string;
+  site: string;
+  date: string;
+  result: string;
+  opening: string;
+};
+
+export type GameInfoDialogProps = {
+  open: boolean;
+  title?: string;
+  initial: GameInfoFields;
+  onClose: () => void;
+  onSave: (fields: GameInfoFields) => void | Promise<void>;
+};
+
+const RESULT_OPTIONS = [
+  { value: "*", label: "未定 *" },
+  { value: "1-0", label: "红胜 1-0" },
+  { value: "0-1", label: "黑胜 0-1" },
+  { value: "1/2-1/2", label: "和棋 1/2-1/2" },
+] as const;
+
+export function emptyGameInfo(): GameInfoFields {
+  return {
+    red: "",
+    black: "",
+    event: "",
+    site: "",
+    date: "",
+    result: "*",
+    opening: "",
+  };
+}
+
+export function gameInfoFromHeaders(
+  headers: Record<string, string>,
+  result = "*",
+): GameInfoFields {
+  return {
+    red: headers.Red ?? "",
+    black: headers.Black ?? "",
+    event: headers.Event ?? "",
+    site: headers.Site ?? "",
+    date: headers.Date ?? "",
+    result: result || headers.Result || "*",
+    opening: headers.Opening ?? "",
+  };
+}
+
+export function headersFromGameInfo(
+  fields: GameInfoFields,
+  base: Record<string, string> = {},
+): { headers: Record<string, string>; result: string } {
+  const headers = { ...base };
+  const setOrClear = (key: string, value: string) => {
+    const v = value.trim();
+    if (v) headers[key] = v;
+    else delete headers[key];
+  };
+  setOrClear("Red", fields.red);
+  setOrClear("Black", fields.black);
+  setOrClear("Event", fields.event);
+  setOrClear("Site", fields.site);
+  setOrClear("Date", fields.date);
+  setOrClear("Opening", fields.opening);
+  const result = fields.result.trim() || "*";
+  headers.Result = result;
+  return { headers, result };
+}
+
+export function GameInfoDialog({
+  open,
+  title = "编辑棋局",
+  initial,
+  onClose,
+  onSave,
+}: GameInfoDialogProps) {
+  const [fields, setFields] = useState<GameInfoFields>(initial);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) setFields(initial);
+  }, [open, initial]);
+
+  if (!open) return null;
+
+  const set =
+    (key: keyof GameInfoFields) =>
+    (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+      setFields((f) => ({ ...f, [key]: e.target.value }));
+    };
+
+  return (
+    <div
+      className="xq-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <div className="xq-modal__card xq-modal__card--game-info">
+        <header className="xq-panel__head">
+          <h2>{title}</h2>
+          <button type="button" className="xq-btn" onClick={onClose}>
+            关闭
+          </button>
+        </header>
+        <p className="xq-library__hint">
+          修改对局信息（选手、赛事、结果等）。摆子/FEN 请用「编辑局面」。
+        </p>
+        <div className="xq-game-info__grid">
+          <label className="xq-game-info__field">
+            <span>红方</span>
+            <input
+              className="xq-input"
+              value={fields.red}
+              onChange={set("red")}
+              autoComplete="off"
+            />
+          </label>
+          <label className="xq-game-info__field">
+            <span>黑方</span>
+            <input
+              className="xq-input"
+              value={fields.black}
+              onChange={set("black")}
+              autoComplete="off"
+            />
+          </label>
+          <label className="xq-game-info__field">
+            <span>赛事</span>
+            <input
+              className="xq-input"
+              value={fields.event}
+              onChange={set("event")}
+              autoComplete="off"
+            />
+          </label>
+          <label className="xq-game-info__field">
+            <span>地点</span>
+            <input
+              className="xq-input"
+              value={fields.site}
+              onChange={set("site")}
+              autoComplete="off"
+            />
+          </label>
+          <label className="xq-game-info__field">
+            <span>日期</span>
+            <input
+              className="xq-input"
+              value={fields.date}
+              onChange={set("date")}
+              placeholder="yyyy.mm.dd"
+              autoComplete="off"
+            />
+          </label>
+          <label className="xq-game-info__field">
+            <span>结果</span>
+            <select
+              className="xq-input"
+              value={fields.result}
+              onChange={set("result")}
+            >
+              {RESULT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="xq-game-info__field xq-game-info__field--wide">
+            <span>开局</span>
+            <input
+              className="xq-input"
+              value={fields.opening}
+              onChange={set("opening")}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        <div className="xq-engine__actions">
+          <button
+            type="button"
+            className="xq-btn xq-btn--primary"
+            disabled={busy}
+            onClick={() => {
+              void (async () => {
+                setBusy(true);
+                try {
+                  await onSave(fields);
+                  onClose();
+                } catch {
+                  /* keep dialog open; caller reports status */
+                } finally {
+                  setBusy(false);
+                }
+              })();
+            }}
+          >
+            保存
+          </button>
+          <button type="button" className="xq-btn" onClick={onClose}>
+            取消
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

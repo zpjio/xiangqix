@@ -529,7 +529,12 @@ pub fn rules_replay(
 
 #[tauri::command]
 pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
-    let g = Game::parse(&text)?;
+    let mut games = Game::parse_multi(&text)?;
+    if games.is_empty() {
+        return Err("未解析到对局".into());
+    }
+    let game_count = games.len();
+    let g = games.remove(0);
     let end = g.replay_from_start()?;
     Ok(serde_json::json!({
         "headers": g.headers,
@@ -537,24 +542,20 @@ pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
         "result": g.result,
         "endFen": end.to_fen(),
         "startFen": g.headers.get("FEN").cloned().unwrap_or_else(|| START_FEN.to_string()),
+        "gameCount": game_count,
     }))
 }
 
 #[tauri::command]
-pub fn pgn_export(moves: Vec<String>, result: Option<String>) -> String {
-    let mut out = String::from("[Event \"XiangqiX\"]\n[Result \"");
-    out.push_str(result.as_deref().unwrap_or("*"));
-    out.push_str("\"]\n\n");
-    for (i, mv) in moves.iter().enumerate() {
-        if i % 2 == 0 {
-            out.push_str(&format!("{}. ", i / 2 + 1));
-        }
-        out.push_str(mv);
-        out.push(' ');
-    }
-    out.push_str(result.as_deref().unwrap_or("*"));
-    out.push('\n');
-    out
+pub fn pgn_export(
+    moves: Vec<String>,
+    result: Option<String>,
+    headers: Option<std::collections::BTreeMap<String, String>>,
+) -> String {
+    let mut map = headers.unwrap_or_default();
+    map.entry("Event".into())
+        .or_insert_with(|| "XiangqiX".into());
+    Game::from_moves(moves, result, map).export()
 }
 
 #[tauri::command]

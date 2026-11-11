@@ -1,0 +1,21 @@
+[Game "Chinese Chess"]
+[Event "XiangqiX multi fixture A"]
+[Site "?"]
+[Date "2026.11.11"]
+[Red "RedA"]
+[Black "BlackA"]
+[Result "1-0"]
+[Format "ICCS"]
+
+1. h2e2 h9g7 2. e2e6 1-0
+
+[Game "Chinese Chess"]
+[Event "XiangqiX multi fixture B"]
+[Site "?"]
+[Date "2026.11.11"]
+[Red "RedB"]
+[Black "BlackB"]
+[Result "0-1"]
+[Format "ICCS"]
+
+1. h2e2 h7e7 2. e2e6 e7e3 0-1
