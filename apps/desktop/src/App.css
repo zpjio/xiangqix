@@ -631,10 +631,6 @@ button {
   stroke-width: 0.052;
 }
 
-.xq-board-line--elephant {
-  stroke-width: 0.042;
-}
-
 .xq-board-mark {
   stroke: var(--xq-board-line);
   stroke-width: 0.032;

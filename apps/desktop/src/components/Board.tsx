@@ -195,26 +195,6 @@ function BoardLines({ flipped }: { flipped: boolean }) {
     </g>
   );
 
-  /** 象走田字 — diagonals of each elephant field (both camps). */
-  const elephantField = (
-    homeFile: number,
-    homeRank: number,
-    towardRiver: 1 | -1,
-    key: string,
-  ) => {
-    const mid = homeRank + towardRiver * 2;
-    const far = homeRank + towardRiver * 4;
-    const cls = "xq-board-line xq-board-line--elephant";
-    return (
-      <g key={key}>
-        {diag(homeFile, homeRank, homeFile - 2, mid, cls, `${key}-a`)}
-        {diag(homeFile, homeRank, homeFile + 2, mid, cls, `${key}-b`)}
-        {diag(homeFile - 2, mid, homeFile, far, cls, `${key}-c`)}
-        {diag(homeFile + 2, mid, homeFile, far, cls, `${key}-d`)}
-      </g>
-    );
-  };
-
   const riverMidY = (yOf(4) + yOf(5)) / 2;
   const leftLabel = flipped ? "汉界" : "楚河";
   const rightLabel = flipped ? "楚河" : "汉界";
@@ -229,10 +209,6 @@ function BoardLines({ flipped }: { flipped: boolean }) {
       {lines}
       {palace(3, 0, 5, 2, "pal-red")}
       {palace(3, 7, 5, 9, "pal-black")}
-      {elephantField(2, 0, 1, "ele-red-l")}
-      {elephantField(6, 0, 1, "ele-red-r")}
-      {elephantField(2, 9, -1, "ele-black-l")}
-      {elephantField(6, 9, -1, "ele-black-r")}
       {POSITION_MARKS.map(([f, r]) =>
         positionMark(xOf(f), yOf(r), `m-${f}-${r}`),
       )}
