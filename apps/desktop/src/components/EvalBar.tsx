@@ -54,7 +54,13 @@ export function EvalBar({
           </>
         )}
       </div>
-      <span className="xq-eval-bar__label">{plainShort}</span>
+      <span className="xq-eval-bar__label" aria-hidden>
+        {[...plainShort].map((ch, i) => (
+          <span key={`${ch}-${i}`} className="xq-eval-bar__label-ch">
+            {ch}
+          </span>
+        ))}
+      </span>
     </div>
   );
 }
