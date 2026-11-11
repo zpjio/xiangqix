@@ -217,6 +217,7 @@ button {
 }
 
 .xq-shell {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
   min-height: 0;
@@ -406,11 +407,68 @@ button {
 }
 
 .xq-sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   border-left: 1px solid var(--xq-border-soft);
   background: color-mix(in srgb, var(--xq-bg-elevated) 92%, transparent);
+}
+
+.xq-sidebar__collapse,
+.xq-sidebar__reopen {
+  appearance: none;
+  border: 1px solid var(--xq-border-soft);
+  background: color-mix(in srgb, var(--xq-bg-elevated) 88%, var(--xq-bg-panel));
+  color: var(--xq-text-muted);
+  cursor: pointer;
+  font-size: 1.15rem;
+  line-height: 1;
+  padding: 0;
+  z-index: 4;
+  transition:
+    color 120ms ease,
+    background 120ms ease,
+    border-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.xq-sidebar__collapse:hover,
+.xq-sidebar__collapse:focus-visible,
+.xq-sidebar__reopen:hover,
+.xq-sidebar__reopen:focus-visible {
+  color: var(--xq-text);
+  background: color-mix(in srgb, var(--xq-accent-soft) 16%, var(--xq-bg-panel));
+  border-color: color-mix(in srgb, var(--xq-accent-soft) 40%, var(--xq-border-soft));
+  outline: none;
+}
+
+.xq-sidebar__collapse {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 1.35rem;
+  min-height: 2.4rem;
+  border-radius: var(--xq-radius);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--xq-bg) 55%, transparent);
+}
+
+.xq-sidebar__reopen {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translate(0, -50%);
+  width: 1.35rem;
+  min-height: 3rem;
+  border-right: 0;
+  border-radius: var(--xq-radius) 0 0 var(--xq-radius);
+  opacity: 0.72;
+}
+
+.xq-sidebar__reopen:hover,
+.xq-sidebar__reopen:focus-visible {
+  opacity: 1;
 }
 
 .xq-sidebar__cloud {
@@ -1513,6 +1571,14 @@ button {
   .xq-sidebar {
     border-left: 0;
     border-top: 1px solid var(--xq-border-soft);
+  }
+
+  .xq-sidebar__collapse {
+    left: 50%;
+    top: 0;
+    transform: translate(-50%, -50%);
+    width: 2.4rem;
+    min-height: 1.35rem;
   }
 
   .xq-board-wrap {

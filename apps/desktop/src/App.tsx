@@ -1670,16 +1670,6 @@ function App() {
             >
               翻转
             </button>
-            <button
-              type="button"
-              className="xq-btn"
-              onClick={toggleSidebar}
-              aria-pressed={sidebarOpen}
-              aria-label={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
-              title={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
-            >
-              侧栏
-            </button>
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="工具">
             <button
@@ -1766,6 +1756,15 @@ function App() {
 
         {sidebarOpen ? (
           <aside className="xq-sidebar" aria-label="分析侧栏">
+            <button
+              type="button"
+              className="xq-sidebar__collapse"
+              onClick={toggleSidebar}
+              title="隐藏侧栏"
+              aria-label="隐藏侧栏"
+            >
+              ‹
+            </button>
             <MoveList
               moves={displayMoves}
               currentPly={displayViewPly}
@@ -1794,7 +1793,17 @@ function App() {
               <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>
             ) : null}
           </aside>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="xq-sidebar__reopen"
+            onClick={toggleSidebar}
+            title="显示侧栏"
+            aria-label="显示侧栏"
+          >
+            ›
+          </button>
+        )}
       </div>
 
       <footer className="xq-status" role="status">
