@@ -490,4 +490,85 @@ mod tests {
         });
         assert!(s.start().is_ok());
     }
+
+    fn render_grid(grid: &[[char; 9]; 10], geo: &BoardGeometry, level: u8) -> GrayImage {
+        let w = geo.origin_x + 9 * geo.cell_w;
+        let h = geo.origin_y + 10 * geo.cell_h;
+        let mut frame = GrayImage::new(w, h, 8);
+        for rank in 0..10u8 {
+            for file in 0..9u8 {
+                if grid[rank as usize][file as usize] == '.' {
+                    continue;
+                }
+                let (cx, cy) = geo.cell_center(file, rank);
+                frame.stamp_rect(cx.saturating_sub(1), cy.saturating_sub(1), 3, 3, level);
+            }
+        }
+        frame
+    }
+
+    /// P4/P5 gate: 20 consecutive single-piece moves, classify + UCI diff ≥ 90%.
+    #[test]
+    fn synthetic_twenty_move_accuracy_gate() {
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 8,
+            cell_h: 8,
+        };
+        let tmpl = Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 220),
+        };
+        // 20 rook slides on rank 0 / file shuttle (fixed window size).
+        let path: [(u8, u8); 21] = [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (6, 0),
+            (7, 0),
+            (8, 0),
+            (8, 1),
+            (8, 2),
+            (8, 3),
+            (7, 3),
+            (6, 3),
+            (5, 3),
+            (4, 3),
+            (3, 3),
+            (2, 3),
+            (1, 3),
+            (0, 3),
+            (0, 4),
+        ];
+        let mut ok = 0u32;
+        let mut prev_grid = [['.'; 9]; 10];
+        prev_grid[0][0] = 'R';
+        for i in 0..20 {
+            let (ff, fr) = path[i];
+            let (tf, tr) = path[i + 1];
+            let mut next = [['.'; 9]; 10];
+            next[tr as usize][tf as usize] = 'R';
+            let expected = format!("{}{}{}{}", (b'a' + ff) as char, fr, (b'a' + tf) as char, tr);
+            let frame = render_grid(&next, &geo, 220);
+            let classified = classify_board(&frame, &geo, std::slice::from_ref(&tmpl), 40);
+            let fen_ok = classified[tr as usize][tf as usize] == 'R'
+                && classified.iter().flatten().filter(|&&c| c == 'R').count() == 1;
+            let uci_ok =
+                diff_grids_to_uci(&prev_grid, &classified).as_deref() == Some(expected.as_str());
+            if fen_ok && uci_ok {
+                ok += 1;
+            }
+            prev_grid = classified;
+        }
+        let rate = ok as f64 / 20.0;
+        assert!(
+            rate >= 0.90,
+            "connect synthetic accuracy {ok}/20 = {rate:.2} < 0.90"
+        );
+    }
 }

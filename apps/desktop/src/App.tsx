@@ -39,6 +39,7 @@ import {
   type BoardGrid,
   type Side,
 } from "./fen";
+import { loadPrefs, savePrefs } from "./prefs";
 import "./App.css";
 
 type GameState = {
@@ -84,6 +85,7 @@ function lastMoveFromUci(uci: string | undefined): {
 }
 
 function App() {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
   const [game, setGame] = useState<GameState>(initialState);
   const [selected, setSelected] = useState<SquareRef | null>(null);
   const [hints, setHints] = useState<SquareRef[]>([]);
@@ -92,17 +94,32 @@ function App() {
   const [status, setStatus] = useState("就绪");
   const [useRealEngine, setUseRealEngine] = useState(false);
   const [liveLines, setLiveLines] = useState<MultiPvLine[]>([]);
-  const [multipv, setMultipv] = useState(3);
-  const [thinkMode, setThinkMode] = useState<ThinkMode>("infinite");
-  const [thinktimeSec, setThinktimeSec] = useState(1);
-  const [thinkdepth, setThinkdepth] = useState(12);
-  const [ponder, setPonder] = useState(false);
+  const [multipv, setMultipv] = useState(initialPrefs.multipv);
+  const [thinkMode, setThinkMode] = useState<ThinkMode>(initialPrefs.thinkMode);
+  const [thinktimeSec, setThinktimeSec] = useState(initialPrefs.thinktimeSec);
+  const [thinkdepth, setThinkdepth] = useState(initialPrefs.thinkdepth);
+  const [ponder, setPonder] = useState(initialPrefs.ponder);
+  const [flipped, setFlipped] = useState(initialPrefs.flipped);
   const [fenDraft, setFenDraft] = useState(START_FEN);
   const [cloudText, setCloudText] = useState("");
   const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
+  const selectPlyRef = useRef<(ply: number) => void>(() => undefined);
+  const gameRef = useRef(game);
+  gameRef.current = game;
+
+  useEffect(() => {
+    savePrefs({
+      multipv,
+      thinkMode,
+      thinktimeSec,
+      thinkdepth,
+      ponder,
+      flipped,
+    });
+  }, [multipv, thinkMode, thinktimeSec, thinkdepth, ponder, flipped]);
 
   const mockLines = useMockAnalysis(analyzing && !useRealEngine);
   const lines = useRealEngine ? liveLines : mockLines;
@@ -476,11 +493,24 @@ function App() {
     }
   }, []);
 
+  selectPlyRef.current = (ply: number) => {
+    void selectPly(ply);
+  };
+
   const actions: PaletteAction[] = useMemo(
     () => [
       { id: "analysis.start", label: "开始分析", hint: "引擎", run: () => void runAnalysis() },
       { id: "analysis.stop", label: "停止分析", hint: "引擎", run: () => void stopAnalysis() },
       { id: "position.reset", label: "复位开局", hint: "棋盘", run: resetPosition },
+      {
+        id: "board.flip",
+        label: "翻转棋盘",
+        hint: "棋盘",
+        run: () => {
+          setFlipped((f) => !f);
+          setStatus("已翻转棋盘");
+        },
+      },
       {
         id: "fen.apply",
         label: "应用 FEN 草稿",
@@ -521,15 +551,41 @@ function App() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if (typing || paletteOpen) return;
+      const g = gameRef.current;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        selectPlyRef.current(Math.max(0, g.viewPly - 1));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        selectPlyRef.current(Math.min(g.moves.length, g.viewPly + 1));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        selectPlyRef.current(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        selectPlyRef.current(g.moves.length);
+      } else if (e.key.toLowerCase() === "f" && !mod) {
+        e.preventDefault();
+        setFlipped((v) => !v);
+        setStatus("已翻转棋盘");
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [paletteOpen]);
 
   return (
     <div className="xq-app">
@@ -556,6 +612,7 @@ function App() {
             lastMove={game.lastMove}
             hints={hints}
             arrows={arrows}
+            flipped={flipped}
             onSquareClick={(sq) => void onSquareClick(sq)}
           />
         </main>
@@ -564,9 +621,22 @@ function App() {
           <section className="xq-panel" aria-label="FEN">
             <header className="xq-panel__head">
               <h2>局面</h2>
-              <button type="button" className="xq-btn" onClick={() => loadFen(fenDraft)}>
-                应用 FEN
-              </button>
+              <div className="xq-engine__actions">
+                <button
+                  type="button"
+                  className="xq-btn"
+                  onClick={() => {
+                    setFlipped((f) => !f);
+                    setStatus("已翻转棋盘");
+                  }}
+                  title="F"
+                >
+                  翻转
+                </button>
+                <button type="button" className="xq-btn" onClick={() => loadFen(fenDraft)}>
+                  应用 FEN
+                </button>
+              </div>
             </header>
             <textarea
               className="xq-fen"
