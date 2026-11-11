@@ -376,7 +376,7 @@ export function Board({
     }
   }
 
-  // File labels: Chinese by red's edge, Arabic by black's (九…一 ↔ 9…1).
+  // Industry-style file coords on opposite edges (顶阿拉伯 / 底中文, flip swaps).
   const CN_FILES = ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
   const AR_FILES = ["9", "8", "7", "6", "5", "4", "3", "2", "1"];
   const bottomLabels = flipped ? AR_FILES : CN_FILES;

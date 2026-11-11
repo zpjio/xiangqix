@@ -82,7 +82,7 @@ import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
 /** Keep in sync with `--xq-move-ms` in App.css. */
-const MOVE_ANIM_MS = 250;
+const MOVE_ANIM_MS = 200;
 
 function findKing(board: BoardGrid, side: Side): SquareRef | null {
   const target: PieceChar = side === "red" ? "K" : "k";
@@ -1356,14 +1356,16 @@ function App() {
               className={
                 mainEvalCp != null
                   ? "xq-board-with-eval xq-board-with-eval--bar"
-                  : "xq-board-with-eval"
+                  : "xq-board-with-eval xq-board-with-eval--bar xq-board-with-eval--idle"
               }
             >
-              <EvalBar
-                scoreCp={mainEvalCp}
-                sideToMove={game.side}
-                flipped={flipped}
-              />
+              <div className="xq-eval-bar-slot" aria-hidden={mainEvalCp == null}>
+                <EvalBar
+                  scoreCp={mainEvalCp}
+                  sideToMove={game.side}
+                  flipped={flipped}
+                />
+              </div>
               <Board
                 board={game.board}
                 selected={selected}
