@@ -1,0 +1,27 @@
+# Rust
+target/
+
+# Node / Tauri
+node_modules/
+dist/
+apps/desktop/src-tauri/target/
+
+# Flutter
+apps/mobile/.dart_tool/
+apps/mobile/build/
+apps/mobile/.flutter-plugins-dependencies
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Engines / weights (fetch separately)
+**/*.nnue
+**/Pikafish*
+**/pikafish*
+
+# Secrets
+.env
+*.pem
