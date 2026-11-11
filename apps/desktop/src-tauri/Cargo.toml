@@ -1,6 +1,6 @@
 [package]
 name = "xiangqix-desktop"
-version = "0.1.0"
+version = "1.0.0"
 description = "XiangqiX / 象棋X desktop (Tauri)"
 authors = ["XiangqiX"]
 edition = "2021"
@@ -28,6 +28,7 @@ xq_rules = { path = "../../../crates/xq_rules" }
 xq_pgn = { path = "../../../crates/xq_pgn" }
 xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
 xq_connect_win = { path = "../../../crates/xq_connect_win" }
+rfd = "0.15"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

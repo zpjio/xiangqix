@@ -155,8 +155,8 @@ export function EnginePanel({
             onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
           >
             <option value="infinite">持续 (stream)</option>
-            <option value="movetime">时限 (Shark type0)</option>
-            <option value="depth">深度 (Shark type1)</option>
+            <option value="movetime">时限 (movetime)</option>
+            <option value="depth">深度 (depth)</option>
           </select>
         </label>
         {thinkMode === "movetime" ? (
@@ -221,10 +221,10 @@ export function EnginePanel({
             ? thinkMode === "infinite"
               ? "流式 MultiPV…"
               : "引擎计算中…"
-            : "模拟 MultiPV"
+            : "预览 · 模拟 MultiPV"
           : realEngine
-            ? "Pikafish 已就绪"
-            : "无引擎 · 使用模拟"}
+            ? "引擎已就绪"
+            : "未配置引擎 · 请「配置引擎」"}
         {hashfull != null ? ` · HashFull ${hashfull}` : ""}
       </p>
       <ul className="xq-engine__lines">

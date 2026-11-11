@@ -1,11 +1,11 @@
-# XiangqiX Mobile / 象棋X
+# XiangqiX Mobile / 象棋X（预览）
 
-Flutter 独立 App（P2）：棋盘浏览、FEN 导入、历史、短时分析占位。
+Flutter 独立 App：**非 v1.0 正式发布表面**（见 `docs/v1-release.md` / `docs/mobile-scope.md`）。
+
+提供棋盘浏览、FEN 导入、历史持久化、Dart lite 短分析。不做商店上架与桌面多窗格复用。
 
 ```bash
-export PATH="$HOME/flutter-sdk/bin:$PATH"
 cd apps/mobile
+flutter pub get
 flutter run -d linux   # or android / ios
 ```
-
-不复用桌面多窗格壳。Lite 引擎接线后续可接 `pikafish` Flutter plugin。

@@ -6,9 +6,10 @@ use connect_cmd::{
     ConnectState,
 };
 use engine_cmd::{
-    cloud_query, engine_analyze, engine_analyze_stream, engine_options, engine_set_option,
-    engine_start, engine_status, engine_stop, parity_thinktype_help, pgn_export, pgn_parse,
-    rules_apply_move, rules_legal_moves, rules_replay, rules_start_fen, EngineState,
+    cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
+    engine_pick_binary, engine_pick_eval_file, engine_set_config, engine_set_option, engine_start,
+    engine_status, engine_stop, parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move,
+    rules_legal_moves, rules_replay, rules_start_fen, EngineState,
 };
 use std::sync::Arc;
 
@@ -25,6 +26,10 @@ pub fn run() {
             engine_analyze_stream,
             engine_options,
             engine_set_option,
+            engine_get_config,
+            engine_set_config,
+            engine_pick_binary,
+            engine_pick_eval_file,
             engine_stop,
             rules_start_fen,
             rules_legal_moves,

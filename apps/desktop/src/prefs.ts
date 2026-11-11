@@ -9,6 +9,13 @@ export type DesktopPrefs = {
   thinkdepth: number;
   ponder: boolean;
   flipped: boolean;
+  enginePath: string;
+  engineWorkDir: string;
+  evalFile: string;
+  threads: string;
+  hashMb: string;
+  rememberFen: boolean;
+  lastFen: string;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -18,6 +25,13 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   thinkdepth: 12,
   ponder: false,
   flipped: false,
+  enginePath: "",
+  engineWorkDir: "",
+  evalFile: "",
+  threads: "",
+  hashMb: "",
+  rememberFen: false,
+  lastFen: "",
 };
 
 export function loadPrefs(): DesktopPrefs {
@@ -39,6 +53,13 @@ export function loadPrefs(): DesktopPrefs {
           : DEFAULT_PREFS.thinkMode,
       ponder: Boolean(parsed.ponder),
       flipped: Boolean(parsed.flipped),
+      enginePath: String(parsed.enginePath ?? ""),
+      engineWorkDir: String(parsed.engineWorkDir ?? ""),
+      evalFile: String(parsed.evalFile ?? ""),
+      threads: String(parsed.threads ?? ""),
+      hashMb: String(parsed.hashMb ?? ""),
+      rememberFen: Boolean(parsed.rememberFen),
+      lastFen: String(parsed.lastFen ?? ""),
     };
   } catch {
     return { ...DEFAULT_PREFS };
