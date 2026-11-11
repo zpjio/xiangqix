@@ -56,6 +56,7 @@
 - [x] 正式版范围文档 [v1-release.md](v1-release.md)
 - [x] 引擎配置 UI + 路径持久化；无引擎不静默 mock
 - [x] 连线标实验；去掉 Shark 商标向文案
+- [x] 连线平台注册（天天/JJ PC）+ 方案包 + 可选自动走棋（见 [connect-parity.md](connect-parity.md)）
 - [x] LICENSE / NOTICE / [user-guide.md](user-guide.md)
 - [x] 版本 `1.0.0` + bundle targets + CI tauri artifacts
 - [ ] GitHub Release 打 tag（发版操作）

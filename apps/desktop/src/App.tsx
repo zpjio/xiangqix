@@ -1025,6 +1025,32 @@ function App() {
         onClose={() => setSettingsOpen(false)}
         onApplyFen={loadFen}
         onStatus={setStatus}
+        requestBestmove={async (connectFen) => {
+          if (IS_TAURI && !useRealEngine) {
+            setStatus("自动走棋需要已配置引擎");
+            return null;
+          }
+          if (!useRealEngine && allowMock) {
+            return null;
+          }
+          try {
+            await startEngine();
+            await applyEngineOptions();
+            const result = await analyzeFen({
+              fen: connectFen,
+              multipv: 1,
+              ponder: false,
+              thinktype: 0,
+              thinktimeSec: Math.min(thinktimeSec, 2),
+              movetimeMs: Math.min(thinktimeSec, 2) * 1000,
+            });
+            if (result.lines.length) setLiveLines(result.lines);
+            return result.bestmove || null;
+          } catch (e) {
+            setStatus(`自动走棋分析失败：${String(e)}`);
+            return null;
+          }
+        }}
       />
 
       {fenEditOpen ? (

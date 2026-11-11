@@ -30,6 +30,10 @@ xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
 xq_connect_win = { path = "../../../crates/xq_connect_win" }
 rfd = "0.15"
 
+[features]
+default = []
+# Enable on Windows builds: real HWND capture + SendInput auto-move.
+win32-capture = ["xq_connect_win/win32-capture"]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

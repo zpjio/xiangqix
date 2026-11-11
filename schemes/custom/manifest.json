@@ -1,0 +1,12 @@
+{
+  "name": "自定义",
+  "platform": "custom",
+  "origin_x": null,
+  "origin_y": null,
+  "cell_w": 32,
+  "cell_h": 32,
+  "window_w": null,
+  "window_h": null,
+  "templates": [],
+  "template_hashes": {}
+}

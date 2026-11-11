@@ -39,6 +39,7 @@ type EngineSettingsProps = {
   onClose: () => void;
   onApplyFen: (fen: string) => void;
   onStatus: (msg: string) => void;
+  requestBestmove?: (fen: string) => Promise<string | null>;
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -100,6 +101,7 @@ export function EngineSettings({
   onClose,
   onApplyFen,
   onStatus,
+  requestBestmove,
 }: EngineSettingsProps) {
   if (!open) return null;
   return (
@@ -292,13 +294,14 @@ export function EngineSettings({
 
         {tab === "connect" ? (
           <Section
-            title="连线（实验）"
-            hint="非正式功能：当前为进程内 Mock，非真截窗。"
+            title="连线"
+            hint="天天 / JJ PC 方案；Windows 真窗需 win32-capture。自动走棋默认关闭。"
           >
             <ConnectPanel
               embedded
               onApplyFen={onApplyFen}
               onStatus={onStatus}
+              requestBestmove={requestBestmove}
             />
           </Section>
         ) : null}

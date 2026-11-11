@@ -1,26 +1,108 @@
-//! In-process connect session (MockCapture) for the desktop shell.
-//! Windows users can also run the external `xq-connect` binary; this path
-//! drives FEN into the analysis UI without spawning a sidecar.
+//! In-process connect session for the desktop shell.
+//! Windows + `win32-capture`: real HWND capture / click. Otherwise MockCapture.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use xq_connect_win::{
-    BoardGeometry, ConnectEvent, ConnectSchemeMeta, ConnectSession, GrayImage, MockCapture,
-    Template,
+    builtin_platforms, filter_windows_for_platform, list_scheme_dirs, list_top_windows,
+    load_scheme_pack, platform_by_id, BoardGeometry, ConnectEvent, ConnectSchemeMeta,
+    ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture, Template, Win32BoardInput,
+    Win32Capture, WindowInfo,
 };
 
 pub struct ConnectState {
-    pub session: Mutex<Option<ConnectSession<MockCapture>>>,
+    pub session: Mutex<Option<ConnectSession<DynCapture>>>,
+    pub schemes_root: Mutex<PathBuf>,
+    pub capture_mode: Mutex<String>,
 }
 
 impl Default for ConnectState {
     fn default() -> Self {
         Self {
             session: Mutex::new(None),
+            schemes_root: Mutex::new(default_schemes_root()),
+            capture_mode: Mutex::new("mock".into()),
         }
     }
+}
+
+fn default_schemes_root() -> PathBuf {
+    if let Ok(p) = std::env::var("XIANGQIX_SCHEMES") {
+        return PathBuf::from(p);
+    }
+    // Dev: repo `schemes/` next to cwd; else user-data style relative path.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let candidates = [
+        cwd.join("schemes"),
+        cwd.join("../../schemes"),
+        cwd.join("../../../schemes"),
+    ];
+    for c in candidates {
+        if c.is_dir() {
+            return c;
+        }
+    }
+    cwd.join("schemes")
+}
+
+fn win32_enabled() -> bool {
+    cfg!(all(feature = "win32-capture", target_os = "windows"))
+}
+
+fn ensure_session(state: &ConnectState) -> Result<(), String> {
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        let mut frame = GrayImage::new(288, 320, 16);
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 32,
+            cell_h: 32,
+        };
+        let (cx, cy) = geo.cell_center(0, 0);
+        frame.stamp_rect(cx.saturating_sub(1), cy.saturating_sub(1), 3, 3, 200);
+        let mut session = ConnectSession::new(DynCapture::Mock(MockCapture { frame }));
+        session.calibrate(geo);
+        session.templates.push(Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 200),
+        });
+        session.set_input(Some(Box::new(MockBoardInput::default())));
+        *guard = Some(session);
+        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
+        *mode = "mock".into();
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformDto {
+    pub id: String,
+    pub display_name: String,
+    pub default_scheme_dir: String,
+    pub default_cell: Option<u32>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowDto {
+    pub hwnd: usize,
+    pub title: String,
+    pub class_name: String,
+    pub pid: u32,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemeDto {
+    pub name: String,
+    pub platform: String,
+    pub path: String,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +118,21 @@ pub struct ConnectCalibrateArgs {
     pub origin_y: u32,
     pub cell_w: u32,
     pub cell_h: u32,
+}
+
+#[derive(Deserialize)]
+pub struct ConnectAttachArgs {
+    pub hwnd: usize,
+}
+
+#[derive(Deserialize)]
+pub struct ConnectPlayArgs {
+    pub uci: String,
+}
+
+#[derive(Deserialize)]
+pub struct ConnectSampleArgs {
+    pub save: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -76,29 +173,98 @@ fn to_dto(ev: ConnectEvent) -> ConnectEventDto {
     }
 }
 
-fn ensure_session(state: &ConnectState) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    if guard.is_none() {
-        // Demo frame (9×10 cells × 32px) with a stamped red rook at a0.
-        let mut frame = GrayImage::new(288, 320, 16);
-        let geo = BoardGeometry {
-            origin_x: 0,
-            origin_y: 0,
-            cell_w: 32,
-            cell_h: 32,
-        };
-        let (cx, cy) = geo.cell_center(0, 0);
-        frame.stamp_rect(cx.saturating_sub(1), cy.saturating_sub(1), 3, 3, 200);
-        let mut session = ConnectSession::new(MockCapture { frame });
-        session.calibrate(geo);
-        session.templates.push(Template {
-            id: "R".into(),
-            piece: 'R',
-            image: GrayImage::new(3, 3, 200),
-        });
-        *guard = Some(session);
+fn window_to_dto(w: WindowInfo) -> WindowDto {
+    WindowDto {
+        hwnd: w.hwnd,
+        title: w.title,
+        class_name: w.class_name,
+        pid: w.pid,
     }
-    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_list_platforms() -> Vec<PlatformDto> {
+    builtin_platforms()
+        .into_iter()
+        .map(|p| PlatformDto {
+            id: p.id,
+            display_name: p.display_name,
+            default_scheme_dir: p.default_scheme_dir,
+            default_cell: p.default_cell,
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn connect_list_windows(
+    state: State<'_, ConnectState>,
+    platform: Option<String>,
+) -> Result<Vec<WindowDto>, String> {
+    let _ = ensure_session(&state);
+    let wins = list_top_windows()?;
+    let filtered = if let Some(id) = platform.as_deref() {
+        if let Some(desc) = platform_by_id(id) {
+            filter_windows_for_platform(&wins, &desc)
+        } else {
+            wins
+        }
+    } else {
+        wins
+    };
+    Ok(filtered.into_iter().map(window_to_dto).collect())
+}
+
+#[tauri::command]
+pub fn connect_list_schemes(state: State<'_, ConnectState>) -> Result<Vec<SchemeDto>, String> {
+    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let mut out = Vec::new();
+    for dir in list_scheme_dirs(&root) {
+        if let Ok(loaded) = load_scheme_pack(&dir) {
+            out.push(SchemeDto {
+                name: loaded.manifest.name,
+                platform: loaded.manifest.platform,
+                path: dir.to_string_lossy().into_owned(),
+            });
+        } else {
+            out.push(SchemeDto {
+                name: dir
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.to_string_lossy().into_owned()),
+                platform: String::new(),
+                path: dir.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn connect_attach_window(
+    state: State<'_, ConnectState>,
+    args: ConnectAttachArgs,
+) -> Result<String, String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.hwnd = Some(args.hwnd);
+
+    if win32_enabled() {
+        session.set_capture(DynCapture::Win32(Win32Capture::from_hwnd(args.hwnd)));
+        session.set_input(Some(Box::new(Win32BoardInput { hwnd: args.hwnd })));
+        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
+        *mode = "win32".into();
+        Ok(format!("已附加 HWND {0:#x}（Win32 截窗）", args.hwnd))
+    } else {
+        // Keep mock frame; input records clicks for dry-run.
+        session.set_input(Some(Box::new(MockBoardInput::default())));
+        let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
+        *mode = "mock".into();
+        Ok(format!(
+            "已记录 HWND {0:#x}（当前环境为 MockCapture，非真截窗）",
+            args.hwnd
+        ))
+    }
 }
 
 #[tauri::command]
@@ -107,13 +273,30 @@ pub fn connect_select_scheme(
     args: ConnectSchemeArgs,
 ) -> Result<(), String> {
     ensure_session(&state)?;
+    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let platform = args.platform.unwrap_or_else(|| "custom".into());
+
+    let dir = if let Some(td) = args.templates_dir.filter(|s| !s.is_empty() && s != ".") {
+        PathBuf::from(td)
+    } else if let Some(desc) = platform_by_id(&platform) {
+        root.join(&desc.default_scheme_dir)
+    } else {
+        root.join(&args.name)
+    };
+
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
-    session.select_scheme(ConnectSchemeMeta {
-        name: args.name,
-        platform: args.platform.unwrap_or_else(|| "mock".into()),
-        templates_dir: args.templates_dir.unwrap_or_else(|| ".".into()),
-    });
+
+    if dir.join("manifest.json").is_file() {
+        session.load_scheme_dir(&dir)?;
+    } else {
+        session.select_scheme(ConnectSchemeMeta {
+            name: args.name,
+            platform,
+            templates_dir: dir.to_string_lossy().into_owned(),
+        });
+        // Keep demo templates if pack empty (dev / first run).
+    }
     Ok(())
 }
 
@@ -135,11 +318,13 @@ pub fn connect_calibrate(
 }
 
 #[tauri::command]
-pub fn connect_start(state: State<'_, ConnectState>) -> Result<(), String> {
+pub fn connect_start(state: State<'_, ConnectState>) -> Result<String, String> {
     ensure_session(&state)?;
+    let mode = state.capture_mode.lock().map_err(|e| e.to_string())?.clone();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
-    session.start()
+    session.start()?;
+    Ok(format!("started · capture={mode}"))
 }
 
 #[tauri::command]
@@ -157,4 +342,71 @@ pub fn connect_poll(state: State<'_, ConnectState>) -> Result<Vec<ConnectEventDt
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
     Ok(session.poll().into_iter().map(to_dto).collect())
+}
+
+#[tauri::command]
+pub fn connect_play_move(
+    state: State<'_, ConnectState>,
+    args: ConnectPlayArgs,
+) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.play_uci(&args.uci)
+}
+
+#[tauri::command]
+pub fn connect_set_click_interval(
+    state: State<'_, ConnectState>,
+    ms: u64,
+) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.click_interval_ms = ms.clamp(50, 2000);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_sample_templates(
+    state: State<'_, ConnectState>,
+    args: ConnectSampleArgs,
+) -> Result<usize, String> {
+    ensure_session(&state)?;
+    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    let save_dir = if args.save.unwrap_or(true) {
+        let platform = session
+            .scheme
+            .as_ref()
+            .map(|s| s.platform.as_str())
+            .unwrap_or("custom");
+        let dir = if let Some(desc) = platform_by_id(platform) {
+            root.join(&desc.default_scheme_dir)
+        } else {
+            root.join(platform)
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Some(dir)
+    } else {
+        None
+    };
+    let n = session.sample_start_templates(save_dir.as_deref())?;
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn connect_capture_mode(state: State<'_, ConnectState>) -> Result<String, String> {
+    Ok(state.capture_mode.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn connect_schemes_root(state: State<'_, ConnectState>) -> Result<String, String> {
+    Ok(state
+        .schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned())
 }
