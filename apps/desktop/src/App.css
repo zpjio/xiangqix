@@ -342,6 +342,12 @@ button {
   cursor: default;
 }
 
+.xq-board-nav__speed {
+  min-width: 2.1rem;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 0.45rem;
+}
+
 .xq-board-with-eval {
   min-width: 0;
 }

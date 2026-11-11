@@ -5,7 +5,13 @@ import {
   type MoveAnim,
   type SquareRef,
 } from "./components/Board";
-import { BoardNav } from "./components/BoardNav";
+import {
+  BoardNav,
+  REVIEW_SPEED_CYCLE,
+  REVIEW_SPEED_LABEL,
+  REVIEW_SPEED_MS,
+  type ReviewSpeed,
+} from "./components/BoardNav";
 import {
   CommandPalette,
   type PaletteAction,
@@ -119,6 +125,8 @@ function shortEngineLabel(raw: string): string {
 }
 /** Keep in sync with `--xq-move-ms` in App.css. */
 const MOVE_ANIM_MS = 200;
+/** Large-step review jump (PageUp / PageDown). */
+const REVIEW_JUMP_PLIES = 10;
 
 function findKing(board: BoardGrid, side: Side): SquareRef | null {
   const target: PieceChar = side === "red" ? "K" : "k";
@@ -354,10 +362,15 @@ function App() {
   const [playPeekPref, setPlayPeekPref] = useState(
     initialPrefs.playPeekAnalysis,
   );
+  const [reviewPlaying, setReviewPlaying] = useState(false);
+  const [reviewSpeed, setReviewSpeed] = useState<ReviewSpeed>(
+    initialPrefs.reviewSpeed,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
-  const selectPlyRef = useRef<(ply: number) => void>(() => undefined);
+  const reviewPlayingRef = useRef(false);
+  const selectPlyRef = useRef<(ply: number) => Promise<void>>(async () => undefined);
   const gameRef = useRef(game);
   const exploreRef = useRef<ExploreState | null>(null);
   const playRef = useRef<PlayState | null>(null);
@@ -401,6 +414,7 @@ function App() {
       playHumanSide: playHumanSidePref,
       playDifficulty: playDifficultyPref,
       playPeekAnalysis: playPeekPref,
+      reviewSpeed,
     });
   }, [
     multipv,
@@ -421,6 +435,7 @@ function App() {
     playHumanSidePref,
     playDifficultyPref,
     playPeekPref,
+    reviewSpeed,
   ]);
 
   const allowMock = !IS_TAURI;
@@ -474,6 +489,7 @@ function App() {
         playHumanSide: playHumanSidePref,
         playDifficulty: playDifficultyPref,
         playPeekAnalysis: playPeekPref,
+        reviewSpeed,
       });
     }
   }, [
@@ -496,11 +512,16 @@ function App() {
     playHumanSidePref,
     playDifficultyPref,
     playPeekPref,
+    reviewSpeed,
   ]);
 
   useEffect(() => {
     analyzingRef.current = analyzing;
   }, [analyzing]);
+
+  useEffect(() => {
+    reviewPlayingRef.current = reviewPlaying;
+  }, [reviewPlaying]);
 
   const showPlayEngineUi = !play || play.peekAnalysis;
 
@@ -889,6 +910,7 @@ function App() {
         } else {
           setStatus("已新开一局");
         }
+        setReviewPlaying(false);
         setGame(initialState());
         setExplore(null);
         playRef.current = null;
@@ -1166,6 +1188,7 @@ function App() {
         setStatus("连线运行中 · 请先停止连线再人机对弈");
         return;
       }
+      setReviewPlaying(false);
       if (exploreRef.current) {
         exploreRef.current = null;
         setExplore(null);
@@ -1282,6 +1305,107 @@ function App() {
     [game.moves, game.startFen, playMoveAnim],
   );
 
+  /** Manual navigation pauses auto-review; auto steps do not. */
+  const navigatePly = useCallback(
+    (ply: number, opts?: { auto?: boolean }) => {
+      if (!opts?.auto) setReviewPlaying(false);
+      return selectPly(ply);
+    },
+    [selectPly],
+  );
+
+  const cycleReviewSpeed = useCallback(() => {
+    setReviewSpeed((cur) => {
+      const i = REVIEW_SPEED_CYCLE.indexOf(cur);
+      const next =
+        REVIEW_SPEED_CYCLE[(i + 1) % REVIEW_SPEED_CYCLE.length] ?? "normal";
+      setStatus(`回放速度 · ${REVIEW_SPEED_LABEL[next]}`);
+      return next;
+    });
+  }, []);
+
+  const toggleReview = useCallback(async () => {
+    if (reviewPlayingRef.current) {
+      setReviewPlaying(false);
+      setStatus("已暂停自动回放");
+      return;
+    }
+    const ex = exploreRef.current;
+    const g = gameRef.current;
+    const len = ex?.moves.length ?? g.moves.length;
+    const ply = ex?.viewPly ?? g.viewPly;
+    if (len < 1) {
+      setStatus("当前无着法可回放");
+      return;
+    }
+    if (connectActive.running) {
+      setStatus("连线运行中 · 请先停止连线再回放");
+      return;
+    }
+    if (playRef.current) {
+      setStatus("人机对弈中 · 请先退出人机再回放");
+      return;
+    }
+    if (ply >= len) {
+      await selectPly(0);
+    }
+    if (analyzingRef.current) {
+      setAnalyzing(false);
+      try {
+        await stopEngine();
+      } catch {
+        /* ignore */
+      }
+    }
+    setReviewPlaying(true);
+    setStatus("自动回放中…");
+  }, [connectActive.running, selectPly]);
+
+  useEffect(() => {
+    if (!reviewPlaying) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        void (async () => {
+          if (cancelled || !reviewPlayingRef.current) return;
+          const ex = exploreRef.current;
+          const g = gameRef.current;
+          const ply = ex?.viewPly ?? g.viewPly;
+          const len = ex?.moves.length ?? g.moves.length;
+          if (ply >= len) {
+            setReviewPlaying(false);
+            setStatus("回放结束");
+            return;
+          }
+          await selectPly(ply + 1);
+          if (cancelled || !reviewPlayingRef.current) return;
+          const ply2 = exploreRef.current?.viewPly ?? gameRef.current.viewPly;
+          const len2 =
+            exploreRef.current?.moves.length ?? gameRef.current.moves.length;
+          if (ply2 >= len2) {
+            setReviewPlaying(false);
+            setStatus("回放结束");
+            return;
+          }
+          schedule();
+        })();
+      }, REVIEW_SPEED_MS[reviewSpeed]);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [reviewPlaying, reviewSpeed, selectPly]);
+
+  useEffect(() => {
+    if (connectActive.running && reviewPlayingRef.current) {
+      setReviewPlaying(false);
+      setStatus("连线已开始 · 已停止自动回放");
+    }
+  }, [connectActive.running]);
+
   const exitExplore = useCallback(() => {
     const ex = exploreRef.current;
     // Clear ref before any selectPly so we restore mainline, not the sandbox.
@@ -1395,6 +1519,7 @@ function App() {
         setStatus("人机对弈中 · 请先退出人机再推演");
         return;
       }
+      setReviewPlaying(false);
       const g = gameRef.current;
       const rootFen = boardToFen(g.board, g.side);
       let next: ExploreState = {
@@ -1582,6 +1707,7 @@ function App() {
       setOnboardOpen(true);
       return;
     }
+    setReviewPlaying(false);
     setAnalyzing(true);
     if (!useRealEngine && allowMock) {
       setStatus("预览 · 模拟分析中…");
@@ -1703,7 +1829,12 @@ function App() {
   ]);
 
   useEffect(() => {
-    if (!useRealEngine || !analyzingRef.current || thinkMode !== "infinite") {
+    if (
+      !useRealEngine ||
+      !analyzingRef.current ||
+      thinkMode !== "infinite" ||
+      reviewPlayingRef.current
+    ) {
       return;
     }
     let cancelled = false;
@@ -2000,6 +2131,7 @@ function App() {
       setExplore(null);
       playRef.current = null;
       setPlay(null);
+      setReviewPlaying(false);
       setSelected(null);
       setHints([]);
       setLiveLines([]);
@@ -2154,9 +2286,7 @@ function App() {
     setStatus(`云库 ${res.status} · ${res.moves.length} 着`);
   }, [fen]);
 
-  selectPlyRef.current = (ply: number) => {
-    void selectPly(ply);
-  };
+  selectPlyRef.current = (ply: number) => selectPly(ply);
 
   const toggleFlip = useCallback(() => {
     setFlipped((f) => !f);
@@ -2288,26 +2418,54 @@ function App() {
         id: "ply.first",
         label: "到开局",
         hint: "Home",
-        run: () => void selectPly(0),
+        run: () => void navigatePly(0),
       },
       {
         id: "ply.prev",
         label: "上一手局面",
         hint: "←",
-        run: () => void selectPly(Math.max(0, game.viewPly - 1)),
+        run: () => void navigatePly(Math.max(0, game.viewPly - 1)),
       },
       {
         id: "ply.next",
         label: "下一手局面",
         hint: "→",
         run: () =>
-          void selectPly(Math.min(game.moves.length, game.viewPly + 1)),
+          void navigatePly(Math.min(game.moves.length, game.viewPly + 1)),
       },
       {
         id: "ply.last",
         label: "到末手",
         hint: "End",
-        run: () => void selectPly(game.moves.length),
+        run: () => void navigatePly(game.moves.length),
+      },
+      {
+        id: "ply.jumpBack",
+        label: "回退十手",
+        hint: "PageUp",
+        run: () =>
+          void navigatePly(Math.max(0, game.viewPly - REVIEW_JUMP_PLIES)),
+      },
+      {
+        id: "ply.jumpForward",
+        label: "前进十手",
+        hint: "PageDown",
+        run: () =>
+          void navigatePly(
+            Math.min(game.moves.length, game.viewPly + REVIEW_JUMP_PLIES),
+          ),
+      },
+      {
+        id: "ply.reviewToggle",
+        label: reviewPlaying ? "暂停自动回放" : "自动回放",
+        hint: "Space",
+        run: () => void toggleReview(),
+      },
+      {
+        id: "ply.reviewSpeed",
+        label: `回放速度 · ${REVIEW_SPEED_LABEL[reviewSpeed]}`,
+        hint: "慢/中/快",
+        run: () => cycleReviewSpeed(),
       },
       {
         id: "board.flip",
@@ -2487,13 +2645,17 @@ function App() {
       saveAsLibrary,
       saveCurrentGame,
       saveCurrentToHistory,
-      selectPly,
+      navigatePly,
+      cycleReviewSpeed,
+      reviewPlaying,
+      reviewSpeed,
       sidebarOpen,
       stopAnalysis,
       takebackPlay,
       toggleFavorite,
       toggleFlip,
       togglePlayPeek,
+      toggleReview,
       toggleSidebar,
       truncateToViewPly,
       game.pinned,
@@ -2521,22 +2683,37 @@ function App() {
       const len = ex?.moves.length ?? g.moves.length;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        selectPlyRef.current(Math.max(0, ply - 1));
+        setReviewPlaying(false);
+        void selectPlyRef.current(Math.max(0, ply - 1));
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        selectPlyRef.current(Math.min(len, ply + 1));
+        setReviewPlaying(false);
+        void selectPlyRef.current(Math.min(len, ply + 1));
       } else if (e.key === "Home") {
         e.preventDefault();
-        selectPlyRef.current(0);
+        setReviewPlaying(false);
+        void selectPlyRef.current(0);
       } else if (e.key === "End") {
         e.preventDefault();
-        selectPlyRef.current(len);
+        setReviewPlaying(false);
+        void selectPlyRef.current(len);
+      } else if (e.key === "PageUp") {
+        e.preventDefault();
+        setReviewPlaying(false);
+        void selectPlyRef.current(Math.max(0, ply - REVIEW_JUMP_PLIES));
+      } else if (e.key === "PageDown") {
+        e.preventDefault();
+        setReviewPlaying(false);
+        void selectPlyRef.current(Math.min(len, ply + REVIEW_JUMP_PLIES));
       } else if (e.key === " " && ex) {
         e.preventDefault();
         void playEngineBestInExplore();
       } else if (e.key === " " && playRef.current?.engineThinking) {
         e.preventDefault();
         void forceEngineMove();
+      } else if (e.key === " " && !ex && !playRef.current?.engineThinking) {
+        e.preventDefault();
+        void toggleReview();
       } else if (e.key.toLowerCase() === "f" && !mod) {
         e.preventDefault();
         toggleFlip();
@@ -2552,6 +2729,7 @@ function App() {
     importBoardImageClipboard,
     paletteOpen,
     playEngineBestInExplore,
+    toggleReview,
     toggleFlip,
   ]);
 
@@ -2826,14 +3004,33 @@ function App() {
               viewPly={displayViewPly}
               moveCount={displayMoves.length}
               flipped={flipped}
-              onFirst={() => void selectPly(0)}
-              onPrev={() => void selectPly(Math.max(0, displayViewPly - 1))}
+              reviewPlaying={reviewPlaying}
+              reviewSpeed={reviewSpeed}
+              onFirst={() => void navigatePly(0)}
+              onPrev={() =>
+                void navigatePly(Math.max(0, displayViewPly - 1))
+              }
               onNext={() =>
-                void selectPly(
+                void navigatePly(
                   Math.min(displayMoves.length, displayViewPly + 1),
                 )
               }
-              onLast={() => void selectPly(displayMoves.length)}
+              onLast={() => void navigatePly(displayMoves.length)}
+              onJumpBack={() =>
+                void navigatePly(
+                  Math.max(0, displayViewPly - REVIEW_JUMP_PLIES),
+                )
+              }
+              onJumpForward={() =>
+                void navigatePly(
+                  Math.min(
+                    displayMoves.length,
+                    displayViewPly + REVIEW_JUMP_PLIES,
+                  ),
+                )
+              }
+              onToggleReview={() => void toggleReview()}
+              onCycleReviewSpeed={cycleReviewSpeed}
               onFlip={toggleFlip}
               onNewGame={() => openNewGameDialog(play ? "play" : "analysis")}
             />
@@ -2875,7 +3072,7 @@ function App() {
             <MoveList
               moves={displayMoves}
               currentPly={displayViewPly}
-              onSelectPly={(ply) => void selectPly(ply)}
+              onSelectPly={(ply) => void navigatePly(ply)}
               badge={explore ? "推演" : play ? "人机" : undefined}
               emptyHint={
                 explore
