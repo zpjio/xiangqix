@@ -319,7 +319,7 @@ class MiniBoardPainter extends CustomPainter {
 
     final riverY = (p(0, 4).dy + p(0, 5).dy) / 2;
     final riverStyle = TextStyle(
-      color: const Color(0xFF5A3D22).withOpacity(0.85),
+      color: const Color(0xFF5A3D22).withValues(alpha: 0.85),
       fontSize: cellW * 0.42,
       fontWeight: FontWeight.w700,
       fontFamily: 'Noto Serif SC',
