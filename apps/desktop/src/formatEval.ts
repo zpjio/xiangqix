@@ -26,7 +26,7 @@ export function formatEval(scoreCp: number, compact = false): string {
   if (mate != null) {
     const n = Math.abs(mate);
     if (compact) {
-      return mate > 0 ? `杀${n}` : `被杀${n}`;
+      return mate > 0 ? `${n}步杀` : `被${n}步杀`;
     }
     return mate > 0 ? `将杀 ${n}` : `被将杀 ${n}`;
   }
@@ -40,7 +40,7 @@ export function formatEval(scoreCp: number, compact = false): string {
 }
 
 export type DescribeEvalOptions = {
-  /** Short labels for the eval bar (均势 / 稍优 / 杀3). */
+  /** Short labels for the eval bar (均势 / 稍优 / 3步杀). */
   compact?: boolean;
 };
 
@@ -57,9 +57,9 @@ export function describeEval(
   if (mate != null) {
     const n = Math.abs(mate);
     if (mate > 0) {
-      return compact ? `杀${n}` : `红方将杀 · ${n}步`;
+      return compact ? `${n}步杀` : `红方将杀 · ${n}步`;
     }
-    return compact ? `杀${n}` : `黑方将杀 · ${n}步`;
+    return compact ? `${n}步杀` : `黑方将杀 · ${n}步`;
   }
 
   const abs = Math.abs(redAdvantageCp);
