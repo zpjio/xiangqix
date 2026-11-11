@@ -32,7 +32,8 @@ apps/mobile/android/**/GeneratedPluginRegistrant.*
 *~
 .DS_Store
 
-# Engines / weights (fetch separately)
+# Engines / weights (fetch separately; never commit)
+engines/
 **/*.nnue
 **/Pikafish*
 **/pikafish*
