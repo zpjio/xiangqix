@@ -106,6 +106,17 @@ type GameState = {
   lastMove: { from: SquareRef; to: SquareRef } | null;
 };
 
+/** Sandbox line forked from mainline (推演). */
+type ExploreState = {
+  rootFen: string;
+  rootPly: number;
+  moves: MoveEntry[];
+  viewPly: number;
+  board: BoardGrid;
+  side: Side;
+  lastMove: { from: SquareRef; to: SquareRef } | null;
+};
+
 function initialState(): GameState {
   const { board, side } = parseFen(START_FEN);
   return {
@@ -249,16 +260,20 @@ function App() {
     running: false,
     mode: "spectate",
   });
+  const [explore, setExplore] = useState<ExploreState | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
   const selectPlyRef = useRef<(ply: number) => void>(() => undefined);
   const gameRef = useRef(game);
+  const exploreRef = useRef<ExploreState | null>(null);
   const moveAnimTimer = useRef<number | null>(null);
   const rejectTimer = useRef<number | null>(null);
   const spectateDebounce = useRef<number | null>(null);
   const spectateActiveRef = useRef(false);
+  const linesRef = useRef<MultiPvLine[]>([]);
   gameRef.current = game;
+  exploreRef.current = explore;
   spectateActiveRef.current =
     connectActive.running && connectActive.mode === "spectate";
 
@@ -310,10 +325,17 @@ function App() {
   const allowMock = !IS_TAURI;
   const mockLines = useMockAnalysis(analyzing && !useRealEngine && allowMock);
   const lines = useRealEngine ? liveLines : mockLines;
+  linesRef.current = lines;
+
+  const displayBoard = explore?.board ?? game.board;
+  const displaySide = explore?.side ?? game.side;
+  const displayLastMove = explore?.lastMove ?? game.lastMove;
+  const displayMoves = explore?.moves ?? game.moves;
+  const displayViewPly = explore?.viewPly ?? game.viewPly;
 
   const fen = useMemo(
-    () => boardToFen(game.board, game.side),
-    [game.board, game.side],
+    () => boardToFen(displayBoard, displaySide),
+    [displayBoard, displaySide],
   );
 
   const checkSq = useMemo(() => {
@@ -322,8 +344,11 @@ function App() {
       (outcome.kind === "ongoing" && outcome.check) ||
       outcome.kind === "checkmate";
     if (!inCheck) return null;
-    return findKing(game.board, game.side);
-  }, [fen, game.board, game.side]);
+    return findKing(displayBoard, displaySide);
+  }, [fen, displayBoard, displaySide]);
+
+  const spectateLocked =
+    connectActive.running && connectActive.mode === "spectate";
 
   useEffect(() => {
     fenRef.current = fen;
@@ -518,6 +543,7 @@ function App() {
   const loadFen = useCallback((text: string) => {
     try {
       const { board, side } = parseFen(text.trim());
+      setExplore(null);
       setGame({
         board,
         side,
@@ -577,6 +603,7 @@ function App() {
 
   const resetPosition = useCallback(() => {
     setGame(initialState());
+    setExplore(null);
     setSelected(null);
     setHints([]);
     setAnalyzing(false);
@@ -589,6 +616,36 @@ function App() {
 
   const selectPly = useCallback(
     async (ply: number) => {
+      const ex = exploreRef.current;
+      if (ex) {
+        const target = Math.max(0, Math.min(ply, ex.moves.length));
+        const ucis = ex.moves.map((m) => m.uci);
+        const nextFen = await replayToPly(ex.rootFen, ucis, target);
+        if (!nextFen) {
+          setStatus("推演跳转失败（着法不合规）");
+          return;
+        }
+        const { board, side } = parseFen(nextFen);
+        const lm =
+          target > 0 ? lastMoveFromUci(ex.moves[target - 1]?.uci) : null;
+        setExplore({
+          ...ex,
+          board,
+          side,
+          viewPly: target,
+          lastMove: lm,
+        });
+        setSelected(null);
+        setHints([]);
+        setLiveLines([]);
+        setMoveAnim(null);
+        if (lm) {
+          const piece = board[lm.to.rank][lm.to.file] as PieceChar | null;
+          if (piece) playMoveAnim(lm.from, lm.to, piece);
+        }
+        setStatus(`推演 · 第 ${target} 手`);
+        return;
+      }
       const target = Math.max(0, Math.min(ply, game.moves.length));
       const ucis = game.moves.map((m) => m.uci);
       const nextFen = await replayToPly(game.startFen, ucis, target);
@@ -617,6 +674,180 @@ function App() {
       setStatus(`复盘至第 ${target} 手`);
     },
     [game.moves, game.startFen, playMoveAnim],
+  );
+
+  const exitExplore = useCallback(() => {
+    const ex = exploreRef.current;
+    // Clear ref before any selectPly so we restore mainline, not the sandbox.
+    exploreRef.current = null;
+    setExplore(null);
+    setSelected(null);
+    setHints([]);
+    setLiveLines([]);
+    setMoveAnim(null);
+    if (ex) {
+      // Mainline `game` was frozen during explore; re-sync board to root ply.
+      void selectPly(ex.rootPly);
+      setStatus("已退出推演 · 主谱未改");
+    } else {
+      setStatus("已退出推演");
+    }
+  }, [selectPly]);
+
+  const commitExplore = useCallback(() => {
+    const ex = exploreRef.current;
+    if (!ex) return;
+    const g = gameRef.current;
+    const prefix = g.moves.slice(0, ex.rootPly);
+    const merged = [
+      ...prefix,
+      ...ex.moves.map((m, i) => ({
+        ...m,
+        ply: prefix.length + i + 1,
+      })),
+    ];
+    setGame({
+      board: ex.board,
+      side: ex.side,
+      moves: merged,
+      viewPly: merged.length,
+      startFen: g.startFen,
+      lastMove: ex.lastMove,
+    });
+    setExplore(null);
+    setSelected(null);
+    setHints([]);
+    setLiveLines([]);
+    setStatus(`已采用推演 · 共 ${merged.length} 手`);
+  }, []);
+
+  const applyExploreMove = useCallback(
+    async (
+      fromFen: string,
+      boardBefore: BoardGrid,
+      uci: string,
+      base: ExploreState,
+    ): Promise<boolean> => {
+      const applied = await applyMoveFen(fromFen, uci);
+      if (!applied) return false;
+      const san = formatChineseMove(boardBefore, uci);
+      const { board, side } = parseFen(applied);
+      const from = uciToSq(uci.slice(0, 2));
+      const to = uciToSq(uci.slice(2, 4));
+      if (!from || !to) return false;
+      const movingPiece = boardBefore[from.rank][from.file] as PieceChar | null;
+      const capturedPiece = boardBefore[to.rank][to.file] as PieceChar | null;
+      const baseMoves = base.moves.slice(0, base.viewPly);
+      const nextMoves = [
+        ...baseMoves,
+        { ply: baseMoves.length + 1, uci, san },
+      ];
+      const next: ExploreState = {
+        ...base,
+        board,
+        side,
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        lastMove: { from, to },
+      };
+      setExplore(next);
+      setSelected(null);
+      setHints([]);
+      setLiveLines([]);
+      if (movingPiece) {
+        playMoveAnim(from, to, movingPiece, capturedPiece);
+      }
+      const outcome = statusForOutcome(san, applied);
+      const captured = !!capturedPiece;
+      if (outcome.sound === "mate" || outcome.sound === "check") {
+        playMoveSound(captured ? "capture" : "move");
+        window.setTimeout(() => {
+          if (outcome.sound) playMoveSound(outcome.sound);
+        }, 90);
+      } else {
+        playMoveSound(captured ? "capture" : "move");
+      }
+      setStatus(`推演 · ${outcome.text}`);
+      if (outcome.sound === "mate") setMateBanner(outcome.text);
+      return true;
+    },
+    [playMoveAnim],
+  );
+
+  const enterExplore = useCallback(
+    async (firstUci?: string) => {
+      if (spectateLocked) {
+        setStatus("观棋连线中 · 请先暂停连线再推演");
+        return;
+      }
+      const g = gameRef.current;
+      const rootFen = boardToFen(g.board, g.side);
+      let next: ExploreState = {
+        rootFen,
+        rootPly: g.viewPly,
+        moves: [],
+        viewPly: 0,
+        board: g.board,
+        side: g.side,
+        lastMove: null,
+      };
+      setExplore(next);
+      setSelected(null);
+      setHints([]);
+      setLiveLines([]);
+      setMoveAnim(null);
+      if (firstUci) {
+        const ok = await applyExploreMove(rootFen, g.board, firstUci, next);
+        if (!ok) {
+          setStatus(`推演失败 · 非法着法 ${firstUci}`);
+          return;
+        }
+        setStatus(`推演 · 已走推荐着`);
+      } else {
+        setStatus("推演中 · 可替红黑双方走子");
+      }
+    },
+    [applyExploreMove, spectateLocked],
+  );
+
+  const playEngineBestInExplore = useCallback(async () => {
+    const ex = exploreRef.current;
+    if (!ex) {
+      setStatus("请先进入推演");
+      return;
+    }
+    const hero = [...linesRef.current].sort((a, b) => a.multipv - b.multipv)[0];
+    const uci = hero?.pv.trim().split(/\s+/)[0];
+    if (!uci) {
+      setStatus("暂无引擎推荐着法");
+      return;
+    }
+    const fromFen = boardToFen(ex.board, ex.side);
+    const ok = await applyExploreMove(fromFen, ex.board, uci, ex);
+    if (!ok) setStatus(`无法走出推荐着 ${uci}`);
+  }, [applyExploreMove]);
+
+  const onPvClick = useCallback(
+    (line: MultiPvLine) => {
+      if (spectateLocked) {
+        setStatus("观棋连线中 · 请先暂停连线再推演");
+        return;
+      }
+      const uci = line.pv.trim().split(/\s+/)[0];
+      if (!uci) return;
+      const ex = exploreRef.current;
+      if (ex) {
+        void applyExploreMove(
+          boardToFen(ex.board, ex.side),
+          ex.board,
+          uci,
+          ex,
+        );
+      } else {
+        void enterExplore(uci);
+      }
+    },
+    [applyExploreMove, enterExplore, spectateLocked],
   );
 
   const applyEngineOptions = useCallback(async () => {
@@ -881,10 +1112,12 @@ function App() {
 
   const selectPiece = useCallback(
     async (sq: SquareRef) => {
-      const piece = game.board[sq.rank][sq.file];
+      const board = explore?.board ?? game.board;
+      const side = explore?.side ?? game.side;
+      const piece = board[sq.rank][sq.file];
       if (!piece) return;
-      if (pieceSide(piece) !== game.side) {
-        setStatus(`轮到${game.side === "red" ? "红" : "黑"}方`);
+      if (pieceSide(piece) !== side) {
+        setStatus(`轮到${side === "red" ? "红" : "黑"}方`);
         return;
       }
       setSelected(sq);
@@ -897,15 +1130,17 @@ function App() {
           .map((m) => uciToSq(m.slice(2, 4)))
           .filter((s): s is SquareRef => !!s),
       );
-      setStatus(`已选 ${fromUci}`);
+      setStatus(explore ? `推演 · 已选 ${fromUci}` : `已选 ${fromUci}`);
     },
-    [fen, game.board, game.side],
+    [explore, fen, game.board, game.side],
   );
 
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
       unlockMoveSounds();
-      const baseMoves = game.moves.slice(0, game.viewPly);
+      const ex = exploreRef.current;
+      const board = ex?.board ?? game.board;
+      const side = ex?.side ?? game.side;
 
       if (!selected) {
         await selectPiece(sq);
@@ -919,16 +1154,33 @@ function App() {
         return;
       }
 
-      const targetPiece = game.board[sq.rank][sq.file];
-      if (targetPiece && pieceSide(targetPiece) === game.side) {
+      const targetPiece = board[sq.rank][sq.file];
+      if (targetPiece && pieceSide(targetPiece) === side) {
         await selectPiece(sq);
         return;
       }
 
-      const movingPiece = game.board[selected.rank][selected.file] as PieceChar | null;
+      const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
+
+      if (ex) {
+        const ok = await applyExploreMove(
+          boardToFen(ex.board, ex.side),
+          ex.board,
+          uci,
+          ex,
+        );
+        if (!ok) {
+          playMoveSound("illegal");
+          flashReject(sq);
+          setStatus(`不合规着法 ${uci}`);
+        }
+        return;
+      }
+
+      const baseMoves = game.moves.slice(0, game.viewPly);
+      const movingPiece = board[selected.rank][selected.file] as PieceChar | null;
       const capturedPiece = (targetPiece as PieceChar | null) ?? null;
       const captured = !!capturedPiece;
-      const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
       const applied = await applyMoveFen(fen, uci);
       if (!applied) {
         playMoveSound("illegal");
@@ -936,15 +1188,15 @@ function App() {
         setStatus(`不合规着法 ${uci}`);
         return;
       }
-      const san = formatChineseMove(game.board, uci);
-      const { board, side } = parseFen(applied);
+      const san = formatChineseMove(board, uci);
+      const { board: nextBoard, side: nextSide } = parseFen(applied);
       const nextMoves = [
         ...baseMoves,
         { ply: baseMoves.length + 1, uci, san },
       ];
       setGame({
-        board,
-        side,
+        board: nextBoard,
+        side: nextSide,
         moves: nextMoves,
         viewPly: nextMoves.length,
         startFen: game.startFen,
@@ -967,7 +1219,15 @@ function App() {
         setMateBanner(outcome.text);
       }
     },
-    [fen, flashReject, game, playMoveAnim, selectPiece, selected],
+    [
+      applyExploreMove,
+      fen,
+      flashReject,
+      game,
+      playMoveAnim,
+      selectPiece,
+      selected,
+    ],
   );
 
   const importPgnText = useCallback(async (text: string) => {
@@ -1061,6 +1321,27 @@ function App() {
         label: "停止分析",
         hint: "引擎",
         run: () => void stopAnalysis(),
+      },
+      {
+        id: "explore.enter",
+        label: explore ? "退出推演" : "进入推演",
+        hint: "推演",
+        run: () => {
+          if (explore) exitExplore();
+          else void enterExplore();
+        },
+      },
+      {
+        id: "explore.commit",
+        label: "采用推演到主线",
+        hint: "推演",
+        run: () => commitExplore(),
+      },
+      {
+        id: "explore.best",
+        label: "走出引擎最佳着",
+        hint: "推演 · Space",
+        run: () => void playEngineBestInExplore(),
       },
       {
         id: "settings.open",
@@ -1181,8 +1462,12 @@ function App() {
       },
     ],
     [
+      commitExplore,
       doCloud,
       doExportPgn,
+      enterExplore,
+      exitExplore,
+      explore,
       fen,
       fenDraft,
       game.moves.length,
@@ -1192,6 +1477,7 @@ function App() {
       importPgnFile,
       loadFen,
       openSettings,
+      playEngineBestInExplore,
       resetPosition,
       runAnalysis,
       selectPly,
@@ -1218,18 +1504,24 @@ function App() {
       }
       if (typing || paletteOpen) return;
       const g = gameRef.current;
+      const ex = exploreRef.current;
+      const ply = ex?.viewPly ?? g.viewPly;
+      const len = ex?.moves.length ?? g.moves.length;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        selectPlyRef.current(Math.max(0, g.viewPly - 1));
+        selectPlyRef.current(Math.max(0, ply - 1));
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        selectPlyRef.current(Math.min(g.moves.length, g.viewPly + 1));
+        selectPlyRef.current(Math.min(len, ply + 1));
       } else if (e.key === "Home") {
         e.preventDefault();
         selectPlyRef.current(0);
       } else if (e.key === "End") {
         e.preventDefault();
-        selectPlyRef.current(g.moves.length);
+        selectPlyRef.current(len);
+      } else if (e.key === " " && ex) {
+        e.preventDefault();
+        void playEngineBestInExplore();
       } else if (e.key.toLowerCase() === "f" && !mod) {
         e.preventDefault();
         toggleFlip();
@@ -1240,7 +1532,12 @@ function App() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [importBoardImageClipboard, paletteOpen, toggleFlip]);
+  }, [
+    importBoardImageClipboard,
+    paletteOpen,
+    playEngineBestInExplore,
+    toggleFlip,
+  ]);
 
   return (
     <div className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}`}>
@@ -1272,6 +1569,35 @@ function App() {
             >
               停止
             </button>
+            <button
+              type="button"
+              className="xq-btn"
+              disabled={spectateLocked && !explore}
+              aria-pressed={!!explore}
+              title={
+                explore
+                  ? "退出推演（主谱不变）"
+                  : spectateLocked
+                    ? "观棋连线中不可推演"
+                    : "推演：替红黑双方试走，不改主谱"
+              }
+              onClick={() => {
+                if (explore) exitExplore();
+                else void enterExplore();
+              }}
+            >
+              {explore ? "退出推演" : "推演"}
+            </button>
+            {explore ? (
+              <button
+                type="button"
+                className="xq-btn"
+                title="将推演着法接到主谱"
+                onClick={commitExplore}
+              >
+                采用
+              </button>
+            ) : null}
           </div>
           <div className="xq-titlebar__group" role="group" aria-label="连线">
             <button
@@ -1391,36 +1717,36 @@ function App() {
               <div className="xq-eval-bar-slot" aria-hidden={mainEvalCp == null}>
                 <EvalBar
                   scoreCp={mainEvalCp}
-                  sideToMove={game.side}
+                  sideToMove={displaySide}
                   flipped={flipped}
                 />
               </div>
               <Board
-                board={game.board}
+                board={displayBoard}
                 selected={selected}
-                lastMove={game.lastMove}
+                lastMove={displayLastMove}
                 hints={hints}
                 arrows={arrows}
                 flipped={flipped}
-                sideToMove={game.side}
+                sideToMove={displaySide}
                 rejectSq={rejectSq}
                 checkSq={checkSq}
                 moveAnim={moveAnim}
-                interactive={
-                  !(connectActive.running && connectActive.mode === "spectate")
-                }
+                interactive={!spectateLocked}
                 onSquareClick={(sq) => void onSquareClick(sq)}
               />
             </div>
             <BoardNav
-              viewPly={game.viewPly}
-              moveCount={game.moves.length}
+              viewPly={displayViewPly}
+              moveCount={displayMoves.length}
               onFirst={() => void selectPly(0)}
-              onPrev={() => void selectPly(Math.max(0, game.viewPly - 1))}
+              onPrev={() => void selectPly(Math.max(0, displayViewPly - 1))}
               onNext={() =>
-                void selectPly(Math.min(game.moves.length, game.viewPly + 1))
+                void selectPly(
+                  Math.min(displayMoves.length, displayViewPly + 1),
+                )
               }
-              onLast={() => void selectPly(game.moves.length)}
+              onLast={() => void selectPly(displayMoves.length)}
               onNewGame={resetPosition}
             />
             {mateBanner ? (
@@ -1441,9 +1767,17 @@ function App() {
         {sidebarOpen ? (
           <aside className="xq-sidebar" aria-label="分析侧栏">
             <MoveList
-              moves={game.moves}
-              currentPly={game.viewPly}
+              moves={displayMoves}
+              currentPly={displayViewPly}
               onSelectPly={(ply) => void selectPly(ply)}
+              badge={explore ? "推演" : undefined}
+              emptyHint={
+                explore
+                  ? "推演中 · 点击棋子替红黑双方试走"
+                  : "点击己方棋子再点目标格走子"
+              }
+              onCommit={explore ? commitExplore : undefined}
+              onExit={explore ? exitExplore : undefined}
             />
             <EnginePanel
               analyzing={analyzing}
@@ -1454,6 +1788,7 @@ function App() {
               realEngine={useRealEngine}
               thinkMode={thinkMode}
               fen={fen}
+              onPvClick={onPvClick}
             />
             {cloudText ? (
               <p className="xq-engine__hint xq-sidebar__cloud">{cloudText}</p>
@@ -1465,8 +1800,9 @@ function App() {
       <footer className="xq-status" role="status">
         <span>{status}</span>
         <span className="xq-status__fen" title={fen}>
-          {game.side === "red" ? "红" : "黑"} · 第 {game.viewPly}/
-          {game.moves.length} 手 · {fen.split(" ")[0]}
+          {explore ? "推演 · " : ""}
+          {displaySide === "red" ? "红" : "黑"} · 第 {displayViewPly}/
+          {displayMoves.length} 手 · {fen.split(" ")[0]}
         </span>
       </footer>
 

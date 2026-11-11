@@ -446,6 +446,22 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.xq-panel__badge {
+  margin-left: 0.45rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--xq-radius);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--xq-accent-soft);
+  background: color-mix(in srgb, var(--xq-accent) 14%, transparent);
+  vertical-align: middle;
+}
+
+.xq-moves__explore-actions {
+  margin: 0.15rem 0 0.35rem;
+}
+
 .xq-moves {
   flex: 0 1 32%;
   min-height: 9.5rem;
@@ -626,10 +642,30 @@ button {
 }
 
 .xq-engine__hero {
+  display: block;
+  width: 100%;
   margin-top: 0.55rem;
   padding: 0.55rem 0.35rem 0.65rem;
+  border: none;
   border-radius: var(--xq-radius);
   background: color-mix(in srgb, var(--xq-accent) 10%, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.xq-engine__hero--clickable {
+  cursor: pointer;
+}
+
+.xq-engine__hero--clickable:hover {
+  background: color-mix(in srgb, var(--xq-accent) 16%, transparent);
+}
+
+.xq-engine__hero:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .xq-engine__hero-top {
@@ -695,13 +731,33 @@ button {
   align-items: baseline;
   column-gap: 0.4rem;
   row-gap: 0.2rem;
+  width: 100%;
   padding: 0.4rem 0.25rem;
+  border: none;
   border-radius: var(--xq-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 0.9rem;
+  text-align: left;
+  cursor: default;
 }
 
-.xq-engine__line:nth-child(odd) {
+.xq-engine__lines > li:nth-child(odd) .xq-engine__line {
   background: color-mix(in srgb, var(--xq-bg-panel) 40%, transparent);
+}
+
+.xq-engine__line--clickable {
+  cursor: pointer;
+}
+
+.xq-engine__line--clickable:hover {
+  background: color-mix(in srgb, var(--xq-accent-soft) 14%, transparent);
+}
+
+.xq-engine__line:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .xq-engine__mpv {
