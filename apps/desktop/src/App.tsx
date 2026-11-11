@@ -413,8 +413,15 @@ function App() {
       unInfo = await onEngineInfo(({ lines: next }) => {
         setLiveLines(next);
       });
-      unBm = await onEngineBestmove(({ bestmove, ponder: p }) => {
-        setStatus(`bestmove ${bestmove}${p ? ` ponder ${p}` : ""}`);
+      unBm = await onEngineBestmove(({ bestmove }) => {
+        let label = bestmove;
+        try {
+          const { board } = parseFen(fenRef.current);
+          label = formatChineseMove(board, bestmove);
+        } catch {
+          /* keep uci */
+        }
+        setStatus(`推荐着法 ${label}`);
         setAnalyzing(false);
       });
     })();
@@ -656,9 +663,16 @@ function App() {
         movetimeMs: thinktimeSec * 1000,
       });
       setLiveLines(result.lines);
-      setStatus(
-        `bestmove ${result.bestmove}${result.ponder ? ` ponder ${result.ponder}` : ""}`,
-      );
+      {
+        let label = result.bestmove;
+        try {
+          const { board } = parseFen(fen);
+          label = formatChineseMove(board, result.bestmove);
+        } catch {
+          /* keep uci */
+        }
+        setStatus(`推荐着法 ${label}`);
+      }
       setAnalyzing(false);
     } catch (e) {
       setAnalyzing(false);
