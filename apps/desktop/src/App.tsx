@@ -1403,6 +1403,36 @@ function App() {
     setStatus(next.peekAnalysis ? "已开启偷看思路" : "已关闭偷看思路");
   }, []);
 
+  /** Pref only — does not swap seats mid-game. */
+  const onPlayHumanSidePref = useCallback((v: PlayHumanSideChoice) => {
+    setPlayHumanSidePref(v);
+  }, []);
+
+  const onPlayDifficultyPref = useCallback((v: PlayDifficultyId) => {
+    setPlayDifficultyPref(v);
+    const p = playRef.current;
+    if (!p) return;
+    const next: PlayState = {
+      ...p,
+      difficultyId: v,
+      suppressEngineReply: false,
+    };
+    playRef.current = next;
+    setPlay(next);
+    setStatus(`人机难度 · ${difficultyById(v).label}（下一手生效）`);
+  }, []);
+
+  const onPlayPeekPref = useCallback((v: boolean) => {
+    setPlayPeekPref(v);
+    const p = playRef.current;
+    if (!p) return;
+    const next: PlayState = { ...p, peekAnalysis: v };
+    playRef.current = next;
+    setPlay(next);
+    if (!v) setLiveLines([]);
+    setStatus(v ? "已开启偷看思路" : "已关闭偷看思路");
+  }, []);
+
   // Engine replies when it is the engine's turn in 人机对弈.
   useEffect(() => {
     if (!play) return;
@@ -2390,6 +2420,9 @@ function App() {
         ponder={ponder}
         uiScale={uiScale}
         soundEnabled={soundEnabled}
+        playHumanSide={playHumanSidePref}
+        playDifficulty={playDifficultyPref}
+        playPeekAnalysis={playPeekPref}
         onPath={setEnginePath}
         onWorkDir={setEngineWorkDir}
         onEvalFile={setEvalFile}
@@ -2403,6 +2436,9 @@ function App() {
         onPonder={setPonder}
         onUiScale={setUiScale}
         onSoundEnabled={setSoundEnabled}
+        onPlayHumanSide={onPlayHumanSidePref}
+        onPlayDifficulty={onPlayDifficultyPref}
+        onPlayPeekAnalysis={onPlayPeekPref}
         onPickBinary={() => {
           void pickEngineBinary().then((p) => {
             if (p) setEnginePath(p);

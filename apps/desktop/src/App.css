@@ -1632,6 +1632,14 @@ button {
   border-color: color-mix(in srgb, var(--xq-accent-soft) 28%, transparent);
 }
 
+.xq-settings__section .xq-newgame__fieldset {
+  margin-top: 0.55rem;
+}
+
+.xq-settings__section .xq-newgame__fieldset:first-of-type {
+  margin-top: 0.15rem;
+}
+
 .xq-settings__section h3 {
   margin: 0 0 0.35rem;
   font-size: 1rem;
