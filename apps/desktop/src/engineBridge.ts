@@ -629,9 +629,10 @@ export async function connectPickBoardImage(): Promise<string | null> {
 }
 
 export async function connectClassifyImage(opts: {
-  path: string;
-  platform: string;
-  side: "w" | "b";
+  path?: string;
+  imageBase64?: string;
+  platform?: string;
+  side?: "w" | "b";
   originX?: number;
   originY?: number;
   cell?: number;
@@ -641,9 +642,10 @@ export async function connectClassifyImage(opts: {
   }
   return await invoke<ClassifyImageDto>("connect_classify_image", {
     args: {
-      path: opts.path,
-      platform: opts.platform,
-      side: opts.side,
+      path: opts.path ?? null,
+      imageBase64: opts.imageBase64 ?? null,
+      platform: opts.platform ?? null,
+      side: opts.side ?? "w",
       originX: opts.originX ?? null,
       originY: opts.originY ?? null,
       cell: opts.cell ?? null,

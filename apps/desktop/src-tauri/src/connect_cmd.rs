@@ -7,13 +7,12 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use xq_connect_win::{
-    builtin_platforms, classify_image_path, classify_static_image, decode_image_bytes,
-    decode_image_path, filter_windows_for_platform, find_platform_windows, list_scheme_dirs,
-    list_top_windows, load_scheme_pack, load_templates_for_classify, origin_from_a0_center,
-    pick_lbutton_edge, platform_by_id, resolve_geometry, screen_to_client_xy, window_info_for_hwnd,
-    BoardGeometry, ClassifyImageResult, ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture,
-    GrayImage, MockBoardInput, MockCapture, PickPoll, Template, Win32BoardInput, Win32Capture,
-    WindowInfo,
+    builtin_platforms, classify_gray_frame, classify_image_bytes, decode_image_bytes,
+    filter_windows_for_platform, find_platform_windows, list_scheme_dirs, list_top_windows,
+    load_scheme_pack, origin_from_a0_center, pick_lbutton_edge, platform_by_id,
+    screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ClassifyImageResult, ConnectEvent,
+    ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture, PickPoll,
+    Template, Win32BoardInput, Win32Capture, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,9 +183,13 @@ pub struct ConnectSampleArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectClassifyImageArgs {
-    pub path: String,
-    pub platform: String,
-    pub side: String,
+    /// Absolute path to a board screenshot (PNG/JPEG/WebP/BMP).
+    pub path: Option<String>,
+    /// Raw image bytes as standard base64 (clipboard / in-memory).
+    pub image_base64: Option<String>,
+    /// Platform id under schemes root (`tiantian_pc` / `jj_pc` / `custom`).
+    pub platform: Option<String>,
+    pub side: Option<String>,
     pub origin_x: Option<u32>,
     pub origin_y: Option<u32>,
     pub cell: Option<u32>,
@@ -779,17 +782,30 @@ pub fn connect_pick_board_image() -> Result<Option<String>, String> {
     Ok(picked.map(|p| p.display().to_string()))
 }
 
-#[tauri::command]
-pub fn connect_classify_image(
-    state: State<'_, ConnectState>,
+fn resolve_platform_id(state: &ConnectState, platform: Option<&str>) -> String {
+    if let Some(p) = platform.map(str::trim).filter(|s| !s.is_empty()) {
+        return p.to_string();
+    }
+    let guard = state.session.lock().ok();
+    guard
+        .as_ref()
+        .and_then(|g| g.as_ref())
+        .and_then(|s| s.scheme.as_ref())
+        .map(|s| s.platform.clone())
+        .unwrap_or_else(|| "custom".into())
+}
+
+fn classify_image_inner(
+    state: &ConnectState,
     args: ConnectClassifyImageArgs,
 ) -> Result<ClassifyImageDto, String> {
     let side = args
         .side
-        .chars()
-        .next()
+        .as_deref()
+        .and_then(|s| s.chars().next())
         .filter(|c| *c == 'w' || *c == 'b')
-        .ok_or_else(|| "side must be \"w\" or \"b\"".to_string())?;
+        .unwrap_or('w');
+    let platform = resolve_platform_id(state, args.platform.as_deref());
     let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
     let geo = match (args.origin_x, args.origin_y, args.cell) {
         (Some(ox), Some(oy), Some(cell)) if cell > 0 => Some(BoardGeometry {
@@ -798,32 +814,67 @@ pub fn connect_classify_image(
             cell_w: cell,
             cell_h: cell,
         }),
-        _ => None,
+        _ => {
+            // Prefer live session calibration when caller omitted geometry.
+            let guard = state.session.lock().map_err(|e| e.to_string())?;
+            guard.as_ref().and_then(|s| s.geometry.clone())
+        }
     };
-    let result = classify_image_path(
-        PathBuf::from(&args.path).as_path(),
-        root.as_path(),
-        &args.platform,
-        side,
-        geo,
-    )?;
-    Ok(result.into())
+
+    let bytes = if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        std::fs::read(path).map_err(|e| format!("读取图片失败：{e}"))?
+    } else if let Some(b64) = args
+        .image_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+            .map_err(|e| format!("图片 base64 解码失败：{e}"))?
+    } else {
+        return Err("请提供图片路径或剪贴板图片数据".into());
+    };
+
+    match classify_image_bytes(&bytes, root.as_path(), &platform, side, geo.clone()) {
+        Ok(result) => Ok(result.into()),
+        Err(err) => {
+            // Fall back to in-memory session templates (just sampled, not yet saved).
+            let guard = state.session.lock().map_err(|e| e.to_string())?;
+            let Some(session) = guard.as_ref() else {
+                return Err(err);
+            };
+            if session.templates.is_empty() {
+                return Err(err);
+            }
+            let frame = decode_image_bytes(&bytes)?;
+            let geo = geo.or_else(|| session.geometry.clone()).ok_or_else(|| {
+                format!("{err}（会话亦无标定几何；请在识图对话框填写原点/格宽或先连线标定）")
+            })?;
+            let result = classify_gray_frame(&frame, &session.templates, &geo, side, 80, 2)?;
+            Ok(result.into())
+        }
+    }
 }
 
+#[tauri::command]
+pub fn connect_classify_image(
+    state: State<'_, ConnectState>,
+    args: ConnectClassifyImageArgs,
+) -> Result<ClassifyImageDto, String> {
+    classify_image_inner(&state, args)
+}
+
+/// Back-compat alias: same single classifier as `connect_classify_image`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClassifyBoardImageArgs {
-    /// Absolute path to a PNG/JPEG board screenshot.
     pub path: Option<String>,
-    /// Raw image bytes as standard base64 (clipboard / in-memory).
     pub image_base64: Option<String>,
-    /// Scheme directory (absolute, or relative to schemes root).
     pub scheme_dir: Option<String>,
     pub origin_x: Option<u32>,
     pub origin_y: Option<u32>,
     pub cell_w: Option<u32>,
     pub cell_h: Option<u32>,
-    /// `"w"` or `"b"`; default `"w"`.
     pub side: Option<String>,
     pub max_sad: Option<u64>,
 }
@@ -839,104 +890,33 @@ pub struct ClassifyBoardImageDto {
     pub cell_h: u32,
 }
 
-fn resolve_scheme_dir(state: &ConnectState, scheme_dir: Option<&str>) -> Result<PathBuf, String> {
-    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
-    if let Some(raw) = scheme_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(raw);
-        if p.is_absolute() {
-            return Ok(p);
+fn board_args_to_classify(args: ClassifyBoardImageArgs) -> Result<ConnectClassifyImageArgs, String> {
+    let cell = match (args.cell_w, args.cell_h) {
+        (Some(a), Some(b)) if a == b && a > 0 => Some(a),
+        (Some(a), None) if a > 0 => Some(a),
+        (None, Some(b)) if b > 0 => Some(b),
+        (None, None) => None,
+        (Some(a), Some(b)) => {
+            return Err(format!("cellW/cellH 须相等（收到 {a}×{b}）"));
         }
-        return Ok(root.join(p));
-    }
-    // Prefer session scheme platform dir, else custom.
-    let platform = {
-        let guard = state.session.lock().map_err(|e| e.to_string())?;
-        guard
-            .as_ref()
-            .and_then(|s| s.scheme.as_ref())
-            .map(|s| s.platform.clone())
+        _ => return Err("格宽无效".into()),
     };
-    let dir_name = platform.unwrap_or_else(|| "custom".into());
-    if let Some(desc) = platform_by_id(&dir_name) {
-        Ok(root.join(&desc.default_scheme_dir))
-    } else {
-        Ok(root.join(dir_name))
-    }
-}
-
-fn classify_board_image_inner(
-    state: &ConnectState,
-    args: ClassifyBoardImageArgs,
-) -> Result<ClassifyBoardImageDto, String> {
-    let frame = if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        decode_image_path(std::path::Path::new(path))?
-    } else if let Some(b64) = args
-        .image_base64
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-            .map_err(|e| format!("图片 base64 解码失败：{e}"))?;
-        decode_image_bytes(&bytes)?
-    } else {
-        return Err("请提供图片路径或剪贴板图片数据".into());
-    };
-
-    let scheme_dir = resolve_scheme_dir(state, args.scheme_dir.as_deref())?;
-    if !scheme_dir.join("manifest.json").is_file() {
-        return Err(format!(
-            "方案目录无效（缺少 manifest.json）：{}",
-            scheme_dir.display()
-        ));
-    }
-
-    let (mut templates, scheme_geo) = load_templates_for_classify(&scheme_dir)?;
-
-    // Fall back to in-memory session templates (e.g. just sampled, not yet saved).
-    if templates.is_empty() {
-        let guard = state.session.lock().map_err(|e| e.to_string())?;
-        if let Some(session) = guard.as_ref() {
-            if !session.templates.is_empty() {
-                templates = session.templates.clone();
-            }
-        }
-    }
-
-    let explicit = match (args.origin_x, args.origin_y, args.cell_w, args.cell_h) {
-        (Some(ox), Some(oy), Some(cw), Some(ch)) if cw > 0 && ch > 0 => Some(BoardGeometry {
-            origin_x: ox,
-            origin_y: oy,
-            cell_w: cw,
-            cell_h: ch,
-        }),
-        (None, None, None, None) => None,
-        _ => {
-            return Err("标定参数须同时提供 originX/originY/cellW/cellH".into());
-        }
-    };
-
-    // Prefer session calibration when caller omitted geometry.
-    let session_geo = {
-        let guard = state.session.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().and_then(|s| s.geometry.clone())
-    };
-    let geo = resolve_geometry(&frame, explicit, scheme_geo.or(session_geo))?;
-
-    let side = args
-        .side
-        .as_deref()
-        .and_then(|s| s.chars().next())
-        .unwrap_or('w');
-    let max_sad = args.max_sad.unwrap_or(80);
-    let result = classify_static_image(&frame, &templates, geo, side, max_sad)?;
-    Ok(ClassifyBoardImageDto {
-        fen: result.fen,
-        filled_cells: result.filled_cells,
-        origin_x: result.geometry.origin_x,
-        origin_y: result.geometry.origin_y,
-        cell_w: result.geometry.cell_w,
-        cell_h: result.geometry.cell_h,
+    let platform = args.scheme_dir.as_deref().and_then(|raw| {
+        let name = PathBuf::from(raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_string)?;
+        Some(name)
+    });
+    let _ = args.max_sad; // single pipeline uses default SAD threshold
+    Ok(ConnectClassifyImageArgs {
+        path: args.path,
+        image_base64: args.image_base64,
+        platform,
+        side: args.side,
+        origin_x: args.origin_x,
+        origin_y: args.origin_y,
+        cell,
     })
 }
 
@@ -945,17 +925,25 @@ pub fn connect_classify_board_image(
     state: State<'_, ConnectState>,
     args: ClassifyBoardImageArgs,
 ) -> Result<ClassifyBoardImageDto, String> {
-    classify_board_image_inner(&state, args)
+    let result = classify_image_inner(&state, board_args_to_classify(args)?)?;
+    Ok(ClassifyBoardImageDto {
+        fen: result.fen,
+        filled_cells: result.piece_count,
+        origin_x: result.origin_x,
+        origin_y: result.origin_y,
+        cell_w: result.cell_w,
+        cell_h: result.cell_h,
+    })
 }
 
-/// File dialog → classify with current/default scheme. Returns `None` if user cancels.
+/// File dialog → classify. Returns `None` if user cancels.
 #[tauri::command]
 pub fn connect_pick_and_classify_board_image(
     state: State<'_, ConnectState>,
     args: ClassifyBoardImageArgs,
 ) -> Result<Option<ClassifyBoardImageDto>, String> {
     let picked = rfd::FileDialog::new()
-        .add_filter("棋盘图片", &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
+        .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
         .set_title("选择棋盘截图")
         .pick_file();
     let Some(path) = picked else {
@@ -964,5 +952,5 @@ pub fn connect_pick_and_classify_board_image(
     let mut args = args;
     args.path = Some(path.to_string_lossy().into_owned());
     args.image_base64 = None;
-    Ok(Some(classify_board_image_inner(&state, args)?))
+    Ok(Some(connect_classify_board_image(state, args)?))
 }
