@@ -1,0 +1,29 @@
+---
+description: XiangqiX UI and interaction hard constraints
+globs: apps/desktop/**,apps/mobile/**
+alwaysApply: false
+---
+
+# XiangqiX UI
+
+Must follow:
+
+- [docs/ui-principles.md](docs/ui-principles.md)
+- [docs/interaction-patterns.md](docs/interaction-patterns.md)
+- [docs/mobile-scope.md](docs/mobile-scope.md)
+
+## Hard requirements
+
+- Desktop: board/canvas first; collapsible sidebar; **Command Palette** (`Ctrl/Cmd+K`)
+- Analysis density over decoration; pane count capped (ChessBase-class IA, not unlimited)
+- Mobile: single-screen + system sheets; **never** reuse desktop dock / multi-pane shell
+- Visuals: reuse `:root` tokens in `apps/desktop/src/App.css` — no one-off palettes per screen
+
+## Hard bans
+
+- Dashboard card walls, marketing hero layouts, pill clusters, stat strips stealing the board
+- Purple/AI-slop themes or generic aesthetic packs overriding project tokens
+- Cloning Shark / ChessShark / VCL skin or trademarks
+- Building decorative card systems unrelated to board / moves / engine / palette
+
+Borrow **interaction patterns**, not skins.

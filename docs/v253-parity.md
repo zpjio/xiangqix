@@ -26,8 +26,10 @@
 
 ## P3
 
-- [x] 连线 sidecar 骨架 + `docs/connect-parity.md`（`xq_connect_win`）
-- [ ] 真实截窗 + 模板找图（后续）
+- [x] 连线 sidecar + `docs/connect-parity.md`（`xq_connect_win`）
+- [x] 模板找图算法（SAD）+ `MockCapture` 可测闭环
+- [ ] 真实 Win32 截窗（后续 `win32-capture`）
+- [ ] 完整 FEN 重建 + 桌面 IPC 常驻进程（后续）
 
 ## 非目标
 

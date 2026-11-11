@@ -23,5 +23,10 @@
 
 ## 本仓库
 
-- crate：`xq_connect_win`（骨架 + 事件合同）
-- 未实现：真实截屏与找图算法
+- crate：`xq_connect_win`
+  - [x] 事件合同 `ConnectEvent`
+  - [x] `MockCapture` + SAD 模板匹配（单测）
+  - [x] `ConnectSession`（方案 / 标定 / poll）
+  - [ ] 真实 Win32 `PrintWindow` / BitBlt（`win32-capture` feature）
+  - [ ] 格子几何 → 完整 FEN 重建
+  - [ ] 与桌面壳 IPC 常驻进程
