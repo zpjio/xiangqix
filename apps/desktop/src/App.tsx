@@ -5,6 +5,7 @@ import {
   type MoveAnim,
   type SquareRef,
 } from "./components/Board";
+import { BoardNav } from "./components/BoardNav";
 import {
   CommandPalette,
   type PaletteAction,
@@ -583,7 +584,7 @@ function App() {
     setMoveAnim(null);
     setMateBanner(null);
     void stopEngine();
-    setStatus("已复位到开局");
+    setStatus("已新开一局");
   }, []);
 
   const selectPly = useCallback(
@@ -1087,9 +1088,34 @@ function App() {
       },
       {
         id: "position.reset",
-        label: "复位开局",
+        label: "新开一局",
         hint: "棋盘",
         run: resetPosition,
+      },
+      {
+        id: "ply.first",
+        label: "到开局",
+        hint: "Home",
+        run: () => void selectPly(0),
+      },
+      {
+        id: "ply.prev",
+        label: "上一手局面",
+        hint: "←",
+        run: () => void selectPly(Math.max(0, game.viewPly - 1)),
+      },
+      {
+        id: "ply.next",
+        label: "下一手局面",
+        hint: "→",
+        run: () =>
+          void selectPly(Math.min(game.moves.length, game.viewPly + 1)),
+      },
+      {
+        id: "ply.last",
+        label: "到末手",
+        hint: "End",
+        run: () => void selectPly(game.moves.length),
       },
       {
         id: "board.flip",
@@ -1159,6 +1185,8 @@ function App() {
       doExportPgn,
       fen,
       fenDraft,
+      game.moves.length,
+      game.viewPly,
       importBoardImageClipboard,
       importPgn,
       importPgnFile,
@@ -1166,6 +1194,7 @@ function App() {
       openSettings,
       resetPosition,
       runAnalysis,
+      selectPly,
       sidebarOpen,
       stopAnalysis,
       toggleFlip,
@@ -1383,6 +1412,17 @@ function App() {
                 onSquareClick={(sq) => void onSquareClick(sq)}
               />
             </div>
+            <BoardNav
+              viewPly={game.viewPly}
+              moveCount={game.moves.length}
+              onFirst={() => void selectPly(0)}
+              onPrev={() => void selectPly(Math.max(0, game.viewPly - 1))}
+              onNext={() =>
+                void selectPly(Math.min(game.moves.length, game.viewPly + 1))
+              }
+              onLast={() => void selectPly(game.moves.length)}
+              onNewGame={resetPosition}
+            />
             {mateBanner ? (
               <div className="xq-mate-banner" role="alertdialog" aria-live="assertive">
                 <p className="xq-mate-banner__text">{mateBanner}</p>
@@ -1607,7 +1647,7 @@ function App() {
                 className="xq-btn"
                 onClick={resetPosition}
               >
-                复位开局
+                新开一局
               </button>
             </div>
           </div>
