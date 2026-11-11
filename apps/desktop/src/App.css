@@ -1,10 +1,13 @@
-/* Local subset — board/piece CJK must not depend on Google Fonts CDN. */
+/* Bundled via Vite (src/assets) so preview/Tauri never depend on CDN or /public path alone.
+   public/fonts keeps a copy for direct static serve. */
 @font-face {
   font-family: "XiangqiX Board";
   font-style: normal;
-  font-weight: 600 900;
-  font-display: swap;
-  src: url("/fonts/xq-piece-sc.woff2") format("woff2");
+  font-weight: 700;
+  font-display: block;
+  src:
+    url("./assets/fonts/xq-piece-sc.woff2") format("woff2"),
+    url("/fonts/xq-piece-sc.woff2") format("woff2");
 }
 
 :root {
@@ -56,9 +59,10 @@
   --xq-font: "XiangqiX Board", "Noto Serif SC", "Source Han Serif SC",
     "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei",
     "PingFang SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", serif;
-  /* Heavier face for piece glyphs (JJ/天天-class stamp look; not brand fonts). */
+  /* Same CJK fallbacks as --xq-font — missing system fonts must not tofu pieces. */
   --xq-piece-font: "XiangqiX Board", "Noto Serif SC", "Source Han Serif SC",
-    "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", serif;
+    "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei",
+    "PingFang SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", serif;
   --xq-piece-glyph-stroke: 0;
   --xq-mono: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace,
     monospace;
@@ -835,7 +839,8 @@ button {
   display: grid;
   width: 100%;
   height: 100%;
-  z-index: 1;
+  z-index: 2;
+  pointer-events: auto;
 }
 
 .xq-board-svg {
@@ -897,9 +902,12 @@ button {
   width: 100%;
   height: 100%;
   background: transparent;
+  pointer-events: auto;
 }
 
-.xq-square--own {
+.xq-square--own,
+.xq-square--hint,
+.xq-square--hint-capture {
   cursor: pointer;
 }
 
@@ -1034,6 +1042,8 @@ button {
   border-radius: 50%;
   display: grid;
   place-items: center;
+  /* Let the square <button> receive clicks (not the glyph layer). */
+  pointer-events: none;
   font-family: var(--xq-piece-font);
   /* Board has container-type:inline-size; gutter is reserved so cqi stays stable. */
   font-size: clamp(0.85rem, 7.8cqi, 1.35rem);
