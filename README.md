@@ -8,19 +8,34 @@ Cross-platform Xiangqi analysis host.
 
 Not affiliated with 鲨鱼象棋 / ChessShark. No registration gate.
 
-## Layout (target)
+## Layout
 
 ```
 xiangqix/
-  crates/xq_rules
-  crates/xq_pgn
-  crates/xq_uci_wire
-  crates/xq_uci_host_desktop
-  apps/desktop/
-  apps/mobile/
-  docs/
-  fixtures/
+  Cargo.toml                 # Rust workspace
+  crates/
+    xq_rules/                # rules helpers (stub)
+    xq_pgn/                  # PGN helpers (stub)
+    xq_uci_wire/             # UCI wire parse (stub)
+    xq_uci_host_desktop/     # desktop UCI host (stub)
+  apps/
+    desktop/                 # Tauri 2 + Vite + React (象棋X)
+    mobile/                  # Flutter placeholder
+  docs/                      # product / licensing notes (when present)
+  fixtures/                  # sample positions / PGN
 ```
+
+## Develop
+
+```bash
+# Shared Rust crates
+cargo check
+
+# Desktop (needs Tauri Linux prerequisites: webkit2gtk, etc.)
+cd apps/desktop && npm install && npm run tauri dev
+```
+
+JieqiBox MIT pattern only — do not vendor third-party engine trees. No Shark binaries / NNUE in-repo.
 
 ## License
 

@@ -1,0 +1,9 @@
+[package]
+name = "xq_pgn"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Minimal Xiangqi PGN / ICCS move-list helpers for XiangqiX"
+
+[dependencies]
+xq_rules = { path = "../xq_rules" }

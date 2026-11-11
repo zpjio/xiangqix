@@ -1,20 +1,35 @@
 # Rust
 target/
+Cargo.lock
 
 # Node / Tauri
 node_modules/
 dist/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/WixTools/
+*.local
 
 # Flutter
 apps/mobile/.dart_tool/
+apps/mobile/.packages
+apps/mobile/.pub-cache/
+apps/mobile/.pub/
 apps/mobile/build/
+apps/mobile/.flutter-plugins
 apps/mobile/.flutter-plugins-dependencies
+apps/mobile/**/Generated.xcconfig
+apps/mobile/**/flutter_export_environment.sh
+apps/mobile/ios/Pods/
+apps/mobile/android/.gradle/
+apps/mobile/android/local.properties
+apps/mobile/android/**/GeneratedPluginRegistrant.*
 
 # IDE / OS
 .idea/
 .vscode/
 *.swp
+*~
 .DS_Store
 
 # Engines / weights (fetch separately)

@@ -1,0 +1,8 @@
+[package]
+name = "xq_uci_host_desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop UCI host helpers for XiangqiX (stub)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
