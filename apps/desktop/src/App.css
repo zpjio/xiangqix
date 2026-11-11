@@ -1,3 +1,12 @@
+/* Local subset — board/piece CJK must not depend on Google Fonts CDN. */
+@font-face {
+  font-family: "XiangqiX Board";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("/fonts/xq-piece-sc.woff2") format("woff2");
+}
+
 :root {
   /* Restrained chess-wood / neutral — not purple AI-slop */
   --xq-bg: #1c1916;
@@ -26,11 +35,15 @@
   --xq-black-ink: #1a1512;
   --xq-danger: #a8483a;
   --xq-radius: 6px;
-  --xq-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun",
-    "Georgia", serif;
+  /* Prefer bundled subset, then system CJK; never Latin-only before CJK. */
+  --xq-font: "XiangqiX Board", "Noto Serif SC", "Source Han Serif SC",
+    "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei",
+    "PingFang SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", serif;
   --xq-mono: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace,
     monospace;
-  --xq-ui: "IBM Plex Sans", "Noto Sans SC", "Segoe UI", sans-serif;
+  --xq-ui: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
+    "Heiti SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", "Segoe UI",
+    sans-serif;
   --xq-ui-scale: 1;
 
   color: var(--xq-text);

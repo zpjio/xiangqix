@@ -18,6 +18,11 @@
 
 - 不使用鲨鱼象棋 / ChessShark 商标、图标或专有资源
 
+## 字体
+
+- 桌面棋盘棋子字：自托管 Noto Serif SC **子集**（`apps/desktop/public/fonts/`，SIL OFL 1.1）
+- 不依赖 Google Fonts CDN 显示棋子；UI 另有系统中文回退
+
 ## 脚手架参考
 
 - **JieqiBox**：MIT，结构参考（非抄袭代码时仍尊重其许可）
