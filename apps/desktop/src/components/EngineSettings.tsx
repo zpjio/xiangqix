@@ -44,6 +44,7 @@ type EngineSettingsProps = {
   onApplyFen: (fen: string) => void;
   onStatus: (msg: string) => void;
   requestBestmove?: (fen: string) => Promise<string | null>;
+  onConnectRunningChange?: (running: boolean) => void;
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -110,6 +111,7 @@ export function EngineSettings({
   onApplyFen,
   onStatus,
   requestBestmove,
+  onConnectRunningChange,
 }: EngineSettingsProps) {
   if (!open) return null;
   return (
@@ -345,6 +347,7 @@ export function EngineSettings({
               onApplyFen={onApplyFen}
               onStatus={onStatus}
               requestBestmove={requestBestmove}
+              onRunningChange={onConnectRunningChange}
             />
           </Section>
         ) : null}

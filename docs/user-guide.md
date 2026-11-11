@@ -67,8 +67,8 @@ export XIANGQIX_ENGINE=/path/to/Pikafish
 **浏览器打开只有「预览」**  
 → `npm run dev` 无本机引擎，仅 UI 预览。请用安装包或 `./scripts/dev-desktop.sh`。
 
-**连线面板**  
-→ 支持天天象棋 / JJ象棋 **PC 客户端**方案（自建模板，非鲨鱼图包）。Windows 开启 `win32-capture` 后为真窗截取；其它环境为 Mock 预览。自动走棋默认关闭，需已配置引擎。详见 `docs/connect-parity.md` 与 `schemes/README.md`。
+**连线**  
+→ 顶栏 **连线**（或配置 → 连线）：天天 / JJ **PC** 自建模板。运行中顶栏显示「连线中」。Windows + `win32-capture` 真窗；其它环境 Mock。自动走棋默认关。详见 `docs/connect-parity.md`。
 
 ## 许可
 

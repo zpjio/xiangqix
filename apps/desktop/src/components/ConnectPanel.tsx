@@ -27,6 +27,8 @@ export type ConnectPanelProps = {
   embedded?: boolean;
   /** Short analyze → bestmove for auto-move. Return null to skip play. */
   requestBestmove?: (fen: string) => Promise<string | null>;
+  /** Notify parent when connect poll is running (titlebar 「连线中」). */
+  onRunningChange?: (running: boolean) => void;
 };
 
 function fenSide(fen: string): "w" | "b" | null {
@@ -44,6 +46,7 @@ export function ConnectPanel({
   onStatus,
   embedded = false,
   requestBestmove,
+  onRunningChange,
 }: ConnectPanelProps) {
   const [open, setOpen] = useState(embedded);
   const [platforms, setPlatforms] = useState<ConnectPlatformDto[]>([]);
@@ -244,6 +247,7 @@ export function ConnectPanel({
     const mode = await connectCaptureMode();
     setCaptureMode(mode);
     setRunning(true);
+    onRunningChange?.(true);
     const msg = started ?? `连线已启动 · ${platformId} · capture=${mode}`;
     setLastMsg(msg);
     onStatus(msg);
@@ -251,6 +255,7 @@ export function ConnectPanel({
 
   const stop = async () => {
     setRunning(false);
+    onRunningChange?.(false);
     await connectStop();
     setLastMsg("连线已暂停");
     onStatus("连线已暂停");
