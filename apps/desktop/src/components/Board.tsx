@@ -29,6 +29,8 @@ type BoardProps = {
   sideToMove?: Side;
   rejectSq?: SquareRef | null;
   moveAnim?: MoveAnim | null;
+  /** When false, square clicks are ignored (e.g. spectate connect). */
+  interactive?: boolean;
   onSquareClick: (sq: SquareRef) => void;
 };
 
@@ -229,6 +231,7 @@ export function Board({
   sideToMove = "red",
   rejectSq = null,
   moveAnim = null,
+  interactive = true,
   onSquareClick,
 }: BoardProps) {
   const cells: ReactNode[] = [];
@@ -266,7 +269,10 @@ export function Board({
             .filter(Boolean)
             .join(" ")}
           aria-label={squareToUci(file, rank)}
-          onClick={() => onSquareClick(sq)}
+          disabled={!interactive}
+          onClick={() => {
+            if (interactive) onSquareClick(sq);
+          }}
         >
           {piece && !hidePiece ? (
             <span

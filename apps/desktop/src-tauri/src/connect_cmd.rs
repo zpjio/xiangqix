@@ -675,6 +675,19 @@ pub fn connect_set_click_interval(
 }
 
 #[tauri::command]
+pub fn connect_set_side(state: State<'_, ConnectState>, side: String) -> Result<(), String> {
+    ensure_session(&state)?;
+    let ch = side
+        .chars()
+        .next()
+        .filter(|c| *c == 'w' || *c == 'b')
+        .ok_or_else(|| "side must be \"w\" or \"b\"".to_string())?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.set_side_to_move(ch)
+}
+
+#[tauri::command]
 pub fn connect_sample_templates(
     state: State<'_, ConnectState>,
     args: ConnectSampleArgs,
