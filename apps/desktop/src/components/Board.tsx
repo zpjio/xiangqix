@@ -191,9 +191,17 @@ function FlyingPiece({
   const [phase, setPhase] = useState<"from" | "to">("from");
 
   useEffect(() => {
-    const id = requestAnimationFrame(() => setPhase("to"));
-    return () => cancelAnimationFrame(id);
-  }, [anim]);
+    setPhase("from");
+    let id2 = 0;
+    // Double rAF so the browser paints the start square before transitioning.
+    const id1 = requestAnimationFrame(() => {
+      id2 = requestAnimationFrame(() => setPhase("to"));
+    });
+    return () => {
+      cancelAnimationFrame(id1);
+      cancelAnimationFrame(id2);
+    };
+  }, [anim.from.file, anim.from.rank, anim.to.file, anim.to.rank, anim.piece]);
 
   const pos = phase === "from" ? from : to;
 
@@ -273,9 +281,10 @@ export function Board({
     }
   }
 
+  // Chinese file numbers from the side at the bottom (right→left = 一…九 / 1…9).
   const fileLabels = flipped
-    ? "ihgfedcba".split("")
-    : "abcdefghi".split("");
+    ? ["9", "8", "7", "6", "5", "4", "3", "2", "1"]
+    : ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
 
   const lastPath =
     lastMove && !moveAnim
