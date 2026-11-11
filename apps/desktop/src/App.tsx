@@ -45,6 +45,7 @@ import {
   type BoardGrid,
   type Side,
 } from "./fen";
+import { playMoveSound, unlockMoveSounds } from "./moveSound";
 import { loadPrefs, savePrefs } from "./prefs";
 import "./App.css";
 
@@ -490,6 +491,7 @@ function App() {
 
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
+      unlockMoveSounds();
       // Truncate future if scrubbing mid-game then moving
       const baseMoves = game.moves.slice(0, game.viewPly);
 
@@ -497,6 +499,7 @@ function App() {
         const piece = game.board[sq.rank][sq.file];
         if (!piece) return;
         setSelected(sq);
+        playMoveSound("select");
         const fromUci = squareToUci(sq.file, sq.rank);
         const legal = await legalMoves(fen);
         if (legal) {
@@ -520,6 +523,7 @@ function App() {
         return;
       }
 
+      const captured = !!game.board[sq.rank][sq.file];
       const uci = `${squareToUci(selected.file, selected.rank)}${squareToUci(sq.file, sq.rank)}`;
       const applied = await applyMoveFen(fen, uci);
       if (applied) {
@@ -538,6 +542,7 @@ function App() {
         });
         setSelected(null);
         setHints([]);
+        playMoveSound(captured ? "capture" : "move");
         setStatus(`走子 ${uci}`);
         return;
       }
@@ -562,6 +567,7 @@ function App() {
       });
       setSelected(null);
       setHints([]);
+      playMoveSound(captured ? "capture" : "move");
       setStatus(`走子 ${uci}（本地 mock）`);
     },
     [fen, game, selected],
