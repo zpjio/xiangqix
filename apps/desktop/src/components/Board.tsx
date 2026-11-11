@@ -164,6 +164,24 @@ function BoardLines({ flipped }: { flipped: boolean }) {
     );
   }
 
+  const diag = (
+    f0: number,
+    r0: number,
+    f1: number,
+    r1: number,
+    className: string,
+    key: string,
+  ) => (
+    <line
+      key={key}
+      x1={xOf(f0)}
+      y1={yOf(r0)}
+      x2={xOf(f1)}
+      y2={yOf(r1)}
+      className={className}
+    />
+  );
+
   const palace = (
     f0: number,
     r0: number,
@@ -172,22 +190,30 @@ function BoardLines({ flipped }: { flipped: boolean }) {
     key: string,
   ) => (
     <g key={key}>
-      <line
-        x1={xOf(f0)}
-        y1={yOf(r0)}
-        x2={xOf(f1)}
-        y2={yOf(r1)}
-        className="xq-board-line xq-board-line--palace"
-      />
-      <line
-        x1={xOf(f1)}
-        y1={yOf(r0)}
-        x2={xOf(f0)}
-        y2={yOf(r1)}
-        className="xq-board-line xq-board-line--palace"
-      />
+      {diag(f0, r0, f1, r1, "xq-board-line xq-board-line--palace", `${key}-a`)}
+      {diag(f1, r0, f0, r1, "xq-board-line xq-board-line--palace", `${key}-b`)}
     </g>
   );
+
+  /** 象走田字 — diagonals of each elephant field (both camps). */
+  const elephantField = (
+    homeFile: number,
+    homeRank: number,
+    towardRiver: 1 | -1,
+    key: string,
+  ) => {
+    const mid = homeRank + towardRiver * 2;
+    const far = homeRank + towardRiver * 4;
+    const cls = "xq-board-line xq-board-line--elephant";
+    return (
+      <g key={key}>
+        {diag(homeFile, homeRank, homeFile - 2, mid, cls, `${key}-a`)}
+        {diag(homeFile, homeRank, homeFile + 2, mid, cls, `${key}-b`)}
+        {diag(homeFile - 2, mid, homeFile, far, cls, `${key}-c`)}
+        {diag(homeFile + 2, mid, homeFile, far, cls, `${key}-d`)}
+      </g>
+    );
+  };
 
   const riverMidY = (yOf(4) + yOf(5)) / 2;
   const leftLabel = flipped ? "汉界" : "楚河";
@@ -203,6 +229,10 @@ function BoardLines({ flipped }: { flipped: boolean }) {
       {lines}
       {palace(3, 0, 5, 2, "pal-red")}
       {palace(3, 7, 5, 9, "pal-black")}
+      {elephantField(2, 0, 1, "ele-red-l")}
+      {elephantField(6, 0, 1, "ele-red-r")}
+      {elephantField(2, 9, -1, "ele-black-l")}
+      {elephantField(6, 9, -1, "ele-black-r")}
       {POSITION_MARKS.map(([f, r]) =>
         positionMark(xOf(f), yOf(r), `m-${f}-${r}`),
       )}
@@ -370,10 +400,13 @@ export function Board({
     }
   }
 
-  // Chinese file numbers from the side at the bottom (right→left = 一…九 / 1…9).
-  const fileLabels = flipped
-    ? ["9", "8", "7", "6", "5", "4", "3", "2", "1"]
-    : ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
+  // File labels: Chinese by red's edge, Arabic by black's (九…一 ↔ 9…1).
+  const CN_FILES = ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
+  const AR_FILES = ["9", "8", "7", "6", "5", "4", "3", "2", "1"];
+  const bottomLabels = flipped ? AR_FILES : CN_FILES;
+  const topLabels = flipped ? CN_FILES : AR_FILES;
+  const bottomKind = flipped ? "ar" : "cn";
+  const topKind = flipped ? "cn" : "ar";
 
   const lastPath =
     lastMove && !moveAnim
@@ -392,6 +425,14 @@ export function Board({
         items still consume auto-placement slots and unequal/auto rows drift
         off the SVG intersections (选中环 / 提示点对不齐).
       */}
+      <div
+        className={`xq-board-files xq-board-files--top xq-board-files--${topKind}`}
+        aria-hidden
+      >
+        {topLabels.map((f) => (
+          <span key={`t-${f}`}>{f}</span>
+        ))}
+      </div>
       <div className="xq-board" aria-label="象棋棋盘">
         <div
           className="xq-board-grid"
@@ -462,9 +503,12 @@ export function Board({
           </defs>
         </svg>
       </div>
-      <div className="xq-board-files" aria-hidden>
-        {fileLabels.map((f) => (
-          <span key={f}>{f}</span>
+      <div
+        className={`xq-board-files xq-board-files--bottom xq-board-files--${bottomKind}`}
+        aria-hidden
+      >
+        {bottomLabels.map((f) => (
+          <span key={`b-${f}`}>{f}</span>
         ))}
       </div>
     </div>

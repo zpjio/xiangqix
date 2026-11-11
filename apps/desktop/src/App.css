@@ -625,6 +625,10 @@ button {
   stroke-width: 0.052;
 }
 
+.xq-board-line--elephant {
+  stroke-width: 0.042;
+}
+
 .xq-board-mark {
   stroke: var(--xq-board-line);
   stroke-width: 0.032;
@@ -953,11 +957,26 @@ button {
 .xq-board-files {
   display: grid;
   grid-template-columns: repeat(9, 1fr);
-  margin-top: 0.35rem;
   color: var(--xq-text-muted);
-  font-family: var(--xq-mono);
   font-size: 0.75rem;
   text-align: center;
+  letter-spacing: 0.02em;
+}
+
+.xq-board-files--top {
+  margin-bottom: 0.28rem;
+}
+
+.xq-board-files--bottom {
+  margin-top: 0.35rem;
+}
+
+.xq-board-files--ar {
+  font-family: var(--xq-mono);
+}
+
+.xq-board-files--cn {
+  font-family: var(--xq-font);
 }
 
 .xq-status {
