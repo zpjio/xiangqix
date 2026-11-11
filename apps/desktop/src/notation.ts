@@ -214,16 +214,16 @@ function applyUciUnchecked(fen: string, uci: string): string | null {
 }
 
 /**
- * Convert a UCI PV string to Chinese notation from `startFen`.
+ * Convert a UCI PV string to Chinese notation parts from `startFen`.
  * Truncates with … after `maxPly` plies (default 10).
  */
-export function formatChinesePv(
+export function chinesePvParts(
   startFen: string,
   pv: string,
   maxPly = 10,
-): string {
+): string[] {
   const moves = pv.trim().split(/\s+/).filter(Boolean);
-  if (moves.length === 0) return "";
+  if (moves.length === 0) return [];
   let fen = startFen;
   const parts: string[] = [];
   const limit = Math.min(moves.length, Math.max(1, maxPly));
@@ -241,5 +241,17 @@ export function formatChinesePv(
     fen = next;
   }
   if (moves.length > limit) parts.push("…");
-  return parts.join(" ");
+  return parts;
+}
+
+/**
+ * Convert a UCI PV string to Chinese notation from `startFen`.
+ * Truncates with … after `maxPly` plies (default 10).
+ */
+export function formatChinesePv(
+  startFen: string,
+  pv: string,
+  maxPly = 10,
+): string {
+  return chinesePvParts(startFen, pv, maxPly).join(" ");
 }

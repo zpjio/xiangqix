@@ -311,7 +311,8 @@ button {
   z-index: 1;
   writing-mode: vertical-rl;
   text-orientation: mixed;
-  font-family: var(--xq-mono);
+  font-family: var(--xq-font);
+  font-weight: 650;
   font-size: 0.62rem;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -398,7 +399,8 @@ button {
 }
 
 .xq-moves {
-  flex: 0 1 42%;
+  flex: 0 1 32%;
+  min-height: 9.5rem;
   border-bottom: 1px solid var(--xq-border-soft);
   overflow: auto;
 }
@@ -493,7 +495,7 @@ button {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: 0.22rem;
 }
 
 .xq-moves__row {
@@ -537,8 +539,12 @@ button {
 }
 
 .xq-engine {
-  flex: 1 1 58%;
+  flex: 1 1 68%;
   overflow: auto;
+}
+
+.xq-engine:has(.xq-engine__empty):not(:has(.xq-engine__hero)) {
+  flex: 0 1 auto;
 }
 
 .xq-engine__actions {
@@ -571,35 +577,86 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.xq-engine__lines {
-  list-style: none;
-  margin: 0.55rem 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
+.xq-engine__hero {
+  margin-top: 0.55rem;
+  padding: 0.55rem 0.35rem 0.65rem;
+  border-radius: var(--xq-radius);
+  background: color-mix(in srgb, var(--xq-accent) 10%, transparent);
 }
 
-.xq-engine__line {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.55rem 0.2rem;
-  border-bottom: 1px solid var(--xq-border-soft);
-  font-size: 0.92rem;
-}
-
-.xq-engine__line:nth-child(even) {
-  background: color-mix(in srgb, var(--xq-bg-panel) 35%, transparent);
-}
-
-.xq-engine__line-head {
+.xq-engine__hero-top {
   display: flex;
   align-items: baseline;
   gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.xq-engine__hero-label {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--xq-text-muted);
+}
+
+.xq-engine__best {
+  font-size: 1.28rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--xq-text);
+  letter-spacing: 0.02em;
+}
+
+.xq-engine__hero-eval {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+  margin-top: 0.35rem;
+}
+
+.xq-engine__judgment {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--xq-text);
+}
+
+.xq-engine__hero-meta {
+  font-family: var(--xq-mono);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--xq-text-muted);
+}
+
+.xq-engine__hero .xq-engine__pv {
+  margin-top: 0.4rem;
+}
+
+.xq-engine__lines {
+  list-style: none;
+  margin: 0.45rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.xq-engine__line {
+  display: grid;
+  grid-template-columns: 1.25rem 3rem minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 0.4rem;
+  row-gap: 0.2rem;
+  padding: 0.4rem 0.25rem;
+  border-radius: var(--xq-radius);
+  font-size: 0.9rem;
+}
+
+.xq-engine__line:nth-child(odd) {
+  background: color-mix(in srgb, var(--xq-bg-panel) 40%, transparent);
 }
 
 .xq-engine__mpv {
-  flex: 0 0 1.35rem;
   color: var(--xq-accent-soft);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -608,9 +665,22 @@ button {
 .xq-engine__score {
   font-family: var(--xq-mono);
   font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  font-size: 1.02rem;
-  min-width: 3.6rem;
+  font-weight: 650;
+  font-size: 0.92rem;
+}
+
+.xq-engine__cand-move {
+  grid-column: 3;
+  grid-row: 1;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  min-width: 0;
+}
+
+.xq-engine__line .xq-engine__pv {
+  grid-column: 3;
+  grid-row: 2;
+  min-width: 0;
 }
 
 .xq-engine__meta {
@@ -621,17 +691,28 @@ button {
 }
 
 .xq-engine__pv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.45rem;
   margin: 0;
-  padding-left: 1.9rem;
   font-family: var(--xq-font);
+  color: var(--xq-text-muted);
+  line-height: 1.4;
+}
+
+.xq-engine__ply {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.xq-engine__ply--best {
   color: var(--xq-text);
-  line-height: 1.45;
-  letter-spacing: 0.02em;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+
+.xq-engine__ply--muted {
+  color: var(--xq-text-muted);
+  opacity: 0.85;
 }
 
 .xq-btn {

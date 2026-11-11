@@ -1,5 +1,6 @@
 import type { Side } from "../fen";
 import {
+  describeEval,
   formatEval,
   redFillFraction,
   toRedAdvantageCp,
@@ -22,8 +23,10 @@ export function EvalBar({
 
   const redAdv = toRedAdvantageCp(scoreCp, sideToMove);
   const redFrac = redFillFraction(redAdv);
-  const label = formatEval(redAdv, true);
-  const aria = `红方优势 ${formatEval(redAdv)}`;
+  const plain = describeEval(redAdv);
+  const plainShort = describeEval(redAdv, { compact: true });
+  const numeric = formatEval(redAdv, true);
+  const aria = `${plain}（${formatEval(redAdv)}）`;
 
   // Visual: black occupies the "top" end of the flex column when red is at bottom.
   // When flipped, red is at top — put red segment first in the column.
@@ -36,7 +39,7 @@ export function EvalBar({
       role="meter"
       aria-label={aria}
       aria-valuetext={aria}
-      title={aria}
+      title={`${plain} · ${numeric}`}
     >
       <div className="xq-eval-bar__track" aria-hidden>
         {flipped ? (
@@ -51,7 +54,7 @@ export function EvalBar({
           </>
         )}
       </div>
-      <span className="xq-eval-bar__label">{label}</span>
+      <span className="xq-eval-bar__label">{plainShort}</span>
     </div>
   );
 }

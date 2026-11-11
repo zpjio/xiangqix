@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 export type MoveEntry = {
   ply: number;
   uci: string;
@@ -11,10 +13,16 @@ type MoveListProps = {
 };
 
 export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [currentPly]);
+
   return (
-    <section className="xq-panel xq-moves" aria-label="着法列表">
+    <section className="xq-panel xq-moves" aria-label="棋谱">
       <header className="xq-panel__head">
-        <h2>着法</h2>
+        <h2>棋谱</h2>
         <span className="xq-panel__meta">{moves.length} 手</span>
       </header>
       {moves.length === 0 ? (
@@ -25,6 +33,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
             <span className="xq-moves__num">0.</span>
             <button
               type="button"
+              ref={currentPly === 0 ? activeRef : undefined}
               className={
                 currentPly === 0
                   ? "xq-moves__ply xq-moves__ply--active"
@@ -44,6 +53,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
                 <span className="xq-moves__num">{i + 1}.</span>
                 <button
                   type="button"
+                  ref={currentPly === red.ply ? activeRef : undefined}
                   className={
                     currentPly === red.ply
                       ? "xq-moves__ply xq-moves__ply--active"
@@ -56,6 +66,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
                 {black ? (
                   <button
                     type="button"
+                    ref={currentPly === black.ply ? activeRef : undefined}
                     className={
                       currentPly === black.ply
                         ? "xq-moves__ply xq-moves__ply--active"
