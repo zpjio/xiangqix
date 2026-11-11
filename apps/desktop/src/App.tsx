@@ -30,6 +30,11 @@ import {
   type GameLibraryScope,
 } from "./components/GameLibraryDialog";
 import {
+  GameInfoDialog,
+  gameInfoFromHeaders,
+  headersFromGameInfo,
+} from "./components/GameInfoDialog";
+import {
   analyzeFen,
   analyzeFenStream,
   applyMoveFen,
@@ -121,6 +126,9 @@ type GameState = {
   /** PGN-XQ headers for export / library (Red, Black, Event, …). */
   headers: Record<string, string>;
   result: string;
+  /** Bound history/library row when opened or saved; null = unsaved session. */
+  storeId: number | null;
+  storeSource: "history" | "library" | null;
 };
 
 /** Sandbox line forked from mainline (推演). */
@@ -145,6 +153,8 @@ function initialState(): GameState {
     lastMove: null,
     headers: {},
     result: "*",
+    storeId: null,
+    storeSource: null,
   };
 }
 
@@ -155,7 +165,17 @@ function headersFromRecord(g: GameRecord): Record<string, string> {
   if (g.red) h.Red = g.red;
   if (g.black) h.Black = g.black;
   if (g.startFen && g.startFen !== START_FEN) h.FEN = g.startFen;
+  if (g.result) h.Result = g.result;
   return h;
+}
+
+function gameSummary(headers: Record<string, string>, result: string): string {
+  const red = headers.Red || "红方";
+  const black = headers.Black || "黑方";
+  const bits = [`${red} vs ${black}`, result || "*", headers.Event || null].filter(
+    Boolean,
+  );
+  return bits.join(" · ");
 }
 
 function uciToSq(uci: string): SquareRef | null {
@@ -272,6 +292,7 @@ function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryScope, setLibraryScope] =
     useState<GameLibraryScope>("history");
+  const [gameInfoOpen, setGameInfoOpen] = useState(false);
   const [fenEditOpen, setFenEditOpen] = useState(false);
   const [imageBoardOpen, setImageBoardOpen] = useState(false);
   const [editMenuOpen, setEditMenuOpen] = useState(false);
@@ -469,6 +490,8 @@ function App() {
             lastMove: null,
             headers: {},
             result: "*",
+            storeId: null,
+            storeSource: null,
           });
         } catch {
           /* ignore */
@@ -587,6 +610,8 @@ function App() {
         lastMove: null,
         headers: text.trim() !== START_FEN ? { FEN: text.trim() } : {},
         result: "*",
+        storeId: null,
+        storeSource: null,
       });
       setSelected(null);
       setHints([]);
@@ -652,6 +677,75 @@ function App() {
       movesUci: g.moves.map((m) => m.uci),
     });
     return Boolean(saved);
+  }, []);
+
+  const saveCurrentGame = useCallback(async () => {
+    const g = gameRef.current;
+    if (g.moves.length < 1 && !g.storeId) {
+      setStatus("当前无着法可保存");
+      return false;
+    }
+    const source: "history" | "library" =
+      g.storeSource === "history" || g.storeSource === "library"
+        ? g.storeSource
+        : "library";
+    const saved = await gamesUpsert({
+      id: g.storeId ?? undefined,
+      source,
+      origin: "played",
+      red: g.headers.Red ?? "",
+      black: g.headers.Black ?? "",
+      event: g.headers.Event ?? "",
+      date: g.headers.Date ?? "",
+      result: g.result || g.headers.Result || "*",
+      startFen: g.startFen,
+      movesUci: g.moves.map((m) => m.uci),
+    });
+    if (!saved) {
+      setStatus("保存失败（需桌面端）");
+      return false;
+    }
+    setGame((cur) => ({
+      ...cur,
+      storeId: saved.id,
+      storeSource: source,
+    }));
+    setStatus(
+      g.storeId
+        ? `已更新棋局 #${saved.id}`
+        : `已保存到${source === "history" ? "历史" : "棋谱库"} #${saved.id}`,
+    );
+    return true;
+  }, []);
+
+  const saveAsLibrary = useCallback(async () => {
+    const g = gameRef.current;
+    if (g.moves.length < 1) {
+      setStatus("当前无着法可另存");
+      return false;
+    }
+    const saved = await gamesUpsert({
+      source: "library",
+      origin: "played",
+      red: g.headers.Red ?? "",
+      black: g.headers.Black ?? "",
+      event: g.headers.Event ?? "",
+      date: g.headers.Date ?? "",
+      result: g.result || g.headers.Result || "*",
+      startFen: g.startFen,
+      movesUci: g.moves.map((m) => m.uci),
+    });
+    if (!saved) {
+      setStatus("另存失败（需桌面端）");
+      return false;
+    }
+    setGame((cur) => ({
+      ...cur,
+      storeId: saved.id,
+      storeSource: "library",
+    }));
+    setStatus(`已另存到棋谱库 #${saved.id}`);
+    return true;
   }, []);
 
   const resetPosition = useCallback(() => {
@@ -777,6 +871,8 @@ function App() {
       lastMove: ex.lastMove,
       headers: g.headers,
       result: g.result,
+      storeId: g.storeId,
+      storeSource: g.storeSource,
     });
     setExplore(null);
     setSelected(null);
@@ -1267,6 +1363,8 @@ function App() {
         lastMove: { from: selected, to: sq },
         headers: game.headers,
         result: game.result,
+        storeId: game.storeId,
+        storeSource: game.storeSource,
       });
       setSelected(null);
       setHints([]);
@@ -1308,6 +1406,7 @@ function App() {
     const headers = { ...(parsed.headers ?? {}) };
     const result =
       parsed.result ?? headers.Result ?? "*";
+    setExplore(null);
     setGame({
       board,
       side,
@@ -1321,7 +1420,11 @@ function App() {
       ),
       headers,
       result,
+      storeId: null,
+      storeSource: null,
     });
+    setSelected(null);
+    setHints([]);
     setMateBanner(null);
     setStatus(`已导入 ${moves.length} 手 · 可点着法复盘`);
   }, []);
@@ -1332,6 +1435,10 @@ function App() {
       ? rec.movesUci.trim().split(/\s+/)
       : [];
     const moves = annotateMoves(start, ucis);
+    const storeSource =
+      rec.source === "history" || rec.source === "library"
+        ? rec.source
+        : "library";
     void (async () => {
       const end = (await replayToPly(start, ucis, ucis.length)) ?? start;
       const p = parseFen(end);
@@ -1346,6 +1453,8 @@ function App() {
         ),
         headers: headersFromRecord(rec),
         result: rec.result || "*",
+        storeId: rec.id,
+        storeSource,
       });
       setExplore(null);
       setSelected(null);
@@ -1357,6 +1466,79 @@ function App() {
       );
     })();
   }, []);
+
+  const applyGameInfo = useCallback(
+    async (fields: Parameters<typeof headersFromGameInfo>[0]) => {
+      const { headers, result } = headersFromGameInfo(fields, game.headers);
+      setGame((g) => ({ ...g, headers, result }));
+      setStatus("棋局信息已更新");
+    },
+    [game.headers],
+  );
+
+  const deleteLastMove = useCallback(async () => {
+    if (explore) {
+      setStatus("推演中请先退出再删主谱末手");
+      return;
+    }
+    const g = gameRef.current;
+    if (g.moves.length < 1) {
+      setStatus("没有可删除的着法");
+      return;
+    }
+    const nextMoves = g.moves.slice(0, -1);
+    const ucis = nextMoves.map((m) => m.uci);
+    const end =
+      (await replayToPly(g.startFen, ucis, ucis.length)) ?? g.startFen;
+    const p = parseFen(end);
+    setGame({
+      ...g,
+      board: p.board,
+      side: p.side,
+      moves: nextMoves,
+      viewPly: nextMoves.length,
+      lastMove: lastMoveFromUci(
+        ucis.length > 0 ? ucis[ucis.length - 1] : undefined,
+      ),
+    });
+    setSelected(null);
+    setHints([]);
+    setLiveLines([]);
+    setMateBanner(null);
+    setStatus(`已删除末手 · 剩 ${nextMoves.length} 手`);
+  }, [explore]);
+
+  const truncateToViewPly = useCallback(async () => {
+    if (explore) {
+      setStatus("推演中请先退出再截断主谱");
+      return;
+    }
+    const g = gameRef.current;
+    if (g.viewPly >= g.moves.length) {
+      setStatus("已在末手，无需截断");
+      return;
+    }
+    const nextMoves = g.moves.slice(0, g.viewPly);
+    const ucis = nextMoves.map((m) => m.uci);
+    const end =
+      (await replayToPly(g.startFen, ucis, ucis.length)) ?? g.startFen;
+    const p = parseFen(end);
+    setGame({
+      ...g,
+      board: p.board,
+      side: p.side,
+      moves: nextMoves,
+      viewPly: nextMoves.length,
+      lastMove: lastMoveFromUci(
+        ucis.length > 0 ? ucis[ucis.length - 1] : undefined,
+      ),
+    });
+    setSelected(null);
+    setHints([]);
+    setLiveLines([]);
+    setMateBanner(null);
+    setStatus(`已截断到第 ${nextMoves.length} 手`);
+  }, [explore]);
 
   const importPgn = useCallback(() => {
     setPgnPaste("");
@@ -1540,9 +1722,39 @@ function App() {
         run: () => toggleFlip(),
       },
       {
+        id: "game.editInfo",
+        label: "编辑棋局",
+        hint: "棋谱",
+        run: () => setGameInfoOpen(true),
+      },
+      {
+        id: "game.save",
+        label: "保存棋局",
+        hint: "棋谱库",
+        run: () => void saveCurrentGame(),
+      },
+      {
+        id: "game.saveAsLibrary",
+        label: "另存到棋谱库",
+        hint: "棋谱库",
+        run: () => void saveAsLibrary(),
+      },
+      {
+        id: "game.deleteLast",
+        label: "删除末手",
+        hint: "棋谱",
+        run: () => void deleteLastMove(),
+      },
+      {
+        id: "game.truncateView",
+        label: "截断到当前回顾手",
+        hint: "棋谱",
+        run: () => void truncateToViewPly(),
+      },
+      {
         id: "fen.edit",
         label: "编辑局面",
-        hint: "棋盘",
+        hint: "棋盘 · FEN",
         run: () => setFenEditOpen(true),
       },
       {
@@ -1632,6 +1844,7 @@ function App() {
     ],
     [
       commitExplore,
+      deleteLastMove,
       doCloud,
       doExportPgn,
       doExportPgnFile,
@@ -1651,12 +1864,15 @@ function App() {
       playEngineBestInExplore,
       resetPosition,
       runAnalysis,
+      saveAsLibrary,
+      saveCurrentGame,
       saveCurrentToHistory,
       selectPly,
       sidebarOpen,
       stopAnalysis,
       toggleFlip,
       toggleSidebar,
+      truncateToViewPly,
     ],
   );
 
@@ -1782,6 +1998,18 @@ function App() {
               </button>
               {editMenuOpen ? (
                 <div className="xq-menu__list" role="menu">
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      setGameInfoOpen(true);
+                    }}
+                  >
+                    编辑棋局
+                  </button>
                   <button
                     type="button"
                     className="xq-menu__item"
@@ -1938,6 +2166,14 @@ function App() {
               }
               onCommit={explore ? commitExplore : undefined}
               onExit={explore ? exitExplore : undefined}
+              summary={
+                explore
+                  ? undefined
+                  : gameSummary(game.headers, game.result)
+              }
+              onEditGame={
+                explore ? undefined : () => setGameInfoOpen(true)
+              }
             />
             <EnginePanel
               analyzing={analyzing}
@@ -2224,6 +2460,13 @@ function App() {
         onClose={() => setLibraryOpen(false)}
         onOpenGame={openGameRecord}
         onStatus={setStatus}
+      />
+
+      <GameInfoDialog
+        open={gameInfoOpen}
+        initial={gameInfoFromHeaders(game.headers, game.result)}
+        onClose={() => setGameInfoOpen(false)}
+        onSave={applyGameInfo}
       />
     </div>
   );

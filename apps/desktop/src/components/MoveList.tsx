@@ -15,6 +15,9 @@ type MoveListProps = {
   emptyHint?: string;
   onCommit?: () => void;
   onExit?: () => void;
+  /** e.g. 红 vs 黑 · 结果 — click opens 编辑棋局 */
+  summary?: string;
+  onEditGame?: () => void;
 };
 
 export function MoveList({
@@ -25,6 +28,8 @@ export function MoveList({
   emptyHint = "点击己方棋子再点目标格走子",
   onCommit,
   onExit,
+  summary,
+  onEditGame,
 }: MoveListProps) {
   const activeRef = useRef<HTMLButtonElement | null>(null);
 
@@ -38,6 +43,16 @@ export function MoveList({
         <h2>棋谱{badge ? <span className="xq-panel__badge">{badge}</span> : null}</h2>
         <span className="xq-panel__meta">{moves.length} 手</span>
       </header>
+      {summary || onEditGame ? (
+        <button
+          type="button"
+          className="xq-moves__summary"
+          onClick={onEditGame}
+          title="编辑棋局"
+        >
+          {summary || "编辑棋局信息…"}
+        </button>
+      ) : null}
       {badge && (onCommit || onExit) ? (
         <div className="xq-engine__actions xq-moves__explore-actions">
           {onCommit ? (

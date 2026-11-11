@@ -1495,6 +1495,49 @@ button {
   max-height: min(92vh, 820px);
 }
 
+.xq-modal__card--game-info {
+  width: min(520px, 100%);
+}
+
+.xq-game-info__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem 0.65rem;
+  margin-bottom: 0.85rem;
+}
+
+.xq-game-info__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.88rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-game-info__field--wide {
+  grid-column: 1 / -1;
+}
+
+.xq-moves__summary {
+  display: block;
+  width: 100%;
+  margin: 0 0 0.45rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--xq-border-soft);
+  border-radius: var(--xq-radius);
+  background: var(--xq-bg-elevated);
+  color: var(--xq-text-muted);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.xq-moves__summary:hover {
+  color: var(--xq-text);
+  border-color: var(--xq-border);
+}
+
 .xq-library__hint {
   margin: 0 0 0.75rem;
   color: var(--xq-text-muted);

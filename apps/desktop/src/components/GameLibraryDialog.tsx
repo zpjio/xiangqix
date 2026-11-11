@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   gamesDelete,
   gamesExportPgnFile,
@@ -6,8 +6,14 @@ import {
   gamesImportPgnFile,
   gamesList,
   gamesSetPinned,
+  gamesUpsert,
   type GameRecord,
 } from "../engineBridge";
+import {
+  GameInfoDialog,
+  emptyGameInfo,
+  type GameInfoFields,
+} from "./GameInfoDialog";
 
 export type GameLibraryScope = "all" | "history" | "library" | "pinned";
 
@@ -52,6 +58,20 @@ export function GameLibraryDialog({
   const [busy, setBusy] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
+  const [editTarget, setEditTarget] = useState<GameRecord | null>(null);
+
+  const editInitial = useMemo((): GameInfoFields => {
+    if (!editTarget) return emptyGameInfo();
+    return {
+      red: editTarget.red,
+      black: editTarget.black,
+      event: editTarget.event,
+      site: "",
+      date: editTarget.date,
+      result: editTarget.result || "*",
+      opening: "",
+    };
+  }, [editTarget]);
 
   const refresh = useCallback(async () => {
     const filter = {
@@ -137,6 +157,37 @@ export function GameLibraryDialog({
     }
     onStatus("已删除");
     if (selected === g.id) setSelected(null);
+    await refresh();
+  };
+
+  const saveEdit = async (fields: GameInfoFields) => {
+    if (!editTarget) return;
+    const source =
+      editTarget.source === "history" || editTarget.source === "library"
+        ? editTarget.source
+        : "library";
+    const movesUci = editTarget.movesUci.trim()
+      ? editTarget.movesUci.trim().split(/\s+/)
+      : [];
+    const saved = await gamesUpsert({
+      id: editTarget.id,
+      source,
+      origin: editTarget.origin || "imported",
+      pinned: editTarget.pinned,
+      red: fields.red,
+      black: fields.black,
+      event: fields.event,
+      date: fields.date,
+      result: fields.result || "*",
+      startFen: editTarget.startFen,
+      movesUci,
+    });
+    if (!saved) {
+      onStatus("保存失败（需桌面端）");
+      return;
+    }
+    onStatus("棋局信息已更新");
+    setEditTarget(null);
     await refresh();
   };
 
@@ -316,6 +367,13 @@ export function GameLibraryDialog({
                   <button
                     type="button"
                     className="xq-btn"
+                    onClick={() => setEditTarget(g)}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="xq-btn"
                     onClick={() => void togglePin(g)}
                   >
                     {g.pinned ? "取消收藏" : "收藏"}
@@ -333,6 +391,14 @@ export function GameLibraryDialog({
           )}
         </ul>
       </div>
+
+      <GameInfoDialog
+        open={editTarget != null}
+        title="编辑棋局"
+        initial={editInitial}
+        onClose={() => setEditTarget(null)}
+        onSave={saveEdit}
+      />
     </div>
   );
 }

@@ -390,7 +390,7 @@ pub fn games_upsert(
         .start_fen
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| START_FEN.to_string());
-    let pinned = game.pinned.unwrap_or(false);
+    let pinned_opt = game.pinned;
     let origin = if game.origin.is_empty() {
         "played".to_string()
     } else {
@@ -400,8 +400,8 @@ pub fn games_upsert(
     with_conn(&app, &state, |conn| {
         let id = if let Some(existing) = game.id {
             let ts = now_secs();
-            let n = conn
-                .execute(
+            let n = if let Some(pinned) = pinned_opt {
+                conn.execute(
                     r#"
                     UPDATE games SET
                         source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
@@ -425,7 +425,33 @@ pub fn games_upsert(
                         existing,
                     ],
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+            } else {
+                conn.execute(
+                    r#"
+                    UPDATE games SET
+                        source = ?1, origin = ?2, updated_at = ?3,
+                        red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
+                        start_fen = ?9, moves_uci = ?10, ply_count = ?11
+                    WHERE id = ?12
+                    "#,
+                    params![
+                        game.source,
+                        origin,
+                        ts,
+                        red,
+                        black,
+                        event,
+                        date,
+                        result,
+                        start_fen,
+                        moves_uci,
+                        ply_count,
+                        existing,
+                    ],
+                )
+                .map_err(|e| e.to_string())?
+            };
             if n == 0 {
                 return Err(format!("对局不存在：{existing}"));
             }
@@ -435,7 +461,7 @@ pub fn games_upsert(
                 conn,
                 &game.source,
                 &origin,
-                pinned,
+                pinned_opt.unwrap_or(false),
                 &red,
                 &black,
                 &event,
