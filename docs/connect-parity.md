@@ -13,7 +13,10 @@
 4. 截窗：`PrintWindow` / BitBlt（`win32-capture`，Windows）
 5. 找图 / 模板匹配 → 局面 FEN / 着法差分
 6. 推送到桌面分析壳（`ConnectEvent`）
-7. **可选自动走棋**：引擎 `bestmove` → 客户区双击（`SendInput`）；默认关闭
+7. **模式**
+   - **观棋（默认）**：每个新 `BoardFen` → 流式引擎分析；禁止自动走棋；本机棋盘只读
+   - **对弈识别**：仅镜像局面；可选自动走棋（`bestmove` → `SendInput`）
+8. 行棋方：`connect_set_side` / UI「下一手」纠正 FEN 中 `w`/`b`（观战评分依赖）
 
 ## 平台注册
 
@@ -56,14 +59,15 @@
   - [x] `BoardInput` / Mock + Win32 `SendInput`
   - [x] 真实 Win32 `PrintWindow` / BitBlt / `EnumWindows`（`win32-capture`）
   - [x] IPC 常驻进程 `xq-connect`（stdio JSON lines）
-  - [x] 桌面连线面板（自动检测 / 点选 / 标定 / 自动走棋）
-  - [x] Tauri `connect_*` 命令（`DynCapture` Mock|Win32）
+  - [x] 桌面连线面板（自动检测 / 点选 / 标定 / 观棋·对弈 / 自动走棋）
+  - [x] Tauri `connect_*` 命令（`DynCapture` Mock|Win32；`connect_set_side`）
 
 ## 产品说明
 
 - **Windows** + feature `win32-capture`：真窗截取、点选与点击
 - **Linux/macOS** 或未开 feature：MockCapture 预览；点选返回明确错误
-- **自动走棋默认关**；需引擎已配置
+- **观棋**：镜像 + 持续分析，不点客户端；观战窗布局若异于对局，请重新标定
+- **对弈**：自动走棋默认关；需引擎已配置
 - 移动端：不做连线（见 `mobile-scope.md`）
 
 ## 验收门槛

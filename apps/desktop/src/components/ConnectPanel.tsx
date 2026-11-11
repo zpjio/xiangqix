@@ -14,11 +14,19 @@ import {
   connectSampleTemplates,
   connectSelectScheme,
   connectSetClickInterval,
+  connectSetSide,
   connectStart,
   connectStop,
   type ConnectPlatformDto,
   type ConnectWindowDto,
 } from "../engineBridge";
+
+export type ConnectMode = "spectate" | "play";
+
+export type ConnectActiveInfo = {
+  running: boolean;
+  mode: ConnectMode;
+};
 
 export type ConnectPanelProps = {
   onApplyFen: (fen: string) => void;
@@ -27,6 +35,10 @@ export type ConnectPanelProps = {
   embedded?: boolean;
   /** Short analyze → bestmove for auto-move. Return null to skip play. */
   requestBestmove?: (fen: string) => Promise<string | null>;
+  /** Spectate: load FEN then continuous engine analysis (no clicks). */
+  onSpectateFen?: (fen: string) => void;
+  /** Notify parent when connect running/mode changes (board lock). */
+  onConnectActiveChange?: (info: ConnectActiveInfo) => void;
 };
 
 function fenSide(fen: string): "w" | "b" | null {
@@ -37,13 +49,15 @@ function fenSide(fen: string): "w" | "b" | null {
 }
 
 /**
- * 连线面板 — 自动检测 / 点选目标窗 / 点左下角車标定。
+ * 连线面板 — 观棋（默认）/ 对弈；自动检测 / 点选 / 点車标定。
  */
 export function ConnectPanel({
   onApplyFen,
   onStatus,
   embedded = false,
   requestBestmove,
+  onSpectateFen,
+  onConnectActiveChange,
 }: ConnectPanelProps) {
   const [open, setOpen] = useState(embedded);
   const [platforms, setPlatforms] = useState<ConnectPlatformDto[]>([]);
@@ -55,24 +69,32 @@ export function ConnectPanel({
   const [originY, setOriginY] = useState(0);
   const [cell, setCell] = useState(32);
   const [running, setRunning] = useState(false);
+  const [connectMode, setConnectMode] = useState<ConnectMode>("spectate");
   const [picking, setPicking] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [autoplay, setAutoplay] = useState(false);
   const [playAs, setPlayAs] = useState<"w" | "b">("w");
+  const [sideHint, setSideHint] = useState<"w" | "b">("w");
   const [clickMs, setClickMs] = useState(150);
   const [captureMode, setCaptureMode] = useState("mock");
   const [lastMsg, setLastMsg] = useState("");
   const onApplyFenRef = useRef(onApplyFen);
   const onStatusRef = useRef(onStatus);
   const requestBestmoveRef = useRef(requestBestmove);
+  const onSpectateFenRef = useRef(onSpectateFen);
+  const onConnectActiveChangeRef = useRef(onConnectActiveChange);
   const autoplayRef = useRef(autoplay);
   const playAsRef = useRef(playAs);
+  const connectModeRef = useRef(connectMode);
   const playingRef = useRef(false);
   onApplyFenRef.current = onApplyFen;
   onStatusRef.current = onStatus;
   requestBestmoveRef.current = requestBestmove;
+  onSpectateFenRef.current = onSpectateFen;
+  onConnectActiveChangeRef.current = onConnectActiveChange;
   autoplayRef.current = autoplay;
   playAsRef.current = playAs;
+  connectModeRef.current = connectMode;
 
   useEffect(() => {
     void (async () => {
@@ -87,6 +109,16 @@ export function ConnectPanel({
     const p = platforms.find((x) => x.id === platformId);
     if (p?.defaultCell) setCell(p.defaultCell);
   }, [platformId, platforms]);
+
+  useEffect(() => {
+    onConnectActiveChangeRef.current?.({ running, mode: connectMode });
+  }, [running, connectMode]);
+
+  useEffect(() => {
+    if (connectMode === "spectate") {
+      setAutoplay(false);
+    }
+  }, [connectMode]);
 
   const applyAttach = useCallback(
     (nextHwnd: number, label: string, message: string) => {
@@ -117,6 +149,11 @@ export function ConnectPanel({
     // Re-detect when platform changes only.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [platformId]);
+
+  const applySide = useCallback(async (side: "w" | "b") => {
+    setSideHint(side);
+    await connectSetSide(side);
+  }, []);
 
   useEffect(() => {
     if (!picking) return;
@@ -162,10 +199,16 @@ export function ConnectPanel({
         for (const ev of events) {
           if (ev.kind === "boardFen" && ev.fen) {
             onApplyFenRef.current(ev.fen);
+            const side = fenSide(ev.fen);
+            if (side) setSideHint(side);
             setLastMsg(`BoardFen ${ev.fen.split(" ")[0]}`);
             onStatusRef.current(`连线 FEN · ${ev.fen.split(" ")[0]}`);
 
-            const side = fenSide(ev.fen);
+            if (connectModeRef.current === "spectate") {
+              onSpectateFenRef.current?.(ev.fen);
+              continue;
+            }
+
             if (
               autoplayRef.current &&
               side &&
@@ -239,12 +282,18 @@ export function ConnectPanel({
       }
     }
     await connectCalibrate({ originX, originY, cell });
-    await connectSetClickInterval(clickMs);
+    await connectSetSide(sideHint);
+    if (connectMode === "play") {
+      await connectSetClickInterval(clickMs);
+    }
     const started = await connectStart();
     const mode = await connectCaptureMode();
     setCaptureMode(mode);
     setRunning(true);
-    const msg = started ?? `连线已启动 · ${platformId} · capture=${mode}`;
+    const modeLabel = connectMode === "spectate" ? "观棋" : "对弈";
+    const msg =
+      started ??
+      `连线已启动 · ${modeLabel} · ${platformId} · capture=${mode}`;
     setLastMsg(msg);
     onStatus(msg);
   };
@@ -270,8 +319,13 @@ export function ConnectPanel({
     const fen =
       "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
     onApplyFen(fen);
+    setSideHint("w");
+    void connectSetSide("w");
     setLastMsg("已注入样例 FEN（开局）");
     onStatus("连线 → 分析壳：样例 FEN");
+    if (connectMode === "spectate" && running) {
+      onSpectateFen?.(fen);
+    }
   };
 
   const showBody = embedded || open;
@@ -298,12 +352,25 @@ export function ConnectPanel({
       ) : null}
       {!showBody ? (
         <p className="xq-engine__hint">
-          天天 / JJ PC · 自动检测 / 点选棋盘
+          观棋 / 对弈 · 自动检测 / 点选棋盘
           {captureMode === "mock" ? "（非 Windows 为 Mock）" : ""}
         </p>
       ) : (
         <>
           <div className="xq-engine__opts">
+            <label>
+              模式
+              <select
+                value={connectMode}
+                disabled={running}
+                onChange={(e) =>
+                  setConnectMode(e.target.value as ConnectMode)
+                }
+              >
+                <option value="spectate">观棋（分析）</option>
+                <option value="play">对弈识别</option>
+              </select>
+            </label>
             <label>
               平台
               <select
@@ -317,12 +384,27 @@ export function ConnectPanel({
                 ))}
               </select>
             </label>
+            <label>
+              下一手
+              <select
+                value={sideHint}
+                onChange={(e) =>
+                  void applySide(e.target.value as "w" | "b")
+                }
+              >
+                <option value="w">红方</option>
+                <option value="b">黑方</option>
+              </select>
+            </label>
           </div>
           <p className="xq-engine__hint">
             {attachedLabel
               ? `已附加：${attachedLabel}`
               : "尚未附加目标窗口"}
             {` · 原点 (${originX},${originY}) · 格宽 ${cell}`}
+            {connectMode === "spectate"
+              ? " · 观棋：持续分析，不点客户端"
+              : ""}
           </p>
           <div className="xq-engine__actions xq-connect__actions">
             <button
@@ -436,32 +518,40 @@ export function ConnectPanel({
                   onChange={(e) => setCell(Number(e.target.value) || 1)}
                 />
               </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={autoplay}
-                  onChange={(e) => setAutoplay(e.target.checked)}
-                />{" "}
-                自动走棋
-              </label>
-              <label>
-                执
-                <select
-                  value={playAs}
-                  onChange={(e) => setPlayAs(e.target.value as "w" | "b")}
-                >
-                  <option value="w">红</option>
-                  <option value="b">黑</option>
-                </select>
-              </label>
-              <label>
-                点击间隔 ms
-                <input
-                  type="number"
-                  value={clickMs}
-                  onChange={(e) => setClickMs(Number(e.target.value) || 150)}
-                />
-              </label>
+              {connectMode === "play" ? (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={autoplay}
+                      onChange={(e) => setAutoplay(e.target.checked)}
+                    />{" "}
+                    自动走棋
+                  </label>
+                  <label>
+                    执
+                    <select
+                      value={playAs}
+                      onChange={(e) =>
+                        setPlayAs(e.target.value as "w" | "b")
+                      }
+                    >
+                      <option value="w">红</option>
+                      <option value="b">黑</option>
+                    </select>
+                  </label>
+                  <label>
+                    点击间隔 ms
+                    <input
+                      type="number"
+                      value={clickMs}
+                      onChange={(e) =>
+                        setClickMs(Number(e.target.value) || 150)
+                      }
+                    />
+                  </label>
+                </>
+              ) : null}
               <div className="xq-engine__actions xq-connect__actions">
                 <button
                   type="button"

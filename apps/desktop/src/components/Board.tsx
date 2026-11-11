@@ -29,6 +29,8 @@ type BoardProps = {
   sideToMove?: Side;
   rejectSq?: SquareRef | null;
   moveAnim?: MoveAnim | null;
+  /** When false, square clicks are ignored (e.g. spectate connect). */
+  interactive?: boolean;
   onSquareClick: (sq: SquareRef) => void;
 };
 
@@ -229,6 +231,7 @@ export function Board({
   sideToMove = "red",
   rejectSq = null,
   moveAnim = null,
+  interactive = true,
   onSquareClick,
 }: BoardProps) {
   const cells: ReactNode[] = [];
@@ -266,7 +269,10 @@ export function Board({
             .filter(Boolean)
             .join(" ")}
           aria-label={squareToUci(file, rank)}
-          onClick={() => onSquareClick(sq)}
+          disabled={!interactive}
+          onClick={() => {
+            if (interactive) onSquareClick(sq);
+          }}
         >
           {piece && !hidePiece ? (
             <span
@@ -298,14 +304,23 @@ export function Board({
 
   return (
     <div className="xq-board-wrap">
-      <div
-        className="xq-board"
-        role="grid"
-        aria-label="象棋棋盘"
-        style={{ gridTemplateColumns: `repeat(${FILES}, 1fr)` }}
-      >
+      {/*
+        Overlays must NOT be CSS-grid children of the 9×10 hit grid — absolute
+        items still consume auto-placement slots and unequal/auto rows drift
+        off the SVG intersections (选中环 / 提示点对不齐).
+      */}
+      <div className="xq-board" aria-label="象棋棋盘">
+        <div
+          className="xq-board-grid"
+          role="grid"
+          style={{
+            gridTemplateColumns: `repeat(${FILES}, 1fr)`,
+            gridTemplateRows: `repeat(${RANKS}, 1fr)`,
+          }}
+        >
+          {cells}
+        </div>
         <BoardLines flipped={flipped} />
-        {cells}
         {moveAnim ? (
           <FlyingPiece
             key={`${moveAnim.from.file}${moveAnim.from.rank}-${moveAnim.to.file}${moveAnim.to.rank}`}

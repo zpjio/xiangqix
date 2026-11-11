@@ -524,7 +524,6 @@ button {
 
 .xq-board {
   position: relative;
-  display: grid;
   aspect-ratio: 9 / 10;
   width: 100%;
   border: 3px solid var(--xq-board-rim);
@@ -548,6 +547,16 @@ button {
       var(--xq-board-face) 0%,
       var(--xq-board-face-deep) 100%
     );
+}
+
+/* Equal 9×10 tracks only — overlays sit as absolute siblings, not grid items. */
+.xq-board-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
 }
 
 .xq-board-svg {
@@ -590,11 +599,12 @@ button {
   padding: 0;
   position: relative;
   z-index: 1;
-  display: grid;
-  place-items: center;
+  display: block;
   cursor: default;
   min-width: 0;
   min-height: 0;
+  width: 100%;
+  height: 100%;
   background: transparent;
 }
 
@@ -602,77 +612,57 @@ button {
   cursor: pointer;
 }
 
-.xq-square--last::before {
-  content: "";
-  position: absolute;
-  width: 82%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--xq-last);
-  pointer-events: none;
-  z-index: 0;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.xq-square--selected::before {
-  content: "";
-  position: absolute;
-  width: 88%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--xq-select) 45%, transparent);
-  pointer-events: none;
-  z-index: 0;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.xq-square--selected::after {
-  content: "";
-  position: absolute;
-  width: 82%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 3px solid var(--xq-select-ring);
-  box-sizing: border-box;
-  pointer-events: none;
-  z-index: 2;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.xq-square--hint::after {
-  content: "";
-  position: absolute;
-  width: 22%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--xq-hint);
-  pointer-events: none;
-  z-index: 2;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
+/* Shared intersection marker — same center as SVG line crossings. */
+.xq-square--last::before,
+.xq-square--selected::before,
+.xq-square--selected::after,
+.xq-square--hint::after,
 .xq-square--hint-capture::after {
   content: "";
   position: absolute;
-  width: 78%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 3px solid var(--xq-hint);
-  box-sizing: border-box;
-  background: transparent;
-  pointer-events: none;
-  z-index: 2;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.xq-square--last::before {
+  width: 82%;
+  aspect-ratio: 1;
+  background: var(--xq-last);
+  z-index: 0;
+}
+
+.xq-square--selected::before {
+  width: 82%;
+  aspect-ratio: 1;
+  background: color-mix(in srgb, var(--xq-select) 28%, transparent);
+  z-index: 0;
+}
+
+.xq-square--selected::after {
+  width: 82%;
+  aspect-ratio: 1;
+  border: 2.5px solid var(--xq-select-ring);
+  background: transparent;
+  z-index: 2;
+}
+
+.xq-square--hint::after {
+  width: 18%;
+  aspect-ratio: 1;
+  background: var(--xq-hint);
+  z-index: 2;
+}
+
+.xq-square--hint-capture::after {
+  width: 82%;
+  aspect-ratio: 1;
+  border: 2.5px solid var(--xq-hint);
+  background: transparent;
+  z-index: 2;
 }
 
 .xq-square--reject::before {
@@ -696,10 +686,13 @@ button {
 }
 
 .xq-piece {
-  position: relative;
+  position: absolute;
   z-index: 1;
+  top: 50%;
+  left: 50%;
   width: 82%;
   aspect-ratio: 1;
+  transform: translate(-50%, -50%);
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -714,8 +707,9 @@ button {
   box-shadow: 0 1px 2px rgba(40, 24, 8, 0.35);
 }
 
-.xq-square--own:hover .xq-piece:not(.xq-piece--fly) {
-  transform: translateY(-2px) scale(1.04);
+/* Keep selected piece locked on the intersection (no hover lift). */
+.xq-square--own:hover:not(.xq-square--selected) .xq-piece:not(.xq-piece--fly) {
+  transform: translate(-50%, calc(-50% - 2px)) scale(1.04);
   transition: transform 100ms ease;
 }
 
