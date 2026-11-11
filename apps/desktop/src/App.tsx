@@ -39,6 +39,9 @@ import {
   onEngineInstallProgress,
   openPikafishReleasePage,
   parsePgn,
+  bytesToBase64,
+  connectClassifyBoardImage,
+  connectPickAndClassifyBoardImage,
   pickEngineBinary,
   pickEvalFile,
   probeEngine,
@@ -59,7 +62,11 @@ import {
   type PieceChar,
   type Side,
 } from "./fen";
-import { playMoveSound, unlockMoveSounds } from "./moveSound";
+import {
+  playMoveSound,
+  setMoveSoundEnabled,
+  unlockMoveSounds,
+} from "./moveSound";
 import { formatChineseMove } from "./notation";
 import {
   applyUiScale,
@@ -71,7 +78,8 @@ import { localOutcome } from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
-const MOVE_ANIM_MS = 180;
+/** Keep in sync with `.xq-piece--fly` transition in App.css (~140ms). */
+const MOVE_ANIM_MS = 140;
 
 type GameState = {
   board: BoardGrid;
@@ -201,6 +209,7 @@ function App() {
   const [hashMb, setHashMb] = useState(initialPrefs.hashMb);
   const [rememberFen, setRememberFen] = useState(initialPrefs.rememberFen);
   const [uiScale, setUiScale] = useState<UiScale>(initialPrefs.uiScale);
+  const [soundEnabled, setSoundEnabled] = useState(initialPrefs.soundEnabled);
   const [sidebarOpen, setSidebarOpen] = useState(initialPrefs.sidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("engine");
@@ -242,6 +251,10 @@ function App() {
   }, [uiScale]);
 
   useEffect(() => {
+    setMoveSoundEnabled(soundEnabled);
+  }, [soundEnabled]);
+
+  useEffect(() => {
     savePrefs({
       multipv,
       thinkMode,
@@ -258,6 +271,7 @@ function App() {
       lastFen: rememberFen ? fenRef.current : "",
       uiScale,
       sidebarOpen,
+      soundEnabled,
     });
   }, [
     multipv,
@@ -274,6 +288,7 @@ function App() {
     rememberFen,
     uiScale,
     sidebarOpen,
+    soundEnabled,
   ]);
 
   const allowMock = !IS_TAURI;
@@ -304,6 +319,7 @@ function App() {
         lastFen: fen,
         uiScale,
         sidebarOpen,
+        soundEnabled,
       });
     }
   }, [
@@ -322,6 +338,7 @@ function App() {
     hashMb,
     uiScale,
     sidebarOpen,
+    soundEnabled,
   ]);
 
   useEffect(() => {
@@ -473,6 +490,64 @@ function App() {
       setStatus(`局面无效：${String(e)}`);
     }
   }, []);
+
+  const applyClassifiedBoardImage = useCallback(
+    (result: { fen: string; filledCells: number }) => {
+      loadFen(result.fen);
+      setStatus(
+        `已从图片识别局面（${result.filledCells} 子）· 本地模板匹配，未使用云端`,
+      );
+    },
+    [loadFen],
+  );
+
+  const importBoardImageFile = useCallback(async () => {
+    if (!IS_TAURI) {
+      setStatus("从图片导入需桌面端");
+      return;
+    }
+    try {
+      const result = await connectPickAndClassifyBoardImage();
+      if (!result) {
+        setStatus("已取消选择图片");
+        return;
+      }
+      applyClassifiedBoardImage(result);
+    } catch (e) {
+      setStatus(`图片识别失败：${String(e)}`);
+    }
+  }, [applyClassifiedBoardImage]);
+
+  const importBoardImageClipboard = useCallback(async () => {
+    if (!IS_TAURI) {
+      setStatus("粘贴棋盘图需桌面端");
+      return;
+    }
+    try {
+      if (!navigator.clipboard?.read) {
+        setStatus("当前环境无法读取剪贴板图片");
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      let imageBase64: string | null = null;
+      for (const item of items) {
+        const type = item.types.find((t) => t.startsWith("image/"));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        imageBase64 = bytesToBase64(buf);
+        break;
+      }
+      if (!imageBase64) {
+        setStatus("剪贴板中没有图片（请先复制棋盘截图）");
+        return;
+      }
+      const result = await connectClassifyBoardImage({ imageBase64 });
+      applyClassifiedBoardImage(result);
+    } catch (e) {
+      setStatus(`粘贴识别失败：${String(e)}`);
+    }
+  }, [applyClassifiedBoardImage]);
 
   const resetPosition = useCallback(() => {
     setGame(initialState());
@@ -1010,6 +1085,18 @@ function App() {
         },
       },
       {
+        id: "fen.fromImage",
+        label: "从图片导入局面",
+        hint: "本地识别",
+        run: () => void importBoardImageFile(),
+      },
+      {
+        id: "fen.fromClipboardImage",
+        label: "粘贴棋盘图为局面",
+        hint: "剪贴板",
+        run: () => void importBoardImageClipboard(),
+      },
+      {
         id: "pgn.import",
         label: "导入棋谱",
         hint: "棋谱",
@@ -1039,6 +1126,8 @@ function App() {
       doExportPgn,
       fen,
       fenDraft,
+      importBoardImageClipboard,
+      importBoardImageFile,
       importPgn,
       importPgnFile,
       loadFen,
@@ -1083,11 +1172,14 @@ function App() {
       } else if (e.key.toLowerCase() === "f" && !mod) {
         e.preventDefault();
         toggleFlip();
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        void importBoardImageClipboard();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, toggleFlip]);
+  }, [importBoardImageClipboard, paletteOpen, toggleFlip]);
 
   return (
     <div className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}`}>
@@ -1282,6 +1374,7 @@ function App() {
         thinkdepth={thinkdepth}
         ponder={ponder}
         uiScale={uiScale}
+        soundEnabled={soundEnabled}
         onPath={setEnginePath}
         onWorkDir={setEngineWorkDir}
         onEvalFile={setEvalFile}
@@ -1294,6 +1387,7 @@ function App() {
         onThinkdepth={setThinkdepth}
         onPonder={setPonder}
         onUiScale={setUiScale}
+        onSoundEnabled={setSoundEnabled}
         onPickBinary={() => {
           void pickEngineBinary().then((p) => {
             if (p) setEnginePath(p);

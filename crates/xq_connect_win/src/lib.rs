@@ -4,10 +4,15 @@
 //! template match → board/move events over IPC; optional auto-move clicks.
 //! Real Win32 PrintWindow/BitBlt is feature-gated; tests use MockCapture.
 
+mod image_fen;
 mod input;
 mod platform;
 mod scheme;
 
+pub use image_fen::{
+    classify_static_image, decode_image_bytes, decode_image_path, geometry_full_bleed,
+    load_templates_for_classify, resolve_geometry, rgba_to_luma, ClassifyImageResult,
+};
 pub use input::{parse_uci_move, uci_to_cell_centers, BoardInput, MockBoardInput, Win32BoardInput};
 pub use platform::{
     builtin_platforms, platform_by_id, window_matches_platform, PlatformDescriptor, WindowMatcher,

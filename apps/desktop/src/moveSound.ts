@@ -2,6 +2,16 @@
 
 let ctx: AudioContext | null = null;
 let unlocked = false;
+let soundEnabled = true;
+
+/** Persistable mute switch — kinds stay stable if assets are added later. */
+export function setMoveSoundEnabled(enabled: boolean): void {
+  soundEnabled = enabled;
+}
+
+export function isMoveSoundEnabled(): boolean {
+  return soundEnabled;
+}
 
 function getCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -82,6 +92,7 @@ export type MoveSoundKind =
   | "mate";
 
 export function playMoveSound(kind: MoveSoundKind = "move"): void {
+  if (!soundEnabled) return;
   const c = getCtx();
   if (!c) return;
   if (c.state === "suspended") {
