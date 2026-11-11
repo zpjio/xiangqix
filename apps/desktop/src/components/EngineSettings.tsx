@@ -2,6 +2,11 @@ import type { ReactNode } from "react";
 import type { ThinkMode } from "./EnginePanel";
 import type { UiScale } from "../prefs";
 import {
+  PLAY_DIFFICULTIES,
+  type PlayDifficultyId,
+  type PlayHumanSideChoice,
+} from "../playVsEngine";
+import {
   ConnectPanel,
   type ConnectActiveInfo,
 } from "./ConnectPanel";
@@ -25,6 +30,9 @@ type EngineSettingsProps = {
   ponder: boolean;
   uiScale: UiScale;
   soundEnabled: boolean;
+  playHumanSide: PlayHumanSideChoice;
+  playDifficulty: PlayDifficultyId;
+  playPeekAnalysis: boolean;
   onPath: (v: string) => void;
   onWorkDir: (v: string) => void;
   onEvalFile: (v: string) => void;
@@ -38,6 +46,9 @@ type EngineSettingsProps = {
   onPonder: (v: boolean) => void;
   onUiScale: (s: UiScale) => void;
   onSoundEnabled: (v: boolean) => void;
+  onPlayHumanSide: (v: PlayHumanSideChoice) => void;
+  onPlayDifficulty: (v: PlayDifficultyId) => void;
+  onPlayPeekAnalysis: (v: boolean) => void;
   onPickBinary: () => void;
   onPickEval: () => void;
   onInstallRecommended: () => void;
@@ -95,6 +106,9 @@ export function EngineSettings({
   ponder,
   uiScale,
   soundEnabled,
+  playHumanSide,
+  playDifficulty,
+  playPeekAnalysis,
   onPath,
   onWorkDir,
   onEvalFile,
@@ -108,6 +122,9 @@ export function EngineSettings({
   onPonder,
   onUiScale,
   onSoundEnabled,
+  onPlayHumanSide,
+  onPlayDifficulty,
+  onPlayPeekAnalysis,
   onPickBinary,
   onPickEval,
   onInstallRecommended,
@@ -187,7 +204,8 @@ export function EngineSettings({
                 一键安装失败时，可打开官方下载页自行获取，再在下方「高级」中选择可执行文件。
               </p>
             </Section>
-            <Section title="分析参数" hint="开始分析时使用；也可随时在此调整。">
+
+            <Section title="分析参数" hint="常用 · 开始分析时使用；也可随时调整。">
               <div className="xq-engine__opts">
                 <label>
                   多变线路
@@ -241,6 +259,100 @@ export function EngineSettings({
                     />
                   </label>
                 ) : null}
+              </div>
+            </Section>
+
+            <Section
+              title="人机对弈默认"
+              hint="常用 · 新开人机时预填；对局中改难度/偷看对下一手立即生效（换边仅影响下次开局）。"
+            >
+              <fieldset className="xq-newgame__fieldset">
+                <legend>我方</legend>
+                <div className="xq-newgame__row">
+                  {(
+                    [
+                      ["red", "红"],
+                      ["black", "黑"],
+                      ["random", "随机"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <label key={id} className="xq-newgame__choice">
+                      <input
+                        type="radio"
+                        name="xq-settings-play-side"
+                        checked={playHumanSide === id}
+                        onChange={() => onPlayHumanSide(id)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="xq-newgame__fieldset">
+                <legend>难度</legend>
+                <div className="xq-newgame__row xq-newgame__row--wrap">
+                  {PLAY_DIFFICULTIES.map((d) => (
+                    <label key={d.id} className="xq-newgame__choice">
+                      <input
+                        type="radio"
+                        name="xq-settings-play-diff"
+                        checked={playDifficulty === d.id}
+                        onChange={() => onPlayDifficulty(d.id)}
+                      />
+                      {d.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <label className="xq-engine__check">
+                <input
+                  type="checkbox"
+                  checked={playPeekAnalysis}
+                  onChange={(e) => onPlayPeekAnalysis(e.target.checked)}
+                />
+                默认偷看思路
+              </label>
+            </Section>
+
+            <details className="xq-settings__advanced">
+              <summary>高级：路径与宿主参数</summary>
+              <p className="xq-engine__hint">
+                手动指定引擎、线程/哈希等；改路径后需点「保存并应用」。
+              </p>
+              <div className="xq-engine__opts xq-engine__opts--engine">
+                <label>
+                  可执行文件
+                  <input
+                    type="text"
+                    value={path}
+                    onChange={(e) => onPath(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickBinary}>
+                  浏览…
+                </button>
+                <label>
+                  工作目录
+                  <input
+                    type="text"
+                    value={workDir}
+                    onChange={(e) => onWorkDir(e.target.value)}
+                    placeholder="默认同引擎目录"
+                  />
+                </label>
+                <label>
+                  评估文件（NNUE）
+                  <input
+                    type="text"
+                    value={evalFile}
+                    onChange={(e) => onEvalFile(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="xq-btn" onClick={onPickEval}>
+                  浏览评估文件…
+                </button>
+              </div>
+              <div className="xq-engine__opts">
                 <label>
                   线程数
                   <input
@@ -276,43 +388,8 @@ export function EngineSettings({
                   记住最后局面
                 </label>
               </div>
-            </Section>
-            <details className="xq-settings__advanced">
-              <summary>高级：手动指定引擎路径</summary>
-              <div className="xq-engine__opts xq-engine__opts--engine">
-                <label>
-                  可执行文件
-                  <input
-                    type="text"
-                    value={path}
-                    onChange={(e) => onPath(e.target.value)}
-                  />
-                </label>
-                <button type="button" className="xq-btn" onClick={onPickBinary}>
-                  浏览…
-                </button>
-                <label>
-                  工作目录
-                  <input
-                    type="text"
-                    value={workDir}
-                    onChange={(e) => onWorkDir(e.target.value)}
-                    placeholder="默认同引擎目录"
-                  />
-                </label>
-                <label>
-                  评估文件（NNUE）
-                  <input
-                    type="text"
-                    value={evalFile}
-                    onChange={(e) => onEvalFile(e.target.value)}
-                  />
-                </label>
-                <button type="button" className="xq-btn" onClick={onPickEval}>
-                  浏览评估文件…
-                </button>
-              </div>
             </details>
+
             <div className="xq-engine__actions">
               <button
                 type="button"
@@ -387,8 +464,15 @@ export function EngineSettings({
                 快捷键：<kbd>Ctrl/Cmd+K</kbd> 命令面板 · <kbd>F</kbd> 翻转 ·{" "}
                 <kbd>←</kbd>/<kbd>→</kbd> 复盘。
               </li>
-              <li>开始/停止分析（同一开关）、推演、编辑、连线在顶栏常显；翻转与新开一局在棋盘下方（亦可按 F）。</li>
+              <li>
+                开始/停止分析（同一开关）、推演、编辑、连线在顶栏常显；翻转与新开一局在棋盘下方（亦可按
+                F）。
+              </li>
               <li>推演中「采用到主线」在棋谱区，不重复占顶栏。</li>
+              <li>
+                人机对弈：棋盘下「新开一局」或命令面板；默认我方/难度/偷看在配置 →
+                引擎常用区。
+              </li>
               <li>
                 命令面板「从图片导入局面」：本地模板匹配截图→FEN（需先采样方案模板）；也可粘贴剪贴板图片。
               </li>
