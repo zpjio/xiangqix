@@ -243,3 +243,71 @@ export async function cloudQuery(fen: string): Promise<{
     return null;
   }
 }
+
+export type ConnectEventDto = {
+  kind: string;
+  fen?: string | null;
+  uci?: string | null;
+  message?: string | null;
+};
+
+export async function connectSelectScheme(name: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_select_scheme", {
+      args: { name, platform: "mock", templates_dir: "." },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectCalibrate(opts: {
+  originX: number;
+  originY: number;
+  cell: number;
+}): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_calibrate", {
+      args: {
+        origin_x: opts.originX,
+        origin_y: opts.originY,
+        cell_w: opts.cell,
+        cell_h: opts.cell,
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectStart(): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_start");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectStop(): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_stop");
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectPoll(): Promise<ConnectEventDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectEventDto[]>("connect_poll");
+  } catch {
+    return [];
+  }
+}

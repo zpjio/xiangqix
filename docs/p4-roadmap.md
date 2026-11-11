@@ -20,6 +20,7 @@
 - [x] 格子几何 → `classify_board` / `grid_to_fen` / `diff_grids_to_uci`
 - [x] sidecar binary `xq-connect`（stdio JSON `ConnectEvent`）
 - [x] 桌面连线面板（方案 / 标定 / 开始 / 暂停 / 注入 FEN）
+- [x] 桌面壳内嵌 `ConnectSession`（Tauri `connect_*` + MockCapture poll → BoardFen）
 - [x] 验收门槛写入 [connect-parity.md](connect-parity.md)（20 手正确率）
 
 不做：发行鲨鱼 `.skcc`；不先啃 `.xqb`。

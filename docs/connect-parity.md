@@ -31,6 +31,7 @@
   - [x] 格子几何 → `classify_board` / `grid_to_fen` / 着法差分
   - [x] IPC 常驻进程 `xq-connect`（stdio JSON lines）
   - [x] 桌面壳连线面板（选方案 / 标定 / 开始 / 暂停 → 驱动分析 FEN）
+  - [x] Tauri `connect_*` 命令内嵌 `ConnectSession`（与 `xq-connect` 同合同）
 
 ## 验收门槛（P4）
 
