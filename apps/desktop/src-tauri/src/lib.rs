@@ -2,8 +2,9 @@ mod connect_cmd;
 mod engine_cmd;
 
 use connect_cmd::{
-    connect_attach_window, connect_calibrate, connect_capture_mode, connect_list_platforms,
-    connect_list_schemes, connect_list_windows, connect_play_move, connect_poll,
+    connect_arm_pick_origin, connect_arm_pick_window, connect_attach_window, connect_auto_detect,
+    connect_calibrate, connect_cancel_pick, connect_capture_mode, connect_list_platforms,
+    connect_list_schemes, connect_list_windows, connect_play_move, connect_poll, connect_poll_pick,
     connect_sample_templates, connect_schemes_root, connect_select_scheme,
     connect_set_click_interval, connect_start, connect_stop, ConnectState,
 };
@@ -45,6 +46,11 @@ pub fn run() {
             connect_list_windows,
             connect_list_schemes,
             connect_attach_window,
+            connect_auto_detect,
+            connect_arm_pick_window,
+            connect_arm_pick_origin,
+            connect_cancel_pick,
+            connect_poll_pick,
             connect_select_scheme,
             connect_calibrate,
             connect_start,

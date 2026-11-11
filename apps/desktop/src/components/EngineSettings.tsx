@@ -295,7 +295,7 @@ export function EngineSettings({
         {tab === "connect" ? (
           <Section
             title="连线"
-            hint="天天 / JJ PC 方案；Windows 真窗需 win32-capture。自动走棋默认关闭。"
+            hint="选平台后自动检测客户端，或点选目标棋盘；点左下角「車」标定。Windows 真窗需 win32-capture。"
           >
             <ConnectPanel
               embedded

@@ -10,16 +10,18 @@
 | `jj_pc/` | JJ象棋 PC 客户端 |
 | `custom/` | 任意窗口 |
 
-后续平台：复制骨架、在 `crates/xq_connect_win/src/platform.rs` 的 `builtin_platforms()` 增加描述符即可。
+后续平台：复制骨架、在 `crates/xq_connect_win/src/platform.rs` 的 `builtin_platforms()` 增加描述符（标题 / **进程名**）即可。
 
-## 采集模板（推荐）
+## 选窗与标定（推荐）
 
-1. 打开目标 PC 客户端，将棋盘摆到**标准开局**
-2. 桌面壳连线面板：选平台 → 刷新窗口 → 附加 → 标定原点/格宽
-3. 点 **开局采样模板**：从当前截帧按格裁切 16 种棋子（红黑各一套字母）写入本方案 `templates/*.pgm`，并更新 `manifest.json`
-4. 固定窗口尺寸后再开始轮询；验收见 `docs/connect-parity.md`
+1. 打开目标 PC 客户端
+2. 配置 → 连线：选平台（会尝试 **自动检测**）
+3. 若未命中：点 **点选目标窗**，再左键点客户端棋盘任意处
+4. 点 **点左下角車**，点击红方左下角「車」中心完成原点标定（格宽可在高级区改）
+5. （可选）开局局面下 **开局采样模板**（高级）
+6. **开始** 轮询；验收见 `docs/connect-parity.md`
 
-也可手写 `templates/<piece>.pgm`（P5，maxval 255）并在 `manifest.templates` 登记。
+高级区仍保留窗口列表与数字原点输入。
 
 ## 环境变量
 
