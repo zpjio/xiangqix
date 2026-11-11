@@ -41,6 +41,7 @@ import {
   cloudQuery,
   exportPgn,
   gamesSavePgnText,
+  gamesSetPinned,
   gamesUpsert,
   getEngineConfig,
   getEngineInstallStatus,
@@ -129,6 +130,8 @@ type GameState = {
   /** Bound history/library row when opened or saved; null = unsaved session. */
   storeId: number | null;
   storeSource: "history" | "library" | null;
+  /** Favorited in local store (survives history prune). */
+  pinned: boolean;
 };
 
 /** Sandbox line forked from mainline (推演). */
@@ -155,6 +158,7 @@ function initialState(): GameState {
     result: "*",
     storeId: null,
     storeSource: null,
+    pinned: false,
   };
 }
 
@@ -169,12 +173,19 @@ function headersFromRecord(g: GameRecord): Record<string, string> {
   return h;
 }
 
-function gameSummary(headers: Record<string, string>, result: string): string {
+function gameSummary(
+  headers: Record<string, string>,
+  result: string,
+  pinned = false,
+): string {
   const red = headers.Red || "红方";
   const black = headers.Black || "黑方";
-  const bits = [`${red} vs ${black}`, result || "*", headers.Event || null].filter(
-    Boolean,
-  );
+  const bits = [
+    pinned ? "★" : null,
+    `${red} vs ${black}`,
+    result || "*",
+    headers.Event || null,
+  ].filter(Boolean);
   return bits.join(" · ");
 }
 
@@ -492,6 +503,7 @@ function App() {
             result: "*",
             storeId: null,
             storeSource: null,
+            pinned: false,
           });
         } catch {
           /* ignore */
@@ -612,6 +624,7 @@ function App() {
         result: "*",
         storeId: null,
         storeSource: null,
+        pinned: false,
       });
       setSelected(null);
       setHints([]);
@@ -693,6 +706,7 @@ function App() {
       id: g.storeId ?? undefined,
       source,
       origin: "played",
+      pinned: g.pinned,
       red: g.headers.Red ?? "",
       black: g.headers.Black ?? "",
       event: g.headers.Event ?? "",
@@ -709,6 +723,7 @@ function App() {
       ...cur,
       storeId: saved.id,
       storeSource: source,
+      pinned: saved.pinned,
     }));
     setStatus(
       g.storeId
@@ -727,6 +742,7 @@ function App() {
     const saved = await gamesUpsert({
       source: "library",
       origin: "played",
+      pinned: g.pinned,
       red: g.headers.Red ?? "",
       black: g.headers.Black ?? "",
       event: g.headers.Event ?? "",
@@ -743,9 +759,59 @@ function App() {
       ...cur,
       storeId: saved.id,
       storeSource: "library",
+      pinned: saved.pinned,
     }));
     setStatus(`已另存到棋谱库 #${saved.id}`);
     return true;
+  }, []);
+
+  const toggleFavorite = useCallback(async () => {
+    const g = gameRef.current;
+    const wantPinned = !g.pinned;
+    let storeId = g.storeId;
+    let storeSource: "history" | "library" =
+      g.storeSource === "history" || g.storeSource === "library"
+        ? g.storeSource
+        : "library";
+
+    if (storeId == null) {
+      if (g.moves.length < 1) {
+        setStatus("请先走子或导入棋谱再收藏");
+        return;
+      }
+      const saved = await gamesUpsert({
+        source: storeSource,
+        origin: "played",
+        pinned: wantPinned,
+        red: g.headers.Red ?? "",
+        black: g.headers.Black ?? "",
+        event: g.headers.Event ?? "",
+        date: g.headers.Date ?? "",
+        result: g.result || g.headers.Result || "*",
+        startFen: g.startFen,
+        movesUci: g.moves.map((m) => m.uci),
+      });
+      if (!saved) {
+        setStatus("收藏失败（需桌面端）");
+        return;
+      }
+      setGame((cur) => ({
+        ...cur,
+        storeId: saved.id,
+        storeSource,
+        pinned: saved.pinned,
+      }));
+      setStatus(wantPinned ? `已收藏并保存 #${saved.id}` : "已取消收藏");
+      return;
+    }
+
+    const next = await gamesSetPinned(storeId, wantPinned);
+    if (!next) {
+      setStatus("收藏失败（需桌面端）");
+      return;
+    }
+    setGame((cur) => ({ ...cur, pinned: next.pinned }));
+    setStatus(next.pinned ? "已收藏（历史淘汰时保留）" : "已取消收藏");
   }, []);
 
   const resetPosition = useCallback(() => {
@@ -873,6 +939,7 @@ function App() {
       result: g.result,
       storeId: g.storeId,
       storeSource: g.storeSource,
+      pinned: g.pinned,
     });
     setExplore(null);
     setSelected(null);
@@ -1365,6 +1432,7 @@ function App() {
         result: game.result,
         storeId: game.storeId,
         storeSource: game.storeSource,
+        pinned: game.pinned,
       });
       setSelected(null);
       setHints([]);
@@ -1422,6 +1490,7 @@ function App() {
       result,
       storeId: null,
       storeSource: null,
+      pinned: false,
     });
     setSelected(null);
     setHints([]);
@@ -1455,6 +1524,7 @@ function App() {
         result: rec.result || "*",
         storeId: rec.id,
         storeSource,
+        pinned: rec.pinned,
       });
       setExplore(null);
       setSelected(null);
@@ -1462,7 +1532,9 @@ function App() {
       setLiveLines([]);
       setMateBanner(null);
       setStatus(
-        `已打开 ${rec.red || "红方"} vs ${rec.black || "黑方"} · ${moves.length} 手`,
+        `已打开 ${rec.red || "红方"} vs ${rec.black || "黑方"} · ${moves.length} 手${
+          rec.pinned ? " · 已收藏" : ""
+        }`,
       );
     })();
   }, []);
@@ -1740,6 +1812,18 @@ function App() {
         run: () => void saveAsLibrary(),
       },
       {
+        id: "game.favorite",
+        label: game.pinned ? "取消收藏" : "收藏棋局",
+        hint: "收藏",
+        run: () => void toggleFavorite(),
+      },
+      {
+        id: "game.favorites",
+        label: "收藏列表",
+        hint: "收藏",
+        run: () => openLibrary("pinned"),
+      },
+      {
         id: "game.deleteLast",
         label: "删除末手",
         hint: "棋谱",
@@ -1870,9 +1954,11 @@ function App() {
       selectPly,
       sidebarOpen,
       stopAnalysis,
+      toggleFavorite,
       toggleFlip,
       toggleSidebar,
       truncateToViewPly,
+      game.pinned,
     ],
   );
 
@@ -2009,6 +2095,18 @@ function App() {
                     }}
                   >
                     编辑棋局
+                  </button>
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      void toggleFavorite();
+                    }}
+                  >
+                    {game.pinned ? "取消收藏" : "收藏棋局"}
                   </button>
                   <button
                     type="button"
@@ -2169,10 +2267,14 @@ function App() {
               summary={
                 explore
                   ? undefined
-                  : gameSummary(game.headers, game.result)
+                  : gameSummary(game.headers, game.result, game.pinned)
               }
               onEditGame={
                 explore ? undefined : () => setGameInfoOpen(true)
+              }
+              pinned={explore ? false : game.pinned}
+              onToggleFavorite={
+                explore ? undefined : () => void toggleFavorite()
               }
             />
             <EnginePanel

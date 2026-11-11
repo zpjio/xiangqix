@@ -170,17 +170,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
 const SELECT_COLS: &str = "id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count";
 
 fn prune_history(conn: &Connection) -> Result<(), String> {
-    let pinned_ids: Vec<i64> = {
-        let mut stmt = conn
-            .prepare("SELECT id FROM games WHERE source = 'history' AND pinned = 1")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?
-    };
-
+    // Keep up to HISTORY_CAP unpinned history rows; pinned rows are never pruned.
     let mut stmt = conn
         .prepare(
             "SELECT id FROM games WHERE source = 'history' AND pinned = 0 ORDER BY updated_at DESC",
@@ -192,9 +182,8 @@ fn prune_history(conn: &Connection) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    let keep = HISTORY_CAP.saturating_sub(pinned_ids.len());
-    if unpinned.len() > keep {
-        for id in unpinned.into_iter().skip(keep) {
+    if unpinned.len() > HISTORY_CAP {
+        for id in unpinned.into_iter().skip(HISTORY_CAP) {
             conn.execute("DELETE FROM games WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
         }

@@ -1518,10 +1518,17 @@ button {
   grid-column: 1 / -1;
 }
 
-.xq-moves__summary {
-  display: block;
-  width: 100%;
+.xq-moves__summary-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: stretch;
   margin: 0 0 0.45rem;
+}
+
+.xq-moves__summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   padding: 0.35rem 0.45rem;
   border: 1px solid var(--xq-border-soft);
   border-radius: var(--xq-radius);
@@ -1533,9 +1540,19 @@ button {
   cursor: pointer;
 }
 
-.xq-moves__summary:hover {
+.xq-moves__summary:hover:not(:disabled) {
   color: var(--xq-text);
   border-color: var(--xq-border);
+}
+
+.xq-moves__summary:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.xq-moves__fav {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .xq-library__hint {

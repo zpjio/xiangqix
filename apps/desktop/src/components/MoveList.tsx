@@ -18,6 +18,8 @@ type MoveListProps = {
   /** e.g. 红 vs 黑 · 结果 — click opens 编辑棋局 */
   summary?: string;
   onEditGame?: () => void;
+  pinned?: boolean;
+  onToggleFavorite?: () => void;
 };
 
 export function MoveList({
@@ -30,6 +32,8 @@ export function MoveList({
   onExit,
   summary,
   onEditGame,
+  pinned = false,
+  onToggleFavorite,
 }: MoveListProps) {
   const activeRef = useRef<HTMLButtonElement | null>(null);
 
@@ -43,15 +47,33 @@ export function MoveList({
         <h2>棋谱{badge ? <span className="xq-panel__badge">{badge}</span> : null}</h2>
         <span className="xq-panel__meta">{moves.length} 手</span>
       </header>
-      {summary || onEditGame ? (
-        <button
-          type="button"
-          className="xq-moves__summary"
-          onClick={onEditGame}
-          title="编辑棋局"
-        >
-          {summary || "编辑棋局信息…"}
-        </button>
+      {summary || onEditGame || onToggleFavorite ? (
+        <div className="xq-moves__summary-row">
+          <button
+            type="button"
+            className="xq-moves__summary"
+            onClick={onEditGame}
+            title="编辑棋局"
+            disabled={!onEditGame}
+          >
+            {summary || "编辑棋局信息…"}
+          </button>
+          {onToggleFavorite ? (
+            <button
+              type="button"
+              className={
+                pinned
+                  ? "xq-btn xq-btn--primary xq-moves__fav"
+                  : "xq-btn xq-moves__fav"
+              }
+              onClick={onToggleFavorite}
+              title={pinned ? "取消收藏" : "收藏棋局"}
+              aria-pressed={pinned}
+            >
+              {pinned ? "已收藏" : "收藏"}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {badge && (onCommit || onExit) ? (
         <div className="xq-engine__actions xq-moves__explore-actions">
