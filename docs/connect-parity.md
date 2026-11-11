@@ -27,6 +27,11 @@
   - [x] 事件合同 `ConnectEvent`
   - [x] `MockCapture` + SAD 模板匹配（单测）
   - [x] `ConnectSession`（方案 / 标定 / poll）
-  - [ ] 真实 Win32 `PrintWindow` / BitBlt（`win32-capture` feature）
-  - [ ] 格子几何 → 完整 FEN 重建
-  - [ ] 与桌面壳 IPC 常驻进程
+  - [x] 真实 Win32 `PrintWindow` / BitBlt（`win32-capture` feature）
+  - [x] 格子几何 → `classify_board` / `grid_to_fen` / 着法差分
+  - [x] IPC 常驻进程 `xq-connect`（stdio JSON lines）
+  - [x] 桌面壳连线面板（选方案 / 标定 / 开始 / 暂停 → 驱动分析 FEN）
+
+## 验收门槛（P4）
+
+自采 **1** 个平台模板，固定窗口尺寸下连续 **20** 手：格子分类 + FEN/着法差分正确率 ≥ **90%**（18/20）视为通过。记录模板哈希、窗口客户区尺寸与 `BoardGeometry` 于方案目录；失败局保留截帧。不发行鲨鱼预置图包。

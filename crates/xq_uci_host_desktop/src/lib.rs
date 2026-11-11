@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use xq_uci_wire::{parse_line, BestMove, EngineLine, Info};
+use xq_uci_wire::{parse_line, BestMove, EngineLine, EngineOption, Info};
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -72,6 +72,8 @@ pub struct EngineHost {
     stdin: Option<ChildStdin>,
     rx: Option<Receiver<ReaderMsg>>,
     reader: Option<JoinHandle<()>>,
+    /// Options advertised during the last `uci` handshake.
+    pub options: Vec<EngineOption>,
 }
 
 impl EngineHost {
@@ -82,6 +84,7 @@ impl EngineHost {
             stdin: None,
             rx: None,
             reader: None,
+            options: Vec::new(),
         };
         host.spawn()?;
         host.handshake(Duration::from_secs(10))?;
@@ -101,12 +104,14 @@ impl EngineHost {
         }
 
         let mut child = cmd.spawn()?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            HostError::Protocol("missing stdout".into())
-        })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            HostError::Protocol("missing stdin".into())
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| HostError::Protocol("missing stdout".into()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| HostError::Protocol("missing stdin".into()))?;
 
         let (tx, rx): (Sender<ReaderMsg>, Receiver<ReaderMsg>) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -185,9 +190,17 @@ impl EngineHost {
     }
 
     fn handshake(&mut self, timeout: Duration) -> Result<(), HostError> {
+        self.options.clear();
         self.write_line("uci")?;
         let deadline = Instant::now() + timeout;
-        self.recv_until(deadline, |l| matches!(l, EngineLine::UciOk))?;
+        loop {
+            let line = self.recv_until(deadline, |_| true)?;
+            match line {
+                EngineLine::Option(opt) => self.options.push(opt),
+                EngineLine::UciOk => break,
+                _ => {}
+            }
+        }
         self.write_line("isready")?;
         self.recv_until(deadline, |l| matches!(l, EngineLine::ReadyOk))?;
         Ok(())
@@ -288,11 +301,35 @@ impl EngineHost {
         }
     }
 
+    /// Start infinite search; caller drains with [`poll_line`] / [`stop`].
+    pub fn go_infinite(&mut self) -> Result<(), HostError> {
+        self.ensure_alive()?;
+        self.write_line("go infinite")
+    }
+
+    /// Non-blocking poll of one engine line (timeout).
+    pub fn poll_line(&mut self, timeout: Duration) -> Result<Option<EngineLine>, HostError> {
+        let rx = self.rx.as_ref().ok_or(HostError::NotRunning)?;
+        match rx.recv_timeout(timeout) {
+            Ok(ReaderMsg::Line(line)) => Ok(Some(parse_line(&line))),
+            Ok(ReaderMsg::Exited(code)) => {
+                self.clear_process();
+                Err(HostError::Protocol(format!("engine exited ({code:?})")))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(HostError::NotRunning),
+        }
+    }
+
     pub fn stop(&mut self) -> Result<(), HostError> {
         if self.is_running() {
             let _ = self.write_line("stop");
         }
         Ok(())
+    }
+
+    pub fn listed_options(&self) -> &[EngineOption] {
+        &self.options
     }
 
     pub fn quit(mut self) -> Result<(), HostError> {
@@ -331,7 +368,10 @@ impl Drop for EngineHost {
 }
 
 trait WaitSoft {
-    fn wait_timeout_soft(&mut self, dur: Duration) -> std::io::Result<Option<std::process::ExitStatus>>;
+    fn wait_timeout_soft(
+        &mut self,
+        dur: Duration,
+    ) -> std::io::Result<Option<std::process::ExitStatus>>;
 }
 
 impl WaitSoft for Child {
@@ -361,9 +401,10 @@ pub fn resolve_default_engine() -> Option<PathBuf> {
         }
     }
     let candidates = [
-        "/mnt/sharkchess/engine/pikafish/Pikafish-Linux-x86-64-universal",
         "./engines/Pikafish-Linux-x86-64-universal",
+        "./engines/pikafish",
         "./Pikafish",
+        "/mnt/sharkchess/engine/pikafish/Pikafish-Linux-x86-64-universal",
     ];
     candidates
         .into_iter()
@@ -382,8 +423,7 @@ pub fn engine_dir(program: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    const START: &str =
-        "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
+    const START: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
     fn maybe_config() -> Option<EngineConfig> {
         let program = resolve_default_engine()?;
@@ -407,9 +447,7 @@ mod tests {
         };
         host.new_game().expect("new game");
         host.position_fen(START, &[]).expect("position");
-        let (bm, info) = host
-            .go_movetime(200, Duration::from_secs(30))
-            .expect("go");
+        let (bm, info) = host.go_movetime(200, Duration::from_secs(30)).expect("go");
         assert!(!bm.mv.is_empty(), "empty bestmove");
         assert!(bm.mv.len() >= 4);
         eprintln!("bestmove={} info={info:?}", bm.mv);

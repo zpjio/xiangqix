@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board, pvToArrow, type SquareRef } from "./components/Board";
+import { ConnectPanel } from "./components/ConnectPanel";
 import {
   CommandPalette,
   type PaletteAction,
@@ -13,14 +14,21 @@ import {
 import { MoveList, type MoveEntry } from "./components/MoveList";
 import {
   analyzeFen,
+  analyzeFenStream,
   applyMoveFen,
   cloudQuery,
   exportPgn,
   legalMoves,
+  listEngineOptions,
+  onEngineBestmove,
+  onEngineInfo,
   parsePgn,
   probeEngine,
+  replayToPly,
+  setEngineOption,
   startEngine,
   stopEngine,
+  type EngineOptionDto,
 } from "./engineBridge";
 import {
   START_FEN,
@@ -36,13 +44,24 @@ import "./App.css";
 type GameState = {
   board: BoardGrid;
   side: Side;
+  /** Full mainline from startFen (never truncated on ply scrub). */
   moves: MoveEntry[];
+  /** Viewing ply; board shows position after this many moves. */
+  viewPly: number;
+  startFen: string;
   lastMove: { from: SquareRef; to: SquareRef } | null;
 };
 
 function initialState(): GameState {
   const { board, side } = parseFen(START_FEN);
-  return { board, side, moves: [], lastMove: null };
+  return {
+    board,
+    side,
+    moves: [],
+    viewPly: 0,
+    startFen: START_FEN,
+    lastMove: null,
+  };
 }
 
 function uciToSq(uci: string): SquareRef | null {
@@ -51,6 +70,17 @@ function uciToSq(uci: string): SquareRef | null {
   const rank = Number(uci[1]);
   if (file < 0 || file > 8 || Number.isNaN(rank)) return null;
   return { file, rank };
+}
+
+function lastMoveFromUci(uci: string | undefined): {
+  from: SquareRef;
+  to: SquareRef;
+} | null {
+  if (!uci || uci.length < 4) return null;
+  const from = uciToSq(uci.slice(0, 2));
+  const to = uciToSq(uci.slice(2, 4));
+  if (!from || !to) return null;
+  return { from, to };
 }
 
 function App() {
@@ -63,12 +93,16 @@ function App() {
   const [useRealEngine, setUseRealEngine] = useState(false);
   const [liveLines, setLiveLines] = useState<MultiPvLine[]>([]);
   const [multipv, setMultipv] = useState(3);
-  const [thinkMode, setThinkMode] = useState<ThinkMode>("movetime");
+  const [thinkMode, setThinkMode] = useState<ThinkMode>("infinite");
   const [thinktimeSec, setThinktimeSec] = useState(1);
   const [thinkdepth, setThinkdepth] = useState(12);
   const [ponder, setPonder] = useState(false);
   const [fenDraft, setFenDraft] = useState(START_FEN);
   const [cloudText, setCloudText] = useState("");
+  const [engineOptions, setEngineOptions] = useState<EngineOptionDto[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fenRef = useRef(START_FEN);
+  const analyzingRef = useRef(false);
 
   const mockLines = useMockAnalysis(analyzing && !useRealEngine);
   const lines = useRealEngine ? liveLines : mockLines;
@@ -77,6 +111,14 @@ function App() {
     () => boardToFen(game.board, game.side),
     [game.board, game.side],
   );
+
+  useEffect(() => {
+    fenRef.current = fen;
+  }, [fen]);
+
+  useEffect(() => {
+    analyzingRef.current = analyzing;
+  }, [analyzing]);
 
   const arrows = useMemo(
     () =>
@@ -97,15 +139,42 @@ function App() {
         setStatus(`引擎可用 · ${s}`);
       } else {
         setUseRealEngine(false);
-        setStatus("就绪 · 无引擎时使用模拟分析");
+        setStatus("就绪 · 无引擎时使用模拟分析（浏览器 Vite = 无引擎预览）");
       }
     });
+  }, []);
+
+  useEffect(() => {
+    let unInfo: (() => void) | undefined;
+    let unBm: (() => void) | undefined;
+    void (async () => {
+      unInfo = await onEngineInfo(({ lines: next }) => {
+        setLiveLines(next);
+      });
+      unBm = await onEngineBestmove(({ bestmove, ponder: p }) => {
+        setStatus(
+          `bestmove ${bestmove}${p ? ` ponder ${p}` : ""}`,
+        );
+        setAnalyzing(false);
+      });
+    })();
+    return () => {
+      unInfo?.();
+      unBm?.();
+    };
   }, []);
 
   const loadFen = useCallback((text: string) => {
     try {
       const { board, side } = parseFen(text.trim());
-      setGame({ board, side, moves: [], lastMove: null });
+      setGame({
+        board,
+        side,
+        moves: [],
+        viewPly: 0,
+        startFen: text.trim(),
+        lastMove: null,
+      });
       setSelected(null);
       setHints([]);
       setLiveLines([]);
@@ -121,8 +190,53 @@ function App() {
     setHints([]);
     setAnalyzing(false);
     setLiveLines([]);
+    void stopEngine();
     setStatus("已复位到开局");
   }, []);
+
+  const selectPly = useCallback(
+    async (ply: number) => {
+      const target = Math.max(0, Math.min(ply, game.moves.length));
+      const ucis = game.moves.map((m) => m.uci);
+      let nextFen =
+        (await replayToPly(game.startFen, ucis, target)) ?? null;
+      if (!nextFen) {
+        // Local fallback: re-parse start and skip rules if not in Tauri
+        try {
+          nextFen = game.startFen;
+          // Best-effort: only jump to start or end without rules
+          if (target === game.moves.length && game.moves.length > 0) {
+            nextFen = boardToFen(game.board, game.side);
+          } else if (target === 0) {
+            nextFen = game.startFen;
+          } else {
+            setStatus("ply 跳转需 Tauri / rules_replay");
+            return;
+          }
+        } catch {
+          setStatus("ply 跳转失败");
+          return;
+        }
+      }
+      const { board, side } = parseFen(nextFen);
+      const lm =
+        target > 0
+          ? lastMoveFromUci(game.moves[target - 1]?.uci)
+          : null;
+      setGame((g) => ({
+        ...g,
+        board,
+        side,
+        viewPly: target,
+        lastMove: lm,
+      }));
+      setSelected(null);
+      setHints([]);
+      setLiveLines([]);
+      setStatus(`复盘至第 ${target} 手`);
+    },
+    [game.board, game.moves, game.side, game.startFen],
+  );
 
   const runAnalysis = useCallback(async () => {
     setAnalyzing(true);
@@ -134,6 +248,15 @@ function App() {
     setLiveLines([]);
     try {
       await startEngine();
+      if (engineOptions.length === 0) {
+        const opts = await listEngineOptions();
+        setEngineOptions(opts);
+      }
+      if (thinkMode === "infinite") {
+        await analyzeFenStream({ fen, multipv, ponder });
+        setStatus("流式 MultiPV 运行中");
+        return;
+      }
       const result = await analyzeFen({
         fen,
         multipv,
@@ -147,13 +270,48 @@ function App() {
       setStatus(
         `bestmove ${result.bestmove}${result.ponder ? ` ponder ${result.ponder}` : ""}`,
       );
+      setAnalyzing(false);
     } catch (e) {
       setUseRealEngine(false);
-      setStatus(`引擎失败，回退模拟：${String(e)}`);
-    } finally {
       setAnalyzing(false);
+      setStatus(`引擎失败，回退模拟：${String(e)}`);
     }
-  }, [fen, multipv, ponder, thinkMode, thinkdepth, thinktimeSec, useRealEngine]);
+  }, [
+    engineOptions.length,
+    fen,
+    multipv,
+    ponder,
+    thinkMode,
+    thinkdepth,
+    thinktimeSec,
+    useRealEngine,
+  ]);
+
+  // On position change while streaming: stop + restart infinite analysis
+  useEffect(() => {
+    if (!useRealEngine || !analyzingRef.current || thinkMode !== "infinite") {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        await stopEngine();
+        if (cancelled) return;
+        setLiveLines([]);
+        await analyzeFenStream({
+          fen: fenRef.current,
+          multipv,
+          ponder,
+        });
+        if (!cancelled) setStatus("局面已变 · 已重发 go infinite");
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fen, multipv, ponder, thinkMode, useRealEngine]);
 
   const stopAnalysis = useCallback(async () => {
     setAnalyzing(false);
@@ -169,6 +327,9 @@ function App() {
 
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
+      // Truncate future if scrubbing mid-game then moving
+      const baseMoves = game.moves.slice(0, game.viewPly);
+
       if (!selected) {
         const piece = game.board[sq.rank][sq.file];
         if (!piece) return;
@@ -200,10 +361,16 @@ function App() {
       const applied = await applyMoveFen(fen, uci);
       if (applied) {
         const { board, side } = parseFen(applied);
+        const nextMoves = [
+          ...baseMoves,
+          { ply: baseMoves.length + 1, uci },
+        ];
         setGame({
           board,
           side,
-          moves: [...game.moves, { ply: game.moves.length + 1, uci }],
+          moves: nextMoves,
+          viewPly: nextMoves.length,
+          startFen: game.startFen,
           lastMove: { from: selected, to: sq },
         });
         setSelected(null);
@@ -212,7 +379,6 @@ function App() {
         return;
       }
 
-      // Fallback mock move when Rust rules unavailable (browser)
       const fromPiece = game.board[selected.rank][selected.file];
       if (!fromPiece) {
         setSelected(null);
@@ -222,10 +388,13 @@ function App() {
       const next = cloneBoard(game.board);
       next[selected.rank][selected.file] = null;
       next[sq.rank][sq.file] = fromPiece;
+      const nextMoves = [...baseMoves, { ply: baseMoves.length + 1, uci }];
       setGame({
         board: next,
         side: game.side === "red" ? "black" : "red",
-        moves: [...game.moves, { ply: game.moves.length + 1, uci }],
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        startFen: game.startFen,
         lastMove: { from: selected, to: sq },
       });
       setSelected(null);
@@ -235,21 +404,50 @@ function App() {
     [fen, game, selected],
   );
 
+  const importPgnText = useCallback(
+    async (text: string) => {
+      const parsed = await parsePgn(text);
+      if (!parsed) {
+        setStatus("PGN 解析失败（需 Tauri）");
+        return;
+      }
+      const start = parsed.startFen ?? START_FEN;
+      const { board, side } = parseFen(parsed.endFen);
+      setGame({
+        board,
+        side,
+        moves: parsed.moves.map((uci, i) => ({ ply: i + 1, uci })),
+        viewPly: parsed.moves.length,
+        startFen: start,
+        lastMove: lastMoveFromUci(
+          parsed.moves.length > 0
+            ? parsed.moves[parsed.moves.length - 1]
+            : undefined,
+        ),
+      });
+      setStatus(`已导入 ${parsed.moves.length} 手 · 可点着法复盘`);
+    },
+    [],
+  );
+
   const importPgn = useCallback(async () => {
     const text = window.prompt("粘贴 PGN / ICCS 着法");
     if (!text) return;
-    const parsed = await parsePgn(text);
-    if (!parsed) {
-      setStatus("PGN 解析失败（需 Tauri）");
-      return;
-    }
-    loadFen(parsed.endFen);
-    setGame((g) => ({
-      ...g,
-      moves: parsed.moves.map((uci, i) => ({ ply: i + 1, uci })),
-    }));
-    setStatus(`已导入 ${parsed.moves.length} 手`);
-  }, [loadFen]);
+    await importPgnText(text);
+  }, [importPgnText]);
+
+  const importPgnFile = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const onPgnFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      const text = await file.text();
+      await importPgnText(text);
+    },
+    [importPgnText],
+  );
 
   const doExportPgn = useCallback(async () => {
     const text =
@@ -268,6 +466,15 @@ function App() {
     setCloudText(res.raw.slice(0, 200));
     setStatus(`云库 ${res.status} · ${res.moves.length} moves`);
   }, [fen]);
+
+  const onSetOption = useCallback(async (name: string, value: string) => {
+    try {
+      await setEngineOption(name, value);
+      setStatus(`setoption ${name}=${value}`);
+    } catch (e) {
+      setStatus(`setoption 失败：${String(e)}`);
+    }
+  }, []);
 
   const actions: PaletteAction[] = useMemo(
     () => [
@@ -289,10 +496,27 @@ function App() {
         },
       },
       { id: "pgn.import", label: "导入 PGN", hint: "棋谱", run: () => void importPgn() },
+      {
+        id: "pgn.importFile",
+        label: "导入 PGN 文件",
+        hint: "棋谱",
+        run: importPgnFile,
+      },
       { id: "pgn.export", label: "导出 PGN", hint: "棋谱", run: () => void doExportPgn() },
       { id: "cloud.query", label: "查询云库", hint: "chessdb", run: () => void doCloud() },
     ],
-    [doCloud, doExportPgn, fen, fenDraft, importPgn, loadFen, resetPosition, runAnalysis, stopAnalysis],
+    [
+      doCloud,
+      doExportPgn,
+      fen,
+      fenDraft,
+      importPgn,
+      importPgnFile,
+      loadFen,
+      resetPosition,
+      runAnalysis,
+      stopAnalysis,
+    ],
   );
 
   useEffect(() => {
@@ -354,8 +578,8 @@ function App() {
           </section>
           <MoveList
             moves={game.moves}
-            currentPly={game.moves.length}
-            onSelectPly={(ply) => setStatus(`第 ${ply} 手`)}
+            currentPly={game.viewPly}
+            onSelectPly={(ply) => void selectPly(ply)}
           />
           <EnginePanel
             analyzing={analyzing}
@@ -373,16 +597,28 @@ function App() {
             onThinkdepth={setThinkdepth}
             ponder={ponder}
             onPonder={setPonder}
+            options={engineOptions}
+            onSetOption={(n, v) => void onSetOption(n, v)}
           />
+          <ConnectPanel onApplyFen={loadFen} onStatus={setStatus} />
         </aside>
       </div>
 
       <footer className="xq-status" role="status">
         <span>{status}</span>
         <span className="xq-status__fen" title={fen}>
-          {game.side === "red" ? "红" : "黑"} · {fen.split(" ")[0]}
+          {game.side === "red" ? "红" : "黑"} · ply {game.viewPly}/{game.moves.length} ·{" "}
+          {fen.split(" ")[0]}
         </span>
       </footer>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pgn,text/plain"
+        hidden
+        onChange={(e) => void onPgnFile(e.target.files?.[0])}
+      />
 
       <CommandPalette
         open={paletteOpen}

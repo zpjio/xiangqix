@@ -6,3 +6,4 @@ license.workspace = true
 description = "UCI info/bestmove/option line parsing for XiangqiX"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }

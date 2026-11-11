@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { EngineOptionDto } from "../engineBridge";
 
 export type MultiPvLine = {
   multipv: number;
@@ -9,7 +10,7 @@ export type MultiPvLine = {
   pv: string;
 };
 
-export type ThinkMode = "movetime" | "depth";
+export type ThinkMode = "movetime" | "depth" | "infinite";
 
 type EnginePanelProps = {
   analyzing: boolean;
@@ -27,6 +28,8 @@ type EnginePanelProps = {
   onThinkdepth: (n: number) => void;
   ponder: boolean;
   onPonder: (v: boolean) => void;
+  options: EngineOptionDto[];
+  onSetOption: (name: string, value: string) => void;
 };
 
 const MOCK_PVS = [
@@ -99,8 +102,14 @@ export function EnginePanel({
   onThinkdepth,
   ponder,
   onPonder,
+  options,
+  onSetOption,
 }: EnginePanelProps) {
   const hashfull = lines[0]?.hashfull;
+  const writable = options.filter((o) =>
+    ["Threads", "Hash", "EvalFile", "MultiPV", "Ponder"].includes(o.name),
+  );
+
   return (
     <section className="xq-panel xq-engine" aria-label="引擎分析">
       <header className="xq-panel__head">
@@ -145,6 +154,7 @@ export function EnginePanel({
             value={thinkMode}
             onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
           >
+            <option value="infinite">持续 (stream)</option>
             <option value="movetime">时限 (Shark type0)</option>
             <option value="depth">深度 (Shark type1)</option>
           </select>
@@ -160,7 +170,8 @@ export function EnginePanel({
               onChange={(e) => onThinktimeSec(Number(e.target.value) || 1)}
             />
           </label>
-        ) : (
+        ) : null}
+        {thinkMode === "depth" ? (
           <label>
             深度
             <input
@@ -171,7 +182,7 @@ export function EnginePanel({
               onChange={(e) => onThinkdepth(Number(e.target.value) || 8)}
             />
           </label>
-        )}
+        ) : null}
         <label className="xq-engine__check">
           <input
             type="checkbox"
@@ -182,10 +193,34 @@ export function EnginePanel({
         </label>
       </div>
 
+      {writable.length > 0 ? (
+        <div className="xq-engine__opts xq-engine__opts--engine">
+          {writable.map((opt) => (
+            <label key={opt.name}>
+              {opt.name}
+              <input
+                type="text"
+                defaultValue={opt.default ?? ""}
+                title={`${opt.opt_type}${opt.min != null ? ` ${opt.min}..${opt.max}` : ""}`}
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v) onSetOption(opt.name, v);
+                }}
+              />
+            </label>
+          ))}
+          <p className="xq-engine__hint">
+            共 {options.length} 项 option · 常用项可写回 setoption
+          </p>
+        </div>
+      ) : null}
+
       <p className="xq-engine__hint">
         {analyzing
           ? realEngine
-            ? "引擎计算中…"
+            ? thinkMode === "infinite"
+              ? "流式 MultiPV…"
+              : "引擎计算中…"
             : "模拟 MultiPV"
           : realEngine
             ? "Pikafish 已就绪"

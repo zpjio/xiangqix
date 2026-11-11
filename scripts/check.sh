@@ -29,7 +29,7 @@ if command -v flutter >/dev/null 2>&1 && [[ -f "$ROOT/apps/mobile/pubspec.yaml" 
   echo "==> flutter analyze"
   (cd "$ROOT/apps/mobile" && flutter analyze)
 else
-  echo "==> flutter analyze (skipped: no Flutter SDK or pubspec yet)"
+  echo "==> flutter analyze (skipped: Flutter SDK not on PATH)"
 fi
 
 echo "OK"

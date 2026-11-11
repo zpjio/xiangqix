@@ -12,32 +12,53 @@ Not affiliated with 鲨鱼象棋 / ChessShark. No registration gate.
 
 ```
 xiangqix/
-  Cargo.toml                 # Rust workspace
-  crates/
-    xq_rules/                # rules helpers (stub)
-    xq_pgn/                  # PGN helpers (stub)
-    xq_uci_wire/             # UCI wire parse (stub)
-    xq_uci_host_desktop/     # desktop UCI host (stub)
-  apps/
-    desktop/                 # Tauri 2 + Vite + React (象棋X)
-    mobile/                  # Flutter placeholder
-  docs/                      # product / licensing notes (when present)
-  fixtures/                  # sample positions / PGN
+  Cargo.toml
+  crates/          # rules / PGN / UCI / cloudbook / connect
+  apps/desktop/    # Tauri 2 + Vite + React（象棋X）
+  apps/mobile/     # Flutter
+  docs/
+  fixtures/
+  scripts/
+  engines/         # local only — gitignored binaries / NNUE
 ```
 
-## Develop
+## Develop（本机）
 
 ```bash
-# Shared Rust crates
-cargo check
+# 一键原生窗口（检查 XIANGQIX_ENGINE / NNUE → tauri dev）
+./scripts/dev-desktop.sh
 
-# Desktop (needs Tauri Linux prerequisites: webkit2gtk, etc.)
+# 或手动
+export XIANGQIX_ENGINE=/path/to/Pikafish   # 本机路径；勿提交二进制
 cd apps/desktop && npm install && npm run tauri dev
+```
+
+浏览器 Vite 预览（**无引擎**，模拟 MultiPV）：
+
+```bash
+cd apps/desktop && npm install && npm run dev
+# → http://127.0.0.1:1420
+```
+
+Shared Rust：
+
+```bash
+cargo test --workspace
+./scripts/check.sh
+```
+
+连线 sidecar：
+
+```bash
+cargo run -p xq_connect_win --bin xq-connect
+# Windows 真截窗：cargo build -p xq_connect_win --features win32-capture
 ```
 
 JieqiBox MIT pattern only — do not vendor third-party engine trees. No Shark binaries / NNUE in-repo.
 
+P4 进度：[docs/p4-roadmap.md](docs/p4-roadmap.md) · 打包：[docs/packaging.md](docs/packaging.md)
+
 ## License
 
-Application shell: TBD (prefer MIT/Apache-compatible deps).  
-Bundled Pikafish: GPLv3 — see `docs/licensing.md` when added.
+Application shell: MIT OR Apache-2.0 (workspace).  
+Bundled/user Pikafish: GPLv3 — see `docs/licensing.md`.
