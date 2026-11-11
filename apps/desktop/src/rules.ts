@@ -1,0 +1,321 @@
+/**
+ * Client-side Xiangqi rules (mirrors crates/xq_rules).
+ * Used for legal-move hints / validation in UI (and Vite preview without Tauri).
+ */
+
+import {
+  FILES,
+  RANKS,
+  type BoardGrid,
+  type PieceChar,
+  type Side,
+  boardToFen,
+  cloneBoard,
+  parseFen,
+  pieceSide,
+  squareToUci,
+} from "./fen";
+
+export type Sq = { file: number; rank: number };
+
+function inBounds(file: number, rank: number): boolean {
+  return file >= 0 && file < FILES && rank >= 0 && rank < RANKS;
+}
+
+function offset(from: Sq, df: number, dr: number): Sq | null {
+  const file = from.file + df;
+  const rank = from.rank + dr;
+  return inBounds(file, rank) ? { file, rank } : null;
+}
+
+function get(board: BoardGrid, sq: Sq): PieceChar | null {
+  return board[sq.rank][sq.file];
+}
+
+function kindOf(p: PieceChar): string {
+  return p.toLowerCase();
+}
+
+function inPalace(side: Side, sq: Sq): boolean {
+  if (sq.file < 3 || sq.file > 5) return false;
+  return side === "red" ? sq.rank <= 2 : sq.rank >= 7;
+}
+
+function pushIfOk(
+  board: BoardGrid,
+  from: Sq,
+  to: Sq,
+  us: Side,
+  out: string[],
+): void {
+  const cap = get(board, to);
+  if (cap && pieceSide(cap) === us) return;
+  out.push(`${squareToUci(from.file, from.rank)}${squareToUci(to.file, to.rank)}`);
+}
+
+function genKing(board: BoardGrid, from: Sq, us: Side, out: string[]): void {
+  for (const [df, dr] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    const to = offset(from, df, dr);
+    if (to && inPalace(us, to)) pushIfOk(board, from, to, us, out);
+  }
+}
+
+function genAdvisor(board: BoardGrid, from: Sq, us: Side, out: string[]): void {
+  for (const [df, dr] of [
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ] as const) {
+    const to = offset(from, df, dr);
+    if (to && inPalace(us, to)) pushIfOk(board, from, to, us, out);
+  }
+}
+
+function genElephant(board: BoardGrid, from: Sq, us: Side, out: string[]): void {
+  for (const [df, dr] of [
+    [2, 2],
+    [2, -2],
+    [-2, 2],
+    [-2, -2],
+  ] as const) {
+    const eye = offset(from, df / 2, dr / 2);
+    if (!eye || get(board, eye)) continue;
+    const to = offset(from, df, dr);
+    if (!to) continue;
+    const riverOk = us === "red" ? to.rank <= 4 : to.rank >= 5;
+    if (riverOk) pushIfOk(board, from, to, us, out);
+  }
+}
+
+function genKnight(board: BoardGrid, from: Sq, us: Side, out: string[]): void {
+  const hops: Array<{ block: [number, number]; dests: Array<[number, number]> }> =
+    [
+      { block: [0, 1], dests: [[-1, 2], [1, 2]] },
+      { block: [0, -1], dests: [[-1, -2], [1, -2]] },
+      { block: [1, 0], dests: [[2, -1], [2, 1]] },
+      { block: [-1, 0], dests: [[-2, -1], [-2, 1]] },
+    ];
+  for (const { block, dests } of hops) {
+    const b = offset(from, block[0], block[1]);
+    if (!b || get(board, b)) continue;
+    for (const [df, dr] of dests) {
+      const to = offset(from, df, dr);
+      if (to) pushIfOk(board, from, to, us, out);
+    }
+  }
+}
+
+function genRookLike(
+  board: BoardGrid,
+  from: Sq,
+  us: Side,
+  cannon: boolean,
+  out: string[],
+): void {
+  for (const [df, dr] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    let jumped = false;
+    for (let steps = 1; ; steps++) {
+      const to = offset(from, df * steps, dr * steps);
+      if (!to) break;
+      const occ = get(board, to);
+      if (!occ) {
+        if (!cannon || !jumped) {
+          out.push(
+            `${squareToUci(from.file, from.rank)}${squareToUci(to.file, to.rank)}`,
+          );
+        }
+      } else if (!cannon) {
+        if (pieceSide(occ) !== us) {
+          out.push(
+            `${squareToUci(from.file, from.rank)}${squareToUci(to.file, to.rank)}`,
+          );
+        }
+        break;
+      } else if (!jumped) {
+        jumped = true;
+      } else {
+        if (pieceSide(occ) !== us) {
+          out.push(
+            `${squareToUci(from.file, from.rank)}${squareToUci(to.file, to.rank)}`,
+          );
+        }
+        break;
+      }
+    }
+  }
+}
+
+function genPawn(board: BoardGrid, from: Sq, us: Side, out: string[]): void {
+  const forward = us === "red" ? 1 : -1;
+  const ahead = offset(from, 0, forward);
+  if (ahead) pushIfOk(board, from, ahead, us, out);
+  const crossed = us === "red" ? from.rank >= 5 : from.rank <= 4;
+  if (crossed) {
+    for (const df of [-1, 1] as const) {
+      const to = offset(from, df, 0);
+      if (to) pushIfOk(board, from, to, us, out);
+    }
+  }
+}
+
+function genPieceMoves(
+  board: BoardGrid,
+  from: Sq,
+  piece: PieceChar,
+  out: string[],
+): void {
+  const us = pieceSide(piece);
+  switch (kindOf(piece)) {
+    case "k":
+      genKing(board, from, us, out);
+      break;
+    case "a":
+      genAdvisor(board, from, us, out);
+      break;
+    case "b":
+      genElephant(board, from, us, out);
+      break;
+    case "n":
+      genKnight(board, from, us, out);
+      break;
+    case "r":
+      genRookLike(board, from, us, false, out);
+      break;
+    case "c":
+      genRookLike(board, from, us, true, out);
+      break;
+    case "p":
+      genPawn(board, from, us, out);
+      break;
+    default:
+      break;
+  }
+}
+
+function findKing(board: BoardGrid, side: Side): Sq | null {
+  const want = side === "red" ? "K" : "k";
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      if (board[rank][file] === want) return { file, rank };
+    }
+  }
+  return null;
+}
+
+function kingsFacing(board: BoardGrid): boolean {
+  const rk = findKing(board, "red");
+  const bk = findKing(board, "black");
+  if (!rk || !bk || rk.file !== bk.file) return false;
+  const lo = Math.min(rk.rank, bk.rank);
+  const hi = Math.max(rk.rank, bk.rank);
+  for (let r = lo + 1; r < hi; r++) {
+    if (board[r][rk.file]) return false;
+  }
+  return true;
+}
+
+function applyUnchecked(
+  board: BoardGrid,
+  uci: string,
+): BoardGrid | null {
+  if (uci.length < 4) return null;
+  const fromFile = uci.charCodeAt(0) - 97;
+  const fromRank = Number(uci[1]);
+  const toFile = uci.charCodeAt(2) - 97;
+  const toRank = Number(uci[3]);
+  if (
+    !inBounds(fromFile, fromRank) ||
+    !inBounds(toFile, toRank)
+  ) {
+    return null;
+  }
+  const next = cloneBoard(board);
+  const piece = next[fromRank][fromFile];
+  if (!piece) return null;
+  next[fromRank][fromFile] = null;
+  next[toRank][toFile] = piece;
+  return next;
+}
+
+function inCheck(board: BoardGrid, side: Side): boolean {
+  const king = findKing(board, side);
+  if (!king) return false;
+  const enemy: Side = side === "red" ? "black" : "red";
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      const p = board[rank][file];
+      if (!p || pieceSide(p) !== enemy) continue;
+      const attacks: string[] = [];
+      genPieceMoves(board, { file, rank }, p, attacks);
+      const kingUci = squareToUci(king.file, king.rank);
+      if (attacks.some((m) => m.slice(2, 4) === kingUci)) return true;
+    }
+  }
+  return false;
+}
+
+function isLegalAfter(
+  board: BoardGrid,
+  side: Side,
+  uci: string,
+): boolean {
+  const next = applyUnchecked(board, uci);
+  if (!next) return false;
+  return !kingsFacing(next) && !inCheck(next, side);
+}
+
+/** All legal UCI moves for the side to move. */
+export function localLegalMoves(fen: string): string[] {
+  const { board, side } = parseFen(fen);
+  const moves: string[] = [];
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      const p = board[rank][file];
+      if (!p || pieceSide(p) !== side) continue;
+      const pseudo: string[] = [];
+      genPieceMoves(board, { file, rank }, p, pseudo);
+      for (const m of pseudo) {
+        if (isLegalAfter(board, side, m)) moves.push(m);
+      }
+    }
+  }
+  return moves;
+}
+
+/** Apply a legal move; returns new FEN or null if illegal. */
+export function localApplyMove(fen: string, uci: string): string | null {
+  const { board, side } = parseFen(fen);
+  const legal = localLegalMoves(fen);
+  if (!legal.includes(uci)) return null;
+  const next = applyUnchecked(board, uci);
+  if (!next) return null;
+  const nextSide: Side = side === "red" ? "black" : "red";
+  return boardToFen(next, nextSide);
+}
+
+/** Replay the first `ply` moves from startFen. */
+export function localReplay(
+  startFen: string,
+  moves: string[],
+  ply: number,
+): string | null {
+  let fen = startFen;
+  const n = Math.max(0, Math.min(ply, moves.length));
+  for (let i = 0; i < n; i++) {
+    const next = localApplyMove(fen, moves[i]!);
+    if (!next) return null;
+    fen = next;
+  }
+  return fen;
+}

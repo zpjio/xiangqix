@@ -86,6 +86,14 @@ function formatScore(cp: number): string {
   return cp >= 0 ? `+${pawns}` : pawns;
 }
 
+const OPTION_LABEL: Record<string, string> = {
+  Threads: "线程",
+  Hash: "哈希(MB)",
+  EvalFile: "评估文件",
+  MultiPV: "多变线路",
+  Ponder: "后台思考",
+};
+
 export function EnginePanel({
   analyzing,
   onStart,
@@ -136,7 +144,7 @@ export function EnginePanel({
 
       <div className="xq-engine__opts">
         <label>
-          MultiPV
+          多变线路
           <select
             value={multipv}
             onChange={(e) => onMultipv(Number(e.target.value))}
@@ -149,19 +157,19 @@ export function EnginePanel({
           </select>
         </label>
         <label>
-          思考
+          思考方式
           <select
             value={thinkMode}
             onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
           >
-            <option value="infinite">持续 (stream)</option>
-            <option value="movetime">时限 (movetime)</option>
-            <option value="depth">深度 (depth)</option>
+            <option value="infinite">持续分析</option>
+            <option value="movetime">限时</option>
+            <option value="depth">限深度</option>
           </select>
         </label>
         {thinkMode === "movetime" ? (
           <label>
-            秒
+            秒数
             <input
               type="number"
               min={1}
@@ -189,7 +197,7 @@ export function EnginePanel({
             checked={ponder}
             onChange={(e) => onPonder(e.target.checked)}
           />
-          Ponder
+          后台思考
         </label>
       </div>
 
@@ -197,7 +205,7 @@ export function EnginePanel({
         <div className="xq-engine__opts xq-engine__opts--engine">
           {writable.map((opt) => (
             <label key={opt.name}>
-              {opt.name}
+              {OPTION_LABEL[opt.name] ?? opt.name}
               <input
                 type="text"
                 defaultValue={opt.default ?? ""}
@@ -210,7 +218,7 @@ export function EnginePanel({
             </label>
           ))}
           <p className="xq-engine__hint">
-            共 {options.length} 项 option · 常用项可写回 setoption
+            共 {options.length} 项引擎选项 · 常用项失焦后写回
           </p>
         </div>
       ) : null}
@@ -219,25 +227,25 @@ export function EnginePanel({
         {analyzing
           ? realEngine
             ? thinkMode === "infinite"
-              ? "流式 MultiPV…"
+              ? "流式多变分析中…"
               : "引擎计算中…"
-            : "预览 · 模拟 MultiPV"
+            : "预览 · 模拟多变"
           : realEngine
             ? "引擎已就绪"
             : "未配置引擎 · 请「配置引擎」"}
-        {hashfull != null ? ` · HashFull ${hashfull}` : ""}
+        {hashfull != null ? ` · 哈希占用 ${hashfull}` : ""}
       </p>
       <ul className="xq-engine__lines">
         {lines.length === 0 ? (
-          <li className="xq-engine__empty">等待 info…</li>
+          <li className="xq-engine__empty">等待引擎输出…</li>
         ) : (
           lines.map((line) => (
             <li key={line.multipv} className="xq-engine__line">
               <span className="xq-engine__mpv">#{line.multipv}</span>
               <span className="xq-engine__score">{formatScore(line.scoreCp)}</span>
               <span className="xq-engine__meta">
-                d{line.depth} · {line.nodes.toLocaleString()}n
-                {line.hashfull != null ? ` · hf${line.hashfull}` : ""}
+                深度{line.depth} · {line.nodes.toLocaleString()}节点
+                {line.hashfull != null ? ` · 哈希${line.hashfull}` : ""}
               </span>
               <span className="xq-engine__pv">{line.pv}</span>
             </li>

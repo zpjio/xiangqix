@@ -68,7 +68,7 @@ export function EngineSettings({
             />
           </label>
           <label>
-            EvalFile (NNUE)
+            评估文件（NNUE）
             <input
               type="text"
               value={evalFile}
@@ -76,14 +76,14 @@ export function EngineSettings({
             />
           </label>
           <button type="button" className="xq-btn" onClick={onPickEval}>
-            浏览 NNUE…
+            浏览评估文件…
           </button>
           <label>
-            Threads
+            线程数
             <input type="text" value={threads} onChange={(e) => onThreads(e.target.value)} />
           </label>
           <label>
-            Hash (MB)
+            哈希（MB）
             <input type="text" value={hashMb} onChange={(e) => onHashMb(e.target.value)} />
           </label>
           <label className="xq-engine__check">

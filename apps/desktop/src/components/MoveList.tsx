@@ -18,7 +18,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
         <span className="xq-panel__meta">{moves.length} 手</span>
       </header>
       {moves.length === 0 ? (
-        <p className="xq-moves__empty">点击棋盘两格试走（本地模拟）</p>
+        <p className="xq-moves__empty">点击己方棋子再点目标格走子</p>
       ) : (
         <ol className="xq-moves__list">
           <li className="xq-moves__row">
