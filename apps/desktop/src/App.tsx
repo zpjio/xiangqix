@@ -1540,7 +1540,11 @@ function App() {
   ]);
 
   return (
-    <div className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}`}>
+    <div
+      className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}${
+        explore ? " xq-app--explore" : ""
+      }`}
+    >
       <header className="xq-titlebar">
         <div className="xq-brand">
           <span className="xq-brand__name">象棋X</span>
@@ -1571,7 +1575,7 @@ function App() {
             </button>
             <button
               type="button"
-              className="xq-btn"
+              className={explore ? "xq-btn xq-btn--mode" : "xq-btn"}
               disabled={spectateLocked && !explore}
               aria-pressed={!!explore}
               title={
@@ -1726,6 +1730,11 @@ function App() {
                 onSquareClick={(sq) => void onSquareClick(sq)}
               />
             </div>
+            {explore ? (
+              <p className="xq-explore-cue" role="status">
+                推演中 · 退出不改主谱
+              </p>
+            ) : null}
             <BoardNav
               viewPly={displayViewPly}
               moveCount={displayMoves.length}
