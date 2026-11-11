@@ -20,6 +20,11 @@ pub struct ClassifyImageResult {
     pub cell_h: u32,
 }
 
+/// Luma matching Win32 capture: `(r*30 + g*59 + b*11) / 100`.
+pub fn rgba_to_luma(r: u8, g: u8, b: u8) -> u8 {
+    ((u16::from(r) * 30 + u16::from(g) * 59 + u16::from(b) * 11) / 100) as u8
+}
+
 /// Decode PNG/JPEG/WebP/BMP bytes to 8-bit grayscale (same luma as Win32 capture).
 pub fn gray_image_from_bytes(bytes: &[u8]) -> Result<GrayImage, String> {
     let img = image::load_from_memory(bytes).map_err(|e| {
@@ -29,20 +34,45 @@ pub fn gray_image_from_bytes(bytes: &[u8]) -> Result<GrayImage, String> {
     })?;
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
-    if w == 0 || h == 0 {
-        return Err("图片尺寸无效".into());
+    if w < 9 || h < 10 {
+        return Err(format!("图片过小（{w}×{h}），无法作为棋盘"));
     }
     let mut pixels = Vec::with_capacity((w * h) as usize);
     for px in rgb.pixels() {
-        let r = px[0] as u32;
-        let g = px[1] as u32;
-        let b = px[2] as u32;
-        pixels.push(((r * 30 + g * 59 + b * 11) / 100) as u8);
+        pixels.push(rgba_to_luma(px[0], px[1], px[2]));
     }
     Ok(GrayImage {
         width: w,
         height: h,
         pixels,
+    })
+}
+
+/// Alias kept for call sites that historically used `decode_image_*`.
+pub fn decode_image_bytes(bytes: &[u8]) -> Result<GrayImage, String> {
+    gray_image_from_bytes(bytes)
+}
+
+pub fn decode_image_path(path: &Path) -> Result<GrayImage, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败：{e}"))?;
+    gray_image_from_bytes(&bytes)
+}
+
+/// Full-bleed 9×10 board flush to top-left (leftover pixels ignored).
+pub fn geometry_full_bleed(frame: &GrayImage) -> Result<BoardGeometry, String> {
+    if frame.width < 9 || frame.height < 10 {
+        return Err("图片尺寸不足以铺满 9×10 棋盘".into());
+    }
+    let cell_w = frame.width / 9;
+    let cell_h = frame.height / 10;
+    if cell_w == 0 || cell_h == 0 {
+        return Err("推算格宽/格高失败".into());
+    }
+    Ok(BoardGeometry {
+        origin_x: 0,
+        origin_y: 0,
+        cell_w,
+        cell_h,
     })
 }
 
@@ -240,5 +270,27 @@ mod tests {
         };
         let err = classify_gray_frame(&frame, &[tmpl], &geo, 'w', 10, 2).unwrap_err();
         assert!(err.contains("过少") || err.contains("实体"));
+    }
+
+    #[test]
+    fn empty_templates_fail_clearly() {
+        let frame = GrayImage::new(90, 100, 0);
+        let geo = geometry_full_bleed(&frame).unwrap();
+        let err = classify_gray_frame(&frame, &[], &geo, 'w', 80, 1).unwrap_err();
+        assert!(err.contains("模板"));
+    }
+
+    #[test]
+    fn full_bleed_geometry() {
+        let frame = GrayImage::new(288, 320, 0);
+        let g = geometry_full_bleed(&frame).unwrap();
+        assert_eq!(g.cell_w, 32);
+        assert_eq!(g.cell_h, 32);
+    }
+
+    #[test]
+    fn luma_matches_win32_weights() {
+        assert_eq!(rgba_to_luma(100, 100, 100), 100);
+        assert_eq!(rgba_to_luma(255, 0, 0), 76);
     }
 }

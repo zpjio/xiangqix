@@ -42,8 +42,7 @@ import {
   openPikafishReleasePage,
   parsePgn,
   bytesToBase64,
-  connectClassifyBoardImage,
-  connectPickAndClassifyBoardImage,
+  connectClassifyImage,
   pickEngineBinary,
   pickEvalFile,
   probeEngine,
@@ -537,33 +536,6 @@ function App() {
     }
   }, []);
 
-  const applyClassifiedBoardImage = useCallback(
-    (result: { fen: string; filledCells: number }) => {
-      loadFen(result.fen);
-      setStatus(
-        `已从图片识别局面（${result.filledCells} 子）· 本地模板匹配，未使用云端`,
-      );
-    },
-    [loadFen],
-  );
-
-  const importBoardImageFile = useCallback(async () => {
-    if (!IS_TAURI) {
-      setStatus("从图片导入需桌面端");
-      return;
-    }
-    try {
-      const result = await connectPickAndClassifyBoardImage();
-      if (!result) {
-        setStatus("已取消选择图片");
-        return;
-      }
-      applyClassifiedBoardImage(result);
-    } catch (e) {
-      setStatus(`图片识别失败：${String(e)}`);
-    }
-  }, [applyClassifiedBoardImage]);
-
   const importBoardImageClipboard = useCallback(async () => {
     if (!IS_TAURI) {
       setStatus("粘贴棋盘图需桌面端");
@@ -588,12 +560,19 @@ function App() {
         setStatus("剪贴板中没有图片（请先复制棋盘截图）");
         return;
       }
-      const result = await connectClassifyBoardImage({ imageBase64 });
-      applyClassifiedBoardImage(result);
+      const result = await connectClassifyImage({
+        imageBase64,
+        platform: "custom",
+        side: "w",
+      });
+      loadFen(result.fen);
+      setStatus(
+        `已从图片识别局面（${result.pieceCount} 子）· 本地模板匹配，未使用云端`,
+      );
     } catch (e) {
       setStatus(`粘贴识别失败：${String(e)}`);
     }
-  }, [applyClassifiedBoardImage]);
+  }, [loadFen]);
 
   const resetPosition = useCallback(() => {
     setGame(initialState());
@@ -1145,15 +1124,9 @@ function App() {
         },
       },
       {
-        id: "fen.fromImageFile",
-        label: "从图片文件导入局面",
-        hint: "本地识别",
-        run: () => void importBoardImageFile(),
-      },
-      {
         id: "fen.fromClipboardImage",
         label: "粘贴棋盘图为局面",
-        hint: "剪贴板",
+        hint: "剪贴板 · ⌘⇧V",
         run: () => void importBoardImageClipboard(),
       },
       {
@@ -1187,7 +1160,6 @@ function App() {
       fen,
       fenDraft,
       importBoardImageClipboard,
-      importBoardImageFile,
       importPgn,
       importPgnFile,
       loadFen,

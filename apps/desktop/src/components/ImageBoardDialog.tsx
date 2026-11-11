@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  bytesToBase64,
   connectClassifyImage,
   connectListPlatforms,
   connectPickBoardImage,
@@ -15,6 +16,7 @@ export type ImageBoardDialogProps = {
 
 /**
  * Low-frequency: classify a client screenshot into FEN (not physical photos).
+ * File pick and clipboard share one Tauri classifier (`connect_classify_image`).
  */
 export function ImageBoardDialog({
   open,
@@ -26,6 +28,8 @@ export function ImageBoardDialog({
   const [platformId, setPlatformId] = useState("tiantian_pc");
   const [side, setSide] = useState<"w" | "b">("w");
   const [path, setPath] = useState("");
+  const [imageBase64, setImageBase64] = useState<string | null>(null);
+  const [sourceLabel, setSourceLabel] = useState("未选择");
   const [originX, setOriginX] = useState(0);
   const [originY, setOriginY] = useState(0);
   const [cell, setCell] = useState(32);
@@ -46,35 +50,63 @@ export function ImageBoardDialog({
 
   if (!open) return null;
 
+  const hasSource = Boolean(path) || Boolean(imageBase64);
+
   const pick = async () => {
     setError("");
     const picked = await connectPickBoardImage();
     if (picked) {
       setPath(picked);
+      setImageBase64(null);
+      setSourceLabel(picked.split(/[/\\]/).pop() ?? picked);
       onStatus(`已选择截图 · ${picked.split(/[/\\]/).pop() ?? picked}`);
     } else {
       setError("未选择文件（浏览器预览请使用桌面壳选图）");
     }
   };
 
+  const pasteClipboard = async () => {
+    setError("");
+    try {
+      if (!navigator.clipboard?.read) {
+        setError("当前环境无法读取剪贴板图片");
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find((t) => t.startsWith("image/"));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        setImageBase64(bytesToBase64(buf));
+        setPath("");
+        setSourceLabel(`剪贴板 · ${type}`);
+        onStatus("已从剪贴板读取棋盘图");
+        return;
+      }
+      setError("剪贴板中没有图片（请先复制客户端截图）");
+    } catch (e) {
+      setError(String(e).replace(/^Error:\s*/, ""));
+    }
+  };
+
   const classify = async () => {
-    if (!path) {
-      setError("请先选择截图");
+    if (!hasSource) {
+      setError("请先选择截图或粘贴剪贴板图片");
       return;
     }
     setBusy(true);
     setError("");
     try {
       const result = await connectClassifyImage({
-        path,
+        path: path || undefined,
+        imageBase64: imageBase64 || undefined,
         platform: platformId,
         side,
-        ...(useManualGeo
-          ? { originX, originY, cell }
-          : {}),
+        ...(useManualGeo ? { originX, originY, cell } : {}),
       });
       onStatus(
-        `识图成功 · ${result.pieceCount} 子 · ${result.fen.split(" ")[0]}`,
+        `识图成功 · ${result.pieceCount} 子 · 本地模板匹配，未使用云端`,
       );
       onLoaded(result.fen, startAnalysis);
       onClose();
@@ -102,7 +134,8 @@ export function ImageBoardDialog({
           </button>
         </header>
         <p className="xq-engine__hint">
-          仅支持天天 / JJ 等<strong>客户端截图</strong>（需已采样方案模板）。实体棋盘照片暂不支持。
+          仅支持天天 / JJ 等<strong>客户端截图</strong>
+          （需已采样方案模板）。实体棋盘照片暂不支持。本地 SAD，无云端。
         </p>
         <div className="xq-engine__opts">
           <label>
@@ -133,9 +166,14 @@ export function ImageBoardDialog({
           <button type="button" className="xq-btn" onClick={() => void pick()}>
             选择截图
           </button>
-          <span className="xq-engine__hint">
-            {path ? path.split(/[/\\]/).pop() : "未选择文件"}
-          </span>
+          <button
+            type="button"
+            className="xq-btn"
+            onClick={() => void pasteClipboard()}
+          >
+            粘贴剪贴板
+          </button>
+          <span className="xq-engine__hint">{sourceLabel}</span>
         </div>
         <label className="xq-engine__hint">
           <input
@@ -186,7 +224,7 @@ export function ImageBoardDialog({
           <button
             type="button"
             className="xq-btn xq-btn--primary"
-            disabled={busy || !path}
+            disabled={busy || !hasSource}
             onClick={() => void classify()}
           >
             {busy ? "识别中…" : "识别并载入"}
