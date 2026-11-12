@@ -2264,20 +2264,27 @@ button {
   border-top: 1px solid var(--xq-border-soft);
 }
 
-.xq-settings__help {
-  margin: 0.4rem 0 0;
-  padding-left: 1.2rem;
-  color: var(--xq-text-muted);
-  font-size: 0.95rem;
-  line-height: 1.55;
+.xq-label-with-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
 }
 
-.xq-settings__help kbd {
-  font-family: var(--xq-mono);
-  font-size: 0.8rem;
-  border: 1px solid var(--xq-border);
-  border-radius: 3px;
-  padding: 0.05rem 0.3rem;
+.xq-hint-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  font-size: 0.85rem;
+  line-height: 1;
+  color: var(--xq-text-muted);
+  cursor: help;
+  user-select: none;
+}
+
+.xq-hint-icon:hover {
+  color: var(--xq-text);
 }
 
 .xq-about__version {

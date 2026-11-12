@@ -26,7 +26,7 @@ import {
 } from "../appBridge";
 import { SUPPORT_LABEL, hasUrl } from "../productLinks";
 
-export type SettingsTab = "engine" | "display" | "connect" | "help" | "about";
+export type SettingsTab = "engine" | "display" | "connect" | "about";
 
 type EngineSettingsProps = {
   open: boolean;
@@ -85,9 +85,21 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "engine", label: "引擎" },
   { id: "display", label: "显示" },
   { id: "connect", label: "连线" },
-  { id: "help", label: "说明" },
   { id: "about", label: "关于" },
 ];
+
+function HintIcon({ text }: { text: string }) {
+  return (
+    <span
+      className="xq-hint-icon"
+      title={text}
+      aria-label={text}
+      role="img"
+    >
+      ⓘ
+    </span>
+  );
+}
 
 function Section({
   title,
@@ -302,10 +314,13 @@ export function EngineSettings({
               </p>
             </Section>
 
-            <Section title="分析参数" hint="常用 · 开始分析时使用；也可随时调整。">
+            <Section title="分析参数" hint="开始分析时使用。">
               <div className="xq-engine__opts">
                 <label>
-                  多变线路
+                  <span className="xq-label-with-hint">
+                    多变线路
+                    <HintIcon text="同时显示几条候选着；越大越耗资源。" />
+                  </span>
                   <select
                     value={multipv}
                     onChange={(e) => onMultipv(Number(e.target.value))}
@@ -318,7 +333,10 @@ export function EngineSettings({
                   </select>
                 </label>
                 <label>
-                  思考方式
+                  <span className="xq-label-with-hint">
+                    思考方式
+                    <HintIcon text="持续=一直算；限时/限深=算完一轮停。" />
+                  </span>
                   <select
                     value={thinkMode}
                     onChange={(e) => onThinkMode(e.target.value as ThinkMode)}
@@ -361,7 +379,7 @@ export function EngineSettings({
 
             <Section
               title="人机对弈默认"
-              hint="常用 · 新开人机时预填；对局中改难度/偷看对下一手立即生效（换边仅影响下次开局）。"
+              hint="新开人机时预填；对局中改难度/偷看对下一手生效（换边仅影响下次开局）。"
             >
               <fieldset className="xq-newgame__fieldset">
                 <legend>我方</legend>
@@ -407,7 +425,10 @@ export function EngineSettings({
                   checked={playPeekAnalysis}
                   onChange={(e) => onPlayPeekAnalysis(e.target.checked)}
                 />
-                默认偷看思路
+                <span className="xq-label-with-hint">
+                  默认偷看思路
+                  <HintIcon text="人机时显示引擎箭头与评分；默认关，避免泄题。" />
+                </span>
               </label>
             </Section>
 
@@ -474,7 +495,10 @@ export function EngineSettings({
                     checked={ponder}
                     onChange={(e) => onPonder(e.target.checked)}
                   />
-                  后台思考
+                  <span className="xq-label-with-hint">
+                    后台思考
+                    <HintIcon text="分析用 ponder 选项；非完整跟走加速。" />
+                  </span>
                 </label>
                 <label className="xq-engine__check">
                   <input
@@ -482,7 +506,10 @@ export function EngineSettings({
                     checked={rememberFen}
                     onChange={(e) => onRememberFen(e.target.checked)}
                   />
-                  记住最后局面
+                  <span className="xq-label-with-hint">
+                    记住最后局面
+                    <HintIcon text="下次启动恢复上次 FEN。" />
+                  </span>
                 </label>
               </div>
             </details>
@@ -548,33 +575,6 @@ export function EngineSettings({
               onSpectateFen={onSpectateFen}
               onConnectActiveChange={onConnectActiveChange}
             />
-          </Section>
-        ) : null}
-
-        {tab === "help" ? (
-          <Section title="操作说明">
-            <ul className="xq-settings__help">
-              <li>单击己方棋子选中，再点目标格走子；再点同一格取消。</li>
-              <li>空位合法点为圆点，可吃子目标为圆环。</li>
-              <li>非法落子会提示并播放错误音，选中保留以便改点。</li>
-              <li>
-                快捷键：<kbd>Ctrl/Cmd+K</kbd> 命令面板 · <kbd>F</kbd> 翻转 ·{" "}
-                <kbd>←</kbd>/<kbd>→</kbd> 复盘。
-              </li>
-              <li>
-                开始/停止分析（同一开关）、推演、编辑、连线在顶栏常显；翻转与新开一局在棋盘下方（亦可按
-                F）。
-              </li>
-              <li>推演中「采用到主线」在棋谱区，不重复占顶栏。</li>
-              <li>
-                人机对弈：棋盘下「新开一局」或命令面板；默认我方/难度/偷看在配置 →
-                引擎常用区。
-              </li>
-              <li>
-                命令面板「从图片导入局面」：本地模板匹配截图→FEN（需先采样方案模板）；也可粘贴剪贴板图片。
-              </li>
-              <li>未配置引擎时开始分析会提示配置，不会伪装成功。</li>
-            </ul>
           </Section>
         ) : null}
 
