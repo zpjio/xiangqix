@@ -42,11 +42,47 @@ export function inPalace(side: Side, sq: Sq): boolean {
   return side === "red" ? sq.rank <= 2 : sq.rank >= 7;
 }
 
-/** Setup-mode placement: kings must stay in their own palace; other pieces free. */
-export function legalSetupSquare(piece: PieceChar, sq: Sq): boolean {
-  if (piece === "K") return inPalace("red", sq);
-  if (piece === "k") return inPalace("black", sq);
-  return inBounds(sq.file, sq.rank);
+/**
+ * Setup-mode placement rules (static square legality, not move generation):
+ * kings/advisors in palace; elephants own half; pawns not behind their start line.
+ */
+export function setupPlacementCheck(
+  piece: PieceChar,
+  sq: Sq,
+): { ok: true } | { ok: false; reason: string } {
+  if (!inBounds(sq.file, sq.rank)) {
+    return { ok: false, reason: "落点越界" };
+  }
+  switch (piece) {
+    case "K":
+      if (!inPalace("red", sq)) return { ok: false, reason: "红帅须在九宫内" };
+      break;
+    case "k":
+      if (!inPalace("black", sq)) return { ok: false, reason: "黑将须在九宫内" };
+      break;
+    case "A":
+      if (!inPalace("red", sq)) return { ok: false, reason: "仕须在九宫内" };
+      break;
+    case "a":
+      if (!inPalace("black", sq)) return { ok: false, reason: "士须在九宫内" };
+      break;
+    case "B":
+      if (sq.rank > 4) return { ok: false, reason: "相不能过河" };
+      break;
+    case "b":
+      if (sq.rank < 5) return { ok: false, reason: "象不能过河" };
+      break;
+    case "P":
+      // Red pawns start at rank 3 and only advance; never on ranks 0–2.
+      if (sq.rank < 3) return { ok: false, reason: "兵不能放在己方底线" };
+      break;
+    case "p":
+      if (sq.rank > 6) return { ok: false, reason: "卒不能放在己方底线" };
+      break;
+    default:
+      break;
+  }
+  return { ok: true };
 }
 
 function pushIfOk(
@@ -346,29 +382,18 @@ export function validateSetupPosition(
   }
   let redKings = 0;
   let blackKings = 0;
-  let redKingSq: Sq | null = null;
-  let blackKingSq: Sq | null = null;
   for (let rank = 0; rank < RANKS; rank++) {
     for (let file = 0; file < FILES; file++) {
       const p = board[rank][file];
-      if (p === "K") {
-        redKings += 1;
-        redKingSq = { file, rank };
-      }
-      if (p === "k") {
-        blackKings += 1;
-        blackKingSq = { file, rank };
-      }
+      if (!p) continue;
+      if (p === "K") redKings += 1;
+      if (p === "k") blackKings += 1;
+      const place = setupPlacementCheck(p, { file, rank });
+      if (!place.ok) return place;
     }
   }
   if (redKings !== 1) return { ok: false, reason: "须恰好一枚红帅" };
   if (blackKings !== 1) return { ok: false, reason: "须恰好一枚黑将" };
-  if (redKingSq && !inPalace("red", redKingSq)) {
-    return { ok: false, reason: "红帅须在九宫内" };
-  }
-  if (blackKingSq && !inPalace("black", blackKingSq)) {
-    return { ok: false, reason: "黑将须在九宫内" };
-  }
   if (kingsFacing(board)) return { ok: false, reason: "将帅照面，请隔子或错开" };
   return { ok: true };
 }

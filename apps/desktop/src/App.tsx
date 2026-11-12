@@ -111,7 +111,6 @@ import {
   START_FEN,
   boardToFen,
   cloneBoard,
-  emptyBoard,
   parseFen,
   pieceLabel,
   pieceSide,
@@ -133,8 +132,8 @@ import {
   type UiScale,
 } from "./prefs";
 import {
-  legalSetupSquare,
   localOutcome,
+  setupPlacementCheck,
   validateSetupPosition,
 } from "./rules";
 import "./App.css";
@@ -902,10 +901,12 @@ function App() {
   }, [game.board, setup]);
 
   const clearSetupBoard = useCallback(() => {
+    const { board } = parseFen(KINGS_ONLY_FEN);
+    const side = setup?.sideToMove ?? "red";
     setGame((g) => ({
       ...g,
-      board: emptyBoard(),
-      side: setup?.sideToMove ?? "red",
+      board,
+      side,
       moves: [],
       viewPly: 0,
       lastMove: null,
@@ -915,7 +916,7 @@ function App() {
     );
     setSelected(null);
     setHints([]);
-    setStatus("已清空棋盘");
+    setStatus("已清空为仅将帅");
   }, [setup?.sideToMove]);
 
   const loadSetupStartPosition = useCallback(() => {
@@ -2462,13 +2463,10 @@ function App() {
             setStatus("已放回");
             return;
           }
-          if (!legalSetupSquare(setup.hand, sq)) {
+          const place = setupPlacementCheck(setup.hand, sq);
+          if (!place.ok) {
             flashReject(sq);
-            setStatus(
-              setup.hand === "K" || setup.hand === "k"
-                ? "将帅须放在九宫内"
-                : "此处不可放置",
-            );
+            setStatus(place.reason);
             return;
           }
           if (
