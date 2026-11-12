@@ -599,9 +599,10 @@ function App() {
     setGameReview(next);
   }, []);
 
-  const reviewJsonForSave = useCallback((): string | undefined => {
+  /** Session wins: done review → JSON; otherwise "" clears stale DB review_json. */
+  const reviewJsonForSave = useCallback((): string => {
     const snap = snapshotFromRuntime(gameReviewRef.current);
-    return snap ? serializeReview(snap) : undefined;
+    return snap ? serializeReview(snap) : "";
   }, []);
 
   useEffect(() => {
@@ -824,9 +825,10 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
+      reviewJson: reviewJsonForSave(),
     });
     return Boolean(saved);
-  }, []);
+  }, [reviewJsonForSave]);
 
   const saveCurrentGame = useCallback(async () => {
     const g = gameRef.current;
@@ -838,7 +840,6 @@ function App() {
       g.storeSource === "history" || g.storeSource === "library"
         ? g.storeSource
         : "library";
-    const reviewJson = reviewJsonForSave();
     const saved = await gamesUpsert({
       id: g.storeId ?? undefined,
       source,
@@ -852,7 +853,7 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
-      reviewJson: reviewJson ?? null,
+      reviewJson: reviewJsonForSave(),
     });
     if (!saved) {
       setStatus("保存失败（需桌面端）");
@@ -878,7 +879,6 @@ function App() {
       setStatus("当前无着法可另存");
       return false;
     }
-    const reviewJson = reviewJsonForSave();
     const saved = await gamesUpsert({
       source: "library",
       origin: "played",
@@ -891,7 +891,7 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
-      reviewJson: reviewJson ?? null,
+      reviewJson: reviewJsonForSave(),
     });
     if (!saved) {
       setStatus("另存失败（需桌面端）");
@@ -933,6 +933,7 @@ function App() {
         startFen: g.startFen,
         movesUci: g.moves.map((m) => m.uci),
         headers: g.headers,
+        reviewJson: reviewJsonForSave(),
       });
       if (!saved) {
         setStatus("收藏失败（需桌面端）");
@@ -955,7 +956,7 @@ function App() {
     }
     setGame((cur) => ({ ...cur, pinned: next.pinned }));
     setStatus(next.pinned ? "已收藏（历史淘汰时保留）" : "已取消收藏");
-  }, []);
+  }, [reviewJsonForSave]);
 
   const resetPosition = useCallback(() => {
     if (resettingRef.current) return;

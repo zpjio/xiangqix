@@ -497,6 +497,7 @@ pub fn games_upsert(
         let id = if let Some(existing) = game.id {
             let ts = now_secs();
             // Preserve existing review_json when caller omits the field.
+            // Explicit Some("") clears stale analysis after the mainline changes.
             let review_json = match &review_json_opt {
                 Some(s) => s.clone(),
                 None => conn

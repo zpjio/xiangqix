@@ -83,7 +83,7 @@
 | 层 | 内容 |
 |----|------|
 | 会话 | `GameReviewState.evals` / labels / report |
-| 库 | `games.sqlite` 列 `review_json`（可空）；打开对局时恢复 |
+| 库 | `games.sqlite` 列 `review_json`（可空）；打开对局时恢复；**保存棋局时以会话为准**（无完成分析则写空串，清掉旧评分） |
 | PGN 导出 | 可选附带每步 `{%eval +0.42}`（红优 pawns）或 mate 记号；导入时尽力解析，失败忽略 |
 
 ## 非目标（本阶段）
