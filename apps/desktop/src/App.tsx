@@ -842,7 +842,7 @@ function App() {
     setHints([]);
     setMoveAnim(null);
     setMateBanner(null);
-    setStatus("摆子模式 · 点右侧棋子或盘上子再点落点");
+    setStatus("摆子模式 · 点右侧棋子放置；点盘上子可收回重摆");
   }, [clearGameReview, connectActive.running]);
 
   const cancelSetup = useCallback(() => {
@@ -2495,6 +2495,29 @@ function App() {
           return;
         }
         if (existing) {
+          // Kings: pick up to relocate within palace. Others: return to inventory.
+          if (existing === "K" || existing === "k") {
+            board[sq.rank][sq.file] = null;
+            setGame((g) => ({
+              ...g,
+              board,
+              side: setup.sideToMove,
+              lastMove: null,
+            }));
+            setSetup((s) =>
+              s
+                ? {
+                    ...s,
+                    hand: existing,
+                    handFrom: { file: sq.file, rank: sq.rank },
+                  }
+                : s,
+            );
+            setSelected({ file: sq.file, rank: sq.rank });
+            setHints([]);
+            setStatus(`已拿起 ${pieceLabel(existing)} · 点九宫落点`);
+            return;
+          }
           board[sq.rank][sq.file] = null;
           setGame((g) => ({
             ...g,
@@ -2503,17 +2526,11 @@ function App() {
             lastMove: null,
           }));
           setSetup((s) =>
-            s
-              ? {
-                  ...s,
-                  hand: existing,
-                  handFrom: { file: sq.file, rank: sq.rank },
-                }
-              : s,
+            s ? { ...s, hand: null, handFrom: null } : s,
           );
-          setSelected({ file: sq.file, rank: sq.rank });
+          setSelected(null);
           setHints([]);
-          setStatus(`已拿起 ${pieceLabel(existing)} · 点落点放置`);
+          setStatus(`已收回 ${pieceLabel(existing)} · 可从右侧重新摆`);
           return;
         }
         setStatus("请先点右侧棋子或盘上子");
@@ -3624,7 +3641,13 @@ function App() {
                   hand={setup.hand}
                   sideToMove={setup.sideToMove}
                   onSelectPiece={(piece) => {
-                    if (setup.hand && setup.handFrom) {
+                    // Holding a king lifted from the board: put it back before
+                    // taking an inventory piece (kings are not in the tray).
+                    if (
+                      setup.hand &&
+                      setup.handFrom &&
+                      (setup.hand === "K" || setup.hand === "k")
+                    ) {
                       const from = setup.handFrom;
                       const held = setup.hand;
                       setGame((g) => {
@@ -3650,6 +3673,7 @@ function App() {
                     setSelected(null);
                     setHints([]);
                     if (piece) setStatus(`已选 ${pieceLabel(piece)}`);
+                    else setStatus("已取消选择");
                   }}
                   onSideToMove={(side) => {
                     setSetup((s) => (s ? { ...s, sideToMove: side } : s));
