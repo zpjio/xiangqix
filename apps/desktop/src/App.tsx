@@ -23,6 +23,8 @@ import {
   type ThinkMode,
 } from "./components/EnginePanel";
 import { EvalBar } from "./components/EvalBar";
+import { EvalGraph } from "./components/EvalGraph";
+import { GameReviewPanel } from "./components/GameReviewPanel";
 import { MoveList, type MoveEntry } from "./components/MoveList";
 import type { ConnectActiveInfo } from "./components/ConnectPanel";
 import { EngineOnboard } from "./components/EngineOnboard";
@@ -79,6 +81,19 @@ import {
   type EngineOptionDto,
   type GameRecord,
 } from "./engineBridge";
+import {
+  cancelEngineQuietly,
+  emptyRuntime,
+  mockScorePosition,
+  parseReviewJson,
+  runGameReview,
+  runtimeFromSnapshot,
+  scoreWithEngine,
+  serializeReview,
+  snapshotFromRuntime,
+  type GameReviewProfile,
+  type GameReviewRuntime,
+} from "./gameReview";
 import {
   analyzeOptsForDifficulty,
   difficultyById,
@@ -366,12 +381,20 @@ function App() {
   const [reviewSpeed, setReviewSpeed] = useState<ReviewSpeed>(
     initialPrefs.reviewSpeed,
   );
+  const [gameReviewProfile, setGameReviewProfile] =
+    useState<GameReviewProfile>(initialPrefs.gameReviewProfile);
+  const [gameReview, setGameReview] = useState<GameReviewRuntime>(() =>
+    emptyRuntime(),
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fenRef = useRef(START_FEN);
   const analyzingRef = useRef(false);
   const reviewPlayingRef = useRef(false);
   /** Bumped on every pause/stop so in-flight auto selectPly is ignored. */
   const reviewGenRef = useRef(0);
+  /** Bumped to cancel in-flight whole-game analysis. */
+  const gameReviewGenRef = useRef(0);
+  const gameReviewRef = useRef(gameReview);
   const selectPlyRef = useRef<(ply: number) => Promise<void>>(async () => undefined);
   const gameRef = useRef(game);
   const exploreRef = useRef<ExploreState | null>(null);
@@ -384,6 +407,7 @@ function App() {
   gameRef.current = game;
   exploreRef.current = explore;
   playRef.current = play;
+  gameReviewRef.current = gameReview;
   spectateActiveRef.current =
     connectActive.running && connectActive.mode === "spectate";
 
@@ -417,6 +441,7 @@ function App() {
       playDifficulty: playDifficultyPref,
       playPeekAnalysis: playPeekPref,
       reviewSpeed,
+      gameReviewProfile,
     });
   }, [
     multipv,
@@ -438,6 +463,7 @@ function App() {
     playDifficultyPref,
     playPeekPref,
     reviewSpeed,
+    gameReviewProfile,
   ]);
 
   const allowMock = !IS_TAURI;
@@ -492,6 +518,7 @@ function App() {
         playDifficulty: playDifficultyPref,
         playPeekAnalysis: playPeekPref,
         reviewSpeed,
+        gameReviewProfile,
       });
     }
   }, [
@@ -508,6 +535,7 @@ function App() {
     evalFile,
     threads,
     hashMb,
+    gameReviewProfile,
     uiScale,
     sidebarOpen,
     soundEnabled,
@@ -535,13 +563,47 @@ function App() {
   }, [lines, showPlayEngineUi]);
 
   /** MultiPV 1 UCI score for the board eval bar (null when no lines). */
-  const mainEvalCp = useMemo(() => {
+  const liveEvalCp = useMemo(() => {
     if (!showPlayEngineUi || lines.length === 0) return null;
     const primary =
       lines.find((l) => l.multipv === 1) ??
       [...lines].sort((a, b) => a.multipv - b.multipv)[0];
     return primary?.scoreCp ?? null;
   }, [lines, showPlayEngineUi]);
+
+  /** Prefer whole-game review eval while scrubbing a reviewed game. */
+  const mainEvalCp = useMemo(() => {
+    const ev = gameReview.evals[displayViewPly];
+    if (
+      (gameReview.status === "done" || gameReview.status === "running") &&
+      ev
+    ) {
+      // Stored scoreCp is side-to-move relative at that ply.
+      return ev.scoreCp;
+    }
+    return liveEvalCp;
+  }, [displayViewPly, gameReview.evals, gameReview.status, liveEvalCp]);
+
+  const qualityByPly = useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const a of gameReview.annotations) {
+      map[a.ply] = a.quality;
+    }
+    return map;
+  }, [gameReview.annotations]);
+
+  const clearGameReview = useCallback(() => {
+    gameReviewGenRef.current += 1;
+    const next = emptyRuntime(gameReviewGenRef.current);
+    gameReviewRef.current = next;
+    setGameReview(next);
+  }, []);
+
+  /** Session wins: done review → JSON; otherwise "" clears stale DB review_json. */
+  const reviewJsonForSave = useCallback((): string => {
+    const snap = snapshotFromRuntime(gameReviewRef.current);
+    return snap ? serializeReview(snap) : "";
+  }, []);
 
   useEffect(() => {
     setFenDraft(fen);
@@ -682,6 +744,7 @@ function App() {
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
+      clearGameReview();
       setExplore(null);
       playRef.current = null;
       setPlay(null);
@@ -707,7 +770,7 @@ function App() {
     } catch (e) {
       setStatus(`局面无效：${String(e)}`);
     }
-  }, []);
+  }, [clearGameReview]);
 
   const importBoardImageClipboard = useCallback(async () => {
     if (!IS_TAURI) {
@@ -762,9 +825,10 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
+      reviewJson: reviewJsonForSave(),
     });
     return Boolean(saved);
-  }, []);
+  }, [reviewJsonForSave]);
 
   const saveCurrentGame = useCallback(async () => {
     const g = gameRef.current;
@@ -789,6 +853,7 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
+      reviewJson: reviewJsonForSave(),
     });
     if (!saved) {
       setStatus("保存失败（需桌面端）");
@@ -806,7 +871,7 @@ function App() {
         : `已保存到${source === "history" ? "历史" : "棋谱库"} #${saved.id}`,
     );
     return true;
-  }, []);
+  }, [reviewJsonForSave]);
 
   const saveAsLibrary = useCallback(async () => {
     const g = gameRef.current;
@@ -826,6 +891,7 @@ function App() {
       startFen: g.startFen,
       movesUci: g.moves.map((m) => m.uci),
       headers: g.headers,
+      reviewJson: reviewJsonForSave(),
     });
     if (!saved) {
       setStatus("另存失败（需桌面端）");
@@ -839,7 +905,7 @@ function App() {
     }));
     setStatus(`已另存到棋谱库 #${saved.id}`);
     return true;
-  }, []);
+  }, [reviewJsonForSave]);
 
   const toggleFavorite = useCallback(async () => {
     const g = gameRef.current;
@@ -867,6 +933,7 @@ function App() {
         startFen: g.startFen,
         movesUci: g.moves.map((m) => m.uci),
         headers: g.headers,
+        reviewJson: reviewJsonForSave(),
       });
       if (!saved) {
         setStatus("收藏失败（需桌面端）");
@@ -889,7 +956,7 @@ function App() {
     }
     setGame((cur) => ({ ...cur, pinned: next.pinned }));
     setStatus(next.pinned ? "已收藏（历史淘汰时保留）" : "已取消收藏");
-  }, []);
+  }, [reviewJsonForSave]);
 
   const resetPosition = useCallback(() => {
     if (resettingRef.current) return;
@@ -919,6 +986,7 @@ function App() {
         reviewPlayingRef.current = false;
         reviewGenRef.current += 1;
         setReviewPlaying(false);
+        clearGameReview();
         setGame(initialState());
         setExplore(null);
         playRef.current = null;
@@ -934,7 +1002,7 @@ function App() {
         resettingRef.current = false;
       }
     })();
-  }, []);
+  }, [clearGameReview]);
 
   const openNewGameDialog = useCallback((mode: NewGameMode = "analysis") => {
     reviewPlayingRef.current = false;
@@ -966,6 +1034,7 @@ function App() {
         ...baseMoves,
         { ply: baseMoves.length + 1, uci, san },
       ];
+      clearGameReview();
       setGame({
         ...base,
         board: nextBoard,
@@ -999,7 +1068,7 @@ function App() {
       if (mate) setMateBanner(text);
       return { ok: true, fenAfter: applied, mate };
     },
-    [playMoveAnim],
+    [clearGameReview, playMoveAnim],
   );
 
   const exitPlay = useCallback((message = "已退出人机对弈") => {
@@ -1184,12 +1253,30 @@ function App() {
   }, []);
 
   const runAnalysisRef = useRef<(() => Promise<void>) | null>(null);
+  const startGameReviewRef = useRef<(() => Promise<void>) | null>(null);
+
+  const cancelGameReview = useCallback(async () => {
+    gameReviewGenRef.current += 1;
+    await cancelEngineQuietly();
+    setGameReview((prev) => {
+      if (prev.status !== "running") return prev;
+      const next: GameReviewRuntime = {
+        ...prev,
+        status: "cancelled",
+        gen: gameReviewGenRef.current,
+      };
+      gameReviewRef.current = next;
+      return next;
+    });
+    setAnalyzing(false);
+    setStatus("已取消棋谱分析");
+  }, []);
 
   const analyzeThisGame = useCallback(() => {
-    exitPlay("已结束人机 · 开始分析本局");
+    exitPlay("已结束人机 · 开始棋谱分析");
     setMateBanner(null);
     window.setTimeout(() => {
-      void runAnalysisRef.current?.();
+      void startGameReviewRef.current?.();
     }, 0);
   }, [exitPlay]);
 
@@ -1202,6 +1289,7 @@ function App() {
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
+      clearGameReview();
       if (exploreRef.current) {
         exploreRef.current = null;
         setExplore(null);
@@ -1253,7 +1341,7 @@ function App() {
         `人机对弈 · 我方${humanSide === "red" ? "红" : "黑"} · ${label}`,
       );
     },
-    [connectActive.running, playPeekPref],
+    [clearGameReview, connectActive.running, playPeekPref],
   );
 
   const selectPly = useCallback(
@@ -1494,11 +1582,12 @@ function App() {
       pinned: g.pinned,
     });
     setExplore(null);
+    clearGameReview();
     setSelected(null);
     setHints([]);
     setLiveLines([]);
     setStatus(`已采用推演 · 共 ${merged.length} 手`);
-  }, [pauseReview]);
+  }, [clearGameReview, pauseReview]);
 
   const applyExploreMove = useCallback(
     async (
@@ -1743,9 +1832,149 @@ function App() {
     }
   }, [applyInstalledEngine]);
 
+  const startGameReview = useCallback(async () => {
+    if (connectActive.running) {
+      setStatus("连线运行中 · 请先停止连线再棋谱分析");
+      return;
+    }
+    if (playRef.current) {
+      setStatus("人机对弈中 · 请先退出或用「分析本局」");
+      return;
+    }
+    if (exploreRef.current) {
+      exploreRef.current = null;
+      setExplore(null);
+    }
+    const g = gameRef.current;
+    if (g.moves.length < 1) {
+      setStatus("主线无着法 · 无法棋谱分析");
+      return;
+    }
+    if (IS_TAURI && !useRealEngine && !allowMock) {
+      setStatus("未配置引擎 · 可一键安装 Pikafish");
+      setOnboardOpen(true);
+      return;
+    }
+
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
+    setReviewPlaying(false);
+    await cancelEngineQuietly();
+    setLiveLines([]);
+    setAnalyzing(true);
+
+    const gen = ++gameReviewGenRef.current;
+    const profile = gameReviewProfile;
+    const ucis = g.moves.map((m) => m.uci);
+    const totalPlies = ucis.length + 1;
+    const running: GameReviewRuntime = {
+      status: "running",
+      gen,
+      profile,
+      donePlies: 0,
+      totalPlies,
+      evals: Array.from({ length: totalPlies }, () => null),
+      annotations: [],
+      report: null,
+    };
+    gameReviewRef.current = running;
+    setGameReview(running);
+    setStatus(`棋谱分析中… 0/${totalPlies}`);
+
+    const fens: string[] = [];
+    for (let ply = 0; ply < totalPlies; ply++) {
+      const fenAt =
+        (await replayToPly(g.startFen, ucis, ply)) ?? g.startFen;
+      fens.push(fenAt);
+    }
+
+    const useMock = !useRealEngine && allowMock;
+    try {
+      if (!useMock) {
+        await startEngine();
+        await applyEngineOptions();
+      }
+      const result = await runGameReview({
+        startFen: g.startFen,
+        moves: ucis,
+        fens,
+        profile,
+        gen,
+        isCancelled: () => gameReviewGenRef.current !== gen,
+        scorePosition: async (fenPos) => {
+          if (useMock) return mockScorePosition(fenPos);
+          return scoreWithEngine(fenPos, profile);
+        },
+        onProgress: ({ donePlies, totalPlies: total, evals }) => {
+          if (gameReviewGenRef.current !== gen) return;
+          setGameReview((prev) => {
+            if (prev.gen !== gen) return prev;
+            const next = { ...prev, donePlies, totalPlies: total, evals };
+            gameReviewRef.current = next;
+            return next;
+          });
+          setStatus(`棋谱分析中… ${donePlies}/${total}`);
+        },
+      });
+      if (gameReviewGenRef.current !== gen) return;
+      gameReviewRef.current = result;
+      setGameReview(result);
+      setAnalyzing(false);
+      if (result.status === "done") {
+        setStatus(
+          `棋谱分析完成 · ${result.report?.mistakes.length ?? 0} 处失误`,
+        );
+        const snap = snapshotFromRuntime(result);
+        if (snap && g.storeId != null) {
+          const source =
+            g.storeSource === "history" || g.storeSource === "library"
+              ? g.storeSource
+              : "library";
+          void gamesUpsert({
+            id: g.storeId,
+            source,
+            origin: "played",
+            pinned: g.pinned,
+            red: g.headers.Red ?? "",
+            black: g.headers.Black ?? "",
+            event: g.headers.Event ?? "",
+            date: g.headers.Date ?? "",
+            result: g.result || g.headers.Result || "*",
+            startFen: g.startFen,
+            movesUci: ucis,
+            headers: g.headers,
+            reviewJson: serializeReview(snap),
+          });
+        }
+      } else if (result.status === "cancelled") {
+        setStatus("已取消棋谱分析");
+      }
+    } catch (e) {
+      if (gameReviewGenRef.current === gen) {
+        setAnalyzing(false);
+        setGameReview((prev) =>
+          prev.gen === gen ? { ...prev, status: "cancelled" } : prev,
+        );
+        setStatus(`棋谱分析失败：${String(e)}`);
+      }
+    }
+  }, [
+    allowMock,
+    applyEngineOptions,
+    connectActive.running,
+    gameReviewProfile,
+    useRealEngine,
+  ]);
+
+  startGameReviewRef.current = startGameReview;
+
   const runAnalysis = useCallback(async () => {
     if (playRef.current) {
       setStatus("人机对弈中 · 请用「偷看思路」或先退出人机");
+      return;
+    }
+    if (gameReviewRef.current.status === "running") {
+      setStatus("棋谱分析进行中 · 请先取消");
       return;
     }
     if (IS_TAURI && !useRealEngine) {
@@ -1881,7 +2110,8 @@ function App() {
       !useRealEngine ||
       !analyzingRef.current ||
       thinkMode !== "infinite" ||
-      reviewPlayingRef.current
+      reviewPlayingRef.current ||
+      gameReviewRef.current.status === "running"
     ) {
       return;
     }
@@ -1907,6 +2137,10 @@ function App() {
   }, [fen, multipv, ponder, thinkMode, useRealEngine]);
 
   const stopAnalysis = useCallback(async () => {
+    if (gameReviewRef.current.status === "running") {
+      await cancelGameReview();
+      return;
+    }
     setAnalyzing(false);
     if (useRealEngine) {
       try {
@@ -1916,7 +2150,7 @@ function App() {
       }
     }
     setStatus("已停止分析");
-  }, [useRealEngine]);
+  }, [cancelGameReview, useRealEngine]);
 
   const onSpectateFen = useCallback(
     (connectFen: string) => {
@@ -2122,6 +2356,7 @@ function App() {
     reviewPlayingRef.current = false;
     reviewGenRef.current += 1;
     setReviewPlaying(false);
+    clearGameReview();
     setExplore(null);
     playRef.current = null;
     setPlay(null);
@@ -2152,7 +2387,7 @@ function App() {
         ? ` · 文件含 ${parsed.gameCount} 局，已载入第 1 局（多局请用棋谱库导入）`
         : "";
     setStatus(`已导入 ${moves.length} 手 · 可点着法复盘${extra}`);
-  }, []);
+  }, [clearGameReview]);
 
   const openGameRecord = useCallback((rec: GameRecord) => {
     const start = rec.startFen || START_FEN;
@@ -2188,6 +2423,15 @@ function App() {
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
+      const snap = parseReviewJson(rec.reviewJson);
+      if (snap) {
+        const gen = ++gameReviewGenRef.current;
+        const restored = runtimeFromSnapshot(snap, gen);
+        gameReviewRef.current = restored;
+        setGameReview(restored);
+      } else {
+        clearGameReview();
+      }
       setSelected(null);
       setHints([]);
       setLiveLines([]);
@@ -2197,10 +2441,10 @@ function App() {
       setStatus(
         `已打开 ${rec.red || "红方"} vs ${rec.black || "黑方"} · ${moves.length} 手${
           rec.pinned ? " · 已收藏" : ""
-        }`,
+        }${snap ? " · 已恢复棋谱分析" : ""}`,
       );
     })();
-  }, []);
+  }, [clearGameReview]);
 
   const applyGameInfo = useCallback(
     async (fields: Parameters<typeof headersFromGameInfo>[0]) => {
@@ -2237,12 +2481,13 @@ function App() {
         ucis.length > 0 ? ucis[ucis.length - 1] : undefined,
       ),
     });
+    clearGameReview();
     setSelected(null);
     setHints([]);
     setLiveLines([]);
     setMateBanner(null);
     setStatus(`已删除末手 · 剩 ${nextMoves.length} 手`);
-  }, [explore, pauseReview]);
+  }, [clearGameReview, explore, pauseReview]);
 
   const truncateToViewPly = useCallback(async () => {
     if (explore) {
@@ -2270,12 +2515,13 @@ function App() {
         ucis.length > 0 ? ucis[ucis.length - 1] : undefined,
       ),
     });
+    clearGameReview();
     setSelected(null);
     setHints([]);
     setLiveLines([]);
     setMateBanner(null);
     setStatus(`已截断到第 ${nextMoves.length} 手`);
-  }, [explore, pauseReview]);
+  }, [clearGameReview, explore, pauseReview]);
 
   const importPgn = useCallback(() => {
     setPgnPaste("");
@@ -2300,16 +2546,23 @@ function App() {
     setLibraryOpen(true);
   }, []);
 
+  const evalsCpForExport = useCallback((): (number | null)[] | undefined => {
+    const rt = gameReviewRef.current;
+    if (rt.status !== "done" || rt.evals.length < 2) return undefined;
+    return rt.evals.slice(1).map((e) => (e ? e.redCp : null));
+  }, []);
+
   const doExportPgn = useCallback(async () => {
     const text =
       (await exportPgn(
         game.moves.map((m) => m.uci),
         game.result || "*",
         game.headers,
+        evalsCpForExport(),
       )) ?? game.moves.map((m) => m.uci).join(" ");
     void navigator.clipboard?.writeText(text);
     setStatus("棋谱已复制");
-  }, [game.headers, game.moves, game.result]);
+  }, [evalsCpForExport, game.headers, game.moves, game.result]);
 
   const doExportPgnFile = useCallback(async () => {
     if (game.moves.length < 1) {
@@ -2321,6 +2574,7 @@ function App() {
         game.moves.map((m) => m.uci),
         game.result || "*",
         game.headers,
+        evalsCpForExport(),
       )) ?? "";
     if (!text) {
       setStatus("导出失败（需桌面端）");
@@ -2332,7 +2586,7 @@ function App() {
       return;
     }
     setStatus(`已导出：${path}`);
-  }, [game]);
+  }, [evalsCpForExport, game]);
 
   const doCloud = useCallback(async () => {
     const res = await cloudQuery(fen);
@@ -2424,8 +2678,20 @@ function App() {
       {
         id: "play.analyze",
         label: "分析本局",
-        hint: "人机",
+        hint: "人机 · 棋谱分析",
         run: () => analyzeThisGame(),
+      },
+      {
+        id: "review.game",
+        label: "棋谱分析",
+        hint: "整局复盘",
+        run: () => void startGameReview(),
+      },
+      {
+        id: "review.cancel",
+        label: "取消棋谱分析",
+        hint: "整局复盘",
+        run: () => void cancelGameReview(),
       },
       {
         id: "settings.open",
@@ -2678,6 +2944,7 @@ function App() {
     ],
     [
       analyzeThisGame,
+      cancelGameReview,
       commitExplore,
       deleteLastMove,
       doCloud,
@@ -2698,6 +2965,7 @@ function App() {
       loadFen,
       openLibrary,
       openNewGameDialog,
+      startGameReview,
       openSettings,
       play,
       playEngineBestInExplore,
@@ -3095,6 +3363,22 @@ function App() {
               onFlip={toggleFlip}
               onNewGame={() => openNewGameDialog(play ? "play" : "analysis")}
             />
+            {!explore &&
+            !play &&
+            (gameReview.status === "running" ||
+              gameReview.status === "done" ||
+              gameReview.evals.some(Boolean)) ? (
+              <EvalGraph
+                evals={gameReview.evals}
+                currentPly={displayViewPly}
+                onSelectPly={(ply) => void navigatePly(ply)}
+                progressLabel={
+                  gameReview.status === "running"
+                    ? `${gameReview.donePlies}/${gameReview.totalPlies}`
+                    : null
+                }
+              />
+            ) : null}
             {mateBanner ? (
               <div className="xq-mate-banner" role="alertdialog" aria-live="assertive">
                 <p className="xq-mate-banner__text">{mateBanner}</p>
@@ -3163,14 +3447,33 @@ function App() {
               onToggleFavorite={
                 explore || play ? undefined : () => void toggleFavorite()
               }
+              qualityByPly={
+                explore || play || gameReview.annotations.length === 0
+                  ? undefined
+                  : qualityByPly
+              }
             />
+            {!explore && !play ? (
+              <GameReviewPanel
+                review={gameReview}
+                profile={gameReviewProfile}
+                onProfile={setGameReviewProfile}
+                onSelectPly={(ply) => void navigatePly(ply)}
+                onCancel={() => void cancelGameReview()}
+                onStart={() => void startGameReview()}
+                moveLabel={(ply, ann) => {
+                  const m = game.moves.find((x) => x.ply === ply);
+                  return m?.san ?? ann.played;
+                }}
+              />
+            ) : null}
             {play && !play.peekAnalysis ? (
               <p className="xq-engine__hint">
                 人机对弈中 · 默认隐藏推荐箭头。顶栏可开「偷看思路」。
               </p>
             ) : (
               <EnginePanel
-                analyzing={analyzing}
+                analyzing={analyzing && gameReview.status !== "running"}
                 onConfigure={() => openSettings("engine")}
                 lines={lines}
                 realEngine={useRealEngine}

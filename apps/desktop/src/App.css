@@ -748,6 +748,190 @@ button {
   pointer-events: none;
 }
 
+.xq-moves__q {
+  margin-left: 0.35rem;
+  font-size: 0.72rem;
+  font-family: var(--xq-ui);
+  color: var(--xq-text-muted);
+  letter-spacing: 0.02em;
+}
+
+.xq-eval-graph {
+  width: min(100%, 520px);
+  margin: 0.35rem 0 0;
+  padding: 0.35rem 0.45rem 0.5rem;
+  border: 1px solid var(--xq-border-soft);
+  border-radius: var(--xq-radius);
+  background: color-mix(in srgb, var(--xq-bg-panel) 80%, transparent);
+}
+
+.xq-eval-graph__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.xq-eval-graph__title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--xq-text-muted);
+}
+
+.xq-eval-graph__meta {
+  font-size: 0.78rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-eval-graph__svg {
+  display: block;
+  width: 100%;
+  height: 72px;
+  cursor: crosshair;
+  touch-action: none;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--xq-bg) 55%, transparent);
+}
+
+.xq-eval-graph__mid {
+  stroke: var(--xq-border);
+  stroke-width: 0.6;
+  stroke-dasharray: 2 2;
+}
+
+.xq-eval-graph__path {
+  stroke: var(--xq-accent-soft);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.xq-eval-graph__cursor {
+  stroke: var(--xq-select-ring);
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.xq-game-review {
+  flex: 0 1 auto;
+  max-height: 42%;
+  overflow: auto;
+}
+
+.xq-game-review__profile {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.25rem 0 0.45rem;
+  font-size: 0.85rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-game-review__profile select {
+  appearance: none;
+  border: 1px solid var(--xq-border);
+  background: var(--xq-bg-elevated);
+  color: var(--xq-text);
+  border-radius: var(--xq-radius);
+  padding: 0.2rem 0.45rem;
+  font: inherit;
+}
+
+.xq-game-review__phases {
+  list-style: none;
+  margin: 0.35rem 0 0.55rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.xq-game-review__phase {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.88rem;
+  padding: 0.2rem 0;
+  border-bottom: 1px solid var(--xq-border-soft);
+}
+
+.xq-game-review__phase-name {
+  color: var(--xq-text-muted);
+}
+
+.xq-game-review__phase-scores {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--xq-mono);
+  font-size: 0.84rem;
+}
+
+.xq-game-review__sub {
+  margin: 0.4rem 0 0.25rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--xq-text-muted);
+}
+
+.xq-game-review__mistakes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.xq-game-review__mistake {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 0;
+  background: transparent;
+  color: var(--xq-text);
+  text-align: left;
+  padding: 0.3rem 0.35rem;
+  border-radius: var(--xq-radius);
+  cursor: pointer;
+  font-size: 0.88rem;
+}
+
+.xq-game-review__mistake:hover {
+  background: color-mix(in srgb, var(--xq-accent-soft) 12%, transparent);
+}
+
+.xq-review-q {
+  display: inline-block;
+  min-width: 1.4rem;
+  font-size: 0.75rem;
+  font-family: var(--xq-ui);
+  color: var(--xq-text-muted);
+}
+
+.xq-review-q--best {
+  color: var(--xq-select-ring);
+}
+
+.xq-review-q--good {
+  color: var(--xq-accent-soft);
+}
+
+.xq-review-q--fair {
+  color: var(--xq-text-muted);
+}
+
+.xq-review-q--poor {
+  color: var(--xq-arrow);
+}
+
+.xq-review-q--blunder {
+  color: var(--xq-danger);
+}
+
 .xq-engine {
   flex: 1 1 68%;
   overflow: auto;

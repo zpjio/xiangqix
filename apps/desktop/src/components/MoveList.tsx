@@ -22,6 +22,8 @@ type MoveListProps = {
   onEditGame?: () => void;
   pinned?: boolean;
   onToggleFavorite?: () => void;
+  /** Optional quality label per 1-based ply (棋谱分析). */
+  qualityByPly?: Record<number, string>;
 };
 
 export function MoveList({
@@ -37,6 +39,7 @@ export function MoveList({
   onEditGame,
   pinned = false,
   onToggleFavorite,
+  qualityByPly,
 }: MoveListProps) {
   const activeRef = useRef<HTMLButtonElement | null>(null);
 
@@ -129,6 +132,9 @@ export function MoveList({
                   onClick={() => onSelectPly(red.ply)}
                 >
                   {red.san ?? red.uci}
+                  {qualityByPly?.[red.ply] ? (
+                    <span className="xq-moves__q">{qualityByPly[red.ply]}</span>
+                  ) : null}
                 </button>
                 {black ? (
                   <button
@@ -142,6 +148,11 @@ export function MoveList({
                     onClick={() => onSelectPly(black.ply)}
                   >
                     {black.san ?? black.uci}
+                    {qualityByPly?.[black.ply] ? (
+                      <span className="xq-moves__q">
+                        {qualityByPly[black.ply]}
+                      </span>
+                    ) : null}
                   </button>
                 ) : (
                   <span className="xq-moves__ply xq-moves__ply--pad" />

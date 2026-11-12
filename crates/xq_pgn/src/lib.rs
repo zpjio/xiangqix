@@ -30,6 +30,9 @@ pub struct Game {
     pub headers: BTreeMap<String, String>,
     pub moves: Vec<String>, // ICCS/UCI tokens like h2e2
     pub result: Option<String>,
+    /// Optional red-advantage centipawns after each move (parallel to `moves`).
+    /// Populated from `{%eval …}` comments when present; ignored by replay.
+    pub evals_cp: Vec<Option<i32>>,
 }
 
 impl Game {
@@ -58,7 +61,10 @@ impl Game {
                 body.push(' ');
             }
         }
-        for tok in body.split_whitespace() {
+        // Strip brace comments; capture {%eval …} in order after moves.
+        let (body_clean, evals) = strip_brace_comments(&body);
+        let mut eval_iter = evals.into_iter();
+        for tok in body_clean.split_whitespace() {
             let t = tok.trim_matches(|c| c == ';' || c == ',');
             if t.is_empty() {
                 continue;
@@ -75,7 +81,15 @@ impl Game {
             let normalized = normalize_move_token(t);
             if Move::from_uci(&normalized).is_some() {
                 game.moves.push(normalized);
+                // Pair next eval comment that appeared after this move in source order.
+                // Comments are collected left-to-right; assign sequentially.
+                game.evals_cp.push(eval_iter.next().flatten());
             }
+        }
+        // Drop trailing unpaired eval markers.
+        game.evals_cp.truncate(game.moves.len());
+        while game.evals_cp.len() < game.moves.len() {
+            game.evals_cp.push(None);
         }
         Ok(game)
     }
@@ -161,6 +175,9 @@ impl Game {
                 out.push_str(&format!("{}. ", i / 2 + 1));
             }
             out.push_str(mv);
+            if let Some(Some(cp)) = self.evals_cp.get(i) {
+                out.push_str(&format!(" {{%eval {}}}", format_eval_cp(*cp)));
+            }
             out.push(' ');
         }
         out.push_str(&result);
@@ -189,14 +206,29 @@ impl Game {
         result: Option<String>,
         headers: BTreeMap<String, String>,
     ) -> Self {
+        let n = moves.len();
         let mut g = Game {
             headers,
             moves,
             result: result.clone(),
+            evals_cp: vec![None; n],
         };
         if let Some(r) = result {
             g.headers.insert("Result".into(), r);
         }
+        g
+    }
+
+    /// Like [`from_moves`], with optional red-advantage cp after each move.
+    pub fn from_moves_with_evals(
+        moves: Vec<String>,
+        result: Option<String>,
+        headers: BTreeMap<String, String>,
+        evals_cp: Vec<Option<i32>>,
+    ) -> Self {
+        let mut g = Self::from_moves(moves, result, headers);
+        g.evals_cp = evals_cp;
+        g.evals_cp.resize(g.moves.len(), None);
         g
     }
 }
@@ -209,6 +241,64 @@ fn normalize_move_token(tok: &str) -> String {
     // H2-E2 / h2-e2 → h2e2
     let compact: String = lower.chars().filter(|c| *c != '-').collect();
     compact
+}
+
+/// Remove `{…}` comments; return cleaned body + ordered `%eval` values (None = non-eval comment).
+fn strip_brace_comments(body: &str) -> (String, Vec<Option<i32>>) {
+    let mut out = String::with_capacity(body.len());
+    let mut evals = Vec::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '{' {
+            let mut inner = String::new();
+            for c2 in chars.by_ref() {
+                if c2 == '}' {
+                    break;
+                }
+                inner.push(c2);
+            }
+            evals.push(parse_eval_comment(&inner));
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    (out, evals)
+}
+
+fn parse_eval_comment(inner: &str) -> Option<i32> {
+    let trimmed = inner.trim();
+    let rest = trimmed
+        .strip_prefix("%eval")
+        .or_else(|| trimmed.strip_prefix("%Eval"))?;
+    let token = rest.split_whitespace().next()?;
+    if let Some(mate) = token.strip_prefix('#') {
+        let n: i32 = mate.parse().ok()?;
+        let ply = n.unsigned_abs() as i32;
+        let sign = if n >= 0 { 1 } else { -1 };
+        return Some(sign * (100_000 - ply));
+    }
+    let pawns: f64 = token.parse().ok()?;
+    Some((pawns * 100.0).round() as i32)
+}
+
+fn format_eval_cp(cp: i32) -> String {
+    let abs = cp.unsigned_abs();
+    if abs >= 99_000 {
+        let ply = 100_000i32.saturating_sub(abs as i32);
+        if cp >= 0 {
+            format!("#{ply}")
+        } else {
+            format!("#-{ply}")
+        }
+    } else {
+        let pawns = cp as f64 / 100.0;
+        if pawns >= 0.0 {
+            format!("+{pawns:.2}")
+        } else {
+            format!("{pawns:.2}")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -334,5 +424,21 @@ mod tests {
         for g in &games {
             g.replay_from_start().unwrap();
         }
+    }
+
+    #[test]
+    fn eval_comment_roundtrip() {
+        let g = Game::from_moves_with_evals(
+            vec!["h2e2".into(), "h9g7".into()],
+            Some("*".into()),
+            BTreeMap::new(),
+            vec![Some(42), Some(-15)],
+        );
+        let text = g.export();
+        assert!(text.contains("{%eval +0.42}"));
+        assert!(text.contains("{%eval -0.15}"));
+        let back = Game::parse(&text).unwrap();
+        assert_eq!(back.moves, g.moves);
+        assert_eq!(back.evals_cp, vec![Some(42), Some(-15)]);
     }
 }

@@ -14,6 +14,7 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
 | [docs/agent-skills.md](docs/agent-skills.md) | When (not) to add Skills |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
+| [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
 
 ## Cursor rules
 

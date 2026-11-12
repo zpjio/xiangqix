@@ -1,5 +1,6 @@
 import type { ThinkMode } from "./components/EnginePanel";
 import type { ReviewSpeed } from "./components/BoardNav";
+import type { GameReviewProfile } from "./gameReview";
 import {
   DEFAULT_PLAY_DIFFICULTY,
   DEFAULT_PLAY_SIDE,
@@ -37,6 +38,8 @@ export type DesktopPrefs = {
   playPeekAnalysis: boolean;
   /** Auto-review ply advance speed (not Connect 自动走棋). */
   reviewSpeed: ReviewSpeed;
+  /** Whole-game analysis think profile (浅 / 标准). */
+  gameReviewProfile: GameReviewProfile;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -60,7 +63,13 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   playDifficulty: DEFAULT_PLAY_DIFFICULTY,
   playPeekAnalysis: false,
   reviewSpeed: "normal",
+  gameReviewProfile: "standard",
 };
+
+function parseGameReviewProfile(v: unknown): GameReviewProfile {
+  if (v === "shallow" || v === "standard") return v;
+  return DEFAULT_PREFS.gameReviewProfile;
+}
 
 function parseReviewSpeed(v: unknown): ReviewSpeed {
   if (v === "slow" || v === "normal" || v === "fast") return v;
@@ -118,6 +127,7 @@ export function loadPrefs(): DesktopPrefs {
           ? parsed.playPeekAnalysis
           : DEFAULT_PREFS.playPeekAnalysis,
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
+      gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
     };
   } catch {
     return { ...DEFAULT_PREFS };

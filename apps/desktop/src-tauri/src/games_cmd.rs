@@ -44,6 +44,9 @@ pub struct GameRecord {
     /// Full PGN-XQ headers (Site, Opening, ECCO, …) as JSON object.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Whole-game review payload (局势图 / 着法质量); empty when unset.
+    #[serde(default)]
+    pub review_json: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -61,6 +64,8 @@ pub struct GameUpsert {
     pub start_fen: Option<String>,
     pub moves_uci: Vec<String>,
     pub headers: Option<BTreeMap<String, String>>,
+    /// Optional whole-game review JSON; omit to leave unchanged on update when None.
+    pub review_json: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -113,9 +118,13 @@ fn open_db(app: &AppHandle) -> Result<Connection, String> {
         "#,
     )
     .map_err(|e| e.to_string())?;
-    // Migrate older DBs that lack headers_json.
+    // Migrate older DBs that lack headers_json / review_json.
     let _ = conn.execute(
         "ALTER TABLE games ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE games ADD COLUMN review_json TEXT NOT NULL DEFAULT ''",
         [],
     );
     Ok(conn)
@@ -200,6 +209,7 @@ fn merge_column_headers(
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
     let headers_raw: String = row.get(14).unwrap_or_else(|_| "{}".into());
+    let review_json: String = row.get(15).unwrap_or_else(|_| String::new());
     Ok(GameRecord {
         id: row.get(0)?,
         source: row.get(1)?,
@@ -216,10 +226,11 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
         moves_uci: row.get(12)?,
         ply_count: row.get(13)?,
         headers: parse_headers_json(&headers_raw),
+        review_json,
     })
 }
 
-const SELECT_COLS: &str = "id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json";
+const SELECT_COLS: &str = "id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json";
 
 fn prune_history(conn: &Connection) -> Result<(), String> {
     // Keep up to HISTORY_CAP unpinned history rows; pinned rows are never pruned.
@@ -257,14 +268,15 @@ fn insert_game(
     moves_uci: &str,
     ply_count: i64,
     headers_json: &str,
+    review_json: &str,
 ) -> Result<i64, String> {
     let ts = now_secs();
     conn.execute(
         r#"
         INSERT INTO games (
             source, origin, pinned, created_at, updated_at,
-            red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         "#,
         params![
             source,
@@ -281,6 +293,7 @@ fn insert_game(
             moves_uci,
             ply_count,
             headers_json,
+            review_json,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -478,18 +491,32 @@ pub fn games_upsert(
         &start_fen,
     );
     let headers_json = headers_to_json(&headers);
+    let review_json_opt = game.review_json;
 
     with_conn(&app, &state, |conn| {
         let id = if let Some(existing) = game.id {
             let ts = now_secs();
+            // Preserve existing review_json when caller omits the field.
+            // Explicit Some("") clears stale analysis after the mainline changes.
+            let review_json = match &review_json_opt {
+                Some(s) => s.clone(),
+                None => conn
+                    .query_row(
+                        "SELECT review_json FROM games WHERE id = ?1",
+                        params![existing],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .unwrap_or_default(),
+            };
             let n = if let Some(pinned) = pinned_opt {
                 conn.execute(
                     r#"
                     UPDATE games SET
                         source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
                         red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
-                        start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13
-                    WHERE id = ?14
+                        start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13,
+                        review_json = ?14
+                    WHERE id = ?15
                     "#,
                     params![
                         game.source,
@@ -505,6 +532,7 @@ pub fn games_upsert(
                         moves_uci,
                         ply_count,
                         headers_json,
+                        review_json,
                         existing,
                     ],
                 )
@@ -515,8 +543,9 @@ pub fn games_upsert(
                     UPDATE games SET
                         source = ?1, origin = ?2, updated_at = ?3,
                         red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
-                        start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12
-                    WHERE id = ?13
+                        start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12,
+                        review_json = ?13
+                    WHERE id = ?14
                     "#,
                     params![
                         game.source,
@@ -531,6 +560,7 @@ pub fn games_upsert(
                         moves_uci,
                         ply_count,
                         headers_json,
+                        review_json,
                         existing,
                     ],
                 )
@@ -541,6 +571,7 @@ pub fn games_upsert(
             }
             existing
         } else {
+            let review_json = review_json_opt.unwrap_or_default();
             let id = insert_game(
                 conn,
                 &game.source,
@@ -555,6 +586,7 @@ pub fn games_upsert(
                 &moves_uci,
                 ply_count,
                 &headers_json,
+                &review_json,
             )?;
             if game.source == "history" {
                 prune_history(conn)?;
