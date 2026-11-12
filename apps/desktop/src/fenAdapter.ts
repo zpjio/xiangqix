@@ -49,6 +49,52 @@ export function campFromFen(fen: string): Camp {
   return (parts[1] || "w").toLowerCase() === "b" ? "black" : "red";
 }
 
+/** Filter host legal UCI list down to destination squares for a selected piece. */
+export function legalTargetsFromUciList(
+  legalUci: string[],
+  from: Position,
+): Position[] {
+  const fromSq = positionToUci(from);
+  const out: Position[] = [];
+  const seen = new Set<string>();
+  for (const uci of legalUci) {
+    if (uci.length < 4 || uci.slice(0, 2) !== fromSq) continue;
+    const to = uciToPosition(uci.slice(2, 4));
+    if (!to) continue;
+    const key = `${to.row},${to.col}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(to);
+  }
+  return out;
+}
+
+/**
+ * Reconstruct the start FEN of a move list by undoing the first ply's
+ * piecesSnapshot (host rules / review replay entry).
+ */
+export function startFenFromMoveList(
+  moves: { piece: Piece; from: Position; to: Position; captured?: Piece; piecesSnapshot: Piece[] }[],
+  fallbackPieces: Piece[],
+  fallbackTurn: Camp = "red",
+): string {
+  if (moves.length === 0) return boardFen(fallbackPieces, fallbackTurn);
+  const first = moves[0]!;
+  const after = first.piecesSnapshot;
+  const rebuilt: Piece[] = after
+    .filter((p) => !(p.row === first.to.row && p.col === first.to.col))
+    .map((p) => ({ ...p }));
+  rebuilt.push({
+    ...first.piece,
+    row: first.from.row,
+    col: first.from.col,
+  });
+  if (first.captured) {
+    rebuilt.push({ ...first.captured });
+  }
+  return boardFen(rebuilt, first.piece.camp);
+}
+
 /** Map engine PV UCI first move into MultiPV UI structures. */
 export function analysisLinesToMultiPv(
   pieces: Piece[],
@@ -95,7 +141,7 @@ export function analysisLinesToMultiPv(
       multipv: line.multipv,
       depth: line.depth,
       scoreCp: Number(redScore.toFixed(2)),
-      nps: Math.max(1, Math.round((line.nodes ?? 0) / 1000)),
+      nps: Math.round((line.nodes ?? 0) / 1000),
       hashfull: line.hashfull ?? 0,
       pvMoves: pvMoves.length ? pvMoves : [notation],
       firstMove: {

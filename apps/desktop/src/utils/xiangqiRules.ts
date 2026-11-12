@@ -3,8 +3,6 @@ import {
   HandicapType,
   MoveQuality,
   MoveRecord,
-  MultiPVArrow,
-  MultiPVLine,
   Piece,
   PieceType,
   Position,
@@ -545,112 +543,8 @@ export function formatGameToPgn(
     moveLines.push(`${roundNo}. ${rMove}${bMove ? ` ${bMove}` : ''}`);
   }
 
-  return `${headers.join('\n')}\n\n${moveLines.join(' ') || '1. 炮二平五 马8进7 2. 马二进三 车9平8'}`;
-}
-
-export function generateSimulatedMultiPV(
-  pieces: Piece[],
-  turn: Camp,
-  depth = 24,
-  maxLines = 3
-): { lines: MultiPVLine[]; arrows: MultiPVArrow[] } {
-  const baseEval = evaluateBoardScore(pieces);
-  const candidates: { piece: Piece; from: Position; to: Position; notation: string; delta: number }[] =
-    [];
-
-  for (const p of pieces.filter((item) => item.camp === turn)) {
-    const legal = getLegalMovesForPiece(p, pieces);
-    for (const to of legal) {
-      const target = getPieceAt(pieces, to.row, to.col);
-      let priority = 0;
-      if (target) {
-        const capVal =
-          target.type === 'chariot'
-            ? 8
-            : target.type === 'cannon' || target.type === 'horse'
-            ? 5
-            : 2.5;
-        priority += capVal;
-      }
-      if (p.type === 'cannon' && to.col === 4) priority += 2.2;
-      if (p.type === 'horse' && (to.col === 2 || to.col === 6)) priority += 1.9;
-      if (p.type === 'chariot' && (to.col === 1 || to.col === 7 || to.row === 4 || to.row === 5))
-        priority += 1.7;
-      if (p.type === 'soldier' && (to.col === 2 || to.col === 6)) priority += 1.1;
-
-      candidates.push({
-        piece: p,
-        from: { row: p.row, col: p.col },
-        to,
-        notation: formatChineseMoveNotation(p, { row: p.row, col: p.col }, to),
-        delta: priority,
-      });
-    }
-  }
-
-  candidates.sort((a, b) => b.delta - a.delta);
-  const topCandidates = candidates.slice(0, Math.max(1, Math.min(3, maxLines)));
-
-  const followUps = [
-    ['马8进7', '马二进三', '车9平8', '车一平二'],
-    ['卒7进1', '车一平二', '马2进3', '兵七进一'],
-    ['炮8平5', '马八进七', '车1平2', '炮八平六'],
-  ];
-
-  const lines: MultiPVLine[] = topCandidates.map((cand, idx) => {
-    const scoreOffset = idx === 0 ? 0.35 : idx === 1 ? 0.1 : -0.18;
-    const rawScore = turn === 'red' ? baseEval + scoreOffset : baseEval - scoreOffset;
-    const scoreCp = Number(rawScore.toFixed(2));
-    const summaryText =
-      scoreCp > 1.2
-        ? '红方子力活跃 · 中路攻势明显'
-        : scoreCp < -1.2
-        ? '黑方反先占优 · 侧翼车炮反击有力'
-        : '双方均势相持 · 争夺中盘先手';
-
-    return {
-      multipv: idx + 1,
-      depth: depth - idx,
-      scoreCp,
-      nps: 5120 - idx * 240,
-      hashfull: 386,
-      pvMoves: [cand.notation, ...followUps[idx % followUps.length]],
-      firstMove: {
-        from: cand.from,
-        to: cand.to,
-        notation: cand.notation,
-      },
-      summaryText,
-    };
-  });
-
-  const arrows: MultiPVArrow[] = lines.map((line) => ({
-    rank: line.multipv,
-    from: line.firstMove.from,
-    to: line.firstMove.to,
-    scoreText: `${line.scoreCp >= 0 ? '+' : ''}${line.scoreCp.toFixed(2)}`,
-    notation: line.firstMove.notation,
-  }));
-
-  return { lines, arrows };
-}
-
-export function generateOpponentThreatArrow(
-  pieces: Piece[],
-  currentTurn: Camp
-): MultiPVArrow | null {
-  const opponentCamp: Camp = currentTurn === 'red' ? 'black' : 'red';
-  const sim = generateSimulatedMultiPV(pieces, opponentCamp, 18);
-  const topThreat = sim.lines[0];
-  if (!topThreat) return null;
-  return {
-    rank: 99,
-    from: topThreat.firstMove.from,
-    to: topThreat.firstMove.to,
-    scoreText: `威胁 ${topThreat.firstMove.notation}`,
-    notation: topThreat.firstMove.notation,
-    isThreat: true,
-  };
+  const body = moveLines.join(' ');
+  return `${headers.join('\n')}\n\n${body || '*'}`;
 }
 
 export function createSampleSessionMoves(): {
@@ -733,7 +627,7 @@ export function createSampleSessionMoves(): {
       captured: captured ? { ...captured } : undefined,
       notation,
       evalScore: step.evalScore,
-      quality: step.quality,
+      // Leave quality unset until engine game review annotates.
       bestAlternative: step.bestAlternative,
       bestFrom: step.bestFrom ? { row: step.bestFrom[0], col: step.bestFrom[1] } : undefined,
       bestTo: step.bestTo ? { row: step.bestTo[0], col: step.bestTo[1] } : undefined,

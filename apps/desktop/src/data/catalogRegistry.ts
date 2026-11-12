@@ -115,6 +115,7 @@ export const CLASSICAL_CHALLENGES: ClassicalChallengeItem[] = [
   },
 ];
 
+/** Preview seeds when `games.sqlite` is empty; accuracy stays 0 until real review. */
 export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
   {
     id: 'lib-1',
@@ -124,11 +125,12 @@ export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
     date: '2025-11-18',
     result: '红胜',
     opening: '仙人指路对卒底炮',
-    pliesCount: 87,
-    accuracyRed: 94.6,
-    accuracyBlack: 89.2,
-    isFavorite: true,
+    pliesCount: 0,
+    accuracyRed: 0,
+    accuracyBlack: 0,
+    isFavorite: false,
     category: 'master',
+    fen: 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1',
   },
   {
     id: 'lib-2',
@@ -138,11 +140,12 @@ export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
     date: '1989-01-22',
     result: '红胜',
     opening: '中炮过河车对屏风马平炮兑车',
-    pliesCount: 74,
-    accuracyRed: 93.1,
-    accuracyBlack: 86.4,
-    isFavorite: true,
+    pliesCount: 0,
+    accuracyRed: 0,
+    accuracyBlack: 0,
+    isFavorite: false,
     category: 'master',
+    fen: 'r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C4/9/RNBAKABNR w - - 0 8',
   },
   {
     id: 'lib-3',
@@ -152,11 +155,12 @@ export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
     date: '2006-06-14',
     result: '和棋',
     opening: '飞相局对左中炮',
-    pliesCount: 112,
-    accuracyRed: 95.8,
-    accuracyBlack: 95.2,
+    pliesCount: 0,
+    accuracyRed: 0,
+    accuracyBlack: 0,
     isFavorite: false,
     category: 'master',
+    fen: 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1',
   },
   {
     id: 'lib-4',
@@ -166,10 +170,11 @@ export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
     date: '1632-03-01',
     result: '红胜',
     opening: '顺手炮直车破横车',
-    pliesCount: 25,
-    accuracyRed: 98.0,
-    accuracyBlack: 72.5,
-    isFavorite: true,
+    pliesCount: 0,
+    accuracyRed: 0,
+    accuracyBlack: 0,
+    isFavorite: false,
     category: 'ancient',
+    fen: '5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1',
   },
 ];

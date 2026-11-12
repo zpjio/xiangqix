@@ -8,9 +8,20 @@ interface GameReviewPanelProps {
   currentPly: number;
   retryMistakePly: number | null;
   retryFeedback: string | null;
+  accuracyRed: number | null;
+  accuracyBlack: number | null;
+  reviewStatus: 'idle' | 'running' | 'done' | 'cancelled' | 'unavailable';
+  reviewProgress: { done: number; total: number } | null;
+  onStartReview: () => void;
+  onCancelReview: () => void;
   onJumpPly: (ply: number) => void;
   onStartRetryMistake: (mistakeMove: MoveRecord) => void;
   onPlayBestAlternative: (from: Position, to: Position) => void;
+}
+
+function formatAccuracy(v: number | null): string {
+  if (v == null) return '—';
+  return `${v}%`;
 }
 
 export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
@@ -18,54 +29,127 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   currentPly,
   retryMistakePly,
   retryFeedback,
+  accuracyRed,
+  accuracyBlack,
+  reviewStatus,
+  reviewProgress,
+  onStartReview,
+  onCancelReview,
   onJumpPly,
   onStartRetryMistake,
   onPlayBestAlternative,
 }) => {
-  // 统计红黑精准度与各等级着法数
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
 
   const countQuality = (list: MoveRecord[], q: MoveRecord['quality']) =>
     list.filter((m) => m.quality === q).length;
 
-  const criticalMistakes = moves.filter((m) => m.quality === '缓' || m.quality === '败');
+  const reviewed = reviewStatus === 'done';
+  const criticalMistakes = reviewed
+    ? moves.filter((m) => m.quality === '缓' || m.quality === '败')
+    : [];
 
   return (
     <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="xq-text-secondary font-medium">整局棋谱分析</span>
+        <div className="flex items-center gap-1.5">
+          {reviewStatus === 'running' ? (
+            <button
+              type="button"
+              onClick={onCancelReview}
+              className="px-2.5 py-1 rounded-md border xq-border xq-text-secondary hover:xq-text-primary cursor-pointer"
+            >
+              取消
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onStartReview}
+              className="px-2.5 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+            >
+              {reviewed ? '重新分析' : '开始复盘'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {reviewStatus === 'unavailable' && (
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] xq-text-secondary">
+          引擎未就绪，无法复盘。不会显示假精准度；请先安装或连接引擎后再点「开始复盘」。
+        </div>
+      )}
+
+      {reviewStatus === 'running' && reviewProgress && (
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
+          <div className="flex justify-between xq-text-secondary">
+            <span>分析进度</span>
+            <span className="font-mono-tabular">
+              {reviewProgress.done}/{reviewProgress.total}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[var(--xq-bg-elevated)] overflow-hidden">
+            <div
+              className="h-full bg-[var(--xq-accent-gold)] transition-all"
+              style={{
+                width: `${
+                  reviewProgress.total > 0
+                    ? Math.min(100, (100 * reviewProgress.done) / reviewProgress.total)
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* 1. 红黑双方整局精准度对比 (Accuracy %) */}
       <div className="grid grid-cols-2 gap-3">
         <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
           <div className="flex items-center justify-between">
             <span className="xq-text-secondary font-medium">红方精准度</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#C8372D]/15 text-[#E04F44]">
-              主控全局
-            </span>
           </div>
-          <div className="text-xl font-mono-tabular font-bold text-[#C8372D]">94.2%</div>
+          <div className="text-xl font-mono-tabular font-bold text-[#C8372D]">
+            {reviewed ? formatAccuracy(accuracyRed) : '—'}
+          </div>
           <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
-            <span>妙 {countQuality(redMoves, '妙')}</span>
-            <span>·</span>
-            <span>优 {countQuality(redMoves, '优')}</span>
-            <span>·</span>
-            <span>失误 0</span>
+            {reviewed ? (
+              <>
+                <span>妙 {countQuality(redMoves, '妙')}</span>
+                <span>·</span>
+                <span>优 {countQuality(redMoves, '优')}</span>
+                <span>·</span>
+                <span>
+                  失误{' '}
+                  {countQuality(redMoves, '缓') + countQuality(redMoves, '败')}
+                </span>
+              </>
+            ) : (
+              <span>完成引擎复盘后统计</span>
+            )}
           </div>
         </div>
 
         <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
           <div className="flex items-center justify-between">
             <span className="xq-text-secondary font-medium">黑方精准度</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#D06228]/20 text-[#E8834A]">
-              中局受挫
-            </span>
           </div>
-          <div className="text-xl font-mono-tabular font-bold xq-text-primary">76.8%</div>
+          <div className="text-xl font-mono-tabular font-bold xq-text-primary">
+            {reviewed ? formatAccuracy(accuracyBlack) : '—'}
+          </div>
           <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
-            <span>优 {countQuality(blackMoves, '优')}</span>
-            <span>·</span>
-            <span>缓 {countQuality(blackMoves, '缓')}</span>
-            <span>·</span>
-            <span className="text-[#E04F44]">败 {countQuality(blackMoves, '败')}</span>
+            {reviewed ? (
+              <>
+                <span>优 {countQuality(blackMoves, '优')}</span>
+                <span>·</span>
+                <span>缓 {countQuality(blackMoves, '缓')}</span>
+                <span>·</span>
+                <span className="text-[#E04F44]">败 {countQuality(blackMoves, '败')}</span>
+              </>
+            ) : (
+              <span>完成引擎复盘后统计</span>
+            )}
           </div>
         </div>
       </div>
@@ -94,6 +178,10 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           </span>
           <span className="text-[11px] xq-text-muted">点击「重练此手」回到失误前</span>
         </div>
+
+        {!reviewed && reviewStatus !== 'running' && (
+          <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出差/错着。</p>
+        )}
 
         {criticalMistakes.map((m) => {
           const isRetryingThis = retryMistakePly === m.ply;
@@ -126,7 +214,8 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                   </span>
                   <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
                   <span className="font-mono-tabular text-[11px] text-[#E04F44]">
-                    (评分 +{m.evalScore.toFixed(2)})
+                    (评分 {m.evalScore >= 0 ? '+' : ''}
+                    {m.evalScore.toFixed(2)})
                   </span>
                 </button>
 
@@ -142,7 +231,9 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                 </div>
               </div>
 
-              <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
+              {m.comment && (
+                <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
+              )}
 
               {m.bestAlternative && m.bestFrom && m.bestTo && (
                 <div className="pt-1.5 border-t xq-border flex items-center justify-between text-[11px]">

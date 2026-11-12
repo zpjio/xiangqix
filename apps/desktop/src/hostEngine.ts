@@ -32,7 +32,7 @@ export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus>
 }
 
 export async function runRecommendedInstall(
-  onProgress: (pct: number) => void,
+  onProgress: (pct: number, message?: string) => void,
 ): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error("浏览器预览无法安装引擎，请使用桌面客户端");
@@ -42,11 +42,12 @@ export async function runRecommendedInstall(
       p.total > 0
         ? Math.max(0, Math.min(100, Math.round((100 * p.loaded) / p.total)))
         : 8;
-    onProgress(pct);
+    const msg = [p.phase, p.message].filter(Boolean).join(" · ");
+    onProgress(pct, msg || undefined);
   });
   try {
     await installRecommendedEngine();
-    onProgress(100);
+    onProgress(100, "安装完成");
   } finally {
     unlisten?.();
   }
@@ -78,7 +79,12 @@ export async function startLiveAnalysis(opts: {
   let active = true;
   const unInfo = await onEngineInfo((payload) => {
     if (!active) return;
-    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, payload.lines));
+    const lines = payload.lines.map((l, i) =>
+      i === 0 && (l.hashfull == null || l.hashfull === 0) && payload.hashfull
+        ? { ...l, hashfull: payload.hashfull ?? undefined }
+        : l,
+    );
+    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, lines));
   });
 
   try {

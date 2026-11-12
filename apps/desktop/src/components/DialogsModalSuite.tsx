@@ -43,6 +43,8 @@ import { ConnectWizard } from './ConnectWizard';
 
 interface DialogsModalSuiteProps {
   activeModal: ActiveModalId;
+  /** When opening fen-pgn modal, which tab to show. */
+  importTab?: 'fen-pgn' | 'image';
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -60,7 +62,9 @@ interface DialogsModalSuiteProps {
   libraryGames: LibraryGameItem[];
   onClose: () => void;
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
+  onOpenModal: (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image' }) => void;
   onApplyFen: (fen: string) => boolean;
+  onApplyPgn: (text: string) => Promise<boolean>;
   onSaveMetadata: (meta: GameMetadata) => void;
   onLoadLibraryGame: (game: LibraryGameItem) => void;
   onToggleLibraryFavorite: (id: string) => void;
@@ -74,7 +78,10 @@ interface DialogsModalSuiteProps {
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
   onInstallEngine: () => void;
+  onPickLocalEngine: () => void;
   onResetEngineMissing: () => void;
+  engineLabel?: string;
+  installProgressMessage?: string;
   onUpdateConnectState: (next: ExternalConnectState) => void;
   onTriggerHint: () => void;
   onStatus?: (msg: string) => void;
@@ -112,6 +119,7 @@ const SAMPLE_IMAGE_RECOGNITIONS: {
 
 export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   activeModal,
+  importTab = 'fen-pgn',
   appTheme,
   fontScale,
   soundEnabled,
@@ -129,7 +137,9 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   libraryGames,
   onClose,
   onSwitchWorkspace,
+  onOpenModal,
   onApplyFen,
+  onApplyPgn,
   onSaveMetadata,
   onLoadLibraryGame,
   onToggleLibraryFavorite,
@@ -143,7 +153,10 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   onChangeMultiPvCount,
   onChangeEngineDepth,
   onInstallEngine,
+  onPickLocalEngine,
   onResetEngineMissing,
+  engineLabel = '本地 UCI 引擎',
+  installProgressMessage,
   onUpdateConnectState,
   onTriggerHint,
   onStatus,
@@ -189,6 +202,12 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   }, [currentFen, currentPgn, metadata, activeModal]);
 
   useEffect(() => {
+    if (activeModal === 'fen-pgn') {
+      setImportMode(importTab);
+    }
+  }, [activeModal, importTab]);
+
+  useEffect(() => {
     if (activeModal === 'fen-pgn' || activeModal === 'settings') {
       void connectListPlatforms().then((list) => {
         setOcrPlatforms(list);
@@ -206,7 +225,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-study',
       label: '切换至「复盘分析」',
-      shortcut: '1',
       action: () => {
         onSwitchWorkspace('study');
         onClose();
@@ -215,7 +233,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-challenge',
       label: '进入「残局题库」（七星聚会 / 野马操田）',
-      shortcut: '2',
       action: () => {
         onSwitchWorkspace('challenge');
         onClose();
@@ -224,7 +241,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-play',
       label: '开启「人机对弈」（支持分先/让左马/让双马）',
-      shortcut: '3',
       action: () => {
         onSwitchWorkspace('play');
         onClose();
@@ -233,7 +249,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-setup',
       label: '打开「摆子编辑」自由摆设局面',
-      shortcut: '4',
       action: () => {
         onSwitchWorkspace('setup');
         onClose();
@@ -242,30 +257,20 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-image-board',
       label: '从图片识别导入局面（截图识谱）',
-      shortcut: 'I',
       action: () => {
-        setImportMode('image');
+        onOpenModal('fen-pgn', { importMode: 'image' });
       },
     },
     {
       id: 'cmd-connect',
       label: '连线外部平台同步观棋分析（天天/JJ象棋）',
-      shortcut: 'L',
       action: () => {
-        onUpdateConnectState({
-          connected: true,
-          platform: 'tiantian',
-          platformLabel: '天天象棋桌面版',
-          autoAnalyze: true,
-        });
-        onSwitchWorkspace('study');
-        onClose();
+        onOpenModal('connect');
       },
     },
     {
       id: 'cmd-hint',
       label: '请求引擎「支招」',
-      shortcut: 'H',
       action: () => {
         onTriggerHint();
         onClose();
@@ -274,7 +279,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     {
       id: 'cmd-theme',
       label: '切换深浅外观主题',
-      shortcut: 'T',
       action: () => {
         onChangeAppTheme(appTheme === 'dark' ? 'light' : 'dark');
         onClose();
@@ -301,11 +305,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     }
     return true;
   });
-
-  const activeSampleRecognition =
-    SAMPLE_IMAGE_RECOGNITIONS.find((s) => s.id === selectedSampleImgId) ||
-    SAMPLE_IMAGE_RECOGNITIONS[0];
-
 
   return (
     <div
@@ -350,16 +349,13 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                   key={cmd.id}
                   type="button"
                   onClick={cmd.action}
-                  className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
                     idx === 0
                       ? 'bg-[var(--xq-bg-active)] font-medium'
                       : 'hover:bg-[var(--xq-bg-hover)]'
                   }`}
                 >
                   <span>{cmd.label}</span>
-                  <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] border xq-border font-mono-tabular text-[10px] xq-text-muted">
-                    {cmd.shortcut}
-                  </kbd>
                 </button>
               ))}
             </div>
@@ -437,7 +433,9 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                         <span className="text-xs xq-text-secondary">{game.result}</span>
                         <span className="xq-text-muted">·</span>
                         <span className="font-mono-tabular text-xs text-[#10B981]">
-                          精准度 {game.accuracyRed}% / {game.accuracyBlack}%
+                          精准度{' '}
+                          {game.accuracyRed > 0 ? `${game.accuracyRed}%` : '—'} /{' '}
+                          {game.accuracyBlack > 0 ? `${game.accuracyBlack}%` : '—'}
                         </span>
                       </div>
                       <div className="text-xs xq-text-muted mt-0.5 truncate">
@@ -638,12 +636,27 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const ok = onApplyFen(fenInput);
-                      if (!ok) {
-                        setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
-                      } else {
-                        onClose();
-                      }
+                      void (async () => {
+                        const pgnLooksLikeGame =
+                          /\[Game\b/i.test(pgnInput) ||
+                          /\b1\.\s/.test(pgnInput) ||
+                          /\[FEN\s+"/i.test(pgnInput);
+                        if (pgnLooksLikeGame && pgnInput.trim().length > 20) {
+                          const ok = await onApplyPgn(pgnInput);
+                          if (!ok) {
+                            setFenError('PGN 解析失败：请检查着法或改用 FEN 载入');
+                            return;
+                          }
+                          onClose();
+                          return;
+                        }
+                        const ok = onApplyFen(fenInput);
+                        if (!ok) {
+                          setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
+                        } else {
+                          onClose();
+                        }
+                      })();
                     }}
                     className="px-4 py-1.5 rounded-md xq-btn-primary cursor-pointer"
                   >
@@ -750,14 +763,16 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                         SAMPLE_IMAGE_RECOGNITIONS.length;
                       const sample = SAMPLE_IMAGE_RECOGNITIONS[nextIdx];
                       setSelectedSampleImgId(sample.id);
-                      setUploadedFileName(`${sample.title}.png`);
-                      setImgPath('');
-                      setImgBase64(null);
-                      setImgError('');
+                      const baseFen = sample.fen.split(' ')[0];
+                      const finalFen = `${baseFen} ${imgTurn === 'red' ? 'w' : 'b'} - - 0 1`;
+                      onApplyFen(finalFen);
+                      onStatus?.(`已载入示例局面（非识图）：${sample.title}`);
+                      onSwitchWorkspace('study');
+                      onClose();
                     }}
                     className="text-xs text-[var(--xq-accent-gold)] font-medium hover:underline cursor-pointer"
                   >
-                    试用示例局面
+                    载入示例局面
                   </button>
                 </div>
                 {imgError ? <p className="text-red-400">{imgError}</p> : null}
@@ -798,26 +813,22 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                           setImgBusy(true);
                           setImgError('');
                           try {
-                            if (imgPath || imgBase64) {
-                              const result = await connectClassifyImage({
-                                path: imgPath || undefined,
-                                imageBase64: imgBase64 || undefined,
-                                platform: ocrPlatformId,
-                                side: imgTurn === 'red' ? 'w' : 'b',
-                              });
-                              onApplyFen(result.fen);
-                              onStatus?.(
-                                `识图成功 · ${result.pieceCount} 子 · 本地模板匹配`,
+                            if (!imgPath && !imgBase64) {
+                              setImgError(
+                                '请先选图或粘贴截图；示例局面请点「载入示例局面」',
                               );
-                              onSwitchWorkspace('study');
-                              onClose();
                               return;
                             }
-                            // Fallback: sample FEN (preview / no image)
-                            const baseFen = activeSampleRecognition.fen.split(' ')[0];
-                            const finalFen = `${baseFen} ${imgTurn === 'red' ? 'w' : 'b'} - - 0 1`;
-                            onApplyFen(finalFen);
-                            onStatus?.('已载入示例局面（非真实识图）');
+                            const result = await connectClassifyImage({
+                              path: imgPath || undefined,
+                              imageBase64: imgBase64 || undefined,
+                              platform: ocrPlatformId,
+                              side: imgTurn === 'red' ? 'w' : 'b',
+                            });
+                            onApplyFen(result.fen);
+                            onStatus?.(
+                              `识图成功 · ${result.pieceCount} 子 · 本地模板匹配`,
+                            );
                             onSwitchWorkspace('study');
                             onClose();
                           } catch (err) {
@@ -955,9 +966,10 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                   <span className="font-semibold text-xs">
                     本地引擎状态：
                     {engineStatus === 'ready'
-                      ? 'Pikafish 2026.11 (AVX2 + pikafish.nnue) 已安装就绪'
+                      ? `${engineLabel} 已就绪`
                       : engineStatus === 'installing'
-                      ? `正在下载安装官方引擎组件 (${installProgress}%)…`
+                      ? installProgressMessage ||
+                        `正在安装官方引擎组件 (${installProgress}%)…`
                       : '未检测到本地象棋引擎（首次使用请安装）'}
                   </span>
                 </div>
@@ -968,7 +980,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                     onClick={onResetEngineMissing}
                     className="px-2.5 py-1 rounded text-xs xq-btn-secondary cursor-pointer whitespace-nowrap"
                   >
-                    卸载 / 模拟未安装状态
+                    标记为未安装（调试）
                   </button>
                 ) : (
                   <div className="flex items-center gap-1.5">
@@ -982,23 +994,19 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                       <span>
                         {engineStatus === 'installing'
                           ? `安装中 ${installProgress}%`
-                          : '一键下载安装 (38MB)'}
+                          : '一键下载安装'}
                       </span>
                     </button>
 
-                    <label className="px-2.5 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap">
+                    <button
+                      type="button"
+                      disabled={engineStatus === 'installing'}
+                      onClick={onPickLocalEngine}
+                      className="px-2.5 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>选择本地引擎</span>
-                      <input
-                        type="file"
-                        className="hidden"
-                        onChange={(e) => {
-                          if (e.target.files && e.target.files.length > 0) {
-                            onInstallEngine();
-                          }
-                        }}
-                      />
-                    </label>
+                    </button>
                   </div>
                 )}
               </div>

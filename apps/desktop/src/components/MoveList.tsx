@@ -113,7 +113,7 @@ export const MoveList: React.FC<MoveListProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onSyncNextExternalMove}
+              onClick={() => onSyncNextExternalMove?.()}
               className="px-2.5 py-1 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3" />
@@ -121,7 +121,7 @@ export const MoveList: React.FC<MoveListProps> = ({
             </button>
             <button
               type="button"
-              onClick={onDisconnectExternal}
+              onClick={() => onDisconnectExternal?.()}
               className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Unplug className="w-3 h-3" />
@@ -186,8 +186,8 @@ export const MoveList: React.FC<MoveListProps> = ({
               : 'hover:bg-[var(--xq-bg-hover)] xq-text-secondary'
           }`}
         >
-          <span>0. 初始棋盘（32子标准开局）</span>
-          <span className="font-mono-tabular text-xs xq-text-muted">+0.25</span>
+          <span>0. 初始棋盘（开局局面）</span>
+          <span className="font-mono-tabular text-xs xq-text-muted">—</span>
         </button>
 
         {rounds.map((r, idx) => {

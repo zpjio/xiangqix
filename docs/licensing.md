@@ -20,8 +20,7 @@
 
 ## 字体与图标
 
-- 桌面 UI 可使用 Google Fonts CDN 加载 Noto Serif SC / JetBrains Mono 等（SIL OFL / 各字体许可）
-- 若仓库内仍有自托管 Noto 子集（`apps/desktop/public/fonts/`），同为 SIL OFL 1.1
+- 桌面 UI 使用 Google Fonts CDN 加载 Noto Serif SC / JetBrains Mono 等（SIL OFL / 各字体许可）
 - 图标：**Lucide**（ISC / 兼容许可），依赖 `lucide-react`
 
 ## 脚手架参考

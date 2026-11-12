@@ -56,14 +56,19 @@ import {
   evaluateBoardScore,
   formatChineseMoveNotation,
   formatGameToPgn,
-  getLegalMovesForPiece,
   getPieceAt,
   isCampInCheck,
   parseFenToPieces,
   piecesToFen,
   playWoodClackSound,
 } from './utils/xiangqiRules';
-import { parseUciMove, boardFen } from './fenAdapter';
+import {
+  parseUciMove,
+  boardFen,
+  campFromFen,
+  moveToUci,
+  legalTargetsFromUciList,
+} from './fenAdapter';
 import {
   engineBestMove,
   resolveInitialEngineStatus,
@@ -80,12 +85,65 @@ import {
   type DesktopPrefs,
 } from './prefs';
 import {
+  applyMoveFen,
+  connectPoll,
+  connectStop,
+  exportPgn,
   gamesDelete,
+  gamesGet,
   gamesList,
   gamesSetPinned,
+  gamesUpsert,
+  getEngineConfig,
+  legalMoves as hostLegalMoves,
+  parsePgn,
+  pickEngineBinary,
+  setEngineConfig,
   type GameRecord,
 } from './engineBridge';
-import { PLAY_DIFFICULTIES, type PlayDifficultyId } from './playVsEngine';
+import {
+  cancelEngineQuietly,
+  runGameReview,
+  scoreFromAvgLoss,
+  scoreWithEngine,
+  type GameReviewRuntime,
+  type MoveQuality as ReviewMoveQuality,
+} from './gameReview';
+import {
+  PLAY_DIFFICULTIES,
+  takebackPlyCount,
+  type PlayDifficultyId,
+} from './playVsEngine';
+import {
+  movesToUciList,
+  resultToPgnToken,
+  startFenFromSession,
+  uciMovesToRecords,
+  type PendingConnectMove,
+} from './sessionLoad';
+
+function mapReviewQuality(q: ReviewMoveQuality): MoveRecord['quality'] {
+  switch (q) {
+    case '优':
+      return '优';
+    case '良':
+      return '良';
+    case '中':
+      // UI has no「中」; treat as acceptable, not a critical mistake.
+      return '良';
+    case '差':
+      return '缓';
+    case '错':
+      return '败';
+    default:
+      return '良';
+  }
+}
+
+function avgOrNull(xs: number[]): number | null {
+  if (xs.length === 0) return null;
+  return xs.reduce((a, b) => a + b, 0) / xs.length;
+}
 
 function skillTierToPlayDifficulty(tier: string): PlayDifficultyId {
   switch (tier) {
@@ -163,14 +221,32 @@ export default function App() {
   const [pieces, setPieces] = useState<Piece[]>(
     sampleSession.moves[11]?.piecesSnapshot || sampleSession.initialPieces
   );
+  const [sessionStartPieces, setSessionStartPieces] = useState<Piece[]>(
+    () => sampleSession.initialPieces.map((p) => ({ ...p }))
+  );
+  const [sessionStartTurn, setSessionStartTurn] = useState<Camp>('red');
   const [turn, setTurn] = useState<Camp>('red');
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
+  const [legalTargets, setLegalTargets] = useState<Position[]>([]);
   const [impactEffect, setImpactEffect] = useState<ImpactEffect | null>(null);
   const [flipped, setFlipped] = useState<boolean>(initialPrefs.flipped);
+  const [reviewRuntime, setReviewRuntime] = useState<GameReviewRuntime | null>(null);
+  const [reviewAccuracy, setReviewAccuracy] = useState<{
+    red: number | null;
+    black: number | null;
+  }>({ red: null, black: null });
+  const reviewGenRef = useRef(0);
+  const reviewCancelRef = useRef(false);
 
   // 引擎安装状态与战术图层状态（首次进入默认展示未安装引导，支持一键下载安装）
   const [engineStatus, setEngineStatus] = useState<EngineInstallStatus>('missing');
   const [installProgress, setInstallProgress] = useState<number>(0);
+  const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
+  const [engineLabel, setEngineLabel] = useState<string>('本地 UCI 引擎');
+  const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
+  const [sessionStoreId, setSessionStoreId] = useState<number | null>(null);
+  const [exportedPgn, setExportedPgn] = useState<string>('');
+  const pendingConnectRef = useRef<PendingConnectMove[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3);
   const [engineDepth, setEngineDepth] = useState<18 | 24 | 30>(initialPrefs.engineDepthPreset);
@@ -181,31 +257,77 @@ export default function App() {
   const [hintArrow, setHintArrow] = useState<MultiPVArrow | null>(null);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
 
+  const refreshEngineLabel = useCallback(async () => {
+    try {
+      const cfg = await getEngineConfig();
+      if (cfg?.path) {
+        const base = cfg.path.split(/[/\\]/).pop() || cfg.path;
+        setEngineLabel(base);
+        return;
+      }
+    } catch {
+      /* keep */
+    }
+    setEngineLabel('本地 UCI 引擎');
+  }, []);
+
   const handleInstallEngine = useCallback(() => {
     if (engineStatus === 'installing') return;
     setEngineStatus('installing');
     setInstallProgress(4);
+    setInstallProgressMessage('开始安装…');
     void (async () => {
       try {
-        await runRecommendedInstall((pct) => setInstallProgress(pct));
+        await runRecommendedInstall((pct, msg) => {
+          setInstallProgress(pct);
+          if (msg) setInstallProgressMessage(msg);
+        });
         setEngineStatus('ready');
         setIsAnalyzing(true);
+        setInstallProgressMessage('');
+        await refreshEngineLabel();
         setStatusMessage('引擎已启用');
       } catch (e) {
         setEngineStatus('missing');
         setInstallProgress(0);
+        setInstallProgressMessage('');
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎安装失败');
       }
     })();
-  }, [engineStatus]);
+  }, [engineStatus, refreshEngineLabel]);
+
+  const handlePickLocalEngine = useCallback(() => {
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法选择本地引擎 · 请使用桌面客户端');
+        return;
+      }
+      try {
+        const path = await pickEngineBinary();
+        if (!path) {
+          setStatusMessage('未选择引擎文件');
+          return;
+        }
+        await setEngineConfig({ path });
+        setEngineStatus('ready');
+        await refreshEngineLabel();
+        setIsAnalyzing(true);
+        setStatusMessage(`已使用本地引擎：${path}`);
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '配置引擎失败');
+      }
+    })();
+  }, [refreshEngineLabel]);
 
   const handleResetEngineMissing = useCallback(() => {
     setEngineStatus('missing');
     setInstallProgress(0);
+    setInstallProgressMessage('');
     setIsAnalyzing(false);
     setThreatRadarEnabled(false);
     setMultiPvData({ lines: [], arrows: [] });
     void stopLiveAnalysis();
+    setStatusMessage('已标记为未安装（未删除本机文件）');
   }, []);
 
   // Probe host engine + hydrate library once
@@ -220,6 +342,7 @@ export default function App() {
       if (st === 'ready') {
         setIsAnalyzing(true);
         setStatusMessage(isTauriRuntime() ? '引擎可用' : '浏览器预览（无本机引擎）');
+        void refreshEngineLabel();
       } else {
         setStatusMessage(isTauriRuntime() ? '未检测到引擎 · 请安装 Pikafish' : '浏览器预览 · 请用桌面客户端启用引擎');
       }
@@ -345,17 +468,181 @@ export default function App() {
 
   // 对局名录与弹窗状态
   const [metadata, setMetadata] = useState<GameMetadata>({
-    redPlayer: '王天一',
-    blackPlayer: '郑惟桐',
-    event: '全国象棋个人锦标赛冠亚军决战',
-    date: '2026-11-11',
-    result: '红胜',
-    site: '杭州棋院',
-    opening: '中炮过河车对屏风马',
-    isFavorite: true,
+    redPlayer: '红方',
+    blackPlayer: '黑方',
+    event: '未命名对局',
+    date: new Date().toISOString().slice(0, 10),
+    result: '进行中',
+    site: '',
+    opening: '',
+    isFavorite: false,
   });
   const [libraryGames, setLibraryGames] = useState<LibraryGameItem[]>(INITIAL_LIBRARY_GAMES);
+
+  const rememberSessionStart = useCallback((startPieces: Piece[], startTurn: Camp) => {
+    setSessionStartPieces(startPieces.map((p) => ({ ...p })));
+    setSessionStartTurn(startTurn);
+  }, []);
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
+
+  const handleOpenModal = useCallback(
+    (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image' }) => {
+      if (id === 'fen-pgn') {
+        setImportTab(opts?.importMode ?? 'fen-pgn');
+      }
+      setActiveModal(id);
+    },
+    []
+  );
+
+  const refreshLibrary = useCallback(async () => {
+    try {
+      const rows = await gamesList({ limit: 200 });
+      if (rows.length) {
+        setLibraryGames(rows.map(gameRecordToLibraryItem));
+      }
+    } catch {
+      /* keep */
+    }
+  }, []);
+
+  const handleApplyPgn = useCallback(async (text: string): Promise<boolean> => {
+    if (!isTauriRuntime()) {
+      setStatusMessage('浏览器预览无法解析 PGN · 请使用桌面客户端');
+      return false;
+    }
+    const parsed = await parsePgn(text);
+    if (!parsed || !parsed.moves?.length) {
+      // Allow FEN-only PGN
+      if (parsed?.startFen) {
+        const fenParsed = parseFenToPieces(parsed.startFen);
+        if (fenParsed) {
+          setPieces(fenParsed.pieces);
+          setTurn(fenParsed.turn);
+          setMainMoves([]);
+          setVariationMoves(null);
+          setBranchOriginPly(null);
+          setCurrentPly(0);
+          setSessionStoreId(null);
+          rememberSessionStart(fenParsed.pieces, fenParsed.turn);
+          return true;
+        }
+      }
+      return false;
+    }
+    const startFen =
+      parsed.startFen ||
+      'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
+    const rebuilt = await uciMovesToRecords(startFen, parsed.moves);
+    if (!rebuilt) {
+      setStatusMessage('PGN 着法无法按宿主棋规重放');
+      return false;
+    }
+    setPieces(rebuilt.pieces);
+    setTurn(rebuilt.turn);
+    setMainMoves(rebuilt.moves);
+    setVariationMoves(null);
+    setBranchOriginPly(null);
+    setCurrentPly(rebuilt.moves.length);
+    setSessionStoreId(null);
+    rememberSessionStart(rebuilt.startPieces, campFromFen(startFen));
+    setWorkspace('study');
+    const h = parsed.headers || {};
+    setMetadata((prev) => ({
+      ...prev,
+      redPlayer: h.Red || h.RedPlayer || prev.redPlayer,
+      blackPlayer: h.Black || h.BlackPlayer || prev.blackPlayer,
+      event: h.Event || prev.event,
+      date: h.Date || prev.date,
+      opening: h.Opening || prev.opening,
+      result:
+        parsed.result === '1-0'
+          ? '红胜'
+          : parsed.result === '0-1'
+            ? '黑胜'
+            : parsed.result === '1/2-1/2'
+              ? '和棋'
+              : prev.result,
+      isFavorite: false,
+    }));
+    setStatusMessage(`已载入 PGN · ${rebuilt.moves.length} 手`);
+    return true;
+  }, [rememberSessionStart]);
+
+  const handleLoadLibraryGame = useCallback(
+    (game: LibraryGameItem) => {
+      void (async () => {
+        setWorkspace('study');
+        setVariationMoves(null);
+        setBranchOriginPly(null);
+        setMetadata((prev) => ({
+          ...prev,
+          redPlayer: game.redPlayer,
+          blackPlayer: game.blackPlayer,
+          event: game.event,
+          date: game.date,
+          result: game.result,
+          opening: game.opening,
+          isFavorite: game.isFavorite,
+        }));
+
+        const n = Number(game.id);
+        if (Number.isFinite(n) && n > 0) {
+          const rec = await gamesGet(n);
+          if (rec) {
+            const ucis = (rec.movesUci || '')
+              .split(/\s+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const startFen =
+              rec.startFen ||
+              'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
+            if (ucis.length) {
+              const rebuilt = await uciMovesToRecords(startFen, ucis);
+              if (rebuilt) {
+                setPieces(rebuilt.pieces);
+                setTurn(rebuilt.turn);
+                setMainMoves(rebuilt.moves);
+                setCurrentPly(rebuilt.moves.length);
+                setSessionStoreId(rec.id);
+                rememberSessionStart(rebuilt.startPieces, campFromFen(startFen));
+                setStatusMessage(`已打开库中对局 #${rec.id}`);
+                return;
+              }
+            }
+            const fenParsed = parseFenToPieces(startFen);
+            if (fenParsed) {
+              setPieces(fenParsed.pieces);
+              setTurn(fenParsed.turn);
+              setMainMoves([]);
+              setCurrentPly(0);
+              setSessionStoreId(rec.id);
+              rememberSessionStart(fenParsed.pieces, fenParsed.turn);
+              setStatusMessage(`已打开库中局面 #${rec.id}`);
+              return;
+            }
+          }
+        }
+
+        if (game.fen) {
+          const fenParsed = parseFenToPieces(game.fen);
+          if (fenParsed) {
+            setPieces(fenParsed.pieces);
+            setTurn(fenParsed.turn);
+            setMainMoves([]);
+            setCurrentPly(0);
+            setSessionStoreId(null);
+            rememberSessionStart(fenParsed.pieces, fenParsed.turn);
+            setStatusMessage('已载入局面 FEN');
+            return;
+          }
+        }
+
+        setStatusMessage('该条目无可用着法或 FEN，无法载入');
+      })();
+    },
+    [rememberSessionStart]
+  );
 
   // ==================== 3. 派生计算：当前谱系、子力战利品、合法落点与威胁雷达 ====================
   const activeMovesList = variationMoves || mainMoves;
@@ -369,11 +656,28 @@ export default function App() {
     [pieces, selectedPieceId]
   );
 
-  const legalMoves = useMemo(() => {
-    if (!selectedPiece || workspace === 'setup' || isBotThinking) return [];
-    return getLegalMovesForPiece(selectedPiece, pieces);
-  }, [selectedPiece, pieces, workspace, isBotThinking]);
-
+  // Host-rules legal targets (Tauri rules_legal_moves → local rules.ts fallback).
+  useEffect(() => {
+    if (!selectedPiece || workspace === 'setup' || isBotThinking) {
+      setLegalTargets([]);
+      return;
+    }
+    let cancelled = false;
+    const from = { row: selectedPiece.row, col: selectedPiece.col };
+    const fen = boardFen(pieces, turn);
+    void (async () => {
+      try {
+        const ucis = await hostLegalMoves(fen);
+        if (cancelled) return;
+        setLegalTargets(legalTargetsFromUciList(ucis, from));
+      } catch {
+        if (!cancelled) setLegalTargets([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPiece, pieces, turn, workspace, isBotThinking]);
 
   const currentEvalScore = useMemo(() => {
     if (multiPvData.lines[0]) return multiPvData.lines[0].scoreCp;
@@ -453,13 +757,8 @@ export default function App() {
       setRetryFeedback(null);
 
       if (nextWs === 'study') {
-        setPieces(sampleSession.moves[11]?.piecesSnapshot || sampleSession.initialPieces);
-        setMainMoves(sampleSession.moves);
-        setVariationMoves(null);
-        setBranchOriginPly(null);
-        setCurrentPly(12);
-        setTurn('red');
-        setIsAnalyzing(true);
+        // Keep current session; do not wipe to demo sample.
+        setIsAnalyzing(engineStatus === 'ready');
       } else if (nextWs === 'challenge') {
         const ch = CLASSICAL_CHALLENGES[0];
         setSelectedChallengeId(ch.id);
@@ -473,13 +772,16 @@ export default function App() {
         botSearchGenRef.current += 1;
         setIsBotThinking(false);
         pendingEngineReplyRef.current = ch.initialTurn === 'black';
+        rememberSessionStart(ch.pieces(), ch.initialTurn);
       } else if (nextWs === 'play') {
         const initP = createInitialPieces(handicap);
+        const startTurn: Camp = handicap === 'move-first' ? 'black' : 'red';
         setPieces(initP);
         setMainMoves([]);
         setVariationMoves(null);
         setCurrentPly(0);
-        setTurn(handicap === 'move-first' ? 'black' : 'red');
+        setTurn(startTurn);
+        rememberSessionStart(initP, startTurn);
         setIsAnalyzing(false);
         botSearchGenRef.current += 1;
         setIsBotThinking(false);
@@ -488,18 +790,20 @@ export default function App() {
         setIsAnalyzing(false);
       }
     },
-    [sampleSession, handicap]
+    [handicap, engineStatus, rememberSessionStart]
   );
 
   const handleSelectChallenge = (chId: string) => {
     const ch = CLASSICAL_CHALLENGES.find((c) => c.id === chId);
     if (!ch) return;
     setSelectedChallengeId(ch.id);
-    setPieces(ch.pieces());
+    const start = ch.pieces();
+    setPieces(start);
     setMainMoves([]);
     setVariationMoves(null);
     setCurrentPly(0);
     setTurn(ch.initialTurn);
+    rememberSessionStart(start, ch.initialTurn);
     setHintArrow(null);
     setChallengeStatusBanner(`破局目标：${ch.objective}`);
     botSearchGenRef.current += 1;
@@ -511,11 +815,13 @@ export default function App() {
     setHandicap(newHandicap);
     setSkillTier(newTier);
     const initP = createInitialPieces(newHandicap);
+    const startTurn: Camp = newHandicap === 'move-first' ? 'black' : 'red';
     setPieces(initP);
     setMainMoves([]);
     setVariationMoves(null);
     setCurrentPly(0);
-    setTurn(newHandicap === 'move-first' ? 'black' : 'red');
+    setTurn(startTurn);
+    rememberSessionStart(initP, startTurn);
     setHintArrow(null);
     botSearchGenRef.current += 1;
     setIsBotThinking(false);
@@ -524,11 +830,18 @@ export default function App() {
 
   // ==================== 5. 跳手、无感内联分支走子与人机/古谱自动应手 ====================
   const handleJumpPly = useCallback(
-    (targetPly: number, useVariation = false) => {
-      const list = useVariation && variationMoves ? variationMoves : mainMoves;
-      if (!useVariation && variationMoves) {
-        // 点击主谱任意手时，若低于分叉点则保留或切回主谱视图
+    (targetPly: number, useVariation?: boolean) => {
+      const onVariation =
+        useVariation === true
+          ? true
+          : useVariation === false
+            ? false
+            : !!variationMoves;
+      if (!onVariation && variationMoves) {
+        setVariationMoves(null);
+        setBranchOriginPly(null);
       }
+      const list = onVariation && variationMoves ? variationMoves : mainMoves;
       const clamped = Math.max(0, Math.min(list.length, targetPly));
       botSearchGenRef.current += 1;
       setIsBotThinking(false);
@@ -537,18 +850,16 @@ export default function App() {
       setHintArrow(null);
 
       if (clamped === 0) {
-        const baseInit =
-          workspace === 'challenge'
-            ? currentChallenge.pieces()
-            : createInitialPieces(workspace === 'play' ? handicap : 'even');
-        setPieces(baseInit);
-        const startTurn: Camp =
-          workspace === 'challenge'
-            ? currentChallenge.initialTurn
-            : workspace === 'play' && handicap === 'move-first'
-              ? 'black'
-              : 'red';
-        setTurn(startTurn);
+        if (workspace === 'challenge') {
+          setPieces(currentChallenge.pieces());
+          setTurn(currentChallenge.initialTurn);
+        } else if (workspace === 'play') {
+          setPieces(createInitialPieces(handicap));
+          setTurn(handicap === 'move-first' ? 'black' : 'red');
+        } else {
+          setPieces(sessionStartPieces.map((p) => ({ ...p })));
+          setTurn(sessionStartTurn);
+        }
       } else {
         const rec = list[clamped - 1];
         if (rec) {
@@ -557,7 +868,15 @@ export default function App() {
         }
       }
     },
-    [variationMoves, mainMoves, workspace, currentChallenge, handicap]
+    [
+      variationMoves,
+      mainMoves,
+      workspace,
+      currentChallenge,
+      handicap,
+      sessionStartPieces,
+      sessionStartTurn,
+    ]
   );
 
   /** Engine plays black in play/challenge. Generation guard drops stale replies. */
@@ -603,7 +922,6 @@ export default function App() {
                 captured: botCap ? { ...botCap } : undefined,
                 notation: botNotation,
                 evalScore: evaluateBoardScore(afterBot),
-                quality: '优',
                 piecesSnapshot: afterBot,
               };
               playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
@@ -639,10 +957,26 @@ export default function App() {
   }, [turn, isBotThinking, currentPly, pieces, requestEngineReply]);
 
   const executeMoveOnBoard = useCallback(
-    (from: Position, to: Position) => {
+    async (from: Position, to: Position) => {
       const moving = getPieceAt(pieces, from.row, from.col);
       if (!moving) return;
       if (moving.camp !== turn) return;
+
+      const fen = boardFen(pieces, turn);
+      const uci = moveToUci(from, to);
+      let nextFen: string | null = null;
+      try {
+        nextFen = await applyMoveFen(fen, uci);
+      } catch {
+        nextFen = null;
+      }
+      if (!nextFen) {
+        setStatusMessage('非法着法，已拒绝');
+        setSelectedPieceId(null);
+        setLegalTargets([]);
+        return;
+      }
+
       const captured = getPieceAt(pieces, to.row, to.col);
       const notation = formatChineseMoveNotation(moving, from, to);
 
@@ -660,7 +994,6 @@ export default function App() {
         captured: captured ? { ...captured } : undefined,
         notation,
         evalScore: nextEval,
-        quality: nextEval > 1.2 ? '优' : '良',
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
 
@@ -675,6 +1008,7 @@ export default function App() {
 
       setPieces(nextPieces);
       setSelectedPieceId(null);
+      setLegalTargets([]);
       setHintArrow(null);
       const nextTurn: Camp = moving.camp === 'red' ? 'black' : 'red';
       setTurn(nextTurn);
@@ -695,7 +1029,7 @@ export default function App() {
           setRetryTargetMove(null);
         } else {
           setRetryFeedback(
-            `您尝试了「${notation}」，但皮卡鱼最佳正着为「${retryTargetMove.notation}」，可点击「在此手重练」再试一次。`
+            `您尝试了「${notation}」，但引擎最佳正着为「${retryTargetMove.notation}」，可点击「在此手重练」再试一次。`
           );
         }
       }
@@ -784,8 +1118,8 @@ export default function App() {
       return;
     }
 
-    if (selectedPiece && legalMoves.some((m) => m.row === row && m.col === col)) {
-      executeMoveOnBoard(
+    if (selectedPiece && legalTargets.some((m) => m.row === row && m.col === col)) {
+      void executeMoveOnBoard(
         { row: selectedPiece.row, col: selectedPiece.col },
         { row, col }
       );
@@ -898,72 +1232,490 @@ export default function App() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleJumpPly(currentPly + 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        handleJumpPly(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        handleJumpPly((variationMoves || mainMoves).length);
       } else if (e.key === ' ' && workspace === 'study') {
         e.preventDefault();
         const best = multiPvData.lines[0]?.firstMove;
         if (best) {
-          executeMoveOnBoard(best.from, best.to);
+          void executeMoveOnBoard(best.from, best.to);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModal, handleJumpPly, currentPly, workspace, multiPvData, executeMoveOnBoard]);
+  }, [
+    activeModal,
+    handleJumpPly,
+    currentPly,
+    workspace,
+    multiPvData,
+    executeMoveOnBoard,
+    variationMoves,
+    mainMoves,
+  ]);
 
-  // 收藏当前棋局并与棋谱库「我的收藏」实时联动
+  // 收藏当前棋局：写入库并 pin
   const handleToggleCurrentFavorite = useCallback(() => {
     const nextFav = !metadata.isFavorite;
-    setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
-    setLibraryGames((prev) => {
-      const existingIdx = prev.findIndex(
-        (g) => g.redPlayer === metadata.redPlayer && g.blackPlayer === metadata.blackPlayer && g.event === metadata.event
-      );
-      if (existingIdx >= 0) {
-        return prev.map((g, idx) => (idx === existingIdx ? { ...g, isFavorite: nextFav } : g));
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+        setStatusMessage(
+          nextFav ? '浏览器预览仅本地标记收藏' : '已取消本地收藏标记'
+        );
+        return;
       }
-      if (nextFav) {
-        const newLibItem: LibraryGameItem = {
-          id: `fav-${Date.now()}`,
-          redPlayer: metadata.redPlayer,
-          blackPlayer: metadata.blackPlayer,
+      try {
+        const startFen = startFenFromSession(
+          mainMoves,
+          sessionStartPieces,
+          sessionStartTurn
+        );
+        const ucis = movesToUciList(mainMoves);
+        let id = sessionStoreId;
+        const upserted = await gamesUpsert({
+          id: id ?? undefined,
+          source: 'library',
+          origin: 'ui-favorite',
+          pinned: nextFav,
+          red: metadata.redPlayer,
+          black: metadata.blackPlayer,
           event: metadata.event,
           date: metadata.date,
-          result: metadata.result === '进行中' ? '红胜' : metadata.result,
-          opening: metadata.opening,
-          pliesCount: activeMovesList.length,
-          accuracyRed: 93.5,
-          accuracyBlack: 86.2,
-          isFavorite: true,
-          category: 'master',
-          fen: piecesToFen(pieces, turn),
-        };
-        return [newLibItem, ...prev];
+          result: resultToPgnToken(
+            metadata.result === '进行中' ? '*' : metadata.result
+          ),
+          startFen,
+          movesUci: ucis,
+          headers: { Opening: metadata.opening },
+        });
+        if (upserted) {
+          id = upserted.id;
+          setSessionStoreId(upserted.id);
+          await gamesSetPinned(upserted.id, nextFav);
+        } else if (id != null) {
+          await gamesSetPinned(id, nextFav);
+        }
+        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+        await refreshLibrary();
+        setStatusMessage(nextFav ? '已收藏并写入棋谱库' : '已取消收藏');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '收藏失败');
       }
-      return prev;
-    });
-  }, [metadata, activeMovesList.length, pieces, turn]);
+    })();
+  }, [
+    metadata,
+    mainMoves,
+    sessionStartPieces,
+    sessionStartTurn,
+    sessionStoreId,
+    refreshLibrary,
+  ]);
 
-  // 连线模式下模拟同步外部棋盘的下一手
+  const applyConnectEvent = useCallback(
+    async (ev: PendingConnectMove): Promise<boolean> => {
+      if (ev.fen) {
+        const parsed = parseFenToPieces(ev.fen);
+        if (parsed) {
+          setPieces(parsed.pieces);
+          setTurn(parsed.turn);
+          setMainMoves([]);
+          setVariationMoves(null);
+          setBranchOriginPly(null);
+          setCurrentPly(0);
+          setSelectedPieceId(null);
+          rememberSessionStart(parsed.pieces, parsed.turn);
+          return true;
+        }
+      }
+      if (ev.uci) {
+        const parsed = parseUciMove(ev.uci);
+        if (!parsed) return false;
+        const fen = boardFen(pieces, turn);
+        const next = await applyMoveFen(fen, moveToUci(parsed.from, parsed.to));
+        if (!next) return false;
+        await executeMoveOnBoard(parsed.from, parsed.to);
+        return true;
+      }
+      return false;
+    },
+    [executeMoveOnBoard, pieces, turn, rememberSessionStart]
+  );
+
+  // 连线：轮询外部平台事件
+  useEffect(() => {
+    if (!connectState.connected || !isTauriRuntime()) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const events = await connectPoll();
+        if (cancelled || !events?.length) return;
+        for (const ev of events) {
+          const pending: PendingConnectMove = {
+            uci: ev.uci ?? undefined,
+            fen: ev.fen ?? undefined,
+            message: ev.message ?? undefined,
+          };
+          if (ev.kind === 'move' || ev.uci || ev.fen) {
+            if (connectState.autoAnalyze) {
+              const applied = await applyConnectEvent(pending);
+              if (!applied) pendingConnectRef.current.push(pending);
+            } else {
+              pendingConnectRef.current.push(pending);
+            }
+          }
+          if (ev.message) setStatusMessage(ev.message);
+        }
+      } catch {
+        /* ignore transient poll errors */
+      }
+    };
+    const id = window.setInterval(() => {
+      void tick();
+    }, 500);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [connectState.connected, connectState.autoAnalyze, applyConnectEvent]);
+
   const handleSyncNextExternalMove = useCallback(() => {
-    const nextMove = multiPvData.lines[0]?.firstMove;
-    if (nextMove) {
-      executeMoveOnBoard(nextMove.from, nextMove.to);
+    const queued = pendingConnectRef.current.shift();
+    if (!queued) {
+      setStatusMessage('暂无新着可同步');
       return;
     }
     void (async () => {
+      const ok = await applyConnectEvent(queued);
+      setStatusMessage(ok ? '已同步外部下一手' : '同步事件无法应用到当前局面');
+      if (!ok) pendingConnectRef.current.unshift(queued);
+    })();
+  }, [applyConnectEvent]);
+
+  const handleDisconnectExternal = useCallback(() => {
+    void (async () => {
       try {
-        const best = await engineBestMove({
-          fen: boardFen(pieces, turn),
-          multipv: 1,
-          movetimeMs: 400,
-        });
-        const parsed = best ? parseUciMove(best) : null;
-        if (parsed) executeMoveOnBoard(parsed.from, parsed.to);
-      } catch (e) {
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '连线同步失败');
+        await connectStop();
+      } catch {
+        /* ignore */
+      }
+      pendingConnectRef.current = [];
+      setConnectState((prev) => ({ ...prev, connected: false }));
+      setStatusMessage('已断开连线');
+    })();
+  }, []);
+
+  const handleUndoMove = useCallback(() => {
+    if (currentPly <= 0 || isBotThinking) return;
+    const drop =
+      workspace === 'play'
+        ? takebackPlyCount({
+            moveCount: currentPly,
+            sideToMove: turn === 'red' ? 'red' : 'black',
+            humanSide: 'red',
+          })
+        : 1;
+    const target = Math.max(0, currentPly - drop);
+    botSearchGenRef.current += 1;
+    setIsBotThinking(false);
+    setSelectedPieceId(null);
+    setHintArrow(null);
+
+    const applyBoardAt = (list: MoveRecord[], ply: number) => {
+      setCurrentPly(ply);
+      if (ply <= 0) {
+        if (workspace === 'challenge') {
+          setPieces(currentChallenge.pieces());
+          setTurn(currentChallenge.initialTurn);
+        } else if (workspace === 'play') {
+          setPieces(createInitialPieces(handicap));
+          setTurn(handicap === 'move-first' ? 'black' : 'red');
+        } else {
+          setPieces(sessionStartPieces.map((p) => ({ ...p })));
+          setTurn(sessionStartTurn);
+        }
+        return;
+      }
+      const rec = list[ply - 1];
+      if (rec) {
+        setPieces(rec.piecesSnapshot.map((p) => ({ ...p })));
+        setTurn(rec.piece.camp === 'red' ? 'black' : 'red');
+      }
+    };
+
+    if (variationMoves) {
+      const origin = branchOriginPly ?? 0;
+      if (target <= origin) {
+        setVariationMoves(null);
+        setBranchOriginPly(null);
+        applyBoardAt(mainMoves, origin);
+      } else {
+        const nextVar = variationMoves.slice(0, target);
+        setVariationMoves(nextVar);
+        applyBoardAt(nextVar, target);
+      }
+      return;
+    }
+
+    const nextMain = mainMoves.slice(0, target);
+    setMainMoves(nextMain);
+    applyBoardAt(nextMain, target);
+  }, [
+    currentPly,
+    isBotThinking,
+    workspace,
+    turn,
+    variationMoves,
+    branchOriginPly,
+    mainMoves,
+    currentChallenge,
+    handicap,
+    sessionStartPieces,
+    sessionStartTurn,
+  ]);
+
+  // Prefer host ICCS PGN for the import modal clipboard text
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const ucis = movesToUciList(activeMovesList);
+      const startFen = startFenFromSession(
+        activeMovesList,
+        sessionStartPieces,
+        sessionStartTurn
+      );
+      if (isTauriRuntime() && (ucis.length > 0 || activeMovesList.length === 0)) {
+        const text = await exportPgn(
+          ucis,
+          resultToPgnToken(metadata.result),
+          {
+            Event: metadata.event,
+            Date: metadata.date,
+            Red: metadata.redPlayer,
+            Black: metadata.blackPlayer,
+            Opening: metadata.opening,
+            FEN: startFen,
+          },
+          activeMovesList.map((m) =>
+            Number.isFinite(m.evalScore) ? Math.round(m.evalScore * 100) : null
+          )
+        );
+        if (!cancelled && text) {
+          setExportedPgn(text);
+          return;
+        }
+      }
+      if (!cancelled) {
+        setExportedPgn(
+          formatGameToPgn(metadata, activeMovesList, piecesToFen(pieces, turn))
+        );
       }
     })();
-  }, [pieces, turn, executeMoveOnBoard, multiPvData.lines]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMovesList, metadata, pieces, turn, sessionStartPieces, sessionStartTurn]);
+
+  const handleCancelGameReview = useCallback(() => {
+    reviewCancelRef.current = true;
+    reviewGenRef.current += 1;
+    void cancelEngineQuietly();
+    setReviewRuntime((prev) =>
+      prev
+        ? { ...prev, status: 'cancelled' }
+        : {
+            status: 'cancelled',
+            gen: reviewGenRef.current,
+            profile: initialPrefs.gameReviewProfile,
+            donePlies: 0,
+            totalPlies: 0,
+            evals: [],
+            annotations: [],
+            report: null,
+          }
+    );
+    setStatusMessage('已取消棋谱分析');
+  }, [initialPrefs.gameReviewProfile]);
+
+  const handleStartGameReview = useCallback(() => {
+    if (mainMoves.length < 1) {
+      setStatusMessage('至少需要一着棋才能复盘');
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      return;
+    }
+    if (engineStatus !== 'ready') {
+      setStatusMessage('引擎未就绪，无法复盘（不会使用假数据）');
+      setReviewRuntime({
+        status: 'idle',
+        gen: reviewGenRef.current,
+        profile: initialPrefs.gameReviewProfile,
+        donePlies: 0,
+        totalPlies: mainMoves.length + 1,
+        evals: [],
+        annotations: [],
+        report: null,
+      });
+      setReviewAccuracy({ red: null, black: null });
+      return;
+    }
+
+    const gen = ++reviewGenRef.current;
+    reviewCancelRef.current = false;
+    setIsAnalyzing(false);
+    void stopLiveAnalysis();
+    setVariationMoves(null);
+    setBranchOriginPly(null);
+
+    const profile = initialPrefs.gameReviewProfile;
+    const startFen = startFenFromSession(
+      mainMoves,
+      sessionStartPieces,
+      sessionStartTurn
+    );
+    const uciMoves = mainMoves.map((m) => moveToUci(m.from, m.to));
+
+    setReviewRuntime({
+      status: 'running',
+      gen,
+      profile,
+      donePlies: 0,
+      totalPlies: uciMoves.length + 1,
+      evals: [],
+      annotations: [],
+      report: null,
+    });
+    setReviewAccuracy({ red: null, black: null });
+    setStatusMessage('正在进行整局棋谱分析…');
+
+    void (async () => {
+      const fens: string[] = [startFen];
+      let fen = startFen;
+      for (const uci of uciMoves) {
+        const next = await applyMoveFen(fen, uci);
+        if (!next) {
+          if (gen === reviewGenRef.current) {
+            setStatusMessage(`复盘中断：第 ${fens.length} 手无法按宿主棋规重放`);
+            setReviewRuntime((prev) =>
+              prev && prev.gen === gen ? { ...prev, status: 'cancelled' } : prev
+            );
+          }
+          return;
+        }
+        fens.push(next);
+        fen = next;
+      }
+
+      const result = await runGameReview({
+        startFen,
+        moves: uciMoves,
+        fens,
+        profile,
+        gen,
+        isCancelled: () => reviewCancelRef.current || gen !== reviewGenRef.current,
+        scorePosition: (posFen) => scoreWithEngine(posFen, profile),
+        onProgress: (partial) => {
+          if (gen !== reviewGenRef.current) return;
+          setReviewRuntime((prev) =>
+            prev && prev.gen === gen
+              ? {
+                  ...prev,
+                  status: 'running',
+                  donePlies: partial.donePlies,
+                  totalPlies: partial.totalPlies,
+                  evals: partial.evals,
+                }
+              : prev
+          );
+        },
+      });
+
+      if (gen !== reviewGenRef.current) return;
+      setReviewRuntime(result);
+
+      if (result.status !== 'done' || !result.report) {
+        if (result.status === 'cancelled') {
+          setStatusMessage('已取消棋谱分析');
+        }
+        return;
+      }
+
+      const redLoss: number[] = [];
+      const blackLoss: number[] = [];
+      for (const ann of result.annotations) {
+        const mv = mainMoves[ann.ply - 1];
+        if (!mv) continue;
+        if (mv.piece.camp === 'red') redLoss.push(ann.lossCp);
+        else blackLoss.push(ann.lossCp);
+      }
+      setReviewAccuracy({
+        red: scoreFromAvgLoss(avgOrNull(redLoss)),
+        black: scoreFromAvgLoss(avgOrNull(blackLoss)),
+      });
+
+      setMainMoves((prev) =>
+        prev.map((mv) => {
+          const ann = result.annotations.find((a) => a.ply === mv.ply);
+          if (!ann) return mv;
+          const bestParsed = parseUciMove(ann.bestmove);
+          let bestAlternative = mv.bestAlternative;
+          let bestFrom = mv.bestFrom;
+          let bestTo = mv.bestTo;
+          if (bestParsed) {
+            bestFrom = bestParsed.from;
+            bestTo = bestParsed.to;
+            const beforePieces =
+              ann.ply <= 1
+                ? parseFenToPieces(startFen)?.pieces ?? sampleSession.initialPieces
+                : prev[ann.ply - 2]?.piecesSnapshot ?? mv.piecesSnapshot;
+            const bestPiece = getPieceAt(
+              beforePieces,
+              bestParsed.from.row,
+              bestParsed.from.col
+            );
+            bestAlternative = bestPiece
+              ? formatChineseMoveNotation(bestPiece, bestParsed.from, bestParsed.to)
+              : ann.bestmove;
+          }
+          const evalAfter = result.evals[ann.ply]?.redCp;
+          return {
+            ...mv,
+            quality: mapReviewQuality(ann.quality),
+            evalScore:
+              typeof evalAfter === 'number' ? Number((evalAfter / 100).toFixed(2)) : mv.evalScore,
+            bestAlternative,
+            bestFrom,
+            bestTo,
+            comment:
+              ann.quality === '差' || ann.quality === '错'
+                ? `损失约 ${ann.lossCp}cp；引擎正着 ${bestAlternative || ann.bestmove}`
+                : mv.comment,
+          };
+        })
+      );
+      setStatusMessage('整局棋谱分析完成');
+    })();
+  }, [
+    mainMoves,
+    engineStatus,
+    initialPrefs.gameReviewProfile,
+    sessionStartPieces,
+    sessionStartTurn,
+  ]);
+
+  // Entering the review tab kicks off analysis when engine is ready (no fake %).
+  useEffect(() => {
+    if (rightTab !== 'review') return;
+    if (reviewRuntime?.status === 'running') return;
+    if (reviewRuntime?.status === 'done' && reviewRuntime.annotations.length > 0) return;
+    handleStartGameReview();
+  }, [rightTab]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
 
   const topCamp: Camp = flipped ? 'red' : 'black';
   const bottomCamp: Camp = flipped ? 'black' : 'red';
@@ -977,7 +1729,7 @@ export default function App() {
         soundEnabled={soundEnabled}
         isConnected={connectState.connected}
         onChangeWorkspace={handleSwitchWorkspace}
-        onOpenModal={setActiveModal}
+        onOpenModal={(id) => handleOpenModal(id)}
         onToggleSound={() => setSoundEnabled((prev) => !prev)}
         onToggleTheme={() => setAppTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
       />
@@ -1039,7 +1791,7 @@ export default function App() {
               <Board
                 pieces={pieces}
                 selectedPieceId={selectedPieceId}
-                legalMoves={legalMoves}
+                legalMoves={legalTargets}
                 lastMove={lastMove}
                 multiPvArrows={multiPvData.arrows}
                 threatArrow={threatArrow}
@@ -1061,9 +1813,25 @@ export default function App() {
                 onClearSetupToKings={() => setPieces(createKingsOnlyPieces())}
                 onResetSetupInitial={() => setPieces(createInitialPieces())}
                 onFinishSetup={() => {
-                  setTurn(setupTurn);
-                  setWorkspace('study');
-                  setIsAnalyzing(true);
+                  const fen = boardFen(pieces, setupTurn);
+                  void (async () => {
+                    const { validateSetupPosition } = await import('./rules');
+                    const check = validateSetupPosition(fen);
+                    if (!check.ok) {
+                      setStatusMessage(check.reason);
+                      return;
+                    }
+                    setTurn(setupTurn);
+                    setMainMoves([]);
+                    setVariationMoves(null);
+                    setBranchOriginPly(null);
+                    setCurrentPly(0);
+                    rememberSessionStart(pieces, setupTurn);
+                    setSessionStoreId(null);
+                    setWorkspace('study');
+                    setIsAnalyzing(engineStatus === 'ready');
+                    setStatusMessage('摆子完成，已进入研习');
+                  })();
                 }}
               />
             </div>
@@ -1102,7 +1870,7 @@ export default function App() {
               onJumpPly={handleJumpPly}
               onToggleReplay={() => setIsReplaying((prev) => !prev)}
               onFlipBoard={() => setFlipped((prev) => !prev)}
-              onUndoMove={() => handleJumpPly(Math.max(0, currentPly - 1))}
+              onUndoMove={handleUndoMove}
               onTriggerHint={handleTriggerHint}
             />
           </div>
@@ -1143,11 +1911,15 @@ export default function App() {
               isAnalyzing={isAnalyzing}
               threatRadarEnabled={threatRadarEnabled}
               lines={multiPvData.lines}
+              installProgressMessage={installProgressMessage}
+              engineLabel={engineLabel}
               onInstallEngine={handleInstallEngine}
               onOpenEngineSettings={() => setActiveModal('settings')}
               onToggleAnalysis={() => setIsAnalyzing((prev) => !prev)}
               onToggleThreatRadar={() => setThreatRadarEnabled((prev) => !prev)}
-              onSelectMultiPVMove={(from, to) => executeMoveOnBoard(from, to)}
+              onSelectMultiPVMove={(from, to) => {
+                void executeMoveOnBoard(from, to);
+              }}
               onHoverMultiPVMove={setHoveredArrow}
             />
 
@@ -1319,6 +2091,13 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            ) : workspace === 'setup' ? (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[13px]">
+                <div className="font-semibold text-sm">摆子编辑</div>
+                <p className="text-xs xq-text-secondary leading-relaxed">
+                  在棋盘上点击交点放置或移除棋子。完成后点「完成摆子」进入研习；完成前不会改写棋谱主线。
+                </p>
+              </div>
             ) : (
               /* 默认「复盘分析」双页签：回合棋谱 ↔ 复盘报告 */
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -1378,9 +2157,7 @@ export default function App() {
                     onOpenGameInfo={() => setActiveModal('game-info')}
                     onToggleFavorite={handleToggleCurrentFavorite}
                     onSyncNextExternalMove={handleSyncNextExternalMove}
-                    onDisconnectExternal={() =>
-                      setConnectState((prev) => ({ ...prev, connected: false }))
-                    }
+                    onDisconnectExternal={handleDisconnectExternal}
                   />
                 ) : (
                   <GameReviewPanel
@@ -1388,6 +2165,23 @@ export default function App() {
                     currentPly={currentPly}
                     retryMistakePly={retryMistakePly}
                     retryFeedback={retryFeedback}
+                    accuracyRed={reviewAccuracy.red}
+                    accuracyBlack={reviewAccuracy.black}
+                    reviewStatus={
+                      engineStatus !== 'ready' && reviewRuntime?.status !== 'done'
+                        ? 'unavailable'
+                        : reviewRuntime?.status ?? 'idle'
+                    }
+                    reviewProgress={
+                      reviewRuntime
+                        ? {
+                            done: reviewRuntime.donePlies,
+                            total: reviewRuntime.totalPlies,
+                          }
+                        : null
+                    }
+                    onStartReview={handleStartGameReview}
+                    onCancelReview={handleCancelGameReview}
                     onJumpPly={(ply) => handleJumpPly(ply, false)}
                     onStartRetryMistake={(mistakeMove) => {
                       const prevPly = Math.max(0, mistakeMove.ply - 1);
@@ -1410,7 +2204,9 @@ export default function App() {
                         );
                       }
                     }}
-                    onPlayBestAlternative={(from, to) => executeMoveOnBoard(from, to)}
+                    onPlayBestAlternative={(from, to) => {
+                      void executeMoveOnBoard(from, to);
+                    }}
                   />
                 )}
               </div>
@@ -1435,6 +2231,7 @@ export default function App() {
       {/* ==================== 5. 全局对话框套件 ==================== */}
       <DialogsModalSuite
         activeModal={activeModal}
+        importTab={importTab}
         appTheme={appTheme}
         fontScale={fontScale}
         soundEnabled={soundEnabled}
@@ -1445,13 +2242,19 @@ export default function App() {
         engineDepth={engineDepth}
         engineStatus={engineStatus}
         installProgress={installProgress}
+        installProgressMessage={installProgressMessage}
+        engineLabel={engineLabel}
         connectState={connectState}
         currentFen={piecesToFen(pieces, turn)}
-        currentPgn={formatGameToPgn(metadata, activeMovesList, piecesToFen(pieces, turn))}
+        currentPgn={
+          exportedPgn ||
+          formatGameToPgn(metadata, activeMovesList, piecesToFen(pieces, turn))
+        }
         metadata={metadata}
         libraryGames={libraryGames}
         onClose={() => setActiveModal(null)}
         onSwitchWorkspace={handleSwitchWorkspace}
+        onOpenModal={handleOpenModal}
         onApplyFen={(fenStr) => {
           const parsed = parseFenToPieces(fenStr);
           if (!parsed) return false;
@@ -1461,37 +2264,13 @@ export default function App() {
           setMainMoves([]);
           setVariationMoves(null);
           setBranchOriginPly(null);
+          setSessionStoreId(null);
+          rememberSessionStart(parsed.pieces, parsed.turn);
           return true;
         }}
+        onApplyPgn={handleApplyPgn}
         onSaveMetadata={setMetadata}
-        onLoadLibraryGame={(game) => {
-          setMetadata((prev) => ({
-            ...prev,
-            redPlayer: game.redPlayer,
-            blackPlayer: game.blackPlayer,
-            event: game.event,
-            date: game.date,
-            result: game.result,
-            opening: game.opening,
-            isFavorite: game.isFavorite,
-          }));
-          setWorkspace('study');
-          setVariationMoves(null);
-          setBranchOriginPly(null);
-          if (game.fen) {
-            const parsed = parseFenToPieces(game.fen);
-            if (parsed) {
-              setPieces(parsed.pieces);
-              setTurn(parsed.turn);
-              setCurrentPly(0);
-              setMainMoves([]);
-              return;
-            }
-          }
-          setPieces(sampleSession.moves[11]?.piecesSnapshot || createInitialPieces());
-          setMainMoves(sampleSession.moves);
-          setCurrentPly(12);
-        }}
+        onLoadLibraryGame={handleLoadLibraryGame}
         onToggleLibraryFavorite={(id) => {
           setLibraryGames((prev) =>
             prev.map((g) => (g.id === id ? { ...g, isFavorite: !g.isFavorite } : g))
@@ -1499,7 +2278,9 @@ export default function App() {
           const n = Number(id);
           if (Number.isFinite(n) && n > 0) {
             const cur = libraryGames.find((g) => g.id === id);
-            void gamesSetPinned(n, !(cur?.isFavorite ?? false)).catch(() => undefined);
+            void gamesSetPinned(n, !(cur?.isFavorite ?? false))
+              .then(() => refreshLibrary())
+              .catch(() => undefined);
           }
         }}
         onDeleteLibraryGame={(id) => {
@@ -1518,11 +2299,15 @@ export default function App() {
         onChangeMultiPvCount={setMultiPvCount}
         onChangeEngineDepth={setEngineDepth}
         onInstallEngine={handleInstallEngine}
+        onPickLocalEngine={handlePickLocalEngine}
         onResetEngineMissing={handleResetEngineMissing}
         onUpdateConnectState={(next) => {
           setConnectState(next);
           if (next.connected && next.autoAnalyze) {
             setIsAnalyzing(true);
+          }
+          if (!next.connected) {
+            pendingConnectRef.current = [];
           }
         }}
         onTriggerHint={handleTriggerHint}

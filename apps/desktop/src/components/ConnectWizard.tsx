@@ -81,14 +81,16 @@ export function ConnectWizard({
       await connectAttachWindow(target);
       try {
         await connectStart();
-      } catch {
-        /* session start may be optional depending on host build */
+      } catch (startErr) {
+        throw new Error(
+          String(startErr).replace(/^Error:\s*/, "") || "连线会话启动失败",
+        );
       }
       try {
         const frame = await connectPreviewFrame();
         if (frame) setPreviewNote("已捕获预览帧");
       } catch {
-        /* ignore */
+        /* preview is optional */
       }
       const plat = platforms.find((p) => p.id === platformId);
       onUpdateConnectState({

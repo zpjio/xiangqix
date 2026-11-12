@@ -5,6 +5,8 @@ import { EngineInstallStatus, MultiPVArrow, MultiPVLine, Position } from '../typ
 interface EnginePanelProps {
   engineStatus: EngineInstallStatus;
   installProgress: number;
+  installProgressMessage?: string;
+  engineLabel?: string;
   isAnalyzing: boolean;
   threatRadarEnabled: boolean;
   lines: MultiPVLine[];
@@ -19,6 +21,8 @@ interface EnginePanelProps {
 export const EnginePanel: React.FC<EnginePanelProps> = ({
   engineStatus,
   installProgress,
+  installProgressMessage,
+  engineLabel = '本地引擎',
   isAnalyzing,
   threatRadarEnabled,
   lines,
@@ -74,11 +78,12 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
             {isAnalyzing && primaryLine ? (
               <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
                 d={primaryLine.depth} · {primaryLine.nps} kn/s
+                {primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''}
               </span>
             ) : (
               <span className="text-xs xq-text-muted flex items-center gap-1 shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                <span>Pikafish 已就绪</span>
+                <span>{engineLabel} 已就绪</span>
               </span>
             )}
           </>
@@ -122,7 +127,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
               className="flex-1 py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>一键下载并安装引擎 (38MB)</span>
+              <span>一键下载并安装引擎</span>
             </button>
 
             <button
@@ -137,15 +142,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
         </div>
       ) : engineStatus === 'installing' ? (
         <div className="p-4 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold xq-text-primary">
-              {installProgress < 45
-                ? '1/3 正在下载 pikafish-avx2 核心程序…'
-                : installProgress < 85
-                ? '2/3 正在下载并校验 pikafish.nnue 神经网络权重…'
-                : '3/3 正在完成 UCI 协议握手与算力初始化…'}
+          <div className="flex items-center justify-between text-xs gap-2">
+            <span className="font-semibold xq-text-primary truncate">
+              {installProgressMessage || '正在安装引擎组件…'}
             </span>
-            <span className="font-mono-tabular font-bold text-[var(--xq-accent-gold)]">
+            <span className="font-mono-tabular font-bold text-[var(--xq-accent-gold)] shrink-0">
               {installProgress}%
             </span>
           </div>
