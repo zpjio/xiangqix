@@ -224,7 +224,9 @@ button {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
   gap: 0;
 }
 
@@ -234,9 +236,12 @@ button {
 
 .xq-canvas {
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
   padding: 0.65rem 0.9rem 0.5rem;
 }
 
@@ -244,8 +249,11 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(100%, calc((100vh - 6.5rem) * 0.92));
+  /* Fit board + BoardNav into the shell: reserve titlebar/status/nav/padding. */
+  width: min(100%, 720px, calc((100dvh - 13rem) * 0.9));
   max-width: 720px;
+  max-height: 100%;
+  min-height: 0;
   gap: 0.45rem;
 }
 
@@ -459,6 +467,21 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 0.55rem 1rem;
+  flex-shrink: 0;
+}
+
+.xq-explore-cue,
+.xq-play-cue,
+.xq-eval-graph,
+.xq-mate-banner {
+  flex-shrink: 0;
+}
+
+.xq-board-stage > .xq-board-with-eval,
+.xq-board-stage > .xq-setup-row {
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
 }
 
 .xq-board-nav__group {
