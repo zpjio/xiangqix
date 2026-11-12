@@ -326,6 +326,77 @@ button {
   margin-top: 0.15rem;
 }
 
+.xq-modal__card--newgame {
+  width: min(36rem, 94vw);
+}
+
+.xq-newgame__analysis,
+.xq-newgame__import {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.xq-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--xq-bg-panel);
+  border: 1px solid var(--xq-border);
+  border-radius: var(--xq-radius);
+}
+
+.xq-setup__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.75rem;
+}
+
+.xq-setup__hint {
+  font-size: 0.85rem;
+  color: var(--xq-fg-muted);
+}
+
+.xq-setup__tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.xq-setup__piece {
+  min-width: 2.2rem;
+  font-family: var(--xq-piece-font);
+}
+
+.xq-setup__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.xq-game-info__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.55rem;
+}
+
+.xq-game-info__more-toggle {
+  margin: 0.35rem 0 0.55rem;
+  align-self: flex-start;
+}
+
+.xq-app--setup .xq-board-wrap {
+  outline: 2px solid var(--xq-accent-soft);
+  outline-offset: 2px;
+  border-radius: var(--xq-radius);
+}
+
 .xq-board-nav {
   display: flex;
   flex-wrap: wrap;

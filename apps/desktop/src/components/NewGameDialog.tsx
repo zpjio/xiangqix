@@ -5,7 +5,7 @@ import {
   type PlayHumanSideChoice,
 } from "../playVsEngine";
 
-export type NewGameMode = "analysis" | "play";
+export type NewGameMode = "analysis" | "play" | "import";
 
 export type NewGamePlayOpts = {
   humanSide: PlayHumanSideChoice;
@@ -22,7 +22,14 @@ type NewGameDialogProps = {
   canFromCurrent: boolean;
   onClose: () => void;
   onStartAnalysis: () => void;
+  /** Load kings-only and enter board setup mode. */
+  onStartSetup: () => void;
+  onEditFen: () => void;
   onStartPlay: (opts: NewGamePlayOpts) => void;
+  onImportPgnText: (text: string) => void | Promise<void>;
+  onImportPgnFile: () => void;
+  onImportImage: () => void;
+  onOpenLibrary: () => void;
 };
 
 export function NewGameDialog({
@@ -33,13 +40,21 @@ export function NewGameDialog({
   canFromCurrent,
   onClose,
   onStartAnalysis,
+  onStartSetup,
+  onEditFen,
   onStartPlay,
+  onImportPgnText,
+  onImportPgnFile,
+  onImportImage,
+  onOpenLibrary,
 }: NewGameDialogProps) {
   const [mode, setMode] = useState<NewGameMode>(initialMode);
   const [humanSide, setHumanSide] = useState<PlayHumanSideChoice>(initialSide);
   const [difficultyId, setDifficultyId] =
     useState<PlayDifficultyId>(initialDifficulty);
   const [fromCurrent, setFromCurrent] = useState(false);
+  const [pgnDraft, setPgnDraft] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -47,6 +62,8 @@ export function NewGameDialog({
     setHumanSide(initialSide);
     setDifficultyId(initialDifficulty);
     setFromCurrent(false);
+    setPgnDraft("");
+    setImportBusy(false);
   }, [open, initialMode, initialSide, initialDifficulty]);
 
   if (!open) return null;
@@ -58,9 +75,9 @@ export function NewGameDialog({
       aria-modal="true"
       aria-label="新开一局"
     >
-      <div className="xq-modal__card">
+      <div className="xq-modal__card xq-modal__card--newgame">
         <header className="xq-panel__head">
-          <h2>新开一局</h2>
+          <h2>新开 / 导入</h2>
           <button type="button" className="xq-btn" onClick={onClose}>
             关闭
           </button>
@@ -87,13 +104,58 @@ export function NewGameDialog({
           >
             人机对弈
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "import"}
+            className={mode === "import" ? "xq-btn xq-btn--mode" : "xq-btn"}
+            onClick={() => setMode("import")}
+          >
+            导入
+          </button>
         </div>
 
         {mode === "analysis" ? (
-          <p className="xq-engine__hint">
-            清空着法，回到标准开局，停止引擎。可继续自由走子与分析。
-          </p>
-        ) : (
+          <div className="xq-newgame__analysis">
+            <p className="xq-engine__hint">
+              标准开局清空着法；仅将帅后进入棋盘摆子；也可粘贴 FEN。
+            </p>
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                onClick={() => {
+                  onStartAnalysis();
+                  onClose();
+                }}
+              >
+                标准开局
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onStartSetup();
+                  onClose();
+                }}
+              >
+                仅将帅后摆子
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onEditFen();
+                }}
+              >
+                编辑 FEN…
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {mode === "play" ? (
           <div className="xq-newgame__play">
             <p className="xq-engine__hint">
               引擎代走一方；无完整时控。与推演、连线互斥。
@@ -145,41 +207,93 @@ export function NewGameDialog({
               />
               从当前局面开始
             </label>
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                onClick={() => {
+                  onStartPlay({
+                    humanSide,
+                    difficultyId,
+                    fromCurrent: fromCurrent && canFromCurrent,
+                  });
+                  onClose();
+                }}
+              >
+                开始人机对弈
+              </button>
+              <button type="button" className="xq-btn" onClick={onClose}>
+                取消
+              </button>
+            </div>
           </div>
-        )}
+        ) : null}
 
-        <div className="xq-engine__actions">
-          {mode === "analysis" ? (
-            <button
-              type="button"
-              className="xq-btn xq-btn--primary"
-              onClick={() => {
-                onStartAnalysis();
-                onClose();
-              }}
-            >
-              开始分析局面
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="xq-btn xq-btn--primary"
-              onClick={() => {
-                onStartPlay({
-                  humanSide,
-                  difficultyId,
-                  fromCurrent: fromCurrent && canFromCurrent,
-                });
-                onClose();
-              }}
-            >
-              开始人机对弈
-            </button>
-          )}
-          <button type="button" className="xq-btn" onClick={onClose}>
-            取消
-          </button>
-        </div>
+        {mode === "import" ? (
+          <div className="xq-newgame__import">
+            <p className="xq-engine__hint">
+              导入到当前会话（多局 PGN 只载入第一局）。入库请打开棋谱库。
+            </p>
+            <textarea
+              className="xq-fen"
+              rows={6}
+              value={pgnDraft}
+              onChange={(e) => setPgnDraft(e.target.value)}
+              placeholder="粘贴 PGN / ICCS 着法"
+              aria-label="粘贴棋谱"
+            />
+            <div className="xq-engine__actions">
+              <button
+                type="button"
+                className="xq-btn xq-btn--primary"
+                disabled={importBusy || !pgnDraft.trim()}
+                onClick={() => {
+                  void (async () => {
+                    setImportBusy(true);
+                    try {
+                      await onImportPgnText(pgnDraft);
+                      onClose();
+                    } finally {
+                      setImportBusy(false);
+                    }
+                  })();
+                }}
+              >
+                导入到当前
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onImportPgnFile();
+                }}
+              >
+                选择 PGN 文件…
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onImportImage();
+                }}
+              >
+                从图片识别…
+              </button>
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenLibrary();
+                }}
+              >
+                打开棋谱库…
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
