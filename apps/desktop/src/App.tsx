@@ -674,8 +674,13 @@ export default function App() {
         hasEngineScore: true as const,
       };
     }
-    // After game review: use scored ply eval (red-advantage pawns).
-    if (reviewRuntime?.status === 'done' && reviewRuntime.evals.length > 0) {
+    // After game review: use scored ply eval (red-advantage pawns) on mainline only.
+    // Variation plies do not share mainline eval indices.
+    if (
+      !variationMoves &&
+      reviewRuntime?.status === 'done' &&
+      reviewRuntime.evals.length > 0
+    ) {
       const plyEval = reviewRuntime.evals[currentPly];
       if (plyEval && Number.isFinite(plyEval.redCp)) {
         return {
@@ -686,6 +691,7 @@ export default function App() {
       }
     }
     if (
+      !variationMoves &&
       lastMove &&
       typeof lastMove.evalScore === 'number' &&
       lastMove.quality
@@ -701,7 +707,7 @@ export default function App() {
       mateIn: undefined as number | undefined,
       hasEngineScore: false as const,
     };
-  }, [multiPvData, lastMove, reviewRuntime, currentPly]);
+  }, [multiPvData, lastMove, reviewRuntime, currentPly, variationMoves]);
 
   const materialStats = useMemo(() => calculateMaterialAndCaptures(pieces), [pieces]);
 
@@ -1733,14 +1739,15 @@ export default function App() {
   const openGameReviewAndStart = useCallback(() => {
     setIsAnalyzing(false);
     void stopLiveAnalysis();
-    if (workspace === 'study' && rightTab === 'review') {
-      handleStartGameReview();
-      return;
-    }
+    // Drop stale done/cancelled runtime so「分析本局」/「棋谱分析」always
+    // re-score the current mainline (tab-entry effect skips when annotations exist).
+    setReviewRuntime(null);
+    setReviewAccuracy({ red: null, black: null });
     setWorkspace('study');
     setRightTab('review');
-    // Tab/workspace entry effect starts review when landing on 复盘报告.
-  }, [workspace, rightTab, handleStartGameReview]);
+    // Explicit start — do not rely on the tab-entry effect alone.
+    handleStartGameReview();
+  }, [handleStartGameReview]);
 
   /** Exit play (keep mainline) → 棋谱分析. */
   const handleAnalyzeThisGame = useCallback(() => {
@@ -1758,6 +1765,7 @@ export default function App() {
   }, [mainMoves.length, openGameReviewAndStart]);
 
   // Entering the review tab kicks off analysis when engine is ready (no fake %).
+  // Explicit「棋谱分析」/「分析本局」call handleStartGameReview themselves after clearing stale state.
   useEffect(() => {
     if (rightTab !== 'review') return;
     if (workspace !== 'study') return;
