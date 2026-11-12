@@ -25,8 +25,10 @@ type NewGameDialogProps = {
   /** Load kings-only and enter board setup mode. */
   onStartSetup: () => void;
   onEditFen: () => void;
-  onStartPlay: (opts: NewGamePlayOpts) => void;
-  onImportPgnText: (text: string) => void | Promise<void>;
+  /** Return false to keep the dialog open (e.g. blocked by 摆子). */
+  onStartPlay: (opts: NewGamePlayOpts) => boolean;
+  /** Return false to keep the dialog open (e.g. parse failure). */
+  onImportPgnText: (text: string) => boolean | Promise<boolean>;
   onImportPgnFile: () => void;
   onImportImage: () => void;
   onOpenLibrary: () => void;
@@ -212,12 +214,12 @@ export function NewGameDialog({
                 type="button"
                 className="xq-btn xq-btn--primary"
                 onClick={() => {
-                  onStartPlay({
+                  const ok = onStartPlay({
                     humanSide,
                     difficultyId,
                     fromCurrent: fromCurrent && canFromCurrent,
                   });
-                  onClose();
+                  if (ok) onClose();
                 }}
               >
                 开始人机对弈
@@ -251,8 +253,8 @@ export function NewGameDialog({
                   void (async () => {
                     setImportBusy(true);
                     try {
-                      await onImportPgnText(pgnDraft);
-                      onClose();
+                      const ok = await onImportPgnText(pgnDraft);
+                      if (ok) onClose();
                     } finally {
                       setImportBusy(false);
                     }

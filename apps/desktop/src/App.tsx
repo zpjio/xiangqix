@@ -820,6 +820,31 @@ function App() {
   }, [clearGameReview, connectActive.running]);
 
   const cancelSetup = useCallback(() => {
+    // Restore board to startFen so replay/export stay consistent.
+    const fen = gameRef.current.startFen || KINGS_ONLY_FEN;
+    try {
+      const { board, side } = parseFen(fen);
+      setGame((g) => ({
+        ...g,
+        board,
+        side,
+        moves: [],
+        viewPly: 0,
+        lastMove: null,
+      }));
+    } catch {
+      const { board, side } = parseFen(KINGS_ONLY_FEN);
+      setGame((g) => ({
+        ...g,
+        board,
+        side,
+        moves: [],
+        viewPly: 0,
+        startFen: KINGS_ONLY_FEN,
+        lastMove: null,
+        headers: { FEN: KINGS_ONLY_FEN },
+      }));
+    }
     setSetup(null);
     setSelected(null);
     setHints([]);
@@ -1383,16 +1408,19 @@ function App() {
   }, [exitPlay]);
 
   const enterPlay = useCallback(
-    (opts: NewGamePlayOpts) => {
+    (opts: NewGamePlayOpts): boolean => {
       if (connectActive.running) {
         setStatus("连线运行中 · 请先停止连线再人机对弈");
-        return;
+        return false;
+      }
+      if (setup) {
+        setStatus("摆子中 · 请先完成或取消摆子再人机对弈");
+        return false;
       }
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
       clearGameReview();
-      setSetup(null);
       if (exploreRef.current) {
         exploreRef.current = null;
         setExplore(null);
@@ -1443,8 +1471,9 @@ function App() {
       setStatus(
         `人机对弈 · 我方${humanSide === "red" ? "红" : "黑"} · ${label}`,
       );
+      return true;
     },
-    [clearGameReview, connectActive.running, playPeekPref],
+    [clearGameReview, connectActive.running, playPeekPref, setup],
   );
 
   const selectPly = useCallback(
@@ -2483,11 +2512,11 @@ function App() {
     ],
   );
 
-  const importPgnText = useCallback(async (text: string) => {
+  const importPgnText = useCallback(async (text: string): Promise<boolean> => {
     const parsed = await parsePgn(text);
     if (!parsed) {
       setStatus("棋谱解析失败（需桌面端）");
-      return;
+      return false;
     }
     const start = parsed.startFen ?? START_FEN;
     const { board, side } = parseFen(parsed.endFen);
@@ -2529,6 +2558,7 @@ function App() {
         ? ` · 文件含 ${parsed.gameCount} 局，已载入第 1 局（多局请用棋谱库导入）`
         : "";
     setStatus(`已导入 ${moves.length} 手 · 可点着法复盘${extra}`);
+    return true;
   }, [clearGameReview]);
 
   const openGameRecord = useCallback((rec: GameRecord) => {
@@ -3881,12 +3911,8 @@ function App() {
           setFenDraft(fen);
           setFenEditOpen(true);
         }}
-        onStartPlay={(opts) => {
-          enterPlay(opts);
-        }}
-        onImportPgnText={async (text) => {
-          await importPgnText(text);
-        }}
+        onStartPlay={(opts) => enterPlay(opts)}
+        onImportPgnText={(text) => importPgnText(text)}
         onImportPgnFile={() => {
           importPgnFile();
         }}
