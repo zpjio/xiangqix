@@ -1,0 +1,118 @@
+/**
+ * Bridge between xiangqix-ui Piece board model and FEN / UCI used by Tauri host.
+ */
+import type { Camp, MultiPVArrow, MultiPVLine, Piece, Position } from "./types/xiangqi";
+import {
+  formatChineseMoveNotation,
+  getPieceAt,
+  parseFenToPieces,
+  piecesToFen,
+} from "./utils/xiangqiRules";
+
+export { parseFenToPieces, piecesToFen };
+
+/** ICCS/UCI square: a0 = red bottom-left (row 9, col 0). */
+export function positionToUci(pos: Position): string {
+  const file = String.fromCharCode("a".charCodeAt(0) + pos.col);
+  const rank = String(9 - pos.row);
+  return `${file}${rank}`;
+}
+
+export function uciToPosition(sq: string): Position | null {
+  if (sq.length < 2) return null;
+  const file = sq.charCodeAt(0) - "a".charCodeAt(0);
+  const rank = Number.parseInt(sq.slice(1), 10);
+  if (file < 0 || file > 8 || Number.isNaN(rank) || rank < 0 || rank > 9) {
+    return null;
+  }
+  return { row: 9 - rank, col: file };
+}
+
+export function moveToUci(from: Position, to: Position): string {
+  return `${positionToUci(from)}${positionToUci(to)}`;
+}
+
+export function parseUciMove(uci: string): { from: Position; to: Position } | null {
+  if (uci.length < 4) return null;
+  const from = uciToPosition(uci.slice(0, 2));
+  const to = uciToPosition(uci.slice(2, 4));
+  if (!from || !to) return null;
+  return { from, to };
+}
+
+export function boardFen(pieces: Piece[], turn: Camp): string {
+  return piecesToFen(pieces, turn);
+}
+
+export function campFromFen(fen: string): Camp {
+  const parts = fen.trim().split(/\s+/);
+  return (parts[1] || "w").toLowerCase() === "b" ? "black" : "red";
+}
+
+/** Map engine PV UCI first move into MultiPV UI structures. */
+export function analysisLinesToMultiPv(
+  pieces: Piece[],
+  turn: Camp,
+  lines: Array<{
+    multipv: number;
+    depth: number;
+    scoreCp: number;
+    nodes?: number;
+    hashfull?: number;
+    pv: string;
+    bestmove?: string;
+  }>,
+): { lines: MultiPVLine[]; arrows: MultiPVArrow[] } {
+  const mapped: MultiPVLine[] = [];
+  const arrows: MultiPVArrow[] = [];
+
+  for (const line of lines) {
+    const uci = (line.bestmove || line.pv.split(/\s+/)[0] || "").trim();
+    const parsed = parseUciMove(uci);
+    if (!parsed) continue;
+    const piece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
+    const notation = piece
+      ? formatChineseMoveNotation(piece, parsed.from, parsed.to)
+      : uci;
+    const scorePawns = line.scoreCp / 100;
+    // Engine scores are side-to-move relative; convert to red-centric for UI.
+    const redScore = turn === "red" ? scorePawns : -scorePawns;
+    const scoreText = `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
+    const pvMoves = line.pv
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 8)
+      .map((m, i) => (i === 0 ? notation : m));
+
+    const summaryText =
+      redScore > 1.2
+        ? "红方占优"
+        : redScore < -1.2
+          ? "黑方占优"
+          : "双方均势";
+
+    mapped.push({
+      multipv: line.multipv,
+      depth: line.depth,
+      scoreCp: Number(redScore.toFixed(2)),
+      nps: Math.max(1, Math.round((line.nodes ?? 0) / 1000)),
+      hashfull: line.hashfull ?? 0,
+      pvMoves: pvMoves.length ? pvMoves : [notation],
+      firstMove: {
+        from: parsed.from,
+        to: parsed.to,
+        notation,
+      },
+      summaryText,
+    });
+    arrows.push({
+      rank: line.multipv,
+      from: parsed.from,
+      to: parsed.to,
+      scoreText,
+      notation,
+    });
+  }
+
+  return { lines: mapped, arrows };
+}

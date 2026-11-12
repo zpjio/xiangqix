@@ -7,7 +7,8 @@ mod games_cmd;
 use app_update::{app_check_update, app_get_version, app_open_url, app_product_links};
 use connect_cmd::{
     connect_arm_pick_dual_origin, connect_arm_pick_origin, connect_arm_pick_window,
-    connect_attach_window, connect_auto_detect, connect_calibrate, connect_cancel_pick,
+    connect_attach_window, connect_auto_detect, connect_auto_setup, connect_calibrate,
+    connect_cancel_pick,
     connect_capture_mode, connect_classify_board_image, connect_classify_image,
     connect_delete_user_scheme, connect_detect_targets, connect_export_scheme_zip,
     connect_import_scheme_zip, connect_list_platforms, connect_list_schemes,
@@ -85,6 +86,7 @@ pub fn run() {
             connect_list_user_schemes,
             connect_attach_window,
             connect_auto_detect,
+            connect_auto_setup,
             connect_detect_targets,
             connect_arm_pick_window,
             connect_arm_pick_origin,

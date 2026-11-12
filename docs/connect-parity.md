@@ -5,8 +5,8 @@
 ## 管线
 
 1. **开始连线** → 跨平台自动识窗（`detect_connect_targets`）；唯一命中则附加，0/多命中再点选
-2. 若该平台已有**用户方案** → 加载最近方案并体检；不合格提示重采；软不合格确认后仍可连
-3. 无方案 → **四步向导**：窗口 → 定位（+ 截图预览）→ 拍摄开局（自动判先后手）→ 命名保存
+2. 若该平台已有**用户方案** → 加载最近方案并体检；不合格则自动重校准；软不合格确认后仍可连
+3. 无方案 → **选窗后自动截图校准**（`connect_auto_setup`：估几何 → 采样开局模板 → 命名保存 → 开始）；几何不合格时才露出「点左下角红車」兜底
 4. 截窗：`PrintWindow` / BitBlt（`win32-capture`，Windows）
 5. 稳定帧 + `mintime_ms` + 可选 `wait_animate_ms` → 模板匹配 → FEN / 着法差分
 6. 推送到桌面分析壳（`ConnectEvent`）
@@ -77,8 +77,9 @@
   - [x] `ConnectSession`（方案 / 标定 / 稳定 poll / play_uci）
   - [x] 全平台注册 + 用户方案 CRUD + 体检
   - [x] 开局自动判先后手
-  - [x] 桌面四步向导 + 我的方案
-  - [x] Tauri `connect_*`（含 detect / health / zip / preview）
+  - [x] 选窗后自动截图校准 + 红車失败兜底 + 我的方案
+  - [x] `estimate_board_geometry` / `ConnectSession::auto_setup`（合成开局单测）
+  - [x] Tauri `connect_*`（含 auto_setup / detect / health / zip / preview）
 
 ## 产品说明
 
@@ -94,7 +95,7 @@
 
 - [x] 合成帧单测：`synthetic_twenty_move_accuracy_gate`
 - [x] 稳定帧 / 双角 / 跨平台 detect 单测
-- [ ] Windows 真窗：天天 / JJ / QQ新象 各「开始连线 → 向导或加载方案」；20 手识别门槛（需 Windows 真机勾选）
+- [ ] Windows 真窗：天天 / JJ / QQ新象 各「开始连线 → 自动校准或加载方案」；20 手识别门槛（需 Windows 真机勾选）
 
 真窗验收记录建议写入方案目录旁 `acceptance.md`：模板哈希、客户区尺寸、`BoardGeometry`、失败截帧。
 

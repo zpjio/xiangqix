@@ -15,6 +15,7 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/agent-skills.md](docs/agent-skills.md) | When (not) to add Skills |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
 | [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
+| [docs/design-brief.md](docs/design-brief.md) | Desktop UI handoff (pages + design package) |
 
 ## Cursor rules
 
@@ -39,7 +40,7 @@ fixtures/        # sample positions / PGN
 ./scripts/check.sh
 ```
 
-Desktop tokens: `apps/desktop/src/App.css` `:root` (`--xq-*`). Do not invent per-screen palettes.
+Desktop tokens: `apps/desktop/src/index.css` (`--xq-*` + Tailwind). Do not invent per-screen palettes.
 
 ## Skills policy
 

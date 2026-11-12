@@ -18,11 +18,13 @@
 
 - 不使用鲨鱼象棋 / ChessShark 商标、图标或专有资源
 
-## 字体
+## 字体与图标
 
-- 桌面棋盘棋子字：自托管 Noto Serif SC **子集**（`apps/desktop/public/fonts/`，SIL OFL 1.1）
-- 不依赖 Google Fonts CDN 显示棋子；UI 另有系统中文回退
+- 桌面 UI 可使用 Google Fonts CDN 加载 Noto Serif SC / JetBrains Mono 等（SIL OFL / 各字体许可）
+- 若仓库内仍有自托管 Noto 子集（`apps/desktop/public/fonts/`），同为 SIL OFL 1.1
+- 图标：**Lucide**（ISC / 兼容许可），依赖 `lucide-react`
 
 ## 脚手架参考
 
 - **JieqiBox**：MIT，结构参考（非抄袭代码时仍尊重其许可）
+- 桌面前端合入自独立工作台仓库 `xiangqix-ui`（Apache-2.0 声明文件头）；不引入其 AI Studio 专用依赖（如 Gemini SDK）

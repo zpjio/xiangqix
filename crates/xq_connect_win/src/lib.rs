@@ -652,6 +652,299 @@ pub fn sample_templates_from_start(
     Ok(templates)
 }
 
+/// Minimum start-piece matches after sampling to accept auto geometry.
+pub const AUTO_GEO_MIN_MATCH: u32 = 26;
+/// Minimum piece-vs-empty contrast (MAD) while searching lattice placement.
+pub const AUTO_GEO_MIN_CONTRAST: i64 = 4;
+
+fn board_fits(frame: &GrayImage, geo: &BoardGeometry) -> bool {
+    geo.cell_w > 0
+        && geo.cell_h > 0
+        && geo.origin_x.saturating_add(9 * geo.cell_w) <= frame.width
+        && geo.origin_y.saturating_add(10 * geo.cell_h) <= frame.height
+}
+
+/// Local contrast around a point (mean absolute deviation from local mean).
+fn cell_energy(frame: &GrayImage, cx: u32, cy: u32, radius: u32) -> u32 {
+    let r = radius.max(1);
+    let x0 = cx.saturating_sub(r);
+    let y0 = cy.saturating_sub(r);
+    let x1 = (cx + r).min(frame.width.saturating_sub(1));
+    let y1 = (cy + r).min(frame.height.saturating_sub(1));
+    let mut sum = 0u32;
+    let mut n = 0u32;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if let Some(v) = frame.get(x, y) {
+                sum += v as u32;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return 0;
+    }
+    let mean = sum / n;
+    let mut mad = 0u32;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if let Some(v) = frame.get(x, y) {
+                mad += v.abs_diff(mean as u8) as u32;
+            }
+        }
+    }
+    mad / n
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GeoScore {
+    /// piece_energy - empty_energy (higher ⇒ pieces sit on textured cells, empties flat).
+    contrast: i64,
+    piece_energy: u32,
+    empty_energy: u32,
+}
+
+impl GeoScore {
+    fn better_than(self, other: Self) -> bool {
+        self.contrast > other.contrast
+            || (self.contrast == other.contrast && self.piece_energy > other.piece_energy)
+    }
+}
+
+/// Score geometry by start-square texture contrast (no self-sampled templates).
+fn score_geometry_detail(frame: &GrayImage, geo: &BoardGeometry) -> Option<GeoScore> {
+    if !board_fits(frame, geo) {
+        return None;
+    }
+    let radius = (geo.cell_w.min(geo.cell_h) / 4).max(2);
+    let start = starting_grid();
+    let mut piece_e = 0u32;
+    let mut empty_e = 0u32;
+    let mut pn = 0u32;
+    let mut en = 0u32;
+    for rank in 0..10u8 {
+        for file in 0..9u8 {
+            let (cx, cy) = geo.cell_center(file, rank);
+            let e = cell_energy(frame, cx, cy, radius);
+            if start[rank as usize][file as usize] == '.' {
+                empty_e = empty_e.saturating_add(e);
+                en += 1;
+            } else {
+                piece_e = piece_e.saturating_add(e);
+                pn += 1;
+            }
+        }
+    }
+    if pn == 0 || en == 0 {
+        return None;
+    }
+    let piece_avg = piece_e / pn;
+    let empty_avg = empty_e / en;
+    Some(GeoScore {
+        contrast: piece_avg as i64 - empty_avg as i64,
+        piece_energy: piece_avg,
+        empty_energy: empty_avg,
+    })
+}
+
+/// Verify recovered start layout after sampling (returns exact piece matches 0..32).
+pub fn score_geometry_against_start(
+    frame: &GrayImage,
+    geo: &BoardGeometry,
+    max_sad: u64,
+) -> Option<u32> {
+    if !board_fits(frame, geo) {
+        return None;
+    }
+    let templates = sample_templates_from_start(frame, geo).ok()?;
+    if templates.len() < 10 {
+        return None;
+    }
+    let mut exact = 0u32;
+    for ((file, rank), piece) in starting_piece_map() {
+        let (cx, cy) = geo.cell_center(file, rank);
+        let mut best: Option<(u64, char)> = None;
+        for tmpl in &templates {
+            let tw = tmpl.image.width;
+            let th = tmpl.image.height;
+            let at_x = cx.saturating_sub(tw / 2);
+            let at_y = cy.saturating_sub(th / 2);
+            if let Some(sad) = match_sad(frame, &tmpl.image, at_x, at_y) {
+                if sad <= max_sad && best.map(|(s, _)| sad < s).unwrap_or(true) {
+                    best = Some((sad, tmpl.piece));
+                }
+            }
+        }
+        if best.map(|(_, p)| p) == Some(piece) {
+            exact += 1;
+        }
+    }
+    Some(exact)
+}
+
+fn candidate_cell_sizes(frame: &GrayImage, hint_cell: u32) -> Vec<u32> {
+    let hint = hint_cell.max(12);
+    let fit = (frame.width / 9).min(frame.height / 10).max(12);
+    let mut cells = vec![hint, fit, frame.width / 9, frame.height / 10];
+    let lo = hint.saturating_sub(16).max(12);
+    let hi = (hint + 16).min(fit.max(hint));
+    let mut c = lo;
+    while c <= hi {
+        cells.push(c);
+        c += 2;
+    }
+    // Also try sizes that nearly fill the frame.
+    for pct in [85u32, 90, 95, 100] {
+        let cw = ((frame.width * pct) / 100 / 9).max(12);
+        let ch = ((frame.height * pct) / 100 / 10).max(12);
+        cells.push(cw.min(ch));
+    }
+    cells.retain(|c| *c >= 12 && 9 * *c <= frame.width && 10 * *c <= frame.height);
+    cells.sort_unstable();
+    cells.dedup();
+    cells
+}
+
+fn candidate_origins(frame_w: u32, frame_h: u32, board_w: u32, board_h: u32) -> Vec<(u32, u32)> {
+    if board_w > frame_w || board_h > frame_h {
+        return Vec::new();
+    }
+    let lw = frame_w - board_w;
+    let lh = frame_h - board_h;
+    let mut out = vec![
+        (lw / 2, lh / 2),
+        (lw / 2, (lh * 2 / 3).min(lh)),
+        (0, 0),
+        (lw, lh),
+        (lw / 2, 0),
+        (0, lh / 2),
+    ];
+    for pct in [0u32, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] {
+        out.push((lw * pct / 100, lh * pct / 100));
+        out.push((lw * pct / 100, lh / 2));
+        out.push((lw / 2, lh * pct / 100));
+        // Prefer slightly lower placements (chat/title bars often on top).
+        out.push((lw * pct / 100, (lh * 3 / 4).min(lh)));
+    }
+    // Dense scan when leftover margins are modest (common for cropped boards).
+    if lw <= 96 && lh <= 120 {
+        let step = 4u32;
+        let mut oy = 0u32;
+        while oy <= lh {
+            let mut ox = 0u32;
+            while ox <= lw {
+                out.push((ox, oy));
+                if ox == lw {
+                    break;
+                }
+                ox = (ox + step).min(lw);
+            }
+            if oy == lh {
+                break;
+            }
+            oy = (oy + step).min(lh);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Estimate board geometry from a captured client frame (opening / near-opening).
+pub fn estimate_board_geometry(frame: &GrayImage, hint_cell: u32) -> Result<BoardGeometry, String> {
+    if frame.width < 9 * 12 || frame.height < 10 * 12 {
+        return Err("截图太小，无法估棋盘".into());
+    }
+    let cells = candidate_cell_sizes(frame, hint_cell);
+    let mut best: Option<(GeoScore, BoardGeometry)> = None;
+
+    for cell in cells {
+        let board_w = 9 * cell;
+        let board_h = 10 * cell;
+        for (ox, oy) in candidate_origins(frame.width, frame.height, board_w, board_h) {
+            let geo = BoardGeometry {
+                origin_x: ox,
+                origin_y: oy,
+                cell_w: cell,
+                cell_h: cell,
+            };
+            let Some(score) = score_geometry_detail(frame, &geo) else {
+                continue;
+            };
+            if score.contrast < AUTO_GEO_MIN_CONTRAST {
+                continue;
+            }
+            if best.map(|(s, _)| score.better_than(s)).unwrap_or(true) {
+                best = Some((score, geo));
+            }
+        }
+    }
+
+    // Fine-tune top hit.
+    if let Some((_score0, geo0)) = best {
+        let span = (geo0.cell_w as i32 / 2).max(8);
+        for dcell in [-2i32, -1, 0, 1, 2] {
+            let cell = (geo0.cell_w as i32 + dcell).max(12) as u32;
+            if 9 * cell > frame.width || 10 * cell > frame.height {
+                continue;
+            }
+            let mut dx = -span;
+            while dx <= span {
+                let mut dy = -span;
+                while dy <= span {
+                    let ox = (geo0.origin_x as i32 + dx).max(0) as u32;
+                    let oy = (geo0.origin_y as i32 + dy).max(0) as u32;
+                    let geo = BoardGeometry {
+                        origin_x: ox,
+                        origin_y: oy,
+                        cell_w: cell,
+                        cell_h: cell,
+                    };
+                    if let Some(score) = score_geometry_detail(frame, &geo) {
+                        if score.contrast >= AUTO_GEO_MIN_CONTRAST
+                            && best.map(|(s, _)| score.better_than(s)).unwrap_or(true)
+                        {
+                            best = Some((score, geo));
+                        }
+                    }
+                    dy += 2;
+                }
+                dx += 2;
+            }
+        }
+    }
+
+    let (_score, geo) = best.ok_or_else(|| "未能从截图估出棋盘位置".to_string())?;
+    // Confirm by sampling + rematch (guards against texture false positives).
+    let exact = score_geometry_against_start(frame, &geo, 80).unwrap_or(0);
+    if exact < AUTO_GEO_MIN_MATCH {
+        return Err(format!(
+            "截图校准不够准（认对 {exact}/32 子）。请摆成开局，或点左下角红車。"
+        ));
+    }
+    Ok(geo)
+}
+
+/// Result of capture → estimate → sample → save.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSetupResult {
+    pub scheme_path: String,
+    pub name: String,
+    pub platform: String,
+    pub origin_x: u32,
+    pub origin_y: u32,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub template_count: u32,
+    pub match_score: u32,
+    pub health_level: String,
+    pub health_message: String,
+    pub opening_kind: String,
+    pub opening_message: String,
+    pub side_to_move: String,
+}
+
 pub struct ConnectSession<C: ScreenCapture> {
     pub active: bool,
     pub scheme: Option<ConnectSchemeMeta>,
@@ -848,6 +1141,101 @@ impl<C: ScreenCapture> ConnectSession<C> {
 
     pub fn capture_frame(&mut self) -> Result<GrayImage, String> {
         self.capture.capture()
+    }
+
+    /// Capture → estimate geometry → sample templates → save user scheme.
+    ///
+    /// `known_geo`: when set (e.g. after rook-click fallback), skip estimate.
+    pub fn auto_setup(
+        &mut self,
+        save_dir: &Path,
+        name: &str,
+        platform: &str,
+        hint_cell: u32,
+        known_geo: Option<BoardGeometry>,
+    ) -> Result<AutoSetupResult, String> {
+        let frame = self.capture.capture()?;
+        let (geo, match_score) = if let Some(geo) = known_geo {
+            let score = score_geometry_against_start(&frame, &geo, self.max_sad).unwrap_or(0);
+            (geo, score)
+        } else {
+            let geo = estimate_board_geometry(&frame, hint_cell.max(12))?;
+            let score = score_geometry_against_start(&frame, &geo, self.max_sad)
+                .unwrap_or(AUTO_GEO_MIN_MATCH);
+            (geo, score)
+        };
+        self.calibrate(geo);
+        self.lock_client_size = true;
+        self.select_scheme(ConnectSchemeMeta {
+            name: name.to_string(),
+            platform: platform.to_string(),
+            templates_dir: save_dir.to_string_lossy().into_owned(),
+        });
+
+        // Sample from the same frame we estimated (avoid a second capture race).
+        let templates = sample_templates_from_start(&frame, &geo)?;
+        let mut man = SchemeManifest::new(name, platform);
+        man.origin_x = Some(geo.origin_x);
+        man.origin_y = Some(geo.origin_y);
+        man.cell_w = Some(geo.cell_w);
+        man.cell_h = Some(geo.cell_h);
+        man.window_w = Some(frame.width);
+        man.window_h = Some(frame.height);
+        man.lock_client_size = true;
+        man.move_gesture = self.move_gesture;
+        for t in &templates {
+            save_template_pgm(save_dir, t.piece, &t.image, &mut man)?;
+        }
+        let grid = classify_board(&frame, &geo, &templates, self.max_sad);
+        let health = evaluate_scheme_health(
+            &man,
+            &templates,
+            Some(count_pieces(&grid)),
+            Some((frame.width, frame.height)),
+        );
+        let opening = infer_opening_from_grid(&grid);
+        self.side_to_move = opening.side_to_move;
+        let health_level = match health.level {
+            SchemeHealthLevel::Ok => "ok",
+            SchemeHealthLevel::Warn => "warn",
+            SchemeHealthLevel::Fail => "fail",
+        }
+        .to_string();
+        let health_message = health.message.clone();
+        if health.level == SchemeHealthLevel::Fail {
+            return Err(format!("自动校准后方案不合格：{}", health.message));
+        }
+        man.last_health = Some(health);
+        man.touch_updated();
+        save_manifest(save_dir, &man)?;
+
+        self.templates = templates;
+        self.locked_window_w = Some(frame.width);
+        self.locked_window_h = Some(frame.height);
+        self.scheme = Some(ConnectSchemeMeta {
+            name: man.name.clone(),
+            platform: man.platform.clone(),
+            templates_dir: save_dir.to_string_lossy().into_owned(),
+        });
+        self.last_fen = None;
+        self.last_grid = None;
+
+        Ok(AutoSetupResult {
+            scheme_path: save_dir.to_string_lossy().into_owned(),
+            name: man.name,
+            platform: man.platform,
+            origin_x: geo.origin_x,
+            origin_y: geo.origin_y,
+            cell_w: geo.cell_w,
+            cell_h: geo.cell_h,
+            template_count: self.templates.len() as u32,
+            match_score,
+            health_level,
+            health_message,
+            opening_kind: opening.kind,
+            opening_message: opening.message,
+            side_to_move: opening.side_to_move.to_string(),
+        })
     }
 
     /// Dry-run classify current capture for scheme health / opening inference.
@@ -1293,6 +1681,63 @@ mod tests {
         moved[0][1] = 'R';
         let inf2 = infer_opening_from_grid(&moved);
         assert_eq!(inf2.kind, "opponent_moved");
+    }
+
+    #[test]
+    fn estimate_geometry_recovers_synthetic_start() {
+        let geo = BoardGeometry {
+            origin_x: 8,
+            origin_y: 12,
+            cell_w: 16,
+            cell_h: 16,
+        };
+        let start = starting_grid();
+        // Stamp unique levels per piece letter so SAD templates stay distinct.
+        let mut levels = std::collections::BTreeMap::new();
+        let mut next = 40u8;
+        for ((_, _), p) in starting_piece_map() {
+            levels.entry(p).or_insert_with(|| {
+                let v = next;
+                next = next.saturating_add(12);
+                v
+            });
+        }
+        let w = geo.origin_x + 9 * geo.cell_w + 16;
+        let h = geo.origin_y + 10 * geo.cell_h + 16;
+        let mut frame = GrayImage::new(w, h, 10);
+        for rank in 0..10u8 {
+            for file in 0..9u8 {
+                let p = start[rank as usize][file as usize];
+                if p == '.' {
+                    continue;
+                }
+                let (cx, cy) = geo.cell_center(file, rank);
+                let lv = *levels.get(&p).unwrap_or(&200);
+                frame.stamp_rect(cx.saturating_sub(2), cy.saturating_sub(2), 5, 5, lv);
+            }
+        }
+        let est = estimate_board_geometry(&frame, 16).expect("estimate");
+        assert!((est.cell_w as i32 - 16).abs() <= 2, "cell_w={:?}", est);
+        assert!((est.cell_h as i32 - 16).abs() <= 2, "cell_h={:?}", est);
+        assert!(
+            (est.origin_x as i32 - geo.origin_x as i32).abs() <= 4,
+            "origin_x est={est:?} true={geo:?}"
+        );
+        assert!(
+            (est.origin_y as i32 - geo.origin_y as i32).abs() <= 4,
+            "origin_y est={est:?} true={geo:?}"
+        );
+
+        let mut session = ConnectSession::new(MockCapture { frame });
+        let dir = std::env::temp_dir().join(format!("xq_auto_setup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = session
+            .auto_setup(&dir, "auto-test", "custom", 16, None)
+            .expect("auto_setup");
+        assert!(result.template_count >= 10);
+        assert_eq!(result.health_level, "ok");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

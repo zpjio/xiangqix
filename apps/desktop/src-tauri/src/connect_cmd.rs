@@ -232,6 +232,47 @@ pub struct ConnectCalibrateArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectAutoSetupArgs {
+    pub name: Option<String>,
+    pub platform: Option<String>,
+    pub hint_cell: Option<u32>,
+    /// When true, skip geometry estimate and use session.geometry (rook fallback).
+    pub use_calibrated_geo: Option<bool>,
+    pub lock_client_size: Option<bool>,
+    pub move_gesture: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSetupDto {
+    pub scheme: SchemeDto,
+    pub origin_x: u32,
+    pub origin_y: u32,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub match_score: u32,
+    pub health_level: String,
+    pub health_message: String,
+    pub opening_kind: String,
+    pub opening_message: String,
+    pub side_to_move: String,
+}
+
+fn platform_short_label(platform: &str) -> String {
+    platform_by_id(platform)
+        .map(|p| {
+            let d = p.display_name;
+            let cut = d
+                .find([' ', '(', '（'])
+                .unwrap_or(d.len())
+                .max(1);
+            d[..cut].to_string()
+        })
+        .unwrap_or_else(|| platform.to_string())
+}
+
+#[derive(Deserialize)]
 pub struct ConnectAttachArgs {
     pub hwnd: usize,
 }
@@ -803,6 +844,85 @@ pub fn connect_calibrate(
         cell_h: args.cell_h.max(1),
     });
     Ok(())
+}
+
+/// Capture → estimate board geometry → sample start templates → save user scheme.
+#[tauri::command]
+pub fn connect_auto_setup(
+    state: State<'_, ConnectState>,
+    args: ConnectAutoSetupArgs,
+) -> Result<AutoSetupDto, String> {
+    ensure_session(&state)?;
+    let user_root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+
+    let platform = args
+        .platform
+        .filter(|s| !s.is_empty())
+        .or_else(|| session.scheme.as_ref().map(|s| s.platform.clone()))
+        .unwrap_or_else(|| "custom".into());
+    let hint = args
+        .hint_cell
+        .or_else(|| platform_by_id(&platform).and_then(|p| p.default_cell))
+        .unwrap_or(32)
+        .max(12);
+
+    if let Some(lock) = args.lock_client_size {
+        session.lock_client_size = lock;
+    }
+    if let Some(g) = args.move_gesture.as_deref() {
+        session.move_gesture = match g {
+            "drag" => MoveGesture::Drag,
+            _ => MoveGesture::Click,
+        };
+    }
+
+    let known_geo = if args.use_calibrated_geo.unwrap_or(false) {
+        Some(
+            session
+                .geometry
+                .ok_or_else(|| "请先点左下角红車完成定位".to_string())?,
+        )
+    } else {
+        None
+    };
+
+    // Peek one frame for auto-naming (auto_setup captures again).
+    let peek = session.capture_frame()?;
+    let name = args
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}-{}x{}",
+                platform_short_label(&platform),
+                peek.width,
+                peek.height
+            )
+        });
+    let dir = allocate_user_scheme_dir(&user_root, &name)?;
+
+    let result = session.auto_setup(&dir, &name, &platform, hint, known_geo)?;
+    let loaded = load_scheme_pack(&dir)?;
+    Ok(AutoSetupDto {
+        scheme: scheme_to_dto(&dir, &loaded),
+        origin_x: result.origin_x,
+        origin_y: result.origin_y,
+        cell_w: result.cell_w,
+        cell_h: result.cell_h,
+        match_score: result.match_score,
+        health_level: result.health_level,
+        health_message: result.health_message,
+        opening_kind: result.opening_kind,
+        opening_message: result.opening_message,
+        side_to_move: result.side_to_move,
+    })
 }
 
 #[tauri::command]

@@ -1,124 +1,140 @@
-import { useCallback, useMemo, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { matePlyFromCp, redFillFraction } from "../formatEval";
-import type { PlyEval } from "../gameReview";
+import React from 'react';
+import { MoveRecord } from '../types/xiangqi';
 
-type EvalGraphProps = {
-  evals: (PlyEval | null)[];
+interface EvalGraphProps {
+  moves: MoveRecord[];
   currentPly: number;
   onSelectPly: (ply: number) => void;
-  /** When running, show how far scoring has gone. */
-  progressLabel?: string | null;
-};
+}
 
-/**
- * Compact eval graph under BoardNav — red advantage above midline.
- * Click / drag near a ply to navigate (docs/game-review.md).
- */
-export function EvalGraph({
-  evals,
+export const EvalGraph: React.FC<EvalGraphProps> = ({
+  moves,
   currentPly,
   onSelectPly,
-  progressLabel,
-}: EvalGraphProps) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const n = Math.max(1, evals.length - 1);
+}) => {
+  const width = 500;
+  const height = 80;
+  const midY = height / 2;
 
-  const points = useMemo(() => {
-    const pts: { ply: number; y: number; known: boolean }[] = [];
-    for (let i = 0; i < evals.length; i++) {
-      const ev = evals[i];
-      if (!ev) {
-        pts.push({ ply: i, y: 0.5, known: false });
-        continue;
-      }
-      const mate = matePlyFromCp(ev.redCp);
-      const y =
-        mate != null
-          ? mate > 0
-            ? 0.02
-            : 0.98
-          : 1 - redFillFraction(ev.redCp);
-      pts.push({ ply: i, y, known: true });
-    }
-    return pts;
-  }, [evals]);
+  const points = [
+    { ply: 0, score: 0.25, quality: undefined },
+    ...moves.map((m) => ({
+      ply: m.ply,
+      score: m.evalScore,
+      quality: m.quality,
+    })),
+  ];
 
-  const pathD = useMemo(() => {
-    const known = points.filter((p) => p.known);
-    if (known.length === 0) return "";
-    return known
-      .map((p, i) => {
-        const x = n === 0 ? 0 : (p.ply / n) * 100;
-        const y = p.y * 100;
-        return `${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
-      })
-      .join(" ");
-  }, [points, n]);
+  const maxPlies = Math.max(12, points.length - 1);
+  const toX = (ply: number) => 28 + (ply / maxPlies) * (width - 40);
+  const toY = (score: number) => {
+    const clamped = Math.max(-3.5, Math.min(3.5, score));
+    return midY - (clamped / 3.5) * (midY - 9);
+  };
 
-  const plyFromClientX = useCallback(
-    (clientX: number) => {
-      const el = svgRef.current;
-      if (!el || evals.length === 0) return 0;
-      const rect = el.getBoundingClientRect();
-      const t = rect.width <= 0 ? 0 : (clientX - rect.left) / rect.width;
-      const ply = Math.round(Math.min(1, Math.max(0, t)) * n);
-      return Math.min(evals.length - 1, Math.max(0, ply));
-    },
-    [evals.length, n],
-  );
-
-  const onPointer = useCallback(
-    (e: ReactPointerEvent<SVGSVGElement>) => {
-      if (evals.length === 0) return;
-      onSelectPly(plyFromClientX(e.clientX));
-    },
-    [evals.length, onSelectPly, plyFromClientX],
-  );
-
-  if (evals.length === 0) return null;
-
-  const cursorX = n === 0 ? 0 : (currentPly / n) * 100;
+  const lineCoords = points.map((p) => `${toX(p.ply)},${toY(p.score)}`).join(' ');
+  const areaCoords = `${toX(0)},${midY} ${lineCoords} ${toX(
+    points[points.length - 1].ply
+  )},${midY}`;
 
   return (
-    <section className="xq-eval-graph" aria-label="局势图">
-      <header className="xq-eval-graph__head">
-        <h3 className="xq-eval-graph__title">局势图</h3>
-        {progressLabel ? (
-          <span className="xq-eval-graph__meta">{progressLabel}</span>
-        ) : (
-          <span className="xq-eval-graph__meta">红上 · 黑下</span>
-        )}
-      </header>
-      <svg
-        ref={svgRef}
-        className="xq-eval-graph__svg"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label="红方优势曲线"
-        onPointerDown={onPointer}
-        onPointerMove={(e) => {
-          if (e.buttons === 1) onPointer(e);
-        }}
-      >
-        <line
-          className="xq-eval-graph__mid"
-          x1="0"
-          y1="50"
-          x2="100"
-          y2="50"
-        />
-        {pathD ? (
-          <path className="xq-eval-graph__path" d={pathD} fill="none" />
-        ) : null}
-        <line
-          className="xq-eval-graph__cursor"
-          x1={cursorX}
-          y1="0"
-          x2={cursorX}
-          y2="100"
-        />
-      </svg>
-    </section>
+    <div className="w-full px-3 py-2 rounded-lg border xq-surface select-none">
+      <div className="flex items-center justify-between text-[11px] mb-1">
+        <span className="font-medium xq-text-secondary">整局优劣势曲线（点击圆点跳手）</span>
+        <span className="font-mono-tabular xq-text-muted">
+          手数 {currentPly}/{moves.length}
+        </span>
+      </div>
+
+      <div className="relative w-full h-[72px]">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-full overflow-visible">
+          <defs>
+            <linearGradient id="evalAreaRed2" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#C8372D" stopOpacity="0.42" />
+              <stop offset="50%" stopColor="#C8372D" stopOpacity="0.06" />
+              <stop offset="100%" stopColor="#2A2421" stopOpacity="0.32" />
+            </linearGradient>
+          </defs>
+
+          <text x="2" y="15" className="text-[10px] fill-[#C8372D] font-serif-sc font-bold">
+            红优
+          </text>
+          <text x="2" y={midY + 3} className="text-[9px] fill-[#827363] font-mono-tabular">
+            0.0
+          </text>
+          <text
+            x="2"
+            y={height - 5}
+            className="text-[10px] fill-[#827363] font-serif-sc font-bold"
+          >
+            黑优
+          </text>
+
+          <line
+            x1="28"
+            y1={midY}
+            x2={width - 8}
+            y2={midY}
+            stroke="var(--xq-border-strong)"
+            strokeWidth="1"
+            strokeDasharray="3 3"
+          />
+
+          <polygon points={areaCoords} fill="url(#evalAreaRed2)" />
+          <polyline
+            fill="none"
+            stroke="#C8372D"
+            strokeWidth="2"
+            points={lineCoords}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+
+          <line
+            x1={toX(currentPly)}
+            y1={5}
+            x2={toX(currentPly)}
+            y2={height - 5}
+            stroke="#D4AF37"
+            strokeWidth="1.5"
+          />
+
+          {points.map((pt) => {
+            const cx = toX(pt.ply);
+            const cy = toY(pt.score);
+            const isCurrent = pt.ply === currentPly;
+            const isMistake = pt.quality === '缓' || pt.quality === '败';
+
+            return (
+              <g
+                key={`graph-pt-${pt.ply}`}
+                className="cursor-pointer"
+                onClick={() => onSelectPly(pt.ply)}
+              >
+                <circle cx={cx} cy={cy} r={8} fill="transparent" />
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isCurrent ? 4.5 : isMistake ? 4 : 2.5}
+                  fill={
+                    isCurrent
+                      ? '#D4AF37'
+                      : pt.quality === '败'
+                      ? '#C8372D'
+                      : pt.quality === '缓'
+                      ? '#D06228'
+                      : pt.quality === '妙'
+                      ? '#2E7D5B'
+                      : '#EFE6D8'
+                  }
+                  stroke="#18120E"
+                  strokeWidth="1"
+                />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
   );
-}
+};

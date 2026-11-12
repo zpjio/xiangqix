@@ -419,7 +419,16 @@ pub fn engine_analyze_stream(
         }
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
-        host.go_infinite().map_err(|e| e.to_string())?;
+        let thinktype = opts.thinktype.unwrap_or(2);
+        let thinkdepth = opts.thinkdepth.unwrap_or(24);
+        if thinktype == 1 {
+            // Depth-capped stream: infos then bestmove (UI depth presets 18/24/30).
+            let timeout = Duration::from_secs(120);
+            host.go_thinktype(1, 0, thinkdepth, timeout)
+                .map_err(|e| e.to_string())?;
+        } else {
+            host.go_infinite().map_err(|e| e.to_string())?;
+        }
     }
 
     let state_arc = Arc::clone(&state);

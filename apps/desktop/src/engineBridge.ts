@@ -1,8 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { MultiPvLine } from "./components/EnginePanel";
 
-export type AnalysisLine = MultiPvLine & {
+export type AnalysisLine = {
+  multipv: number;
+  depth: number;
+  scoreCp: number;
+  nodes: number;
+  pv: string;
   hashfull?: number;
   bestmove?: string;
 };
@@ -205,18 +209,21 @@ export async function analyzeFen(opts: {
   };
 }
 
-/** Continuous MultiPV; listen via onEngineInfo. */
+/** Continuous MultiPV; listen via onEngineInfo. thinktype 2=infinite, 1=depth. */
 export async function analyzeFenStream(opts: {
   fen: string;
   multipv?: number;
   ponder?: boolean;
+  thinktype?: number;
+  thinkdepth?: number;
 }): Promise<void> {
   await invoke("engine_analyze_stream", {
     opts: {
       fen: opts.fen,
       multipv: opts.multipv ?? 3,
       ponder: opts.ponder ?? false,
-      thinktype: 2,
+      thinktype: opts.thinktype ?? 2,
+      thinkdepth: opts.thinkdepth ?? 24,
     },
   });
 }
@@ -598,6 +605,20 @@ export type ConnectPreviewDto = {
   meanLuma: number;
 };
 
+export type ConnectAutoSetupDto = {
+  scheme: ConnectSchemeDto;
+  originX: number;
+  originY: number;
+  cellW: number;
+  cellH: number;
+  matchScore: number;
+  healthLevel: string;
+  healthMessage: string;
+  openingKind: string;
+  openingMessage: string;
+  sideToMove: string;
+};
+
 export async function connectListPlatforms(): Promise<ConnectPlatformDto[]> {
   if (!inTauri()) {
     return [
@@ -905,6 +926,29 @@ export async function connectCalibrate(opts: {
   } catch {
     return false;
   }
+}
+
+export async function connectAutoSetup(opts?: {
+  name?: string;
+  platform?: string;
+  hintCell?: number;
+  useCalibratedGeo?: boolean;
+  lockClientSize?: boolean;
+  moveGesture?: "click" | "drag";
+}): Promise<ConnectAutoSetupDto> {
+  if (!inTauri()) {
+    throw new Error("预览模式无法自动截图校准");
+  }
+  return await invoke<ConnectAutoSetupDto>("connect_auto_setup", {
+    args: {
+      name: opts?.name ?? null,
+      platform: opts?.platform ?? null,
+      hintCell: opts?.hintCell ?? null,
+      useCalibratedGeo: opts?.useCalibratedGeo ?? false,
+      lockClientSize: opts?.lockClientSize ?? true,
+      moveGesture: opts?.moveGesture ?? "click",
+    },
+  });
 }
 
 export async function connectStart(): Promise<string | null> {

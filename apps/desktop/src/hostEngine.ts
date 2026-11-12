@@ -1,0 +1,133 @@
+/**
+ * Host-side engine helpers for the xiangqix-ui App shell.
+ */
+import {
+  analyzeFen,
+  analyzeFenStream,
+  getEngineInstallStatus,
+  installRecommendedEngine,
+  isTauriRuntime,
+  onEngineInfo,
+  onEngineInstallProgress,
+  openPikafishReleasePage,
+  probeEngine,
+  stopEngine,
+} from "./engineBridge";
+import { analysisLinesToMultiPv, boardFen } from "./fenAdapter";
+import type { Camp, EngineInstallStatus, MultiPVArrow, MultiPVLine, Piece } from "./types/xiangqi";
+
+export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus> {
+  if (!isTauriRuntime()) {
+    return "missing";
+  }
+  try {
+    const st = await getEngineInstallStatus();
+    if (st?.installed) return "ready";
+    const path = await probeEngine();
+    if (path) return "ready";
+  } catch {
+    /* missing */
+  }
+  return "missing";
+}
+
+export async function runRecommendedInstall(
+  onProgress: (pct: number) => void,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览无法安装引擎，请使用桌面客户端");
+  }
+  const unlisten = await onEngineInstallProgress((p) => {
+    const pct =
+      p.total > 0
+        ? Math.max(0, Math.min(100, Math.round((100 * p.loaded) / p.total)))
+        : 8;
+    onProgress(pct);
+  });
+  try {
+    await installRecommendedEngine();
+    onProgress(100);
+  } finally {
+    unlisten?.();
+  }
+}
+
+export async function openEngineDownloadPage(): Promise<void> {
+  await openPikafishReleasePage();
+}
+
+export type LiveAnalysis = {
+  lines: MultiPVLine[];
+  arrows: MultiPVArrow[];
+};
+
+export async function startLiveAnalysis(opts: {
+  pieces: Piece[];
+  turn: Camp;
+  multipv: number;
+  /** When set, use depth-capped analysis instead of infinite stream. */
+  thinkdepth?: number;
+  onUpdate: (data: LiveAnalysis) => void;
+}): Promise<() => void> {
+  const fen = boardFen(opts.pieces, opts.turn);
+  if (!isTauriRuntime()) {
+    opts.onUpdate({ lines: [], arrows: [] });
+    return () => undefined;
+  }
+
+  let active = true;
+  const unInfo = await onEngineInfo((payload) => {
+    if (!active) return;
+    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, payload.lines));
+  });
+
+  try {
+    await stopEngine();
+    const useDepth = typeof opts.thinkdepth === "number" && opts.thinkdepth > 0;
+    await analyzeFenStream({
+      fen,
+      multipv: opts.multipv,
+      ponder: false,
+      thinktype: useDepth ? 1 : 2,
+      thinkdepth: opts.thinkdepth ?? 24,
+    });
+  } catch (err) {
+    active = false;
+    unInfo();
+    throw err;
+  }
+
+  return () => {
+    active = false;
+    unInfo();
+    void stopEngine();
+  };
+}
+
+export async function stopLiveAnalysis(): Promise<void> {
+  await stopEngine();
+}
+
+/** One-shot engine move for play-vs-engine / hint. */
+export async function engineBestMove(opts: {
+  fen: string;
+  multipv?: number;
+  thinktype?: number;
+  thinktimeSec?: number;
+  thinkdepth?: number;
+  movetimeMs?: number;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await analyzeFen({
+    fen: opts.fen,
+    multipv: opts.multipv ?? 1,
+    thinktype: opts.thinktype ?? 0,
+    thinktimeSec: opts.thinktimeSec ?? 1,
+    thinkdepth: opts.thinkdepth ?? 12,
+    movetimeMs: opts.movetimeMs ?? 800,
+    ponder: false,
+  });
+  return result.bestmove || result.lines[0]?.bestmove || null;
+}
+
+export { isTauriRuntime };

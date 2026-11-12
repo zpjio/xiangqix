@@ -1,5 +1,3 @@
-import type { ThinkMode } from "./components/EnginePanel";
-import type { ReviewSpeed } from "./components/BoardNav";
 import type { GameReviewProfile } from "./gameReview";
 import {
   DEFAULT_PLAY_DIFFICULTY,
@@ -9,10 +7,19 @@ import {
   type PlayDifficultyId,
   type PlayHumanSideChoice,
 } from "./playVsEngine";
+import type {
+  AppTheme,
+  BoardTheme,
+  FontScale,
+  PieceCraftStyle,
+} from "./types/xiangqi";
 
 const KEY = "xiangqix.desktop.prefs.v1";
 
-export type UiScale = "standard" | "large" | "xlarge";
+export type UiScale = FontScale;
+export type UiTheme = AppTheme;
+export type ThinkMode = "infinite" | "movetime" | "depth";
+export type ReviewSpeed = "slow" | "normal" | "fast";
 
 export type DesktopPrefs = {
   multipv: number;
@@ -29,17 +36,19 @@ export type DesktopPrefs = {
   rememberFen: boolean;
   lastFen: string;
   uiScale: UiScale;
+  uiTheme: UiTheme;
   sidebarOpen: boolean;
-  /** Procedural move SFX; default on. */
   soundEnabled: boolean;
-  /** Last 人机对弈 seat choice in the new-game dialog. */
   playHumanSide: PlayHumanSideChoice;
   playDifficulty: PlayDifficultyId;
   playPeekAnalysis: boolean;
-  /** Auto-review ply advance speed (not Connect 自动走棋). */
   reviewSpeed: ReviewSpeed;
-  /** Whole-game analysis think profile (浅 / 标准). */
   gameReviewProfile: GameReviewProfile;
+  boardTheme: BoardTheme;
+  craftStyle: PieceCraftStyle;
+  threatRadar: boolean;
+  useTraditionalChar: boolean;
+  engineDepthPreset: 18 | 24 | 30;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -57,6 +66,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   rememberFen: false,
   lastFen: "",
   uiScale: "standard",
+  uiTheme: "dark",
   sidebarOpen: true,
   soundEnabled: true,
   playHumanSide: DEFAULT_PLAY_SIDE,
@@ -64,6 +74,11 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   playPeekAnalysis: false,
   reviewSpeed: "normal",
   gameReviewProfile: "standard",
+  boardTheme: "xuan-rosewood",
+  craftStyle: "boxwood-ebony",
+  threatRadar: false,
+  useTraditionalChar: false,
+  engineDepthPreset: 24,
 };
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
@@ -79,6 +94,30 @@ function parseReviewSpeed(v: unknown): ReviewSpeed {
 function parseUiScale(v: unknown): UiScale {
   if (v === "large" || v === "xlarge" || v === "standard") return v;
   return DEFAULT_PREFS.uiScale;
+}
+
+function parseUiTheme(v: unknown): UiTheme {
+  if (v === "light" || v === "dark") return v;
+  return DEFAULT_PREFS.uiTheme;
+}
+
+function parseBoardTheme(v: unknown): BoardTheme {
+  if (v === "xuan-rosewood" || v === "imperial-lacquer" || v === "song-celadon") {
+    return v;
+  }
+  return DEFAULT_PREFS.boardTheme;
+}
+
+function parseCraftStyle(v: unknown): PieceCraftStyle {
+  if (v === "boxwood-ebony" || v === "ebony-gilt" || v === "mutton-jade") {
+    return v;
+  }
+  return DEFAULT_PREFS.craftStyle;
+}
+
+function parseDepthPreset(v: unknown): 18 | 24 | 30 {
+  if (v === 18 || v === 24 || v === 30) return v;
+  return DEFAULT_PREFS.engineDepthPreset;
 }
 
 export function loadPrefs(): DesktopPrefs {
@@ -108,6 +147,7 @@ export function loadPrefs(): DesktopPrefs {
       rememberFen: Boolean(parsed.rememberFen),
       lastFen: String(parsed.lastFen ?? ""),
       uiScale: parseUiScale(parsed.uiScale),
+      uiTheme: parseUiTheme(parsed.uiTheme),
       sidebarOpen:
         typeof parsed.sidebarOpen === "boolean"
           ? parsed.sidebarOpen
@@ -121,13 +161,18 @@ export function loadPrefs(): DesktopPrefs {
         : DEFAULT_PREFS.playHumanSide,
       playDifficulty: isPlayDifficultyId(parsed.playDifficulty)
         ? parsed.playDifficulty
-        : DEFAULT_PREFS.playDifficulty,
+        : DEFAULT_PLAY_DIFFICULTY,
       playPeekAnalysis:
         typeof parsed.playPeekAnalysis === "boolean"
           ? parsed.playPeekAnalysis
           : DEFAULT_PREFS.playPeekAnalysis,
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
       gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
+      boardTheme: parseBoardTheme(parsed.boardTheme),
+      craftStyle: parseCraftStyle(parsed.craftStyle),
+      threatRadar: Boolean(parsed.threatRadar),
+      useTraditionalChar: Boolean(parsed.useTraditionalChar),
+      engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -143,5 +188,15 @@ export function savePrefs(prefs: DesktopPrefs): void {
 }
 
 export function applyUiScale(scale: UiScale): void {
+  document.documentElement.dataset.fontScale = scale;
   document.documentElement.dataset.uiScale = scale;
+}
+
+export function applyUiTheme(theme: UiTheme): void {
+  document.documentElement.dataset.theme = theme;
+  if (theme === "dark") {
+    document.documentElement.classList.add("dark");
+  } else {
+    document.documentElement.classList.remove("dark");
+  }
 }

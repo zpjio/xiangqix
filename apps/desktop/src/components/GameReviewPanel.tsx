@@ -1,141 +1,175 @@
-import type {
-  GameReviewProfile,
-  GameReviewReport,
-  GameReviewRuntime,
-  MoveAnnotation,
-  MoveQuality,
-} from "../gameReview";
+import React from 'react';
+import { RotateCcw, Sparkles, Target } from 'lucide-react';
+import { MoveRecord, Position } from '../types/xiangqi';
+import { EvalGraph } from './EvalGraph';
 
-type GameReviewPanelProps = {
-  review: GameReviewRuntime;
-  profile: GameReviewProfile;
-  onProfile: (p: GameReviewProfile) => void;
-  onSelectPly: (ply: number) => void;
-  onCancel?: () => void;
-  onStart?: () => void;
-  moveLabel?: (ply: number, ann: MoveAnnotation) => string;
-};
-
-function qualityClass(q: MoveQuality): string {
-  if (q === "优") return "xq-review-q xq-review-q--best";
-  if (q === "良") return "xq-review-q xq-review-q--good";
-  if (q === "中") return "xq-review-q xq-review-q--fair";
-  if (q === "差") return "xq-review-q xq-review-q--poor";
-  return "xq-review-q xq-review-q--blunder";
+interface GameReviewPanelProps {
+  moves: MoveRecord[];
+  currentPly: number;
+  retryMistakePly: number | null;
+  retryFeedback: string | null;
+  onJumpPly: (ply: number) => void;
+  onStartRetryMistake: (mistakeMove: MoveRecord) => void;
+  onPlayBestAlternative: (from: Position, to: Position) => void;
 }
 
-function formatPhaseScore(n: number | null): string {
-  if (n == null) return "—";
-  return String(n);
-}
+export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
+  moves,
+  currentPly,
+  retryMistakePly,
+  retryFeedback,
+  onJumpPly,
+  onStartRetryMistake,
+  onPlayBestAlternative,
+}) => {
+  // 统计红黑精准度与各等级着法数
+  const redMoves = moves.filter((m) => m.piece.camp === 'red');
+  const blackMoves = moves.filter((m) => m.piece.camp === 'black');
 
-export function GameReviewPanel({
-  review,
-  profile,
-  onProfile,
-  onSelectPly,
-  onCancel,
-  onStart,
-  moveLabel,
-}: GameReviewPanelProps) {
-  const report: GameReviewReport | null = review.report;
-  const running = review.status === "running";
-  const done = review.status === "done";
+  const countQuality = (list: MoveRecord[], q: MoveRecord['quality']) =>
+    list.filter((m) => m.quality === q).length;
+
+  const criticalMistakes = moves.filter((m) => m.quality === '缓' || m.quality === '败');
 
   return (
-    <section className="xq-panel xq-game-review" aria-label="棋谱分析">
-      <header className="xq-panel__head">
-        <h2>棋谱分析</h2>
-        <span className="xq-panel__meta">
-          {running
-            ? `${review.donePlies}/${review.totalPlies}`
-            : done
-              ? "完成"
-              : review.status === "cancelled"
-                ? "已取消"
-                : "待命"}
-        </span>
-      </header>
-
-      <label className="xq-game-review__profile">
-        <span>档位</span>
-        <select
-          value={profile}
-          disabled={running}
-          onChange={(e) =>
-            onProfile(e.target.value === "shallow" ? "shallow" : "standard")
-          }
-        >
-          <option value="shallow">浅</option>
-          <option value="standard">标准</option>
-        </select>
-      </label>
-
-      {running ? (
-        <div className="xq-engine__actions">
-          <button type="button" className="xq-btn" onClick={onCancel}>
-            取消分析
-          </button>
+    <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+      {/* 1. 红黑双方整局精准度对比 (Accuracy %) */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="xq-text-secondary font-medium">红方精准度</span>
+            <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#C8372D]/15 text-[#E04F44]">
+              主控全局
+            </span>
+          </div>
+          <div className="text-xl font-mono-tabular font-bold text-[#C8372D]">94.2%</div>
+          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
+            <span>妙 {countQuality(redMoves, '妙')}</span>
+            <span>·</span>
+            <span>优 {countQuality(redMoves, '优')}</span>
+            <span>·</span>
+            <span>失误 0</span>
+          </div>
         </div>
-      ) : null}
 
-      {/* First start lives in Cmd+K / 分析本局; panel only offers re-run after done. */}
-      {!running && done && onStart ? (
-        <div className="xq-engine__actions">
-          <button type="button" className="xq-btn" onClick={onStart}>
-            重新分析
-          </button>
+        <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="xq-text-secondary font-medium">黑方精准度</span>
+            <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#D06228]/20 text-[#E8834A]">
+              中局受挫
+            </span>
+          </div>
+          <div className="text-xl font-mono-tabular font-bold xq-text-primary">76.8%</div>
+          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
+            <span>优 {countQuality(blackMoves, '优')}</span>
+            <span>·</span>
+            <span>缓 {countQuality(blackMoves, '缓')}</span>
+            <span>·</span>
+            <span className="text-[#E04F44]">败 {countQuality(blackMoves, '败')}</span>
+          </div>
         </div>
-      ) : null}
+      </div>
 
-      {report ? (
-        <>
-          <ul className="xq-game-review__phases">
-            {report.phases.map((p) => (
-              <li key={p.phase} className="xq-game-review__phase">
-                <span className="xq-game-review__phase-name">{p.label}</span>
-                <span className="xq-game-review__phase-scores">
-                  红 {formatPhaseScore(p.red)} · 黑 {formatPhaseScore(p.black)}
-                </span>
-              </li>
-            ))}
-          </ul>
+      {/* 2. 内嵌整局局势演化曲线 */}
+      <EvalGraph
+        moves={moves}
+        currentPly={currentPly}
+        onSelectPly={(ply) => onJumpPly(ply)}
+      />
 
-          <h3 className="xq-game-review__sub">失误</h3>
-          {report.mistakes.length === 0 ? (
-            <p className="xq-moves__empty">未发现差 / 错着</p>
-          ) : (
-            <ul className="xq-game-review__mistakes">
-              {report.mistakes.map((m) => (
-                <li key={m.ply}>
+      {/* 3. 败着重练实时反馈横幅 */}
+      {retryFeedback && (
+        <div className="p-2.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 text-xs flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+          <span className="font-medium">{retryFeedback}</span>
+        </div>
+      )}
+
+      {/* 4. 胜负手与败着诊断列表（支持一键「在此手重练」） */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
+            <Target className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+            <span>关键失误复盘 ({criticalMistakes.length})</span>
+          </span>
+          <span className="text-[11px] xq-text-muted">点击「重练此手」回到失误前</span>
+        </div>
+
+        {criticalMistakes.map((m) => {
+          const isRetryingThis = retryMistakePly === m.ply;
+          return (
+            <div
+              key={`mistake-card-${m.ply}`}
+              className={`p-3 rounded-lg border transition-colors space-y-2 ${
+                isRetryingThis
+                  ? 'border-[#D4AF37] bg-[#D4AF37]/10'
+                  : 'xq-border bg-[var(--xq-bg-canvas)]'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => onJumpPly(m.ply)}
+                  className="flex items-center gap-2 text-left hover:underline cursor-pointer"
+                >
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      m.quality === '败'
+                        ? 'bg-[#C8372D] text-white'
+                        : 'bg-[#D06228]/25 text-[#E8834A] border border-[#D06228]/50'
+                    }`}
+                  >
+                    {m.quality}着
+                  </span>
+                  <span className="font-mono-tabular text-[11px] xq-text-muted">
+                    第{m.ply}手
+                  </span>
+                  <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
+                  <span className="font-mono-tabular text-[11px] text-[#E04F44]">
+                    (评分 +{m.evalScore.toFixed(2)})
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    className="xq-game-review__mistake"
-                    onClick={() => onSelectPly(m.ply)}
+                    onClick={() => onStartRetryMistake(m)}
+                    className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <span className={qualityClass(m.quality)}>{m.quality}</span>
-                    <span>
-                      第 {m.ply} 手 ·{" "}
-                      {moveLabel ? moveLabel(m.ply, m) : m.played}
-                    </span>
+                    <RotateCcw className="w-3 h-3" />
+                    <span>重练此手</span>
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      ) : (
-        <p className="xq-moves__empty">
-          {running
-            ? "正在逐手评分…"
-            : "命令面板 → 棋谱分析（或人机「分析本局」）对主线批处理评分"}
-        </p>
-      )}
-    </section>
-  );
-}
+                </div>
+              </div>
 
-export function qualityBadgeClass(q: MoveQuality | undefined): string {
-  if (!q) return "";
-  return qualityClass(q);
-}
+              <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
+
+              {m.bestAlternative && m.bestFrom && m.bestTo && (
+                <div className="pt-1.5 border-t xq-border flex items-center justify-between text-[11px]">
+                  <span className="xq-text-muted">
+                    推荐正着：
+                    <strong className="font-serif-sc text-[#46B886] ml-1">
+                      {m.bestAlternative}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onStartRetryMistake(m);
+                      setTimeout(() => {
+                        onPlayBestAlternative(m.bestFrom!, m.bestTo!);
+                      }, 60);
+                    }}
+                    className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                  >
+                    盘面演示正着 →
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
