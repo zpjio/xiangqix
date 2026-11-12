@@ -3858,7 +3858,11 @@ function App() {
                 onProfile={setGameReviewProfile}
                 onSelectPly={(ply) => void navigatePly(ply)}
                 onCancel={() => void cancelGameReview()}
-                onStart={() => void startGameReview()}
+                onStart={
+                  gameReview.status === "done"
+                    ? () => void startGameReview()
+                    : undefined
+                }
                 moveLabel={(ply, ann) => {
                   const m = game.moves.find((x) => x.ply === ply);
                   return m?.san ?? ann.played;

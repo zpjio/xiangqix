@@ -79,14 +79,11 @@ export function GameReviewPanel({
         </div>
       ) : null}
 
-      {!running && onStart ? (
+      {/* First start lives in Cmd+K / 分析本局; panel only offers re-run after done. */}
+      {!running && done && onStart ? (
         <div className="xq-engine__actions">
-          <button
-            type="button"
-            className="xq-btn xq-btn--primary"
-            onClick={onStart}
-          >
-            {done ? "重新分析" : "开始棋谱分析"}
+          <button type="button" className="xq-btn" onClick={onStart}>
+            重新分析
           </button>
         </div>
       ) : null}
@@ -131,7 +128,7 @@ export function GameReviewPanel({
         <p className="xq-moves__empty">
           {running
             ? "正在逐手评分…"
-            : "对当前主线批处理评分，生成局势图与简报"}
+            : "命令面板 → 棋谱分析（或人机「分析本局」）对主线批处理评分"}
         </p>
       )}
     </section>
