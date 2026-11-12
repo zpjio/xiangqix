@@ -688,6 +688,7 @@ pub fn games_import_pgn(
                 &cols.moves_uci,
                 cols.ply_count,
                 &headers_to_json(&cols.headers),
+                "",
             )?;
             ids.push(id);
         }

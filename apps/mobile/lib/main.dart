@@ -11,19 +11,57 @@ void main() {
 const startFen =
     'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
 
+/// Bundled piece/board face (see `fonts/xq-piece-sc.ttf`), then system CJK.
+const _xqFontFamily = 'XiangqiX Board';
+const _xqFontFallbacks = <String>[
+  'Noto Serif CJK SC',
+  'Noto Serif SC',
+  'Source Han Serif SC',
+  'Noto Sans CJK SC',
+  'Noto Sans SC',
+  'Droid Sans Fallback',
+  'PingFang SC',
+  'Microsoft YaHei',
+  'sans-serif',
+];
+
+TextStyle _xqTextStyle({
+  required double fontSize,
+  required Color color,
+  FontWeight fontWeight = FontWeight.w700,
+}) {
+  return TextStyle(
+    fontSize: fontSize,
+    color: color,
+    fontWeight: fontWeight,
+    fontFamily: _xqFontFamily,
+    fontFamilyFallback: _xqFontFallbacks,
+  );
+}
+
 class XiangqiXMobileApp extends StatelessWidget {
   const XiangqiXMobileApp({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final base = ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF8B4513),
+        brightness: Brightness.light,
+      ),
+      useMaterial3: true,
+    );
     return MaterialApp(
       title: '象棋X',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF8B4513),
-          brightness: Brightness.light,
+      theme: base.copyWith(
+        textTheme: base.textTheme.apply(
+          fontFamily: _xqFontFamily,
+          fontFamilyFallback: _xqFontFallbacks,
         ),
-        useMaterial3: true,
+        primaryTextTheme: base.primaryTextTheme.apply(
+          fontFamily: _xqFontFamily,
+          fontFamilyFallback: _xqFontFallbacks,
+        ),
       ),
       home: const HomeShell(),
     );
@@ -138,79 +176,107 @@ class BoardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        AspectRatio(
-          aspectRatio: 9 / 10,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFD4B07A), Color(0xFFC49A5C)],
-              ),
-              borderRadius: BorderRadius.circular(2),
-              border: Border.all(color: const Color(0xFF2A1C10), width: 3),
-            ),
-            child: CustomPaint(painter: MiniBoardPainter(fen)),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Text(analysis, style: Theme.of(context).textTheme.bodyLarge),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: analyzing ? null : onAnalyze,
-          child: Text(analyzing ? '分析中…' : '短时分析'),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton(
-          onPressed: () async {
-            final controller = TextEditingController(text: fen);
-            final ok = await showModalBottomSheet<bool>(
-              context: context,
-              isScrollControlled: true,
-              builder: (ctx) {
-                return Padding(
-                  padding: EdgeInsets.only(
-                    left: 16,
-                    right: 16,
-                    top: 16,
-                    bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text('导入 FEN', style: Theme.of(ctx).textTheme.titleMedium),
-                      TextField(controller: controller, maxLines: 3),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('应用'),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                var width = constraints.maxWidth;
+                var height = width * 10 / 9;
+                if (height > constraints.maxHeight) {
+                  height = constraints.maxHeight;
+                  width = height * 9 / 10;
+                }
+                return Center(
+                  child: SizedBox(
+                    width: width,
+                    height: height,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFFD4B07A), Color(0xFFC49A5C)],
+                        ),
+                        borderRadius: BorderRadius.circular(2),
+                        border: Border.all(
+                          color: const Color(0xFF2A1C10),
+                          width: 3,
+                        ),
                       ),
-                    ],
+                      child: CustomPaint(painter: MiniBoardPainter(fen)),
+                    ),
                   ),
                 );
               },
-            );
-            if (ok == true) onFen(controller.text.trim());
-          },
-          child: const Text('导入 FEN'),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton(
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: fen));
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('FEN 已复制')),
-              );
-            }
-          },
-          child: const Text('复制 FEN'),
-        ),
-      ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(analysis, style: Theme.of(context).textTheme.bodyLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                onPressed: analyzing ? null : onAnalyze,
+                child: Text(analyzing ? '分析中…' : '短时分析'),
+              ),
+              OutlinedButton(
+                onPressed: () async {
+                  final controller = TextEditingController(text: fen);
+                  final ok = await showModalBottomSheet<bool>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (ctx) {
+                      return Padding(
+                        padding: EdgeInsets.only(
+                          left: 16,
+                          right: 16,
+                          top: 16,
+                          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '导入 FEN',
+                              style: Theme.of(ctx).textTheme.titleMedium,
+                            ),
+                            TextField(controller: controller, maxLines: 3),
+                            const SizedBox(height: 8),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('应用'),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  );
+                  if (ok == true) onFen(controller.text.trim());
+                },
+                child: const Text('导入 FEN'),
+              ),
+              OutlinedButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: fen));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('FEN 已复制')),
+                    );
+                  }
+                },
+                child: const Text('复制 FEN'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -318,11 +384,9 @@ class MiniBoardPainter extends CustomPainter {
     canvas.drawRect(Rect.fromPoints(p(0, 0), p(8, 9)), rim);
 
     final riverY = (p(0, 4).dy + p(0, 5).dy) / 2;
-    final riverStyle = TextStyle(
-      color: const Color(0xFF5A3D22).withValues(alpha: 0.85),
+    final riverStyle = _xqTextStyle(
       fontSize: cellW * 0.42,
-      fontWeight: FontWeight.w700,
-      fontFamily: 'Noto Serif SC',
+      color: const Color(0xFF5A3D22).withValues(alpha: 0.85),
     );
     for (final entry in [
       ('楚河', (p(0, 4).dx + p(3, 4).dx) / 2),
@@ -361,13 +425,11 @@ class MiniBoardPainter extends CustomPainter {
         final tp = TextPainter(
           text: TextSpan(
             text: label,
-            style: TextStyle(
+            style: _xqTextStyle(
               fontSize: cellW * 0.42,
               color: isRed
                   ? const Color(0xFFB02020)
                   : const Color(0xFF1A1512),
-              fontWeight: FontWeight.w700,
-              fontFamily: 'Noto Serif SC',
             ),
           ),
           textDirection: TextDirection.ltr,
