@@ -530,6 +530,8 @@ export type ConnectPlatformDto = {
   displayName: string;
   defaultSchemeDir: string;
   defaultCell?: number | null;
+  assumeAnimation?: boolean;
+  experimental?: boolean;
 };
 
 export type ConnectWindowDto = {
@@ -559,6 +561,41 @@ export type ConnectSchemeDto = {
   name: string;
   platform: string;
   path: string;
+  healthLevel?: string | null;
+  healthMessage?: string | null;
+  lockClientSize?: boolean;
+  moveGesture?: string;
+};
+
+export type ConnectDetectTargetDto = {
+  platformId: string;
+  platformName: string;
+  hwnd: number;
+  title: string;
+  exeName: string;
+  experimental: boolean;
+};
+
+export type ConnectSchemeHealthDto = {
+  level: string;
+  message: string;
+  pieceCount: number;
+  templateCount: number;
+  reasons: string[];
+  openingKind?: string | null;
+  openingMessage?: string | null;
+  sideToMove?: string | null;
+};
+
+export type ConnectPreviewDto = {
+  width: number;
+  height: number;
+  originX?: number | null;
+  originY?: number | null;
+  cellW?: number | null;
+  cellH?: number | null;
+  previewDataUrl?: string | null;
+  meanLuma: number;
 };
 
 export async function connectListPlatforms(): Promise<ConnectPlatformDto[]> {
@@ -658,6 +695,156 @@ export async function connectArmPickOrigin(
     return await invoke<string>("connect_arm_pick_origin", { cell: cell ?? null });
   } catch (e) {
     return String(e);
+  }
+}
+
+export async function connectArmPickDualOrigin(): Promise<string | null> {
+  if (!inTauri()) return "双角标定仅在桌面壳 Windows 可用";
+  try {
+    return await invoke<string>("connect_arm_pick_dual_origin");
+  } catch (e) {
+    return String(e);
+  }
+}
+
+export async function connectDetectTargets(): Promise<ConnectDetectTargetDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectDetectTargetDto[]>("connect_detect_targets");
+  } catch {
+    return [];
+  }
+}
+
+export async function connectListUserSchemes(): Promise<ConnectSchemeDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<ConnectSchemeDto[]>("connect_list_user_schemes");
+  } catch {
+    return [];
+  }
+}
+
+export async function connectSaveUserScheme(opts: {
+  name: string;
+  platform: string;
+  lockClientSize?: boolean;
+  moveGesture?: "click" | "drag";
+  sample?: boolean;
+}): Promise<ConnectSchemeDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectSchemeDto>("connect_save_user_scheme", {
+      args: {
+        name: opts.name,
+        platform: opts.platform,
+        lockClientSize: opts.lockClientSize ?? true,
+        moveGesture: opts.moveGesture ?? "click",
+        sample: opts.sample ?? true,
+      },
+    });
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
+
+export async function connectDeleteUserScheme(path: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("connect_delete_user_scheme", { path });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function connectSchemeHealth(
+  path?: string,
+): Promise<ConnectSchemeHealthDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectSchemeHealthDto>("connect_scheme_health", {
+      path: path ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function connectExportSchemeZip(
+  path: string,
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string>("connect_export_scheme_zip", { path });
+  } catch {
+    return null;
+  }
+}
+
+export async function connectImportSchemeZip(): Promise<ConnectSchemeDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectSchemeDto>("connect_import_scheme_zip");
+  } catch {
+    return null;
+  }
+}
+
+export async function connectPreviewFrame(): Promise<ConnectPreviewDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectPreviewDto>("connect_preview_frame");
+  } catch {
+    return null;
+  }
+}
+
+export async function connectSetMintime(ms: number): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_mintime", { ms });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectSetWaitAnimate(ms: number): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_wait_animate", { ms });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectSetStableFrames(n: number): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_stable_frames", { n });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectSetLockSize(lock: boolean): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_lock_size", { lock });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function connectSetMoveGesture(
+  gesture: "click" | "drag",
+): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("connect_set_move_gesture", { gesture });
+  } catch {
+    /* ignore */
   }
 }
 

@@ -16,15 +16,19 @@ pub use image_classify::{
 };
 pub use input::{parse_uci_move, uci_to_cell_centers, BoardInput, MockBoardInput, Win32BoardInput};
 pub use platform::{
-    builtin_platforms, platform_by_id, window_matches_platform, PlatformDescriptor, WindowMatcher,
+    builtin_platforms, detect_connect_targets, platform_by_id, window_matches_platform,
+    DetectedConnectTarget, PlatformDescriptor, WindowMatcher,
 };
 pub use scheme::{
-    list_scheme_dirs, load_pgm, load_scheme_pack, save_manifest, save_pgm, save_template_pgm,
-    LoadedScheme, SchemeManifest, SchemeTemplateEntry,
+    allocate_user_scheme_dir, default_schemes_root, default_user_schemes_root, delete_scheme_dir,
+    evaluate_scheme_health, export_scheme_zip, import_scheme_zip, list_scheme_dirs, load_pgm,
+    load_scheme_pack, save_manifest, save_pgm, save_template_pgm, LoadedScheme, MoveGesture,
+    SchemeHealthLevel, SchemeHealthReport, SchemeManifest, SchemeTemplateEntry,
 };
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConnectSchemeMeta {
@@ -295,6 +299,123 @@ pub fn origin_from_a0_center(cx: u32, cy: u32, cell_w: u32, cell_h: u32) -> (u32
     (origin_x, origin_y)
 }
 
+/// Dual-corner calibration: a0 (red 車) + i9 (black 車) centers → geometry.
+pub fn geometry_from_a0_i9(
+    a0_cx: u32,
+    a0_cy: u32,
+    i9_cx: u32,
+    i9_cy: u32,
+) -> Result<BoardGeometry, String> {
+    if i9_cx <= a0_cx || a0_cy <= i9_cy {
+        return Err("双角标定：请先点左下角紅車，再点右上角黑車".into());
+    }
+    let cell_w = ((i9_cx - a0_cx) as f64 / 8.0).round().max(1.0) as u32;
+    let cell_h = ((a0_cy - i9_cy) as f64 / 9.0).round().max(1.0) as u32;
+    let origin_x = a0_cx.saturating_sub(cell_w / 2);
+    let origin_y = i9_cy.saturating_sub(cell_h / 2);
+    Ok(BoardGeometry {
+        origin_x,
+        origin_y,
+        cell_w,
+        cell_h,
+    })
+}
+
+pub fn count_pieces(grid: &[[char; 9]; 10]) -> u32 {
+    grid.iter().flatten().filter(|&&c| c != '.').count() as u32
+}
+
+pub fn starting_grid() -> [[char; 9]; 10] {
+    let mut grid = [['.'; 9]; 10];
+    for ((f, r), p) in starting_piece_map() {
+        grid[r as usize][f as usize] = p;
+    }
+    grid
+}
+
+/// Infer opening side / first-move state from a classified grid.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpeningInference {
+    pub side_to_move: char,
+    pub message: String,
+    /// start | opponent_moved | midgame
+    pub kind: String,
+}
+
+pub fn infer_opening_from_grid(grid: &[[char; 9]; 10]) -> OpeningInference {
+    let start = starting_grid();
+    if *grid == start {
+        return OpeningInference {
+            side_to_move: 'w',
+            message: "已认出：开局，红方先行".into(),
+            kind: "start".into(),
+        };
+    }
+    if let Some(uci) = diff_grids_to_uci(&start, grid) {
+        // One legal-looking relocation from start → opponent (or red) already moved.
+        let _ = uci;
+        return OpeningInference {
+            side_to_move: 'b',
+            message: "已认出：对方刚走完一手".into(),
+            kind: "opponent_moved".into(),
+        };
+    }
+    OpeningInference {
+        side_to_move: 'w',
+        message: "中途连线：请确认下一手是红还是黑".into(),
+        kind: "midgame".into(),
+    }
+}
+
+pub fn frame_mean_luma(frame: &GrayImage) -> u8 {
+    if frame.pixels.is_empty() {
+        return 0;
+    }
+    let sum: u64 = frame.pixels.iter().map(|&p| p as u64).sum();
+    (sum / frame.pixels.len() as u64) as u8
+}
+
+/// Reject frames that are likely blacked-out or washed out.
+pub fn antishade_reject(frame: &GrayImage, dark: u8, bright: u8) -> Option<&'static str> {
+    let m = frame_mean_luma(frame);
+    if m <= dark {
+        return Some("画面过暗，可能被遮挡或最小化");
+    }
+    if m >= bright {
+        return Some("画面过亮，请检查截屏");
+    }
+    None
+}
+
+/// Downscale grayscale frame to PNG bytes (for UI preview).
+pub fn gray_to_png_bytes(frame: &GrayImage, max_side: u32) -> Result<Vec<u8>, String> {
+    use image::{ImageBuffer, ImageEncoder, Luma};
+    let scale = (frame.width.max(frame.height) as f32 / max_side.max(1) as f32).max(1.0);
+    let w = ((frame.width as f32) / scale).round().max(1.0) as u32;
+    let h = ((frame.height as f32) / scale).round().max(1.0) as u32;
+    let mut img: ImageBuffer<Luma<u8>, Vec<u8>> = ImageBuffer::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = ((x as f32) * scale) as u32;
+            let sy = ((y as f32) * scale) as u32;
+            let v = frame
+                .get(
+                    sx.min(frame.width.saturating_sub(1)),
+                    sy.min(frame.height.saturating_sub(1)),
+                )
+                .unwrap_or(0);
+            img.put_pixel(x, y, Luma([v]));
+        }
+    }
+    let mut buf = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+    encoder
+        .write_image(img.as_raw(), w, h, image::ExtendedColorType::L8)
+        .map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
 #[derive(Clone, Debug)]
 pub struct Template {
     pub id: String,
@@ -336,7 +457,7 @@ pub fn find_template(hay: &GrayImage, needle: &GrayImage, max_sad: u64) -> Optio
     best
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct BoardGeometry {
     /// Top-left of a0-equivalent cell in capture coords.
     pub origin_x: u32,
@@ -541,9 +662,25 @@ pub struct ConnectSession<C: ScreenCapture> {
     pub side_to_move: char,
     pub max_sad: u64,
     pub click_interval_ms: u64,
+    /// Require N identical classified frames before accepting a change.
+    pub stable_frames: u32,
+    /// Minimum ms between accepted board changes.
+    pub mintime_ms: u64,
+    /// Wait after a change is first seen (animation settle).
+    pub wait_animate_ms: u64,
+    pub forbid_minimized: bool,
+    pub antishade: bool,
+    pub lock_client_size: bool,
+    pub locked_window_w: Option<u32>,
+    pub locked_window_h: Option<u32>,
+    pub move_gesture: MoveGesture,
     pub hwnd: Option<usize>,
     capture: C,
     input: Option<Box<dyn BoardInput>>,
+    pending_grid: Option<[[char; 9]; 10]>,
+    pending_count: u32,
+    pending_since: Option<Instant>,
+    last_accept_at: Option<Instant>,
 }
 
 impl<C: ScreenCapture> ConnectSession<C> {
@@ -558,9 +695,23 @@ impl<C: ScreenCapture> ConnectSession<C> {
             side_to_move: 'w',
             max_sad: 80,
             click_interval_ms: 150,
+            stable_frames: 2,
+            mintime_ms: 80,
+            wait_animate_ms: 0,
+            forbid_minimized: true,
+            // Off by default so Mock/synthetic frames are not rejected; enable on Win32 attach.
+            antishade: false,
+            lock_client_size: false,
+            locked_window_w: None,
+            locked_window_h: None,
+            move_gesture: MoveGesture::Click,
             hwnd: None,
             capture,
             input: None,
+            pending_grid: None,
+            pending_count: 0,
+            pending_since: None,
+            last_accept_at: None,
         }
     }
 
@@ -600,6 +751,15 @@ impl<C: ScreenCapture> ConnectSession<C> {
         if let Some(geo) = loaded.geometry {
             self.geometry = Some(geo);
         }
+        self.lock_client_size = loaded.manifest.lock_client_size;
+        self.locked_window_w = loaded.manifest.window_w;
+        self.locked_window_h = loaded.manifest.window_h;
+        self.move_gesture = loaded.manifest.move_gesture;
+        if let Some(p) = platform_by_id(&loaded.manifest.platform) {
+            if self.wait_animate_ms == 0 && p.assume_animation {
+                self.wait_animate_ms = 120;
+            }
+        }
     }
 
     pub fn calibrate(&mut self, geometry: BoardGeometry) {
@@ -624,20 +784,19 @@ impl<C: ScreenCapture> ConnectSession<C> {
     pub fn play_uci(&mut self, uci: &str) -> Result<(), String> {
         let geo = self
             .geometry
-            .clone()
             .ok_or_else(|| "请先完成棋盘标定".to_string())?;
         let input = self
             .input
             .as_mut()
             .ok_or_else(|| "未附加目标窗口输入".to_string())?;
-        input.play_uci(&geo, uci, self.click_interval_ms)
+        let drag = matches!(self.move_gesture, MoveGesture::Drag);
+        input.play_uci_gesture(&geo, uci, self.click_interval_ms, drag)
     }
 
     /// Capture one frame, sample start-position templates, optionally save to dir.
     pub fn sample_start_templates(&mut self, save_dir: Option<&Path>) -> Result<usize, String> {
         let geo = self
             .geometry
-            .clone()
             .ok_or_else(|| "请先完成棋盘标定".to_string())?;
         let frame = self.capture.capture()?;
         let templates = sample_templates_from_start(&frame, &geo)?;
@@ -653,42 +812,101 @@ impl<C: ScreenCapture> ConnectSession<C> {
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| "sampled".into());
-            let mut man = SchemeManifest {
-                name,
-                platform,
-                origin_x: Some(geo.origin_x),
-                origin_y: Some(geo.origin_y),
-                cell_w: Some(geo.cell_w),
-                cell_h: Some(geo.cell_h),
-                window_w: Some(frame.width),
-                window_h: Some(frame.height),
-                templates: Vec::new(),
-                template_hashes: Default::default(),
-            };
+            let mut man = SchemeManifest::new(name, platform);
+            man.origin_x = Some(geo.origin_x);
+            man.origin_y = Some(geo.origin_y);
+            man.cell_w = Some(geo.cell_w);
+            man.cell_h = Some(geo.cell_h);
+            man.window_w = Some(frame.width);
+            man.window_h = Some(frame.height);
+            man.lock_client_size = self.lock_client_size;
+            man.move_gesture = self.move_gesture;
             for t in &templates {
                 save_template_pgm(dir, t.piece, &t.image, &mut man)?;
             }
+            let grid = classify_board(&frame, &geo, &templates, self.max_sad);
+            let health = evaluate_scheme_health(
+                &man,
+                &templates,
+                Some(count_pieces(&grid)),
+                Some((frame.width, frame.height)),
+            );
+            man.last_health = Some(health);
+            man.touch_updated();
+            save_manifest(dir, &man)?;
             self.scheme = Some(ConnectSchemeMeta {
                 name: man.name.clone(),
                 platform: man.platform.clone(),
                 templates_dir: dir.to_string_lossy().into_owned(),
             });
+            self.locked_window_w = Some(frame.width);
+            self.locked_window_h = Some(frame.height);
         }
         self.templates = templates;
         Ok(n)
+    }
+
+    pub fn capture_frame(&mut self) -> Result<GrayImage, String> {
+        self.capture.capture()
+    }
+
+    /// Dry-run classify current capture for scheme health / opening inference.
+    pub fn dry_run_classify(&mut self) -> Result<([[char; 9]; 10], GrayImage), String> {
+        let geo = self
+            .geometry
+            .ok_or_else(|| "请先完成棋盘标定".to_string())?;
+        if self.templates.is_empty() {
+            return Err("没有模板".into());
+        }
+        let frame = self.capture.capture()?;
+        let grid = classify_board(&frame, &geo, &self.templates, self.max_sad);
+        Ok((grid, frame))
     }
 
     pub fn poll(&mut self) -> Vec<ConnectEvent> {
         if !self.active {
             return Vec::new();
         }
+
+        if self.forbid_minimized {
+            if let Some(hwnd) = self.hwnd {
+                if window_is_minimized(hwnd) {
+                    return vec![ConnectEvent::Status {
+                        message: "目标窗口已最小化，暂停识别".into(),
+                    }];
+                }
+            }
+        }
+
         let frame = match self.capture.capture() {
             Ok(f) => f,
             Err(e) => {
                 return vec![ConnectEvent::Error { message: e }];
             }
         };
-        let Some(geo) = self.geometry.clone() else {
+
+        if self.lock_client_size {
+            if let (Some(ew), Some(eh)) = (self.locked_window_w, self.locked_window_h) {
+                if frame.width != ew || frame.height != eh {
+                    return vec![ConnectEvent::Status {
+                        message: format!(
+                            "窗口大小变了（{ew}×{eh} → {}×{}），请重新拍摄",
+                            frame.width, frame.height
+                        ),
+                    }];
+                }
+            }
+        }
+
+        if self.antishade {
+            if let Some(msg) = antishade_reject(&frame, 8, 248) {
+                return vec![ConnectEvent::Status {
+                    message: msg.into(),
+                }];
+            }
+        }
+
+        let Some(geo) = self.geometry else {
             return vec![ConnectEvent::Error {
                 message: "missing geometry".into(),
             }];
@@ -710,21 +928,70 @@ impl<C: ScreenCapture> ConnectSession<C> {
         }
 
         let grid = classify_board(&frame, &geo, &self.templates, self.max_sad);
-        let fen = grid_to_fen(&grid, self.side_to_move);
 
-        if let Some(prev) = &self.last_grid {
-            if let Some(uci) = diff_grids_to_uci(prev, &grid) {
-                ev.push(ConnectEvent::MoveUci { uci });
-                self.side_to_move = if self.side_to_move == 'w' { 'b' } else { 'w' };
+        // Stable-frame gate: require `stable_frames` identical classifications.
+        let same_as_pending = self.pending_grid.as_ref() == Some(&grid);
+        if same_as_pending {
+            self.pending_count = self.pending_count.saturating_add(1);
+        } else {
+            self.pending_grid = Some(grid);
+            self.pending_count = 1;
+            self.pending_since = Some(Instant::now());
+        }
+
+        let need = self.stable_frames.max(1);
+        if self.pending_count < need {
+            return ev;
+        }
+
+        if self.wait_animate_ms > 0 {
+            if let Some(since) = self.pending_since {
+                if since.elapsed() < Duration::from_millis(self.wait_animate_ms) {
+                    return ev;
+                }
             }
         }
 
+        if self.mintime_ms > 0 {
+            if let Some(last) = self.last_accept_at {
+                if last.elapsed() < Duration::from_millis(self.mintime_ms) {
+                    return ev;
+                }
+            }
+        }
+
+        let grid = self.pending_grid.unwrap_or(grid);
+
+        if let Some(prev) = &self.last_grid {
+            if *prev != grid {
+                if let Some(uci) = diff_grids_to_uci(prev, &grid) {
+                    ev.push(ConnectEvent::MoveUci { uci });
+                    self.side_to_move = if self.side_to_move == 'w' { 'b' } else { 'w' };
+                }
+            }
+        }
+
+        let fen = grid_to_fen(&grid, self.side_to_move);
         if self.last_fen.as_deref() != Some(fen.as_str()) {
             self.last_fen = Some(fen.clone());
+            self.last_accept_at = Some(Instant::now());
             ev.push(ConnectEvent::BoardFen { fen });
         }
         self.last_grid = Some(grid);
         ev
+    }
+}
+
+/// Minimized check; non-Windows always false.
+pub fn window_is_minimized(hwnd: usize) -> bool {
+    #[cfg(all(feature = "win32-capture", target_os = "windows"))]
+    {
+        win32::is_iconic(hwnd)
+    }
+    #[cfg(not(all(feature = "win32-capture", target_os = "windows")))]
+    {
+        let _ = hwnd;
+        false
     }
 }
 
@@ -823,6 +1090,8 @@ mod tests {
         });
         s.calibrate(geo);
         s.templates.push(tmpl);
+        s.stable_frames = 1;
+        s.mintime_ms = 0;
         s.start().unwrap();
         let ev = s.poll();
         assert!(ev
@@ -904,6 +1173,8 @@ mod tests {
         });
         s.calibrate(geo);
         s.templates.push(tmpl);
+        s.stable_frames = 1;
+        s.mintime_ms = 0;
         s.start().unwrap();
         let ev1 = s.poll();
         let fen1 = ev1.iter().find_map(|e| match e {
@@ -918,6 +1189,110 @@ mod tests {
             _ => None,
         });
         assert!(fen2.as_deref().unwrap().contains(" b "));
+    }
+
+    #[test]
+    fn stable_frames_skip_unstable() {
+        let mut frame = GrayImage::new(36, 40, 0);
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 4,
+            cell_h: 4,
+        };
+        let (cx, cy) = geo.cell_center(0, 0);
+        frame.stamp_rect(cx - 1, cy - 1, 3, 3, 200);
+        let tmpl = Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 200),
+        };
+        let mut s = ConnectSession::new(MockCapture { frame });
+        s.select_scheme(ConnectSchemeMeta {
+            name: "demo".into(),
+            platform: "mock".into(),
+            templates_dir: ".".into(),
+        });
+        s.calibrate(geo);
+        s.templates.push(tmpl);
+        s.stable_frames = 3;
+        s.mintime_ms = 0;
+        s.start().unwrap();
+        assert!(!s
+            .poll()
+            .iter()
+            .any(|e| matches!(e, ConnectEvent::BoardFen { .. })));
+        assert!(!s
+            .poll()
+            .iter()
+            .any(|e| matches!(e, ConnectEvent::BoardFen { .. })));
+        assert!(s
+            .poll()
+            .iter()
+            .any(|e| matches!(e, ConnectEvent::BoardFen { .. })));
+    }
+
+    #[test]
+    fn dual_corner_geometry() {
+        let a0 = (16u32, 9 * 32 + 16);
+        let i9 = (8 * 32 + 16, 16);
+        let geo = geometry_from_a0_i9(a0.0, a0.1, i9.0, i9.1).unwrap();
+        assert_eq!(geo.cell_w, 32);
+        assert_eq!(geo.cell_h, 32);
+        assert_eq!(geo.origin_x, 0);
+        assert_eq!(geo.origin_y, 0);
+    }
+
+    #[test]
+    fn detect_targets_across_platforms() {
+        let wins = vec![
+            WindowInfo {
+                hwnd: 1,
+                title: "天天象棋 - 对局".into(),
+                class_name: "Qt".into(),
+                pid: 1,
+                exe_name: String::new(),
+            },
+            WindowInfo {
+                hwnd: 2,
+                title: "JJ象棋".into(),
+                class_name: "Qt".into(),
+                pid: 2,
+                exe_name: "JJChess.exe".into(),
+            },
+        ];
+        let hits = detect_connect_targets(&wins);
+        assert!(hits.iter().any(|h| h.platform_id == "tiantian_pc"));
+        assert!(hits.iter().any(|h| h.platform_id == "jj_pc"));
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn detect_targets_dedupes_hwnd_prefer_non_experimental() {
+        let wins = vec![WindowInfo {
+            hwnd: 9,
+            title: "微信 - 天天象棋".into(),
+            class_name: "WeChat".into(),
+            pid: 9,
+            exe_name: "WeChat.exe".into(),
+        }];
+        let hits = detect_connect_targets(&wins);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].window.hwnd, 9);
+        // Prefer non-experimental when title matches both mini + PC heuristics.
+        assert!(!hits[0].experimental || hits[0].platform_id.contains("mini"));
+    }
+
+    #[test]
+    fn infer_opening_start_and_one_move() {
+        let start = starting_grid();
+        let inf = infer_opening_from_grid(&start);
+        assert_eq!(inf.kind, "start");
+        let mut moved = start;
+        moved[0][0] = '.';
+        moved[0][1] = 'R';
+        let inf2 = infer_opening_from_grid(&moved);
+        assert_eq!(inf2.kind, "opponent_moved");
     }
 
     #[test]

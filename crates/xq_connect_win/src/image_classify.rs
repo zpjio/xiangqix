@@ -86,11 +86,11 @@ fn resolve_geometry(
         if g.cell_w == 0 || g.cell_h == 0 {
             return Err("格宽无效".into());
         }
-        return Ok(g.clone());
+        return Ok(*g);
     }
     if let Some(g) = scheme_geo {
         if g.cell_w > 0 && g.cell_h > 0 {
-            return Ok(g.clone());
+            return Ok(*g);
         }
     }
     let cell = default_cell.max(8);

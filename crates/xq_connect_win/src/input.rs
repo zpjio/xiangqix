@@ -36,13 +36,32 @@ pub fn uci_to_cell_centers(
 pub trait BoardInput: Send {
     fn click_client(&mut self, x: u32, y: u32) -> Result<(), String>;
 
+    /// Optional press-move-release; default falls back to two clicks.
+    fn drag_client(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) -> Result<(), String> {
+        self.click_client(x0, y0)?;
+        self.click_client(x1, y1)
+    }
+
     fn play_uci(
         &mut self,
         geo: &BoardGeometry,
         uci: &str,
         click_interval_ms: u64,
     ) -> Result<(), String> {
+        self.play_uci_gesture(geo, uci, click_interval_ms, false)
+    }
+
+    fn play_uci_gesture(
+        &mut self,
+        geo: &BoardGeometry,
+        uci: &str,
+        click_interval_ms: u64,
+        drag: bool,
+    ) -> Result<(), String> {
         let ((x0, y0), (x1, y1)) = uci_to_cell_centers(geo, uci)?;
+        if drag {
+            return self.drag_client(x0, y0, x1, y1);
+        }
         self.click_client(x0, y0)?;
         if click_interval_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(click_interval_ms));
@@ -55,11 +74,17 @@ pub trait BoardInput: Send {
 #[derive(Clone, Debug, Default)]
 pub struct MockBoardInput {
     pub clicks: Vec<(u32, u32)>,
+    pub drags: Vec<((u32, u32), (u32, u32))>,
 }
 
 impl BoardInput for MockBoardInput {
     fn click_client(&mut self, x: u32, y: u32) -> Result<(), String> {
         self.clicks.push((x, y));
+        Ok(())
+    }
+
+    fn drag_client(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) -> Result<(), String> {
+        self.drags.push(((x0, y0), (x1, y1)));
         Ok(())
     }
 }

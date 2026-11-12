@@ -1105,6 +1105,95 @@ button {
   margin-bottom: 0.55rem;
 }
 
+.xq-connect-wizard {
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--xq-border);
+  border-radius: var(--xq-radius);
+  background: color-mix(in srgb, var(--xq-surface) 92%, var(--xq-accent));
+}
+
+.xq-connect-wizard__steps {
+  display: flex;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0 0 0.65rem;
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-connect-wizard__steps li.is-on {
+  color: var(--xq-text);
+  font-weight: 600;
+}
+
+.xq-connect-wizard__body h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1rem;
+}
+
+.xq-connect-wizard__body p {
+  margin: 0 0 0.55rem;
+  font-size: 0.88rem;
+  color: var(--xq-text-muted);
+}
+
+.xq-connect-wizard__check {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.88rem;
+}
+
+.xq-connect-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.55rem;
+}
+
+.xq-connect-preview img {
+  border: 1px solid var(--xq-border);
+  border-radius: var(--xq-radius);
+  max-width: 100%;
+  background: #111;
+}
+
+.xq-connect-schemes {
+  margin: 0.4rem 0 0.7rem;
+}
+
+.xq-connect-schemes__title {
+  margin: 0 0 0.35rem;
+  font-size: 0.9rem;
+}
+
+.xq-connect-schemes ul {
+  list-style: none;
+  margin: 0 0 0.4rem;
+  padding: 0;
+}
+
+.xq-connect-schemes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.3rem;
+}
+
+.xq-btn--link {
+  border: none;
+  background: none;
+  color: var(--xq-accent);
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 .xq-engine__status {
   display: flex;
   flex-wrap: wrap;

@@ -7,12 +7,15 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use xq_connect_win::{
-    builtin_platforms, classify_gray_frame, classify_image_bytes, decode_image_bytes,
-    filter_windows_for_platform, find_platform_windows, list_scheme_dirs, list_top_windows,
-    load_scheme_pack, origin_from_a0_center, pick_lbutton_edge, platform_by_id,
-    screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ClassifyImageResult, ConnectEvent,
-    ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture, PickPoll,
-    Template, Win32BoardInput, Win32Capture, WindowInfo,
+    allocate_user_scheme_dir, builtin_platforms, classify_gray_frame, classify_image_bytes,
+    count_pieces, decode_image_bytes, default_user_schemes_root, delete_scheme_dir,
+    detect_connect_targets, evaluate_scheme_health, export_scheme_zip, filter_windows_for_platform,
+    find_platform_windows, geometry_from_a0_i9, import_scheme_zip, infer_opening_from_grid,
+    list_scheme_dirs, list_top_windows, load_scheme_pack, origin_from_a0_center, pick_lbutton_edge,
+    platform_by_id, save_manifest, screen_to_client_xy, window_info_for_hwnd, BoardGeometry,
+    ClassifyImageResult, ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage,
+    MockBoardInput, MockCapture, MoveGesture, PickPoll, SchemeHealthLevel, SchemeHealthReport,
+    SchemeManifest, Template, Win32BoardInput, Win32Capture, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +23,8 @@ enum PickMode {
     None,
     Window,
     Origin,
+    /// Second corner for unequal cell width/height (i9 車).
+    OriginI9,
 }
 
 struct PickArmed {
@@ -28,11 +33,14 @@ struct PickArmed {
     wait_release: bool,
     cell_w: u32,
     cell_h: u32,
+    a0_cx: Option<u32>,
+    a0_cy: Option<u32>,
 }
 
 pub struct ConnectState {
     pub session: Mutex<Option<ConnectSession<DynCapture>>>,
     pub schemes_root: Mutex<PathBuf>,
+    pub user_schemes_root: Mutex<PathBuf>,
     pub capture_mode: Mutex<String>,
     pick: Mutex<PickArmed>,
 }
@@ -41,35 +49,19 @@ impl Default for ConnectState {
     fn default() -> Self {
         Self {
             session: Mutex::new(None),
-            schemes_root: Mutex::new(default_schemes_root()),
+            schemes_root: Mutex::new(xq_connect_win::default_schemes_root()),
+            user_schemes_root: Mutex::new(default_user_schemes_root()),
             capture_mode: Mutex::new("mock".into()),
             pick: Mutex::new(PickArmed {
                 mode: PickMode::None,
                 wait_release: false,
                 cell_w: 32,
                 cell_h: 32,
+                a0_cx: None,
+                a0_cy: None,
             }),
         }
     }
-}
-
-fn default_schemes_root() -> PathBuf {
-    if let Ok(p) = std::env::var("XIANGQIX_SCHEMES") {
-        return PathBuf::from(p);
-    }
-    // Dev: repo `schemes/` next to cwd; else user-data style relative path.
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let candidates = [
-        cwd.join("schemes"),
-        cwd.join("../../schemes"),
-        cwd.join("../../../schemes"),
-    ];
-    for c in candidates {
-        if c.is_dir() {
-            return c;
-        }
-    }
-    cwd.join("schemes")
 }
 
 fn win32_enabled() -> bool {
@@ -110,6 +102,8 @@ pub struct PlatformDto {
     pub display_name: String,
     pub default_scheme_dir: String,
     pub default_cell: Option<u32>,
+    pub assume_animation: bool,
+    pub experimental: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -148,6 +142,78 @@ pub struct SchemeDto {
     pub name: String,
     pub platform: String,
     pub path: String,
+    pub health_level: Option<String>,
+    pub health_message: Option<String>,
+    pub lock_client_size: bool,
+    pub move_gesture: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectTargetDto {
+    pub platform_id: String,
+    pub platform_name: String,
+    pub hwnd: usize,
+    pub title: String,
+    pub exe_name: String,
+    pub experimental: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemeHealthDto {
+    pub level: String,
+    pub message: String,
+    pub piece_count: u32,
+    pub template_count: u32,
+    pub reasons: Vec<String>,
+    pub opening_kind: Option<String>,
+    pub opening_message: Option<String>,
+    pub side_to_move: Option<String>,
+}
+
+fn health_level_str(l: SchemeHealthLevel) -> String {
+    match l {
+        SchemeHealthLevel::Ok => "ok".into(),
+        SchemeHealthLevel::Warn => "warn".into(),
+        SchemeHealthLevel::Fail => "fail".into(),
+    }
+}
+
+fn health_to_dto(h: &SchemeHealthReport) -> SchemeHealthDto {
+    SchemeHealthDto {
+        level: health_level_str(h.level),
+        message: h.message.clone(),
+        piece_count: h.piece_count,
+        template_count: h.template_count,
+        reasons: h.reasons.clone(),
+        opening_kind: None,
+        opening_message: None,
+        side_to_move: None,
+    }
+}
+
+fn scheme_to_dto(dir: &std::path::Path, loaded: &xq_connect_win::LoadedScheme) -> SchemeDto {
+    SchemeDto {
+        name: loaded.manifest.name.clone(),
+        platform: loaded.manifest.platform.clone(),
+        path: dir.to_string_lossy().into_owned(),
+        health_level: loaded
+            .manifest
+            .last_health
+            .as_ref()
+            .map(|h| health_level_str(h.level)),
+        health_message: loaded
+            .manifest
+            .last_health
+            .as_ref()
+            .map(|h| h.message.clone()),
+        lock_client_size: loaded.manifest.lock_client_size,
+        move_gesture: match loaded.manifest.move_gesture {
+            MoveGesture::Click => "click".into(),
+            MoveGesture::Drag => "drag".into(),
+        },
+    }
 }
 
 #[derive(Deserialize)]
@@ -283,6 +349,8 @@ fn attach_hwnd(state: &ConnectState, hwnd: usize) -> Result<String, String> {
     if win32_enabled() {
         session.set_capture(DynCapture::Win32(Win32Capture::from_hwnd(hwnd)));
         session.set_input(Some(Box::new(Win32BoardInput { hwnd })));
+        session.antishade = true;
+        session.forbid_minimized = true;
         let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
         *mode = "win32".into();
         Ok(format!("已附加「{title}」({hwnd:#x}) · Win32 截窗"))
@@ -290,9 +358,7 @@ fn attach_hwnd(state: &ConnectState, hwnd: usize) -> Result<String, String> {
         session.set_input(Some(Box::new(MockBoardInput::default())));
         let mut mode = state.capture_mode.lock().map_err(|e| e.to_string())?;
         *mode = "mock".into();
-        Ok(format!(
-            "已记录「{title}」({hwnd:#x}) · 当前为 MockCapture"
-        ))
+        Ok(format!("已记录「{title}」({hwnd:#x}) · 当前为 MockCapture"))
     }
 }
 
@@ -305,6 +371,8 @@ pub fn connect_list_platforms() -> Vec<PlatformDto> {
             display_name: p.display_name,
             default_scheme_dir: p.default_scheme_dir,
             default_cell: p.default_cell,
+            assume_animation: p.assume_animation,
+            experimental: p.experimental,
         })
         .collect()
 }
@@ -330,15 +398,15 @@ pub fn connect_list_windows(
 
 #[tauri::command]
 pub fn connect_list_schemes(state: State<'_, ConnectState>) -> Result<Vec<SchemeDto>, String> {
-    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let root = state
+        .schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let mut out = Vec::new();
     for dir in list_scheme_dirs(&root) {
         if let Ok(loaded) = load_scheme_pack(&dir) {
-            out.push(SchemeDto {
-                name: loaded.manifest.name,
-                platform: loaded.manifest.platform,
-                path: dir.to_string_lossy().into_owned(),
-            });
+            out.push(scheme_to_dto(&dir, &loaded));
         } else {
             out.push(SchemeDto {
                 name: dir
@@ -347,6 +415,10 @@ pub fn connect_list_schemes(state: State<'_, ConnectState>) -> Result<Vec<Scheme
                     .unwrap_or_else(|| dir.to_string_lossy().into_owned()),
                 platform: String::new(),
                 path: dir.to_string_lossy().into_owned(),
+                health_level: None,
+                health_message: None,
+                lock_client_size: false,
+                move_gesture: "click".into(),
             });
         }
     }
@@ -424,7 +496,25 @@ pub fn connect_arm_pick_origin(
     pick.wait_release = true;
     pick.cell_w = cell;
     pick.cell_h = cell;
+    pick.a0_cx = None;
+    pick.a0_cy = None;
     Ok("请左键点击棋盘左下角「車」中心（右键/Esc 取消）".into())
+}
+
+#[tauri::command]
+pub fn connect_arm_pick_dual_origin(state: State<'_, ConnectState>) -> Result<String, String> {
+    if !win32_enabled() {
+        return Err("点选标定仅在 Windows + win32-capture 可用".into());
+    }
+    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+    pick.mode = PickMode::Origin;
+    pick.wait_release = true;
+    pick.a0_cx = None;
+    pick.a0_cy = None;
+    // Sentinel: cell_w == 0 means dual-corner flow.
+    pick.cell_w = 0;
+    pick.cell_h = 0;
+    Ok("双角标定：先点左下角紅車中心，再点右上角黑車中心".into())
 }
 
 #[tauri::command]
@@ -561,8 +651,7 @@ pub fn connect_poll_pick(state: State<'_, ConnectState>) -> Result<PickResultDto
                         message: Some(msg),
                     })
                 }
-                PickMode::Origin => {
-                    // Prefer attached session hwnd; else use clicked root.
+                PickMode::Origin | PickMode::OriginI9 => {
                     ensure_session(&state)?;
                     let session_hwnd = {
                         let guard = state.session.lock().map_err(|e| e.to_string())?;
@@ -583,7 +672,53 @@ pub fn connect_poll_pick(state: State<'_, ConnectState>) -> Result<PickResultDto
                             message: Some("点击不在目标窗口客户区内".into()),
                         });
                     }
-                    let (ox, oy) = origin_from_a0_center(cx as u32, cy as u32, cell_w, cell_h);
+                    let cx = cx as u32;
+                    let cy = cy as u32;
+
+                    let mut pick = state.pick.lock().map_err(|e| e.to_string())?;
+                    // Dual arm sets cell_w=0 as sentinel; OriginI9 is the second click.
+                    let is_dual = pick.cell_w == 0 || mode == PickMode::OriginI9;
+                    if is_dual && pick.a0_cx.is_none() {
+                        pick.a0_cx = Some(cx);
+                        pick.a0_cy = Some(cy);
+                        pick.mode = PickMode::OriginI9;
+                        pick.wait_release = true;
+                        return Ok(PickResultDto {
+                            status: "waiting".into(),
+                            hwnd: Some(target),
+                            title: window_info_for_hwnd(target).map(|w| w.title),
+                            origin_x: None,
+                            origin_y: None,
+                            message: Some("已记下左下角，请再点右上角黑車中心".into()),
+                        });
+                    }
+                    if is_dual {
+                        let a0x = pick.a0_cx.unwrap_or(cx);
+                        let a0y = pick.a0_cy.unwrap_or(cy);
+                        pick.mode = PickMode::None;
+                        pick.a0_cx = None;
+                        pick.a0_cy = None;
+                        drop(pick);
+                        let geo = geometry_from_a0_i9(a0x, a0y, cx, cy)?;
+                        {
+                            let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+                            let session = guard.as_mut().ok_or("no session")?;
+                            session.calibrate(geo);
+                        }
+                        return Ok(PickResultDto {
+                            status: "picked".into(),
+                            hwnd: Some(target),
+                            title: window_info_for_hwnd(target).map(|w| w.title),
+                            origin_x: Some(geo.origin_x),
+                            origin_y: Some(geo.origin_y),
+                            message: Some(format!(
+                                "双角已标定 ({},{}) · 格 {}×{}",
+                                geo.origin_x, geo.origin_y, geo.cell_w, geo.cell_h
+                            )),
+                        });
+                    }
+                    drop(pick);
+                    let (ox, oy) = origin_from_a0_center(cx, cy, cell_w, cell_h);
                     {
                         let mut guard = state.session.lock().map_err(|e| e.to_string())?;
                         let session = guard.as_mut().ok_or("no session")?;
@@ -622,7 +757,11 @@ pub fn connect_select_scheme(
     args: ConnectSchemeArgs,
 ) -> Result<(), String> {
     ensure_session(&state)?;
-    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let root = state
+        .schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let platform = args.platform.unwrap_or_else(|| "custom".into());
 
     let dir = if let Some(td) = args.templates_dir.filter(|s| !s.is_empty() && s != ".") {
@@ -669,7 +808,11 @@ pub fn connect_calibrate(
 #[tauri::command]
 pub fn connect_start(state: State<'_, ConnectState>) -> Result<String, String> {
     ensure_session(&state)?;
-    let mode = state.capture_mode.lock().map_err(|e| e.to_string())?.clone();
+    let mode = state
+        .capture_mode
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
     session.start()?;
@@ -705,10 +848,7 @@ pub fn connect_play_move(
 }
 
 #[tauri::command]
-pub fn connect_set_click_interval(
-    state: State<'_, ConnectState>,
-    ms: u64,
-) -> Result<(), String> {
+pub fn connect_set_click_interval(state: State<'_, ConnectState>, ms: u64) -> Result<(), String> {
     ensure_session(&state)?;
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
@@ -735,7 +875,11 @@ pub fn connect_sample_templates(
     args: ConnectSampleArgs,
 ) -> Result<usize, String> {
     ensure_session(&state)?;
-    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let root = state
+        .schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("no session")?;
     let save_dir = if args.save.unwrap_or(true) {
@@ -760,7 +904,11 @@ pub fn connect_sample_templates(
 
 #[tauri::command]
 pub fn connect_capture_mode(state: State<'_, ConnectState>) -> Result<String, String> {
-    Ok(state.capture_mode.lock().map_err(|e| e.to_string())?.clone())
+    Ok(state
+        .capture_mode
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone())
 }
 
 #[tauri::command]
@@ -795,6 +943,28 @@ fn resolve_platform_id(state: &ConnectState, platform: Option<&str>) -> String {
         .unwrap_or_else(|| "custom".into())
 }
 
+fn classify_with_loaded_pack(
+    bytes: &[u8],
+    loaded: &xq_connect_win::LoadedScheme,
+    side: char,
+    geometry_override: Option<BoardGeometry>,
+    default_cell: u32,
+) -> Result<ClassifyImageDto, String> {
+    let frame = decode_image_bytes(bytes)?;
+    let geo = geometry_override.or(loaded.geometry).unwrap_or_else(|| {
+        // Fall back to a coarse fit when pack has no geometry.
+        let cell = default_cell.max(8);
+        BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: cell.min((frame.width / 9).max(8)),
+            cell_h: cell.min((frame.height / 10).max(8)),
+        }
+    });
+    let result = classify_gray_frame(&frame, &loaded.templates, &geo, side, 80, 2)?;
+    Ok(result.into())
+}
+
 fn classify_image_inner(
     state: &ConnectState,
     args: ConnectClassifyImageArgs,
@@ -806,7 +976,16 @@ fn classify_image_inner(
         .filter(|c| *c == 'w' || *c == 'b')
         .unwrap_or('w');
     let platform = resolve_platform_id(state, args.platform.as_deref());
-    let root = state.schemes_root.lock().map_err(|e| e.to_string())?.clone();
+    let root = state
+        .schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let user_root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     let geo = match (args.origin_x, args.origin_y, args.cell) {
         (Some(ox), Some(oy), Some(cell)) if cell > 0 => Some(BoardGeometry {
             origin_x: ox,
@@ -815,13 +994,17 @@ fn classify_image_inner(
             cell_h: cell,
         }),
         _ => {
-            // Prefer live session calibration when caller omitted geometry.
             let guard = state.session.lock().map_err(|e| e.to_string())?;
-            guard.as_ref().and_then(|s| s.geometry.clone())
+            guard.as_ref().and_then(|s| s.geometry)
         }
     };
 
-    let bytes = if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let bytes = if let Some(path) = args
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         std::fs::read(path).map_err(|e| format!("读取图片失败：{e}"))?
     } else if let Some(b64) = args
         .image_base64
@@ -835,20 +1018,41 @@ fn classify_image_inner(
         return Err("请提供图片路径或剪贴板图片数据".into());
     };
 
-    match classify_image_bytes(&bytes, root.as_path(), &platform, side, geo.clone()) {
+    let default_cell = platform_by_id(&platform)
+        .and_then(|p| p.default_cell)
+        .unwrap_or(32);
+
+    // Prefer user-sampled packs for this platform (bundled skeletons are usually empty).
+    let mut last_err: Option<String> = None;
+    for dir in list_scheme_dirs(&user_root) {
+        let Ok(loaded) = load_scheme_pack(&dir) else {
+            continue;
+        };
+        if loaded.manifest.platform != platform || loaded.templates.is_empty() {
+            continue;
+        }
+        match classify_with_loaded_pack(&bytes, &loaded, side, geo, default_cell) {
+            Ok(dto) => return Ok(dto),
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    match classify_image_bytes(&bytes, root.as_path(), &platform, side, geo) {
         Ok(result) => Ok(result.into()),
         Err(err) => {
-            // Fall back to in-memory session templates (just sampled, not yet saved).
             let guard = state.session.lock().map_err(|e| e.to_string())?;
             let Some(session) = guard.as_ref() else {
-                return Err(err);
+                return Err(last_err.unwrap_or(err));
             };
             if session.templates.is_empty() {
-                return Err(err);
+                return Err(last_err.unwrap_or(err));
             }
             let frame = decode_image_bytes(&bytes)?;
-            let geo = geo.or_else(|| session.geometry.clone()).ok_or_else(|| {
-                format!("{err}（会话亦无标定几何；请在识图对话框填写原点/格宽或先连线标定）")
+            let geo = geo.or(session.geometry).ok_or_else(|| {
+                format!(
+                    "{}（会话亦无标定几何；请在识图对话框填写原点/格宽或先连线标定）",
+                    last_err.as_deref().unwrap_or(&err)
+                )
             })?;
             let result = classify_gray_frame(&frame, &session.templates, &geo, side, 80, 2)?;
             Ok(result.into())
@@ -890,7 +1094,9 @@ pub struct ClassifyBoardImageDto {
     pub cell_h: u32,
 }
 
-fn board_args_to_classify(args: ClassifyBoardImageArgs) -> Result<ConnectClassifyImageArgs, String> {
+fn board_args_to_classify(
+    args: ClassifyBoardImageArgs,
+) -> Result<ConnectClassifyImageArgs, String> {
     let cell = match (args.cell_w, args.cell_h) {
         (Some(a), Some(b)) if a == b && a > 0 => Some(a),
         (Some(a), None) if a > 0 => Some(a),
@@ -953,4 +1159,335 @@ pub fn connect_pick_and_classify_board_image(
     args.path = Some(path.to_string_lossy().into_owned());
     args.image_base64 = None;
     Ok(Some(connect_classify_board_image(state, args)?))
+}
+
+#[tauri::command]
+pub fn connect_detect_targets(
+    state: State<'_, ConnectState>,
+) -> Result<Vec<DetectTargetDto>, String> {
+    let _ = ensure_session(&state);
+    let wins = list_top_windows()?;
+    Ok(detect_connect_targets(&wins)
+        .into_iter()
+        .map(|t| DetectTargetDto {
+            platform_id: t.platform_id,
+            platform_name: t.platform_name,
+            hwnd: t.window.hwnd,
+            title: t.window.title,
+            exe_name: t.window.exe_name,
+            experimental: t.experimental,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn connect_list_user_schemes(state: State<'_, ConnectState>) -> Result<Vec<SchemeDto>, String> {
+    let root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let _ = std::fs::create_dir_all(&root);
+    let mut out = Vec::new();
+    for dir in list_scheme_dirs(&root) {
+        if let Ok(loaded) = load_scheme_pack(&dir) {
+            out.push(scheme_to_dto(&dir, &loaded));
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveUserSchemeArgs {
+    pub name: String,
+    pub platform: String,
+    pub lock_client_size: Option<bool>,
+    pub move_gesture: Option<String>,
+    /// If true, sample templates into the new dir from current capture.
+    pub sample: Option<bool>,
+}
+
+#[tauri::command]
+pub fn connect_save_user_scheme(
+    state: State<'_, ConnectState>,
+    args: SaveUserSchemeArgs,
+) -> Result<SchemeDto, String> {
+    ensure_session(&state)?;
+    let user_root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let dir = allocate_user_scheme_dir(&user_root, &args.name)?;
+    let gesture = match args.move_gesture.as_deref() {
+        Some("drag") => MoveGesture::Drag,
+        _ => MoveGesture::Click,
+    };
+    let lock = args.lock_client_size.unwrap_or(true);
+
+    {
+        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("no session")?;
+        session.lock_client_size = lock;
+        session.move_gesture = gesture;
+        session.select_scheme(ConnectSchemeMeta {
+            name: args.name.clone(),
+            platform: args.platform.clone(),
+            templates_dir: dir.to_string_lossy().into_owned(),
+        });
+        if args.sample.unwrap_or(true) {
+            session.sample_start_templates(Some(&dir))?;
+        } else {
+            let geo = session
+                .geometry
+                .ok_or_else(|| "请先完成棋盘标定".to_string())?;
+            let mut man = SchemeManifest::new(&args.name, &args.platform);
+            man.origin_x = Some(geo.origin_x);
+            man.origin_y = Some(geo.origin_y);
+            man.cell_w = Some(geo.cell_w);
+            man.cell_h = Some(geo.cell_h);
+            man.lock_client_size = lock;
+            man.move_gesture = gesture;
+            if let (Some(w), Some(h)) = (session.locked_window_w, session.locked_window_h) {
+                man.window_w = Some(w);
+                man.window_h = Some(h);
+            }
+            let health = evaluate_scheme_health(&man, &session.templates, None, None);
+            man.last_health = Some(health);
+            save_manifest(&dir, &man)?;
+            for t in &session.templates {
+                let mut m = load_scheme_pack(&dir)?.manifest;
+                xq_connect_win::save_template_pgm(&dir, t.piece, &t.image, &mut m)?;
+            }
+        }
+    }
+
+    let loaded = load_scheme_pack(&dir)?;
+    Ok(scheme_to_dto(&dir, &loaded))
+}
+
+#[tauri::command]
+pub fn connect_delete_user_scheme(
+    state: State<'_, ConnectState>,
+    path: String,
+) -> Result<(), String> {
+    let user_root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let dir = PathBuf::from(&path);
+    let canon_user = user_root.canonicalize().unwrap_or(user_root);
+    let canon_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    if !canon_dir.starts_with(&canon_user) {
+        return Err("只能删除用户方案目录中的方案".into());
+    }
+    delete_scheme_dir(&canon_dir)
+}
+
+#[tauri::command]
+pub fn connect_scheme_health(
+    state: State<'_, ConnectState>,
+    path: Option<String>,
+) -> Result<SchemeHealthDto, String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+
+    if let Some(p) = path.filter(|s| !s.is_empty()) {
+        let scheme_path = PathBuf::from(&p);
+        let loaded = load_scheme_pack(&scheme_path)?;
+        session.apply_loaded_scheme(loaded.clone());
+        let (grid, frame) = session.dry_run_classify().map_err(|e| {
+            format!("方案干跑失败：{e}（请确认已附加目标窗且定位正确，或重新拍摄）")
+        })?;
+        let pieces = count_pieces(&grid);
+        let health = evaluate_scheme_health(
+            &loaded.manifest,
+            &loaded.templates,
+            Some(pieces),
+            Some((frame.width, frame.height)),
+        );
+        let opening = infer_opening_from_grid(&grid);
+        session.side_to_move = opening.side_to_move;
+        let mut dto = health_to_dto(&health);
+        dto.opening_kind = Some(opening.kind);
+        dto.opening_message = Some(opening.message);
+        dto.side_to_move = Some(opening.side_to_move.to_string());
+        let mut man = loaded.manifest;
+        man.last_health = Some(health);
+        let _ = save_manifest(&scheme_path, &man);
+        return Ok(dto);
+    }
+
+    let (grid, frame) = session.dry_run_classify()?;
+    let pieces = count_pieces(&grid);
+    let mut man = SchemeManifest::new(
+        session
+            .scheme
+            .as_ref()
+            .map(|s| s.name.as_str())
+            .unwrap_or("session"),
+        session
+            .scheme
+            .as_ref()
+            .map(|s| s.platform.as_str())
+            .unwrap_or("custom"),
+    );
+    if let Some(g) = session.geometry {
+        man.origin_x = Some(g.origin_x);
+        man.origin_y = Some(g.origin_y);
+        man.cell_w = Some(g.cell_w);
+        man.cell_h = Some(g.cell_h);
+    }
+    man.window_w = Some(frame.width);
+    man.window_h = Some(frame.height);
+    man.lock_client_size = session.lock_client_size;
+    let health = evaluate_scheme_health(
+        &man,
+        &session.templates,
+        Some(pieces),
+        Some((frame.width, frame.height)),
+    );
+    let opening = infer_opening_from_grid(&grid);
+    session.side_to_move = opening.side_to_move;
+    let mut dto = health_to_dto(&health);
+    dto.opening_kind = Some(opening.kind);
+    dto.opening_message = Some(opening.message);
+    dto.side_to_move = Some(opening.side_to_move.to_string());
+    Ok(dto)
+}
+
+#[tauri::command]
+pub fn connect_export_scheme_zip(
+    state: State<'_, ConnectState>,
+    path: String,
+) -> Result<String, String> {
+    let _ = state;
+    let dest = rfd::FileDialog::new()
+        .set_title("导出连线方案")
+        .add_filter("XiangqiX 方案", &["zip"])
+        .set_file_name("xiangqix-scheme.zip")
+        .save_file()
+        .ok_or_else(|| "已取消导出".to_string())?;
+    export_scheme_zip(PathBuf::from(path).as_path(), &dest)?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn connect_import_scheme_zip(state: State<'_, ConnectState>) -> Result<SchemeDto, String> {
+    let src = rfd::FileDialog::new()
+        .set_title("导入连线方案")
+        .add_filter("XiangqiX 方案", &["zip"])
+        .pick_file()
+        .ok_or_else(|| "已取消导入".to_string())?;
+    let user_root = state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let dir = import_scheme_zip(&src, &user_root)?;
+    let loaded = load_scheme_pack(&dir)?;
+    Ok(scheme_to_dto(&dir, &loaded))
+}
+
+#[tauri::command]
+pub fn connect_set_mintime(state: State<'_, ConnectState>, ms: u64) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.mintime_ms = ms.min(5000);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_set_wait_animate(state: State<'_, ConnectState>, ms: u64) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.wait_animate_ms = ms.min(2000);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_set_stable_frames(state: State<'_, ConnectState>, n: u32) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.stable_frames = n.clamp(1, 10);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_set_lock_size(state: State<'_, ConnectState>, lock: bool) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.lock_client_size = lock;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_set_move_gesture(
+    state: State<'_, ConnectState>,
+    gesture: String,
+) -> Result<(), String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    session.move_gesture = match gesture.as_str() {
+        "drag" => MoveGesture::Drag,
+        _ => MoveGesture::Click,
+    };
+    Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewDto {
+    pub width: u32,
+    pub height: u32,
+    pub origin_x: Option<u32>,
+    pub origin_y: Option<u32>,
+    pub cell_w: Option<u32>,
+    pub cell_h: Option<u32>,
+    /// Downscaled grayscale preview as data URL (PNG base64), if available.
+    pub preview_data_url: Option<String>,
+    pub mean_luma: u8,
+}
+
+#[tauri::command]
+pub fn connect_preview_frame(state: State<'_, ConnectState>) -> Result<PreviewDto, String> {
+    ensure_session(&state)?;
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("no session")?;
+    let frame = session
+        .capture_frame()
+        .map_err(|e| format!("截屏失败: {e}"))?;
+    let mean = xq_connect_win::frame_mean_luma(&frame);
+    let geo = session.geometry;
+    let png = xq_connect_win::gray_to_png_bytes(&frame, 240)?;
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+    Ok(PreviewDto {
+        width: frame.width,
+        height: frame.height,
+        origin_x: geo.map(|g| g.origin_x),
+        origin_y: geo.map(|g| g.origin_y),
+        cell_w: geo.map(|g| g.cell_w),
+        cell_h: geo.map(|g| g.cell_h),
+        preview_data_url: Some(format!("data:image/png;base64,{b64}")),
+        mean_luma: mean,
+    })
+}
+
+#[tauri::command]
+pub fn connect_user_schemes_root(state: State<'_, ConnectState>) -> Result<String, String> {
+    Ok(state
+        .user_schemes_root
+        .lock()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned())
 }

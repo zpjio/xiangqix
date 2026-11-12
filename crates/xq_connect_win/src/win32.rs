@@ -68,6 +68,7 @@ unsafe extern "system" {
     fn GetAncestor(hwnd: HWND, gaFlags: u32) -> HWND;
     fn ScreenToClient(hwnd: HWND, lpPoint: *mut POINT) -> BOOL;
     fn GetAsyncKeyState(vKey: i32) -> i16;
+    fn IsIconic(hwnd: HWND) -> BOOL;
 }
 
 #[link(name = "gdi32")]
@@ -344,6 +345,13 @@ pub fn rbutton_down() -> bool {
 
 pub fn escape_down() -> bool {
     key_down(VK_ESCAPE)
+}
+
+pub fn is_iconic(hwnd: usize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe { IsIconic(hwnd as HWND) != 0 }
 }
 
 pub fn window_info_for_hwnd(hwnd: usize) -> Option<WindowInfo> {

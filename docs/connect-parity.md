@@ -1,92 +1,106 @@
 # 连线行为对标（V2.5.3 → 象棋X）
 
-清洁室实现；不发行鲨鱼预置 `.skcc` / `Connect.dat` 方案图包。
+清洁室实现；不发行鲨鱼预置 `.skcc` / `Connect.dat` 方案图包。质量来自**用户本机保存的方案**。
 
 ## 管线
 
-1. 选择**平台**（`tiantian_pc` / `jj_pc` / `custom`；可扩展）与方案目录
-2. **选窗**（对标鲨鱼「左键点目标棋盘」）：
-   - **自动检测**：标题启发式 **或** 进程名（`process_names`）→ 唯一命中则附加
-   - **点选目标窗**：武装后左键 → `GetCursorPos` + `WindowFromPoint` + `GetAncestor(GA_ROOT)`
-   - 高级：HWND 短列表后备
-3. **标定**：点左下角「車」中心 → 客户区坐标反推 `origin`（格宽用方案默认）；或高级区手填
+1. **开始连线** → 跨平台自动识窗（`detect_connect_targets`）；唯一命中则附加，0/多命中再点选
+2. 若该平台已有**用户方案** → 加载最近方案并体检；不合格提示重采；软不合格确认后仍可连
+3. 无方案 → **四步向导**：窗口 → 定位（+ 截图预览）→ 拍摄开局（自动判先后手）→ 命名保存
 4. 截窗：`PrintWindow` / BitBlt（`win32-capture`，Windows）
-5. 找图 / 模板匹配 → 局面 FEN / 着法差分
+5. 稳定帧 + `mintime_ms` + 可选 `wait_animate_ms` → 模板匹配 → FEN / 着法差分
 6. 推送到桌面分析壳（`ConnectEvent`）
 7. **模式**
-   - **观棋（默认）**：每个新 `BoardFen` → 流式引擎分析；禁止自动走棋；本机棋盘只读
-   - **对弈识别**：仅镜像局面；可选自动走棋（`bestmove` → `SendInput`）
-8. 行棋方：`connect_set_side` / UI「下一手」纠正 FEN 中 `w`/`b`（观战评分依赖）
+   - **观棋（默认）**：每个新 `BoardFen` → 流式引擎分析；禁止自动走棋
+   - **对弈识别**：可选自动走棋（`bestmove` → `SendInput` 点按或拖拽）
+
+## 用户方案
+
+- 根目录：应用数据 `schemes-user/`（`XIANGQIX_SCHEMES_USER` 可覆盖）
+- 仓库 `schemes/` 仅空骨架 + 平台 id；**不**含可识别像素包
+- CRUD：列表 / 保存 / 删除 / 导出·导入自有 **zip**（非 `.skcc`）
+- **合格校验** `scheme_health`：硬失败（无模板/几何坏）禁止连线；软警告提示重采
 
 ## 静态截图识局（非 HWND）
 
-- 入口：桌面顶栏 **编辑 → 从图片识别**（命令面板同名）
-- 复用方案包模板 + `classify_board`；`connect_pick_board_image` / `connect_classify_image`
-- 仅面向客户端截图；实体照片 / 透视矫正非本管线目标
-- 无模板或匹配棋子过少时返回明确错误，不静默空局
+- 入口：桌面顶栏 **编辑 → 从图片识别**
+- 复用方案包模板 + `classify_board`；无模板时明确报错
 
 ## 平台注册
 
 `xq_connect_win::builtin_platforms()`：
 
-| id | 说明 |
-|----|------|
-| `tiantian_pc` | 天天象棋 PC；标题 + 进程名占位（如 `QQXiangqi.exe`） |
-| `jj_pc` | JJ象棋 PC；标题 + 进程名占位（如 `JJChess.exe`） |
-| `custom` | 任意窗口；无过滤 |
+| id | 说明 | 备注 |
+|----|------|------|
+| `tiantian_pc` | 天天象棋 PC | P0 |
+| `qq_xinxiang` | QQ新象 | P0 |
+| `jj_pc` | JJ象棋 PC | P0 |
+| `yitian_pc` | 弈天 | P0 |
+| `yuanyou_pc` / `boke_pc` / `chinagame_pc` / `tongcheng_pc` | 元游 / 波克 / 游戏中心 / 同城游 | P1 |
+| `qq_flash` / `boxiang_sim` | Flash / 模拟器 | 实验 |
+| `jj_mini` / `weile_mini` / `tiantian_mini` | 小程序宿主启发式 | 实验；无协议破解 |
+| `custom` | 任意窗口 | 兜底 |
 
-新增客户端：加平台描述符（`window_matchers` / `process_names`）+ `schemes/<id>/` 骨架。
+字段：`assume_animation`（默认等动画）、`experimental`。
 
-## 方案格式
+## 稳健性（清洁室）
 
-见仓库根 [`schemes/README.md`](../schemes/README.md)：
-
-- `manifest.json`：`name` / `platform` / 可选几何 / `templates[]`（piece → `*.pgm`）
-- 灰度 PGM（P5）；由「开局采样模板」或手工写入
-- 环境变量 `XIANGQIX_SCHEMES` 可改方案根
+| 能力 | 状态 |
+|------|------|
+| 稳定帧闸门 `stable_frames` | 已实现 |
+| `mintime_ms` | 已实现 |
+| `wait_animate_ms` + 平台默认 | 已实现 |
+| `forbidminimized` | Win32 `IsIconic` |
+| antishade lite（过暗/过曝） | Win32 附加后开启 |
+| 双角标定（格宽高不同） | `geometry_from_a0_i9` |
+| 锁定客户区尺寸 | 方案字段 + 轮询提示 |
+| 点按 / 拖拽走棋 | `move_gesture` |
+| 识别预览缩略图 | `connect_preview_frame` |
+| HWND 丢失自动重连 | 部分（状态提示；完整重连后续） |
 
 ## 配置对照（`[connectset]` 精神）
 
 | Shark | 象棋X |
 |-------|--------|
-| 左键点目标棋盘 | `connect_arm_pick_window` + `connect_poll_pick` |
-| 靶心拖到左下角車 | `connect_arm_pick_origin`（轻量一键） |
-| `curconnect` / name | 平台 id + 方案目录 |
-| 自动走棋点击间隔 | `click_interval_ms`（UI / `connect_set_click_interval`） |
-| `mintime` / `antishade` / `forbidminimized` | 未全量建模；后续按需 |
+| 左键点目标棋盘 | `connect_arm_pick_window` |
+| 靶心拖到左下角車 | `connect_arm_pick_origin` / 双角 |
+| 用户方案持久化 | `schemes-user` + zip |
+| 自动走棋点击间隔 | `click_interval_ms` |
+| mintime / 等动画 / 禁止最小化 | 已建模 |
+| VIP 模糊 / SubImg / 协议防封 | **非目标** |
 
 ## 本仓库
 
 - crate：`xq_connect_win`
   - [x] 事件合同 `ConnectEvent`
   - [x] `MockCapture` + SAD 模板匹配（单测）
-  - [x] `ConnectSession`（方案 / 标定 / poll / play_uci）
-  - [x] 平台注册 + 方案包加载 + 开局采样
-  - [x] 进程名 / 标题过滤 + 点选 HWND / 点車标定
-  - [x] `BoardInput` / Mock + Win32 `SendInput`
-  - [x] 真实 Win32 `PrintWindow` / BitBlt / `EnumWindows`（`win32-capture`）
-  - [x] IPC 常驻进程 `xq-connect`（stdio JSON lines）
-  - [x] 桌面连线面板（自动检测 / 点选 / 标定 / 观棋·对弈 / 自动走棋）
-  - [x] Tauri `connect_*` 命令（`DynCapture` Mock|Win32；`connect_set_side`）
+  - [x] `ConnectSession`（方案 / 标定 / 稳定 poll / play_uci）
+  - [x] 全平台注册 + 用户方案 CRUD + 体检
+  - [x] 开局自动判先后手
+  - [x] 桌面四步向导 + 我的方案
+  - [x] Tauri `connect_*`（含 detect / health / zip / preview）
 
 ## 产品说明
 
 - **Windows** + feature `win32-capture`：真窗截取、点选与点击
 - **Linux/macOS** 或未开 feature：MockCapture 预览；点选返回明确错误
-- **观棋**：镜像 + 持续分析，不点客户端；观战窗布局若异于对局，请重新标定
+- **观棋**：镜像 + 持续分析，不点客户端
 - **对弈**：自动走棋默认关；需引擎已配置
 - 移动端：不做连线（见 `mobile-scope.md`）
 
 ## 验收门槛
 
-自采模板，固定窗口尺寸下连续 **20** 手：格子分类 + FEN/着法差分正确率 ≥ **90%**（18/20）。记录模板哈希、窗口客户区尺寸与 `BoardGeometry` 于方案目录；失败局保留截帧。
+自采模板，固定窗口尺寸下连续 **20** 手：格子分类 + FEN/着法差分正确率 ≥ **90%**（18/20）。
 
-- [x] 合成帧单测：`synthetic_twenty_move_accuracy_gate`（`xq_connect_win`）
-- [x] 进程名过滤 / `origin_from_a0_center` 单测
-- [ ] Windows 真窗：天天 PC、JJ PC 各「自动检测或点棋盘 → 点車 → 开始」；20 手识别门槛
+- [x] 合成帧单测：`synthetic_twenty_move_accuracy_gate`
+- [x] 稳定帧 / 双角 / 跨平台 detect 单测
+- [ ] Windows 真窗：天天 / JJ / QQ新象 各「开始连线 → 向导或加载方案」；20 手识别门槛（需 Windows 真机勾选）
+
+真窗验收记录建议写入方案目录旁 `acceptance.md`：模板哈希、客户区尺寸、`BoardGeometry`、失败截帧。
 
 ## 非目标
 
-- 发行鲨鱼预置图包 / 商标
-- 小程序 / 模拟器专用路径（本阶段目标为 **PC 客户端**）
-- 网络协议级「接入」对战服
+- 发行鲨鱼预置图包 / 商标 / 导入 `.skcc`
+- 小程序 **网络协议** 接入或破解；对战平台反作弊规避
+- 复刻 Shark `CONNECT` 1520B 布局 / 色带算法原文
+- 官方捆绑全平台预置像素包

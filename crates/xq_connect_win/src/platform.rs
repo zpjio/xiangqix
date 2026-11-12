@@ -243,24 +243,35 @@ pub struct DetectedConnectTarget {
 }
 
 /// Enumerate top windows and match against every built-in platform (skip `custom`).
-pub fn detect_connect_targets(
-    windows: &[crate::WindowInfo],
-) -> Vec<DetectedConnectTarget> {
-    let mut out = Vec::new();
+///
+/// Each HWND appears at most once. Prefer non-experimental platforms when several match.
+pub fn detect_connect_targets(windows: &[crate::WindowInfo]) -> Vec<DetectedConnectTarget> {
+    let mut best: std::collections::BTreeMap<usize, DetectedConnectTarget> =
+        std::collections::BTreeMap::new();
     for p in builtin_platforms() {
         if p.id == "custom" {
             continue;
         }
         for w in windows {
-            if window_matches_platform(w, &p) {
-                out.push(DetectedConnectTarget {
-                    platform_id: p.id.clone(),
-                    platform_name: p.display_name.clone(),
-                    window: w.clone(),
-                    experimental: p.experimental,
-                });
+            if !window_matches_platform(w, &p) {
+                continue;
+            }
+            let candidate = DetectedConnectTarget {
+                platform_id: p.id.clone(),
+                platform_name: p.display_name.clone(),
+                window: w.clone(),
+                experimental: p.experimental,
+            };
+            match best.get(&w.hwnd) {
+                None => {
+                    best.insert(w.hwnd, candidate);
+                }
+                Some(prev) if prev.experimental && !candidate.experimental => {
+                    best.insert(w.hwnd, candidate);
+                }
+                Some(_) => {}
             }
         }
     }
-    out
+    best.into_values().collect()
 }
