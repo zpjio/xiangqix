@@ -321,6 +321,8 @@ export async function parsePgn(text: string): Promise<{
   headers?: Record<string, string>;
   result?: string | null;
   gameCount?: number;
+  /** Red-advantage cp after each move (from {%eval}). */
+  evalsCp?: (number | null)[];
 } | null> {
   if (!inTauri()) return null;
   try {
@@ -334,10 +336,16 @@ export async function exportPgn(
   moves: string[],
   result = "*",
   headers?: Record<string, string>,
+  evalsCp?: (number | null)[],
 ): Promise<string | null> {
   if (!inTauri()) return null;
   try {
-    return await invoke<string>("pgn_export", { moves, result, headers });
+    return await invoke<string>("pgn_export", {
+      moves,
+      result,
+      headers,
+      evals_cp: evalsCp ?? null,
+    });
   } catch {
     return null;
   }
@@ -359,6 +367,8 @@ export type GameRecord = {
   movesUci: string;
   plyCount: number;
   headers?: Record<string, string>;
+  /** Whole-game review JSON from 棋谱分析. */
+  reviewJson?: string;
 };
 
 export type GamesListFilter = {
@@ -384,6 +394,7 @@ export type GameUpsertPayload = {
   startFen?: string;
   movesUci: string[];
   headers?: Record<string, string>;
+  reviewJson?: string | null;
 };
 
 export async function gamesList(

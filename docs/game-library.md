@@ -53,6 +53,10 @@
 
 应用数据目录下 `games.sqlite`（与引擎安装目录同属 `app_data_dir`）。
 
+## 棋谱分析落库
+
+整局棋谱分析完成后，可把评分写入同行的 `review_json`（见 [game-review.md](game-review.md)）。打开对局时若有该字段则恢复局势图，无需重算。保存 / 另存棋局时若会话内有分析结果会一并写入。
+
 ## 非目标（本阶段）
 
 - XQF / MXQ / CHE / CBL 原生读写（请先转 PGN）

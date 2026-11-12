@@ -543,6 +543,7 @@ pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
         "endFen": end.to_fen(),
         "startFen": g.headers.get("FEN").cloned().unwrap_or_else(|| START_FEN.to_string()),
         "gameCount": game_count,
+        "evalsCp": g.evals_cp,
     }))
 }
 
@@ -551,11 +552,16 @@ pub fn pgn_export(
     moves: Vec<String>,
     result: Option<String>,
     headers: Option<std::collections::BTreeMap<String, String>>,
+    evals_cp: Option<Vec<Option<i32>>>,
 ) -> String {
     let mut map = headers.unwrap_or_default();
     map.entry("Event".into())
         .or_insert_with(|| "XiangqiX".into());
-    Game::from_moves(moves, result, map).export()
+    if let Some(evals) = evals_cp {
+        Game::from_moves_with_evals(moves, result, map, evals).export()
+    } else {
+        Game::from_moves(moves, result, map).export()
+    }
 }
 
 #[tauri::command]

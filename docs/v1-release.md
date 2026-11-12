@@ -47,4 +47,6 @@
 
 ## 版本之后
 
-- **v1.1+**：连线 Win32 真窗产品化、可选引擎捆绑+GPLv3 offer、移动 FFI
+- **v1.1**：桌面**整局棋谱分析**（局势图、着法质量、开/中/残简报、可取消批处理、落库）；见 [game-review.md](game-review.md)
+- **实验轨（不挡 v1.1）**：连线 Win32 真窗人工验收（见 [connect-parity.md](connect-parity.md)）
+- **更后**：可选引擎捆绑+GPLv3 offer、移动 FFI、变着树 / RAV
