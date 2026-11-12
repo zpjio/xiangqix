@@ -35,15 +35,15 @@ export const MoveList: React.FC<MoveListProps> = ({
 }) => {
   const getQualityBadgeStyle = (q?: MoveQuality) => {
     switch (q) {
-      case '妙':
-        return 'text-[#10B981] border-[#10B981]/45 bg-[#10B981]/12 font-semibold';
       case '优':
         return 'text-[#10B981] border-[#10B981]/30 bg-[#10B981]/8';
       case '良':
         return 'xq-text-secondary border-[var(--xq-border-subtle)] bg-[var(--xq-bg-elevated)]';
-      case '缓':
+      case '中':
+        return 'text-[#F59E0B] border-[#F59E0B]/35 bg-[#F59E0B]/10 font-medium';
+      case '差':
         return 'text-[#F59E0B] border-[#F59E0B]/40 bg-[#F59E0B]/12 font-medium';
-      case '败':
+      case '错':
         return 'text-[#EF4444] border-[#EF4444]/50 bg-[#EF4444]/15 font-semibold';
       default:
         return '';
@@ -238,11 +238,13 @@ export const MoveList: React.FC<MoveListProps> = ({
                             {r.redMove.quality}
                           </span>
                         )}
-                        <span className="font-mono-tabular text-xs xq-text-secondary w-9 text-right">
-                          {r.redMove.evalScore >= 0
-                            ? `+${r.redMove.evalScore.toFixed(1)}`
-                            : r.redMove.evalScore.toFixed(1)}
-                        </span>
+                        {typeof r.redMove.evalScore === 'number' && (
+                          <span className="font-mono-tabular text-xs xq-text-secondary w-9 text-right">
+                            {r.redMove.evalScore >= 0
+                              ? `+${r.redMove.evalScore.toFixed(1)}`
+                              : r.redMove.evalScore.toFixed(1)}
+                          </span>
+                        )}
                       </div>
                     </button>
                   )}
@@ -273,11 +275,13 @@ export const MoveList: React.FC<MoveListProps> = ({
                             {r.blackMove.quality}
                           </span>
                         )}
-                        <span className="font-mono-tabular text-xs xq-text-secondary w-9 text-right">
-                          {r.blackMove.evalScore >= 0
-                            ? `+${r.blackMove.evalScore.toFixed(1)}`
-                            : r.blackMove.evalScore.toFixed(1)}
-                        </span>
+                        {typeof r.blackMove.evalScore === 'number' && (
+                          <span className="font-mono-tabular text-xs xq-text-secondary w-9 text-right">
+                            {r.blackMove.evalScore >= 0
+                              ? `+${r.blackMove.evalScore.toFixed(1)}`
+                              : r.blackMove.evalScore.toFixed(1)}
+                          </span>
+                        )}
                       </div>
                     </button>
                   ) : (

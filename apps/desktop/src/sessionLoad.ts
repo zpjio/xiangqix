@@ -10,7 +10,6 @@ import {
 } from "./fenAdapter";
 import type { Camp, MoveRecord, Piece } from "./types/xiangqi";
 import {
-  evaluateBoardScore,
   formatChineseMoveNotation,
   getPieceAt,
   parseFenToPieces,
@@ -53,7 +52,6 @@ export async function uciMovesToRecords(
       to: parsed.to,
       captured: captured ? { ...captured } : undefined,
       notation,
-      evalScore: evaluateBoardScore(nextPieces),
       piecesSnapshot: nextPieces,
     });
     fen = nextFen;

@@ -85,6 +85,14 @@ interface DialogsModalSuiteProps {
   onUpdateConnectState: (next: ExternalConnectState) => void;
   onTriggerHint: () => void;
   onStatus?: (msg: string) => void;
+  /** Live MultiPV only — does not switch to 复盘报告. */
+  onToggleLiveAnalysis?: () => void;
+  isAnalyzing?: boolean;
+  /** Whole-game 棋谱分析: study + review tab + run. */
+  onStartGameReview?: () => void;
+  /** Exit play → 棋谱分析. */
+  onAnalyzeThisGame?: () => void;
+  workspace?: WorkspaceMode;
 }
 
 const SAMPLE_IMAGE_RECOGNITIONS: {
@@ -160,6 +168,11 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   onUpdateConnectState,
   onTriggerHint,
   onStatus,
+  onToggleLiveAnalysis,
+  isAnalyzing = false,
+  onStartGameReview,
+  onAnalyzeThisGame,
+  workspace = 'study',
 }) => {
   const [cmdQuery, setCmdQuery] = useState('');
   const [importMode, setImportMode] = useState<'fen-pgn' | 'image'>('fen-pgn');
@@ -251,6 +264,34 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
       label: '打开「摆子编辑」自由摆设局面',
       action: () => {
         onSwitchWorkspace('setup');
+        onClose();
+      },
+    },
+    {
+      id: 'cmd-live-analysis',
+      label: isAnalyzing ? '停止分析（当前局面实时 MultiPV）' : '开始分析（当前局面实时 MultiPV）',
+      action: () => {
+        onToggleLiveAnalysis?.();
+        onClose();
+      },
+    },
+    {
+      id: 'cmd-game-review',
+      label: '棋谱分析（整局批处理 → 复盘报告）',
+      action: () => {
+        onStartGameReview?.();
+        onClose();
+      },
+    },
+    {
+      id: 'cmd-analyze-this-game',
+      label: '分析本局（退出人机后棋谱分析）',
+      action: () => {
+        if (workspace === 'play') {
+          onAnalyzeThisGame?.();
+        } else {
+          onStartGameReview?.();
+        }
         onClose();
       },
     },

@@ -4,10 +4,10 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  ArrowUpDown,
   Lightbulb,
   Pause,
   Play,
-  RotateCcw,
   Undo2,
 } from 'lucide-react';
 
@@ -16,6 +16,7 @@ interface BoardNavProps {
   totalPlies: number;
   isReplaying: boolean;
   disabled?: boolean;
+  hintDisabled?: boolean;
   onJumpPly: (ply: number) => void;
   onToggleReplay: () => void;
   onFlipBoard: () => void;
@@ -28,6 +29,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
   totalPlies,
   isReplaying,
   disabled = false,
+  hintDisabled = false,
   onJumpPly,
   onToggleReplay,
   onFlipBoard,
@@ -43,7 +45,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           disabled={disabled || currentPly <= 0}
           onClick={() => onJumpPly(0)}
           title="开局 (Home)"
-          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 transition-colors cursor-pointer"
+          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronFirst className="w-4 h-4" />
         </button>
@@ -53,7 +55,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           disabled={disabled || currentPly <= 0}
           onClick={() => onJumpPly(Math.max(0, currentPly - 1))}
           title="上一步 (←)"
-          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 transition-colors cursor-pointer"
+          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
@@ -62,7 +64,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           type="button"
           disabled={disabled || totalPlies === 0}
           onClick={onToggleReplay}
-          className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-35 ${
+          className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             isReplaying ? 'xq-btn-primary shadow-2xs' : 'xq-btn-secondary'
           }`}
         >
@@ -84,7 +86,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           disabled={disabled || currentPly >= totalPlies}
           onClick={() => onJumpPly(Math.min(totalPlies, currentPly + 1))}
           title="下一步 (→)"
-          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 transition-colors cursor-pointer"
+          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
         </button>
@@ -94,7 +96,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           disabled={disabled || currentPly >= totalPlies}
           onClick={() => onJumpPly(totalPlies)}
           title="末步 (End)"
-          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 transition-colors cursor-pointer"
+          className="p-1.5 rounded hover:bg-[var(--xq-bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronLast className="w-4 h-4" />
         </button>
@@ -104,11 +106,12 @@ export const BoardNav: React.FC<BoardNavProps> = ({
       <div className="flex items-center gap-2">
         <button
           type="button"
+          disabled={disabled}
           onClick={onFlipBoard}
           title="翻转棋盘"
-          className="px-3 py-1 rounded-md xq-btn-secondary text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          className="px-3 py-1 rounded-md xq-btn-secondary text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
         >
-          <RotateCcw className="w-3.5 h-3.5 opacity-80" />
+          <ArrowUpDown className="w-3.5 h-3.5 opacity-80" />
           <span>翻转</span>
         </button>
 
@@ -117,7 +120,7 @@ export const BoardNav: React.FC<BoardNavProps> = ({
           disabled={disabled || currentPly <= 0}
           onClick={onUndoMove}
           title="悔棋"
-          className="px-3 py-1 rounded-md xq-btn-secondary disabled:opacity-35 text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          className="px-3 py-1 rounded-md xq-btn-secondary disabled:opacity-35 disabled:cursor-not-allowed text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5 opacity-80" />
           <span>悔棋</span>
@@ -125,9 +128,10 @@ export const BoardNav: React.FC<BoardNavProps> = ({
 
         <button
           type="button"
+          disabled={disabled || hintDisabled}
           onClick={onTriggerHint}
-          title="引擎推荐支招"
-          className="px-3 py-1 rounded-md xq-btn-primary text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+          title={hintDisabled ? '引擎未就绪，无法支招' : '引擎推荐支招'}
+          className="px-3 py-1 rounded-md xq-btn-primary text-[13px] flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed"
         >
           <Lightbulb className="w-3.5 h-3.5" />
           <span>支招</span>

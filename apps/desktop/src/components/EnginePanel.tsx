@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Download, FolderOpen, Play, Radar, Square } from 'lucide-react';
-import { EngineInstallStatus, MultiPVArrow, MultiPVLine, Position } from '../types/xiangqi';
+import { EngineInstallStatus, MultiPVArrow, MultiPVLine, Position, WorkspaceMode } from '../types/xiangqi';
 
 interface EnginePanelProps {
   engineStatus: EngineInstallStatus;
@@ -10,6 +10,9 @@ interface EnginePanelProps {
   isAnalyzing: boolean;
   threatRadarEnabled: boolean;
   lines: MultiPVLine[];
+  /** Hide or mute live-analysis CTA in play/challenge (engine used by bot / hints). */
+  workspace?: WorkspaceMode;
+  analysisBlockedReason?: string | null;
   onInstallEngine: () => void;
   onOpenEngineSettings: () => void;
   onToggleAnalysis: () => void;
@@ -26,6 +29,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
   isAnalyzing,
   threatRadarEnabled,
   lines,
+  workspace = 'study',
+  analysisBlockedReason = null,
   onInstallEngine,
   onOpenEngineSettings,
   onToggleAnalysis,
@@ -34,6 +39,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
   onHoverMultiPVMove,
 }) => {
   const primaryLine = lines[0];
+  const liveAnalysisHidden = workspace === 'play' || workspace === 'challenge';
+  const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
 
   return (
     <section className="flex flex-col border-b xq-border shrink-0">
@@ -42,31 +49,48 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
         {engineStatus === 'ready' ? (
           <>
             <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={onToggleAnalysis}
-                className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                  isAnalyzing ? 'xq-btn-engine-on shadow-2xs' : 'xq-btn-secondary'
-                }`}
-              >
-                {isAnalyzing ? (
-                  <>
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>引擎分析中</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>启动引擎</span>
-                  </>
-                )}
-              </button>
+              {!liveAnalysisHidden && (
+                <button
+                  type="button"
+                  onClick={onToggleAnalysis}
+                  disabled={analysisDisabled && !isAnalyzing}
+                  title={
+                    analysisBlockedReason
+                      ? analysisBlockedReason
+                      : isAnalyzing
+                        ? '停止当前局面实时分析'
+                        : '开始当前局面实时分析（不切换复盘报告）'
+                  }
+                  className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    isAnalyzing ? 'xq-btn-engine-on shadow-2xs' : 'xq-btn-secondary'
+                  }`}
+                >
+                  {isAnalyzing ? (
+                    <>
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>停止分析</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>开始分析</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {liveAnalysisHidden && (
+                <span className="text-[13px] xq-text-secondary font-medium whitespace-nowrap">
+                  {workspace === 'play' ? '人机对弈中' : '残局挑战中'}
+                </span>
+              )}
 
               <button
                 type="button"
                 onClick={onToggleThreatRadar}
+                disabled={engineStatus !== 'ready'}
                 title="开启后在棋盘用红色虚线标出对方下一步最具威胁的攻着"
-                className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
                 }`}
               >
@@ -160,15 +184,27 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
             安装完成后将自动写入本地引擎目录并开启实时主变分析
           </p>
         </div>
+      ) : liveAnalysisHidden ? (
+        <div className="py-3 px-4 text-[13px] xq-text-muted">
+          {workspace === 'play'
+            ? '人机占用引擎应手；实时「开始分析」已隐藏。终局可用「分析本局」进入棋谱分析。'
+            : '残局挑战中请用「支招」查看正着；实时分析已隐藏以免抢占引擎。'}
+        </div>
       ) : !isAnalyzing || lines.length === 0 ? (
         <div className="py-4 px-4 flex items-center justify-between gap-3 text-[13px] xq-text-muted">
-          <span>引擎已就绪（当前待命），点击启动实时计算主变</span>
+          <span>
+            {analysisBlockedReason
+              ? analysisBlockedReason
+              : '引擎已就绪（当前待命），点击开始当前局面实时分析'}
+          </span>
           <button
             type="button"
             onClick={onToggleAnalysis}
-            className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer shrink-0"
+            disabled={analysisDisabled}
+            title={analysisBlockedReason ?? '开始分析'}
+            className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            立即分析
+            开始分析
           </button>
         </div>
       ) : (

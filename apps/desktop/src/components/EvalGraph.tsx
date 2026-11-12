@@ -5,22 +5,53 @@ interface EvalGraphProps {
   moves: MoveRecord[];
   currentPly: number;
   onSelectPly: (ply: number) => void;
+  /** Red-advantage pawns at ply 0 from completed game review. */
+  startScore?: number | null;
+  /** True when a whole-game review has produced scores. */
+  hasReviewScores?: boolean;
 }
 
 export const EvalGraph: React.FC<EvalGraphProps> = ({
   moves,
   currentPly,
   onSelectPly,
+  startScore,
+  hasReviewScores = false,
 }) => {
   const width = 500;
   const height = 80;
   const midY = height / 2;
 
+  const scoredMoves = moves.filter(
+    (m) => typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
+  );
+  const canPlot =
+    hasReviewScores &&
+    typeof startScore === 'number' &&
+    Number.isFinite(startScore) &&
+    scoredMoves.length > 0;
+
+  if (!canPlot) {
+    return (
+      <div className="w-full px-3 py-3 rounded-lg border xq-surface select-none">
+        <div className="flex items-center justify-between text-[11px] mb-1">
+          <span className="font-medium xq-text-secondary">整局优劣势曲线</span>
+          <span className="font-mono-tabular xq-text-muted">
+            手数 {currentPly}/{moves.length}
+          </span>
+        </div>
+        <p className="text-[11px] xq-text-muted leading-relaxed py-3 text-center">
+          完成棋谱分析后显示局势图（不会用子力启发式冒充引擎分）。
+        </p>
+      </div>
+    );
+  }
+
   const points = [
-    { ply: 0, score: 0.25, quality: undefined },
+    { ply: 0, score: startScore as number, quality: undefined as MoveRecord['quality'] },
     ...moves.map((m) => ({
       ply: m.ply,
-      score: m.evalScore,
+      score: typeof m.evalScore === 'number' ? m.evalScore : (startScore as number),
       quality: m.quality,
     })),
   ];
@@ -103,7 +134,7 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
             const cx = toX(pt.ply);
             const cy = toY(pt.score);
             const isCurrent = pt.ply === currentPly;
-            const isMistake = pt.quality === '缓' || pt.quality === '败';
+            const isMistake = pt.quality === '差' || pt.quality === '错';
 
             return (
               <g
@@ -119,13 +150,13 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
                   fill={
                     isCurrent
                       ? '#D4AF37'
-                      : pt.quality === '败'
-                      ? '#C8372D'
-                      : pt.quality === '缓'
-                      ? '#D06228'
-                      : pt.quality === '妙'
-                      ? '#2E7D5B'
-                      : '#EFE6D8'
+                      : pt.quality === '错'
+                        ? '#C8372D'
+                        : pt.quality === '差'
+                          ? '#D06228'
+                          : pt.quality === '优'
+                            ? '#2E7D5B'
+                            : '#EFE6D8'
                   }
                   stroke="#18120E"
                   strokeWidth="1"
