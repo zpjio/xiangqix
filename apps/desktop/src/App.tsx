@@ -3632,7 +3632,7 @@ function App() {
                     !spectateLocked &&
                     !(play?.engineThinking)
                   }
-                  onSquareClick={(sq) => void onSquareClick(sq)}
+                  onSquareClick={onSquareClick}
                 />
               </div>
               {setup ? (

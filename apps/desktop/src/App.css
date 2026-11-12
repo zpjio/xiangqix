@@ -21,36 +21,36 @@
   --xq-text-muted: #a89a88;
   --xq-accent: #8b6914;
   --xq-accent-soft: #c4a35a;
-  /* Traditional board (天天/JJ-class conventions; not brand skins) */
-  --xq-board-face: #d8b484;
-  --xq-board-face-deep: #c09458;
-  --xq-board-face-lit: #e8cba0;
-  --xq-board-line: #3a2816;
-  --xq-board-rim: #24180e;
-  --xq-board-bevel-hi: rgba(255, 236, 200, 0.45);
-  --xq-board-bevel-lo: rgba(20, 10, 4, 0.55);
-  --xq-board-river-ink: #5a3d22;
-  --xq-piece-face: #f6ebda;
-  --xq-piece-face-mid: #ebdbc4;
-  --xq-piece-highlight: #fffaf0;
-  --xq-piece-shade: #c9b090;
-  --xq-piece-rim: #7a5a32;
-  --xq-piece-rim-inner: rgba(90, 58, 24, 0.28);
-  --xq-piece-shadow: 0 3px 6px rgba(28, 16, 6, 0.42),
-    0 1px 1px rgba(28, 16, 6, 0.28);
-  --xq-piece-shadow-lift: 0 8px 14px rgba(28, 16, 6, 0.48),
-    0 2px 3px rgba(28, 16, 6, 0.3);
-  --xq-select: rgba(36, 130, 72, 0.42);
-  --xq-select-ring: #2a9a52;
-  --xq-last: rgba(196, 128, 36, 0.38);
-  --xq-hint: rgba(36, 110, 64, 0.62);
-  --xq-hint-glow: rgba(36, 110, 64, 0.28);
+  /* Soft-skeuomorphic wood board — restrained, modern (not brand skins) */
+  --xq-board-face: #dfc29a;
+  --xq-board-face-deep: #c9a06a;
+  --xq-board-face-lit: #eed9b4;
+  --xq-board-line: #4a3420;
+  --xq-board-rim: #2a1e12;
+  --xq-board-bevel-hi: rgba(255, 244, 220, 0.38);
+  --xq-board-bevel-lo: rgba(28, 16, 6, 0.38);
+  --xq-board-river-ink: #6a4a2c;
+  --xq-piece-face: #f8f0e4;
+  --xq-piece-face-mid: #efe2cc;
+  --xq-piece-highlight: #fffdf8;
+  --xq-piece-shade: #d4c0a4;
+  --xq-piece-rim: #8a6840;
+  --xq-piece-rim-inner: rgba(90, 58, 24, 0.2);
+  --xq-piece-shadow: 0 2px 5px rgba(28, 16, 6, 0.28),
+    0 1px 1px rgba(28, 16, 6, 0.18);
+  --xq-piece-shadow-lift: 0 5px 12px rgba(28, 16, 6, 0.34),
+    0 2px 3px rgba(28, 16, 6, 0.22);
+  --xq-select: rgba(40, 140, 78, 0.36);
+  --xq-select-ring: #2f9e58;
+  --xq-last: rgba(196, 128, 36, 0.32);
+  --xq-hint: rgba(40, 120, 70, 0.72);
+  --xq-hint-glow: rgba(40, 120, 70, 0.22);
   --xq-check: rgba(196, 48, 40, 0.48);
   --xq-check-ring: #d4453a;
-  --xq-arrow: #c45c26;
-  --xq-red-ink: #c41e1e;
-  --xq-red-ink-deep: #7a1010;
-  --xq-black-ink: #12100e;
+  --xq-arrow: #d4622e;
+  --xq-red-ink: #d01818;
+  --xq-red-ink-deep: #8a1010;
+  --xq-black-ink: #1a1612;
   --xq-black-ink-soft: #3a342e;
   --xq-danger: #a8483a;
   --xq-move-ms: 200ms;
@@ -63,7 +63,7 @@
   --xq-piece-font: "XiangqiX Board", "Noto Serif SC", "Source Han Serif SC",
     "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Microsoft YaHei",
     "PingFang SC", "WenQuanYi Micro Hei", "Droid Sans Fallback", serif;
-  --xq-piece-glyph-stroke: 0;
+  --xq-piece-glyph-stroke: 0.018em;
   --xq-mono: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace,
     monospace;
   --xq-ui: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
@@ -466,8 +466,13 @@ button {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.55rem 1rem;
+  gap: 0.45rem 0.85rem;
   flex-shrink: 0;
+  padding: 0.32rem 0.42rem;
+  border-radius: var(--xq-radius);
+  border: 1px solid var(--xq-border-soft);
+  background: color-mix(in srgb, var(--xq-bg-elevated) 82%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .xq-explore-cue,
@@ -491,9 +496,24 @@ button {
   gap: 0.35rem;
 }
 
+.xq-board-nav .xq-btn {
+  min-height: 2.05rem;
+  border-color: color-mix(in srgb, var(--xq-border) 70%, transparent);
+  background: color-mix(in srgb, var(--xq-bg-panel) 88%, transparent);
+}
+
+.xq-board-nav .xq-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--xq-accent-soft) 16%, var(--xq-bg-panel));
+}
+
 .xq-board-nav .xq-btn:disabled {
   opacity: 0.38;
   cursor: default;
+}
+
+.xq-board-nav .xq-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--xq-accent-soft) 28%, var(--xq-bg-panel));
+  border-color: color-mix(in srgb, var(--xq-accent-soft) 48%, var(--xq-border));
 }
 
 .xq-board-nav__review {
@@ -847,10 +867,15 @@ button {
 }
 
 .xq-last-path {
-  stroke: color-mix(in srgb, var(--xq-accent-soft) 62%, transparent);
-  stroke-width: 0.11;
+  stroke: color-mix(in srgb, var(--xq-arrow) 55%, var(--xq-accent-soft));
+  stroke-width: 0.095;
   stroke-linecap: round;
-  opacity: 0.62;
+  opacity: 0.58;
+}
+
+.xq-arrows line:not(.xq-last-path) {
+  stroke-linecap: round;
+  filter: drop-shadow(0 0.5px 0.6px rgba(28, 16, 6, 0.28));
 }
 
 .xq-moves__list {
@@ -1462,8 +1487,8 @@ button {
   position: relative;
   aspect-ratio: 9 / 10;
   width: 100%;
-  border: 4px solid var(--xq-board-rim);
-  border-radius: 3px;
+  border: 3px solid var(--xq-board-rim);
+  border-radius: 4px;
   overflow: hidden;
   /* Size pieces from the board, not the viewport — avoids shake when the
      sidebar/scrollbar changes layout width (esp. short 兵 moves). */
@@ -1471,33 +1496,28 @@ button {
   contain: layout style;
   box-shadow:
     inset 0 1px 0 var(--xq-board-bevel-hi),
-    inset 0 -2px 3px var(--xq-board-bevel-lo),
-    0 0 0 1px color-mix(in srgb, var(--xq-board-rim) 75%, #000),
-    0 2px 0 color-mix(in srgb, var(--xq-board-rim) 55%, #000),
-    0 18px 42px rgba(0, 0, 0, 0.48);
+    inset 0 -1px 2px var(--xq-board-bevel-lo),
+    inset 0 0 0 1px color-mix(in srgb, var(--xq-board-face-lit) 55%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--xq-board-rim) 70%, #000),
+    0 10px 28px rgba(0, 0, 0, 0.36);
   background:
     radial-gradient(
-      95% 70% at 28% 18%,
+      90% 65% at 30% 16%,
       var(--xq-board-face-lit) 0%,
-      transparent 52%
+      transparent 58%
     ),
     radial-gradient(
-      80% 60% at 78% 88%,
-      color-mix(in srgb, var(--xq-board-face-deep) 70%, #6a4828) 0%,
-      transparent 55%
+      75% 55% at 76% 86%,
+      color-mix(in srgb, var(--xq-board-face-deep) 55%, #7a5834) 0%,
+      transparent 58%
     ),
     repeating-linear-gradient(
       98deg,
-      transparent 0 7px,
-      rgba(90, 58, 28, 0.035) 7px 8px
-    ),
-    repeating-linear-gradient(
-      8deg,
-      transparent 0 11px,
-      rgba(255, 236, 200, 0.03) 11px 12px
+      transparent 0 10px,
+      rgba(90, 58, 28, 0.02) 10px 11px
     ),
     linear-gradient(
-      155deg,
+      158deg,
       var(--xq-board-face) 0%,
       var(--xq-board-face-deep) 100%
     );
@@ -1526,36 +1546,39 @@ button {
 
 .xq-board-line {
   stroke: var(--xq-board-line);
-  stroke-width: 0.038;
-  fill: none;
-  stroke-linecap: square;
-}
-
-.xq-board-line--palace {
-  stroke-width: 0.052;
-}
-
-.xq-board-mark {
-  stroke: var(--xq-board-line);
-  stroke-width: 0.032;
+  stroke-width: 0.034;
   fill: none;
   stroke-linecap: square;
   opacity: 0.92;
 }
 
+.xq-board-line--palace {
+  stroke-width: 0.046;
+  opacity: 0.96;
+}
+
+.xq-board-mark {
+  stroke: var(--xq-board-line);
+  stroke-width: 0.028;
+  fill: none;
+  stroke-linecap: square;
+  opacity: 0.78;
+}
+
 .xq-board-rim {
   stroke: var(--xq-board-line);
-  stroke-width: 0.08;
+  stroke-width: 0.07;
   fill: none;
+  opacity: 0.88;
 }
 
 .xq-board-river-text {
   fill: var(--xq-board-river-ink);
   font-family: var(--xq-font);
-  font-size: 0.52px;
+  font-size: 0.5px;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  opacity: 0.78;
+  letter-spacing: 0.14em;
+  opacity: 0.62;
   pointer-events: none;
 }
 
@@ -1601,50 +1624,51 @@ button {
 }
 
 .xq-square--last::before {
-  width: 86%;
+  width: 84%;
   aspect-ratio: 1;
   background: radial-gradient(
     circle,
     var(--xq-last) 0%,
-    color-mix(in srgb, var(--xq-last) 35%, transparent) 70%,
+    color-mix(in srgb, var(--xq-last) 28%, transparent) 68%,
     transparent 100%
   );
   z-index: 0;
 }
 
 .xq-square--selected::before {
-  width: 86%;
+  width: 84%;
   aspect-ratio: 1;
   background: radial-gradient(
     circle,
-    color-mix(in srgb, var(--xq-select) 55%, transparent) 0%,
-    color-mix(in srgb, var(--xq-select) 12%, transparent) 72%,
+    color-mix(in srgb, var(--xq-select) 48%, transparent) 0%,
+    color-mix(in srgb, var(--xq-select) 10%, transparent) 70%,
     transparent 100%
   );
   z-index: 0;
 }
 
 .xq-square--selected::after {
-  width: 86%;
+  width: 84%;
   aspect-ratio: 1;
-  border: 3px solid var(--xq-select-ring);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xq-select-ring) 35%, transparent);
+  border: 2.5px solid var(--xq-select-ring);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--xq-select-ring) 28%, transparent);
   background: transparent;
   z-index: 2;
 }
 
 .xq-square--hint::after {
-  width: 20%;
+  width: 18%;
   aspect-ratio: 1;
   background: var(--xq-hint);
-  box-shadow: 0 0 0 4px var(--xq-hint-glow);
+  box-shadow: 0 0 0 3px var(--xq-hint-glow);
   z-index: 2;
+  opacity: 0.92;
 }
 
 .xq-square--hint-capture::after {
-  width: 86%;
+  width: 84%;
   aspect-ratio: 1;
-  border: 3px solid var(--xq-hint);
+  border: 2.5px solid var(--xq-hint);
   box-shadow: inset 0 0 0 1px var(--xq-hint-glow);
   background: transparent;
   z-index: 2;
@@ -1723,21 +1747,22 @@ button {
   line-height: 1;
   letter-spacing: 0;
   user-select: none;
-  -webkit-text-stroke: 0;
-  text-shadow: none;
+  -webkit-text-stroke: var(--xq-piece-glyph-stroke) currentColor;
+  paint-order: stroke fill;
+  text-shadow: 0 0.5px 0 rgba(255, 252, 245, 0.35);
   background:
     radial-gradient(
-      circle at 30% 24%,
+      circle at 32% 26%,
       var(--xq-piece-highlight) 0%,
-      var(--xq-piece-face) 42%,
-      var(--xq-piece-face-mid) 72%,
+      var(--xq-piece-face) 38%,
+      var(--xq-piece-face-mid) 68%,
       var(--xq-piece-shade) 100%
     );
-  border: 2.5px solid var(--xq-piece-rim);
+  border: 2px solid var(--xq-piece-rim);
   box-shadow:
-    inset 0 0 0 2px var(--xq-piece-rim-inner),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 0 0 1.5px var(--xq-piece-rim-inner),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
     var(--xq-piece-shadow);
   transition:
     transform 100ms ease,
@@ -1745,35 +1770,36 @@ button {
 }
 
 .xq-square--selected .xq-piece:not(.xq-piece--fly) {
-  transform: translate(-50%, calc(-50% - 3px));
+  transform: translate(-50%, calc(-50% - 2px));
   box-shadow:
-    inset 0 0 0 2px var(--xq-piece-rim-inner),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 0 0 1.5px var(--xq-piece-rim-inner),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
     var(--xq-piece-shadow-lift);
 }
 
 /* Keep selected piece locked on the intersection (no hover lift). */
 .xq-square--own:hover:not(.xq-square--selected) .xq-piece:not(.xq-piece--fly) {
-  transform: translate(-50%, calc(-50% - 3px)) scale(1.045);
+  transform: translate(-50%, calc(-50% - 2px)) scale(1.03);
   box-shadow:
-    inset 0 0 0 2px var(--xq-piece-rim-inner),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 0 0 1.5px var(--xq-piece-rim-inner),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
     var(--xq-piece-shadow-lift);
 }
 
 .xq-piece--fly {
+  /* Compositor-friendly flight: position via translate3d + cqi (board is
+     container-type:inline-size; Y uses width×10/9 aspect so /9 matches). */
   position: absolute;
   z-index: 4;
+  left: 0;
+  top: 0;
   width: calc(100% / 9 * 0.84);
   aspect-ratio: 1;
   pointer-events: none;
-  transform: translate(-50%, -50%);
-  transition:
-    left var(--xq-move-ms) cubic-bezier(0.25, 0.8, 0.25, 1),
-    top var(--xq-move-ms) cubic-bezier(0.25, 0.8, 0.25, 1);
-  will-change: left, top;
+  transition: transform var(--xq-move-ms) cubic-bezier(0.25, 0.8, 0.25, 1);
+  will-change: transform;
 }
 
 .xq-piece--captured {
@@ -1795,41 +1821,43 @@ button {
 
 .xq-piece--red {
   color: var(--xq-red-ink);
+  border-color: color-mix(in srgb, var(--xq-red-ink) 55%, var(--xq-piece-rim));
   box-shadow:
-    inset 0 0 0 2px color-mix(in srgb, var(--xq-red-ink) 22%, transparent),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
-    0 0 0 1.5px color-mix(in srgb, var(--xq-red-ink) 40%, var(--xq-piece-rim)),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--xq-red-ink) 18%, transparent),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--xq-red-ink) 32%, var(--xq-piece-rim)),
     var(--xq-piece-shadow);
 }
 
 .xq-piece--black {
   color: var(--xq-black-ink);
+  border-color: color-mix(in srgb, var(--xq-black-ink) 45%, var(--xq-piece-rim));
   box-shadow:
-    inset 0 0 0 2px color-mix(in srgb, var(--xq-black-ink) 18%, transparent),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
-    0 0 0 1.5px color-mix(in srgb, var(--xq-black-ink) 30%, var(--xq-piece-rim)),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--xq-black-ink) 14%, transparent),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--xq-black-ink) 28%, var(--xq-piece-rim)),
     var(--xq-piece-shadow);
 }
 
 .xq-square--selected .xq-piece--red:not(.xq-piece--fly),
 .xq-square--own:hover:not(.xq-square--selected) .xq-piece--red:not(.xq-piece--fly) {
   box-shadow:
-    inset 0 0 0 2px color-mix(in srgb, var(--xq-red-ink) 22%, transparent),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
-    0 0 0 1.5px color-mix(in srgb, var(--xq-red-ink) 40%, var(--xq-piece-rim)),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--xq-red-ink) 18%, transparent),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--xq-red-ink) 32%, var(--xq-piece-rim)),
     var(--xq-piece-shadow-lift);
 }
 
 .xq-square--selected .xq-piece--black:not(.xq-piece--fly),
 .xq-square--own:hover:not(.xq-square--selected) .xq-piece--black:not(.xq-piece--fly) {
   box-shadow:
-    inset 0 0 0 2px color-mix(in srgb, var(--xq-black-ink) 18%, transparent),
-    inset 0 -3px 5px rgba(90, 58, 24, 0.18),
-    inset 0 2px 3px rgba(255, 255, 255, 0.35),
-    0 0 0 1.5px color-mix(in srgb, var(--xq-black-ink) 30%, var(--xq-piece-rim)),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--xq-black-ink) 14%, transparent),
+    inset 0 -2px 4px rgba(90, 58, 24, 0.14),
+    inset 0 2px 3px rgba(255, 255, 255, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--xq-black-ink) 28%, var(--xq-piece-rim)),
     var(--xq-piece-shadow-lift);
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import {
   FILES,
   RANKS,
@@ -40,6 +40,10 @@ type BoardProps = {
 
 function sameSq(a: SquareRef | null | undefined, b: SquareRef): boolean {
   return !!a && a.file === b.file && a.rank === b.rank;
+}
+
+function sqKey(file: number, rank: number): string {
+  return `${file},${rank}`;
 }
 
 function uciToSq(uci: string): SquareRef | null {
@@ -92,6 +96,14 @@ const POSITION_MARKS: Array<[number, number]> = [
   [7, 7],
 ];
 
+const CN_FILES = ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
+const AR_FILES = ["9", "8", "7", "6", "5", "4", "3", "2", "1"];
+
+const GRID_STYLE = {
+  gridTemplateColumns: `repeat(${FILES}, 1fr)`,
+  gridTemplateRows: `repeat(${RANKS}, 1fr)`,
+} as const;
+
 function positionMark(
   x: number,
   y: number,
@@ -123,7 +135,7 @@ function positionMark(
 }
 
 /** Cell-center coords in the shared 9×10 viewBox (matches hit grid / arrows). */
-function BoardLines({ flipped }: { flipped: boolean }) {
+const BoardLines = memo(function BoardLines({ flipped }: { flipped: boolean }) {
   const xOf = (file: number) => (flipped ? 8 - file : file) + 0.5;
   const yOf = (rank: number) => (flipped ? rank : 9 - rank) + 0.5;
 
@@ -240,6 +252,11 @@ function BoardLines({ flipped }: { flipped: boolean }) {
       </text>
     </svg>
   );
+});
+
+/** Board-relative center via cqi; 50% centers the piece on the intersection. */
+function flyTransform(col: number, row: number): string {
+  return `translate3d(calc((${col} + 0.5) * 100cqi / ${FILES} - 50%), calc((${row} + 0.5) * 100cqi / ${FILES} - 50%), 0)`;
 }
 
 function FlyingPiece({
@@ -256,7 +273,7 @@ function FlyingPiece({
   useEffect(() => {
     setPhase("from");
     let id2 = 0;
-    // Double rAF so the browser paints the start square before transitioning.
+    // Double rAF: paint start transform before transitioning to `to`.
     const id1 = requestAnimationFrame(() => {
       id2 = requestAnimationFrame(() => setPhase("to"));
     });
@@ -271,10 +288,7 @@ function FlyingPiece({
   return (
     <div
       className={`xq-piece xq-piece--fly xq-piece--${pieceSide(anim.piece)}`}
-      style={{
-        left: `${((pos.col + 0.5) / FILES) * 100}%`,
-        top: `${((pos.row + 0.5) / RANKS) * 100}%`,
-      }}
+      style={{ transform: flyTransform(pos.col, pos.row) }}
       aria-hidden
     >
       {pieceLabel(anim.piece)}
@@ -307,7 +321,73 @@ function CapturedPiece({
   );
 }
 
-export function Board({
+type SquareCellProps = {
+  file: number;
+  rank: number;
+  piece: PieceChar | null;
+  selected: boolean;
+  last: boolean;
+  hint: boolean;
+  hintCapture: boolean;
+  reject: boolean;
+  check: boolean;
+  own: boolean;
+  hidePiece: boolean;
+  interactive: boolean;
+  onSquareClick: (sq: SquareRef) => void;
+};
+
+/** Per-square memo: engine arrow ticks should not rebuild all 90 cells. */
+const SquareCell = memo(function SquareCell({
+  file,
+  rank,
+  piece,
+  selected,
+  last,
+  hint,
+  hintCapture,
+  reject,
+  check,
+  own,
+  hidePiece,
+  interactive,
+  onSquareClick,
+}: SquareCellProps) {
+  const label = squareToUci(file, rank);
+  return (
+    <button
+      type="button"
+      className={[
+        "xq-square",
+        selected ? "xq-square--selected" : "",
+        last ? "xq-square--last" : "",
+        hint && !hintCapture ? "xq-square--hint" : "",
+        hintCapture ? "xq-square--hint-capture" : "",
+        reject ? "xq-square--reject" : "",
+        check ? "xq-square--check" : "",
+        own ? "xq-square--own" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      aria-label={label}
+      disabled={!interactive}
+      onClick={() => {
+        if (interactive) onSquareClick({ file, rank });
+      }}
+    >
+      {piece && !hidePiece ? (
+        <span
+          className={`xq-piece xq-piece--${pieceSide(piece)}`}
+          data-fen={piece}
+        >
+          {pieceLabel(piece)}
+        </span>
+      ) : null}
+    </button>
+  );
+});
+
+export const Board = memo(function Board({
   board,
   selected,
   lastMove,
@@ -325,60 +405,39 @@ export function Board({
   /** Board already has the piece on `to`; hide it while the flyer travels. */
   const hideAt = moveAnim?.to ?? null;
 
+  const hintSet = new Set(hints.map((h) => sqKey(h.file, h.rank)));
+
   for (let displayRow = 0; displayRow < RANKS; displayRow++) {
     const rank = flipped ? displayRow : RANKS - 1 - displayRow;
     for (let displayFile = 0; displayFile < FILES; displayFile++) {
       const file = flipped ? FILES - 1 - displayFile : displayFile;
       const piece = board[rank][file] as PieceChar | null;
-      const sq = { file, rank };
-      const isSelected = sameSq(selected, sq);
-      const isLast =
-        sameSq(lastMove?.from ?? null, sq) || sameSq(lastMove?.to ?? null, sq);
-      const isHint = hints.some((h) => sameSq(h, sq));
-      const isCaptureHint = isHint && !!piece;
-      const isReject = sameSq(rejectSq, sq);
-      const isCheck = sameSq(checkSq, sq);
-      const isOwn = !!piece && pieceSide(piece) === sideToMove;
-      const hidePiece = !!hideAt && sameSq(hideAt, sq);
-
+      const isHint = hintSet.has(sqKey(file, rank));
       cells.push(
-        <button
+        <SquareCell
           key={squareToUci(file, rank)}
-          type="button"
-          className={[
-            "xq-square",
-            isSelected ? "xq-square--selected" : "",
-            isLast ? "xq-square--last" : "",
-            isHint && !isCaptureHint ? "xq-square--hint" : "",
-            isCaptureHint ? "xq-square--hint-capture" : "",
-            isReject ? "xq-square--reject" : "",
-            isCheck ? "xq-square--check" : "",
-            isOwn ? "xq-square--own" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-          aria-label={squareToUci(file, rank)}
-          disabled={!interactive}
-          onClick={() => {
-            if (interactive) onSquareClick(sq);
-          }}
-        >
-          {piece && !hidePiece ? (
-            <span
-              className={`xq-piece xq-piece--${pieceSide(piece)}`}
-              data-fen={piece}
-            >
-              {pieceLabel(piece)}
-            </span>
-          ) : null}
-        </button>,
+          file={file}
+          rank={rank}
+          piece={piece}
+          selected={sameSq(selected, { file, rank })}
+          last={
+            sameSq(lastMove?.from ?? null, { file, rank }) ||
+            sameSq(lastMove?.to ?? null, { file, rank })
+          }
+          hint={isHint}
+          hintCapture={isHint && !!piece}
+          reject={sameSq(rejectSq, { file, rank })}
+          check={sameSq(checkSq, { file, rank })}
+          own={!!piece && pieceSide(piece) === sideToMove}
+          hidePiece={!!hideAt && sameSq(hideAt, { file, rank })}
+          interactive={interactive}
+          onSquareClick={onSquareClick}
+        />,
       );
     }
   }
 
   // Industry-style file coords on opposite edges (顶阿拉伯 / 底中文, flip swaps).
-  const CN_FILES = ["九", "八", "七", "六", "五", "四", "三", "二", "一"];
-  const AR_FILES = ["9", "8", "7", "6", "5", "4", "3", "2", "1"];
   const bottomLabels = flipped ? AR_FILES : CN_FILES;
   const topLabels = flipped ? CN_FILES : AR_FILES;
   const bottomKind = flipped ? "ar" : "cn";
@@ -410,14 +469,7 @@ export function Board({
         ))}
       </div>
       <div className="xq-board" aria-label="象棋棋盘">
-        <div
-          className="xq-board-grid"
-          role="grid"
-          style={{
-            gridTemplateColumns: `repeat(${FILES}, 1fr)`,
-            gridTemplateRows: `repeat(${RANKS}, 1fr)`,
-          }}
-        >
+        <div className="xq-board-grid" role="grid" style={GRID_STYLE}>
           {cells}
         </div>
         <BoardLines flipped={flipped} />
@@ -460,7 +512,7 @@ export function Board({
                 y2={y2}
                 stroke="var(--xq-arrow)"
                 strokeOpacity={opacity}
-                strokeWidth={0.12}
+                strokeWidth={0.11}
                 markerEnd="url(#xqArrow)"
               />
             );
@@ -489,4 +541,4 @@ export function Board({
       </div>
     </div>
   );
-}
+});
