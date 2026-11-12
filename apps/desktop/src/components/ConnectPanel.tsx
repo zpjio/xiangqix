@@ -65,9 +65,22 @@ function fenSide(fen: string): "w" | "b" | null {
 
 function healthBadge(level?: string | null): string {
   if (level === "ok") return "可用";
-  if (level === "warn") return "建议重采";
-  if (level === "fail") return "不合格";
-  return "未体检";
+  if (level === "warn") return "建议重拍";
+  if (level === "fail") return "需重做";
+  return "";
+}
+
+/** Drop HWND / capture jargon from status lines shown on the default path. */
+function plainStatus(raw: string): string {
+  return raw
+    .replace(/\s*·\s*Win32\s*截窗/gi, "")
+    .replace(/\s*·\s*当前为\s*MockCapture/gi, "（预览模式）")
+    .replace(/\s*\(0x[0-9a-f]+\)/gi, "")
+    .replace(/\bHWND\s+[0-9a-fx]+\b/gi, "")
+    .replace(/\bcapture\s*=\s*\w+/gi, "")
+    .replace(/\s*·\s*started\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /**
@@ -170,11 +183,18 @@ export function ConnectPanel({
   const applyAttach = useCallback(
     (nextHwnd: number, label: string, message: string) => {
       setHwnd(nextHwnd);
-      setAttachedLabel(label || `HWND ${nextHwnd.toString(16)}`);
-      setLastMsg(message);
-      onStatus(message);
+      const title = label.trim() || "象棋窗口";
+      setAttachedLabel(title);
+      const msg = plainStatus(message) || `已连上「${title}」`;
+      setLastMsg(msg);
+      onStatus(msg);
     },
     [onStatus],
+  );
+
+  const platformLabel = useCallback(
+    (id: string) => platforms.find((p) => p.id === id)?.displayName ?? id,
+    [platforms],
   );
 
   const refreshPreview = useCallback(async () => {
@@ -257,15 +277,18 @@ export function ConnectPanel({
               }
             }
           } else if (ev.kind === "moveUci" && ev.uci) {
-            setLastMsg(`着法 ${ev.uci}`);
-            onStatusRef.current(`连线着法 ${ev.uci}`);
+            // Keep move signal quiet on the status bar (FEN update already speaks).
           } else if (ev.message) {
-            setLastMsg(ev.message);
-            if (
+            const userFacing =
               ev.message.includes("重新拍摄") ||
-              ev.message.includes("大小变了")
-            ) {
-              onStatusRef.current(ev.message);
+              ev.message.includes("大小变了") ||
+              ev.message.includes("最小化") ||
+              ev.message.includes("过暗") ||
+              ev.message.includes("过亮");
+            if (userFacing) {
+              const msg = plainStatus(ev.message);
+              setLastMsg(msg);
+              onStatusRef.current(msg);
             }
           }
         }
@@ -297,8 +320,8 @@ export function ConnectPanel({
   const cancelPick = async () => {
     await connectCancelPick();
     setPicking(false);
-    setLastMsg("已取消点选");
-    onStatus("已取消点选");
+    setLastMsg("已取消");
+    onStatus("已取消");
   };
 
   const beginConnectFlow = async () => {
@@ -308,20 +331,21 @@ export function ConnectPanel({
       const h = hits[0];
       setPlatformId(h.platformId);
       const msg = await connectAttachWindow(h.hwnd);
-      applyAttach(h.hwnd, h.title, msg ?? "已附加");
+      applyAttach(h.hwnd, h.title, msg ?? `已连上「${h.title}」`);
       const forPlatform = userSchemes.filter((s) => s.platform === h.platformId);
       if (forPlatform.length > 0) {
         const best = forPlatform[0];
         if (best.healthLevel === "fail") {
-          setLastMsg("已有方案不合格，请重新修改");
-          onStatus("已有方案不合格，请重新修改");
+          const tip = `「${best.name}」需要重新对准或拍摄`;
+          setLastMsg(tip);
+          onStatus(tip);
           setWizardStep(2);
           setActiveScheme(best);
           return;
         }
         if (best.healthLevel === "warn") {
           const go = window.confirm(
-            `${best.healthMessage ?? "当前方案可能不稳定"}。仍要连线，还是去修改？\n确定=仍要连线，取消=去修改`,
+            `「${best.name}」可能不太稳。\n确定：仍要连线\n取消：先去修改`,
           );
           if (!go) {
             setWizardStep(2);
@@ -340,49 +364,70 @@ export function ConnectPanel({
     }
     if (hits.length === 0) {
       setWizardStep(1);
-      setLastMsg("未找到象棋窗口，请打开对局后再继续，或点选目标窗");
-      onStatus("未找到象棋窗口");
+      const tip = "没找到象棋窗口。请先打开对局，再点继续；或点一下棋盘窗口。";
+      setLastMsg(tip);
+      onStatus(tip);
       return;
     }
     setWizardStep(1);
-    setLastMsg(`检测到 ${hits.length} 个窗口，请选择其一`);
+    setLastMsg(`找到 ${hits.length} 个窗口，请选一个`);
   };
 
+  /**
+   * Always re-bind a live client window for the scheme's platform.
+   * Prefer fresh detect over a stale hwnd from another app.
+   */
   const ensureAttachedForPlatform = async (
     platform: string,
   ): Promise<boolean> => {
-    if (hwnd !== "") {
-      const msg = await connectAttachWindow(Number(hwnd));
-      if (msg) applyAttach(Number(hwnd), attachedLabel, msg);
-      return true;
-    }
     const hits = await connectDetectTargets();
+    setDetectHits(hits);
     const match =
       hits.find((h) => h.platformId === platform && !h.experimental) ??
       hits.find((h) => h.platformId === platform) ??
       null;
     if (match) {
       const msg = await connectAttachWindow(match.hwnd);
-      applyAttach(match.hwnd, match.title, msg ?? "已附加");
+      applyAttach(match.hwnd, match.title, msg ?? `已连上「${match.title}」`);
       setPlatformId(match.platformId);
+      const mode = await connectCaptureMode();
+      setCaptureMode(mode);
       return true;
     }
+
     const res = await connectAutoDetect(platform);
     if (res?.hwnd != null) {
       const w = res.windows.find((x) => x.hwnd === res.hwnd);
       applyAttach(res.hwnd, w?.title ?? "", res.message);
       setWindows(res.windows);
+      const mode = await connectCaptureMode();
+      setCaptureMode(mode);
       return true;
     }
-    setLastMsg(
-      res?.message ?? "请先点选目标棋盘窗口，再加载方案",
-    );
-    onStatus(res?.message ?? "请先点选目标棋盘窗口");
+
+    // Last resort: previously selected hwnd (may be wrong platform).
+    if (hwnd !== "") {
+      const msg = await connectAttachWindow(Number(hwnd));
+      applyAttach(
+        Number(hwnd),
+        attachedLabel || "象棋窗口",
+        msg ?? "已连上窗口",
+      );
+      const mode = await connectCaptureMode();
+      setCaptureMode(mode);
+      return true;
+    }
+
+    const tip =
+      "请先打开对应客户端，或点一下棋盘窗口，再使用这个方案。";
+    setLastMsg(tip);
+    onStatus(tip);
     setWizardStep(1);
     return false;
   };
 
   const loadAndStartScheme = async (scheme: ConnectSchemeDto) => {
+    setLastMsg(`正在连上「${scheme.name}」…`);
     await connectSelectScheme({
       name: scheme.name,
       platform: scheme.platform,
@@ -404,6 +449,13 @@ export function ConnectPanel({
       await connectSetClickInterval(clickMs);
     }
     const healthRes = await connectSchemeHealth(scheme.path);
+    if (!healthRes) {
+      const tip = "检查方案失败。请确认窗口已打开，或重新对准后再试。";
+      setLastMsg(tip);
+      onStatus(tip);
+      setWizardStep(2);
+      return;
+    }
     setHealth(healthRes);
     if (healthRes?.sideToMove === "w" || healthRes?.sideToMove === "b") {
       setSideHint(healthRes.sideToMove);
@@ -412,14 +464,15 @@ export function ConnectPanel({
       await connectSetSide(sideHint);
     }
     if (healthRes?.level === "fail") {
-      setLastMsg(healthRes.message);
-      onStatus(healthRes.message);
+      const tip = healthRes.message || `「${scheme.name}」需要重新对准或拍摄`;
+      setLastMsg(tip);
+      onStatus(tip);
       setWizardStep(2);
       return;
     }
     if (healthRes?.level === "warn") {
       const go = window.confirm(
-        `${healthRes.message}\n仍要连线 / 取消去修改`,
+        `「${scheme.name}」可能不太稳。\n确定：仍要连线\n取消：先去修改`,
       );
       if (!go) {
         setWizardStep(2);
@@ -427,14 +480,18 @@ export function ConnectPanel({
       }
     }
     const started = await connectStart();
-    setCaptureMode(await connectCaptureMode());
+    const mode = await connectCaptureMode();
+    setCaptureMode(mode);
     setRunning(true);
     setWizardStep(null);
-    const msg = started
-      ? `已使用「${scheme.name}」开始连线`
-      : `已开始 · ${scheme.name}`;
-    setLastMsg(msg);
-    onStatus(msg);
+    const previewNote =
+      mode === "mock" ? "（当前为预览，无法截真实窗口）" : "";
+    const msg =
+      plainStatus(started ?? "") ||
+      `已用「${scheme.name}」开始连线${previewNote}`;
+    const finalMsg = previewNote && !msg.includes("预览") ? `${msg}${previewNote}` : msg;
+    setLastMsg(finalMsg);
+    onStatus(finalMsg);
   };
 
   const wizardContinueWindow = async () => {
@@ -453,8 +510,9 @@ export function ConnectPanel({
       return;
     }
     setWindows(res?.windows ?? []);
-    setLastMsg(res?.message ?? "请点选目标窗");
-    onStatus(res?.message ?? "请点选目标窗");
+    const tip = plainStatus(res?.message ?? "") || "没找到窗口，请点一下棋盘窗口";
+    setLastMsg(tip);
+    onStatus(tip);
   };
 
   const wizardSample = async () => {
@@ -554,8 +612,8 @@ export function ConnectPanel({
       ) : null}
       {!showBody ? (
         <p className="xq-engine__hint">
-          观棋 / 对弈 · 开始连线自动识窗
-          {captureMode === "mock" ? "（非 Windows 为 Mock）" : ""}
+          点「开始连线」自动找窗；第一次会引导对准棋盘并保存方案
+          {captureMode === "mock" ? "（预览模式）" : ""}
         </p>
       ) : (
         <>
@@ -569,12 +627,12 @@ export function ConnectPanel({
                   setConnectMode(e.target.value as ConnectMode)
                 }
               >
-                <option value="spectate">观棋（分析）</option>
-                <option value="play">对弈识别</option>
+                <option value="spectate">观棋（只分析）</option>
+                <option value="play">对弈（可自动走）</option>
               </select>
             </label>
             <label>
-              下一手
+              轮到
               <select
                 value={sideHint}
                 onChange={(e) => {
@@ -591,7 +649,11 @@ export function ConnectPanel({
 
           {activeScheme ? (
             <p className="xq-engine__hint">
-              使用方案「{activeScheme.name}」· {healthBadge(activeScheme.healthLevel)}
+              方案「{activeScheme.name}」
+              {healthBadge(activeScheme.healthLevel)
+                ? ` · ${healthBadge(activeScheme.healthLevel)}`
+                : ""}
+              {attachedLabel ? ` · 窗口「${attachedLabel}」` : ""}
               {" · "}
               <button
                 type="button"
@@ -602,17 +664,14 @@ export function ConnectPanel({
                   setSchemeName(activeScheme.name);
                 }}
               >
-                更换/重新拍摄
+                重新对准
               </button>
             </p>
           ) : (
             <p className="xq-engine__hint">
               {attachedLabel
-                ? `已附加：${attachedLabel}`
-                : "尚未附加目标窗口"}
-              {originX || originY
-                ? ` · 原点 (${originX},${originY})`
-                : ""}
+                ? `已连上「${attachedLabel}」`
+                : "还没连上象棋窗口"}
             </p>
           )}
 
@@ -628,7 +687,7 @@ export function ConnectPanel({
               {wizardStep === 1 ? (
                 <div className="xq-connect-wizard__body">
                   <h3>找到象棋窗口</h3>
-                  <p>请打开对局或观战窗口，然后点继续。我们会自动寻找。</p>
+                  <p>打开对局或观战窗，点「继续」；找不到再点一下棋盘窗口。</p>
                   {detectHits.length > 1 ? (
                     <label>
                       选择窗口
@@ -674,9 +733,9 @@ export function ConnectPanel({
                       className="xq-btn"
                       disabled={picking}
                       onClick={() => void startPickWindow()}
-                      title="用鼠标点一下棋盘窗口"
+                      title="用鼠标点一下客户端棋盘"
                     >
-                      用鼠标点一下棋盘窗口
+                      点一下棋盘窗口
                     </button>
                     {picking ? (
                       <button
@@ -684,7 +743,7 @@ export function ConnectPanel({
                         className="xq-btn"
                         onClick={() => void cancelPick()}
                       >
-                        取消点选
+                        取消
                       </button>
                     ) : null}
                   </div>
@@ -695,7 +754,7 @@ export function ConnectPanel({
                 <div className="xq-connect-wizard__body">
                   <h3>对准棋盘</h3>
                   <p>
-                    点客户端棋盘<strong>左下角红方車</strong>的中心。
+                    点棋盘<strong>左下角红車</strong>中心。格子又扁又长时，勾选后再点右上角黑車。
                   </p>
                   <label className="xq-connect-wizard__check">
                     <input
@@ -703,20 +762,19 @@ export function ConnectPanel({
                       checked={unequalCells}
                       onChange={(e) => setUnequalCells(e.target.checked)}
                     />{" "}
-                    棋盘格子宽高不同（需再点右上角黑車）
+                    格子宽高不一样
                   </label>
                   {preview?.previewDataUrl ? (
                     <div className="xq-connect-preview">
                       <img
                         src={preview.previewDataUrl}
-                        alt="截图预览"
+                        alt="窗口预览"
                         width={240}
                       />
                       <span>
-                        {preview.width}×{preview.height}
-                        {preview.originX != null
-                          ? ` · 原点 (${preview.originX},${preview.originY})`
-                          : ""}
+                        {preview.originX != null || preview.originY != null
+                          ? "已对准"
+                          : "对准后这里会更新预览"}
                       </span>
                     </div>
                   ) : null}
@@ -727,7 +785,7 @@ export function ConnectPanel({
                       disabled={picking}
                       onClick={() => void startPickOrigin()}
                     >
-                      我去点击
+                      去点紅車
                     </button>
                     <button
                       type="button"
@@ -750,7 +808,7 @@ export function ConnectPanel({
                         className="xq-btn"
                         onClick={() => void cancelPick()}
                       >
-                        取消点选
+                        取消
                       </button>
                     ) : null}
                   </div>
@@ -761,14 +819,17 @@ export function ConnectPanel({
                 <div className="xq-connect-wizard__body">
                   <h3>拍一张开局样子</h3>
                   <p>
-                    请把棋盘摆成<strong>开局</strong>（或刚开局），点「拍摄」。用来记住棋子长什么样。
+                    棋盘摆成<strong>开局</strong>（或刚开一两手），点「拍摄」，记住棋子长什么样。
                   </p>
                   {openingHint ? (
                     <p className="xq-engine__hint">{openingHint}</p>
                   ) : null}
                   {health ? (
                     <p className="xq-engine__hint">
-                      体检：{healthBadge(health.level)} · {health.message}
+                      {healthBadge(health.level)
+                        ? `${healthBadge(health.level)} · `
+                        : ""}
+                      {health.message}
                     </p>
                   ) : null}
                   <div className="xq-engine__actions xq-connect__actions">
@@ -807,26 +868,26 @@ export function ConnectPanel({
                       checked={lockSize}
                       onChange={(e) => setLockSize(e.target.checked)}
                     />{" "}
-                    锁定窗口大小（变了就提示重采）
+                    记住窗口大小（变了就提醒重拍）
                   </label>
                   {connectMode === "play" ? (
                     <label>
-                      走棋方式
+                      自动走棋时
                       <select
                         value={moveGesture}
                         onChange={(e) =>
                           setMoveGesture(e.target.value as "click" | "drag")
                         }
                       >
-                        <option value="click">点按棋子</option>
-                        <option value="drag">拖动棋子</option>
+                        <option value="click">点两下走棋</option>
+                        <option value="drag">拖过去</option>
                       </select>
                     </label>
                   ) : null}
                   {health ? (
                     <p className="xq-engine__hint">
                       {health.level === "ok"
-                        ? "方案看起来正常"
+                        ? "看起来正常，可以开始"
                         : health.message}
                       {health.openingMessage
                         ? ` · ${health.openingMessage}`
@@ -846,7 +907,7 @@ export function ConnectPanel({
                       className="xq-btn"
                       onClick={() => void wizardSaveAndStart(false)}
                     >
-                      仅保存
+                      先保存
                     </button>
                   </div>
                 </div>
@@ -879,7 +940,7 @@ export function ConnectPanel({
                   void beginConnectFlow();
                 }}
               >
-                新建方案
+                第一次设置
               </button>
             </div>
           )}
@@ -887,19 +948,26 @@ export function ConnectPanel({
           {userSchemes.length > 0 && wizardStep == null ? (
             <div className="xq-connect-schemes">
               <h3 className="xq-connect-schemes__title">我的方案</h3>
+              <p className="xq-engine__hint">
+                点方案名称会自动找对应窗口并开始；找不到会请你点一下棋盘。
+              </p>
               <ul>
                 {userSchemes.map((s) => (
                   <li key={s.path}>
                     <button
                       type="button"
-                      className="xq-btn"
+                      className="xq-btn xq-btn--primary"
                       disabled={running}
+                      title={`使用并连上${platformLabel(s.platform)}`}
                       onClick={() => void loadAndStartScheme(s)}
                     >
-                      {s.name}
+                      使用「{s.name}」
                     </button>
                     <span className="xq-engine__hint">
-                      {healthBadge(s.healthLevel)} · {s.platform}
+                      {platformLabel(s.platform)}
+                      {healthBadge(s.healthLevel)
+                        ? ` · ${healthBadge(s.healthLevel)}`
+                        : ""}
                     </span>
                     <button
                       type="button"
@@ -908,8 +976,9 @@ export function ConnectPanel({
                       onClick={() =>
                         void connectExportSchemeZip(s.path).then((p) => {
                           if (p) {
-                            setLastMsg(`已导出 ${p}`);
-                            onStatus(`已导出 ${p}`);
+                            const tip = "方案已导出";
+                            setLastMsg(tip);
+                            onStatus(tip);
                           }
                         })
                       }
@@ -940,6 +1009,7 @@ export function ConnectPanel({
                     if (s) {
                       void refreshUserSchemes();
                       setLastMsg(`已导入「${s.name}」`);
+                      onStatus(`已导入「${s.name}」`);
                     }
                   })
                 }
@@ -1000,7 +1070,7 @@ export function ConnectPanel({
                 </select>
               </label>
               <label>
-                原点 X
+                棋盘左上角 X
                 <input
                   type="number"
                   value={originX}
@@ -1008,7 +1078,7 @@ export function ConnectPanel({
                 />
               </label>
               <label>
-                原点 Y
+                棋盘左上角 Y
                 <input
                   type="number"
                   value={originY}
@@ -1016,7 +1086,7 @@ export function ConnectPanel({
                 />
               </label>
               <label>
-                格宽
+                一格宽度
                 <input
                   type="number"
                   value={cell}
@@ -1024,7 +1094,7 @@ export function ConnectPanel({
                 />
               </label>
               <label>
-                稳定帧数
+                连续相同帧才认
                 <input
                   type="number"
                   value={stableFrames}
@@ -1036,7 +1106,7 @@ export function ConnectPanel({
                 />
               </label>
               <label>
-                mintime ms
+                局面最短间隔 ms
                 <input
                   type="number"
                   value={mintimeMs}
@@ -1048,7 +1118,7 @@ export function ConnectPanel({
                 />
               </label>
               <label>
-                等动画 ms
+                等走子动画 ms
                 <input
                   type="number"
                   value={waitAnimateMs}
