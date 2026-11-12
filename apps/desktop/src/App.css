@@ -337,46 +337,102 @@ button {
   gap: 0.65rem;
 }
 
-.xq-setup {
+.xq-setup-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.xq-setup-row .xq-board-with-eval {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.xq-setup-panel {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  margin-top: 0.35rem;
-  padding: 0.55rem 0.65rem;
+  gap: 0.55rem;
+  flex: 0 0 auto;
+  width: min(11.5rem, 32vw);
+  padding: 0.45rem 0.5rem 0.55rem;
   background: var(--xq-bg-panel);
   border: 1px solid var(--xq-border);
   border-radius: var(--xq-radius);
+  align-self: stretch;
 }
 
-.xq-setup__head {
+.xq-setup-rail {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem 0.45rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-content: start;
+}
+
+.xq-setup-rail__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.2rem;
+  align-content: start;
+}
+
+.xq-setup-rail__slot {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  aspect-ratio: 1;
+  position: relative;
+  border-radius: 50%;
+}
+
+.xq-setup-rail__slot:focus-visible {
+  outline: 2px solid var(--xq-accent);
+  outline-offset: 2px;
+}
+
+.xq-setup-rail__slot--selected {
+  outline: 2px solid var(--xq-accent);
+  outline-offset: 1px;
+}
+
+.xq-setup-rail__glyph {
+  position: absolute;
+  inset: 4%;
+  width: auto;
+  height: auto;
+  transform: none;
+  top: 4%;
+  left: 4%;
+  right: 4%;
+  bottom: 4%;
+  font-size: clamp(0.7rem, 2.4cqi + 0.35rem, 1.05rem);
+  pointer-events: none;
+}
+
+.xq-setup-panel__actions,
+.xq-setup-panel__exit {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem 0.75rem;
+  gap: 0.35rem;
 }
 
-.xq-setup__hint {
-  font-size: 0.85rem;
-  color: var(--xq-fg-muted);
+.xq-setup-panel__actions .xq-btn,
+.xq-setup-panel__exit .xq-btn {
+  flex: 1 1 auto;
+  font-size: 0.82rem;
+  padding-inline: 0.45rem;
 }
 
-.xq-setup__tray {
+.xq-setup-panel__side {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-}
-
-.xq-setup__piece {
-  min-width: 2.2rem;
-  font-family: var(--xq-piece-font);
-}
-
-.xq-setup__footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .xq-game-info__links {
@@ -391,7 +447,7 @@ button {
   align-self: flex-start;
 }
 
-.xq-app--setup .xq-board-wrap {
+.xq-app--setup .xq-setup-row {
   outline: 2px solid var(--xq-accent-soft);
   outline-offset: 2px;
   border-radius: var(--xq-radius);

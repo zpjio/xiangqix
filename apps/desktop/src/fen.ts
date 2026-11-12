@@ -10,25 +10,92 @@ export const START_FEN =
 export const KINGS_ONLY_FEN =
   "4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1";
 
-/** Red then black tray order for setup mode. */
-export const SETUP_TRAY_RED: PieceChar[] = [
-  "K",
-  "A",
-  "B",
-  "N",
-  "R",
-  "C",
-  "P",
-];
-export const SETUP_TRAY_BLACK: PieceChar[] = [
-  "k",
-  "a",
-  "b",
-  "n",
+/**
+ * Setup inventory order (no kings — they stay on the board).
+ * Rendered black|red side-by-side; each letter appears once per remaining quota.
+ */
+export const SETUP_INVENTORY_BLACK: PieceChar[] = [
   "r",
+  "r",
+  "n",
+  "n",
   "c",
+  "c",
+  "b",
+  "b",
+  "a",
+  "a",
+  "p",
+  "p",
+  "p",
+  "p",
   "p",
 ];
+export const SETUP_INVENTORY_RED: PieceChar[] = [
+  "R",
+  "R",
+  "N",
+  "N",
+  "C",
+  "C",
+  "B",
+  "B",
+  "A",
+  "A",
+  "P",
+  "P",
+  "P",
+  "P",
+  "P",
+];
+
+/** Max count per piece type in a legal starting set (kings always 1). */
+export const SETUP_QUOTA: Readonly<Record<PieceChar, number>> = {
+  K: 1,
+  A: 2,
+  B: 2,
+  N: 2,
+  R: 2,
+  C: 2,
+  P: 5,
+  k: 1,
+  a: 2,
+  b: 2,
+  n: 2,
+  r: 2,
+  c: 2,
+  p: 5,
+};
+
+/** Remaining inventory slots, preserving `full` tray order. */
+export function setupInventoryRemaining(
+  board: BoardGrid,
+  full: readonly PieceChar[],
+): PieceChar[] {
+  const used: Partial<Record<PieceChar, number>> = {};
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      const p = board[rank][file];
+      if (!p) continue;
+      used[p] = (used[p] ?? 0) + 1;
+    }
+  }
+  const remain: Partial<Record<PieceChar, number>> = {};
+  for (const p of full) {
+    if (remain[p] == null) {
+      remain[p] = Math.max(0, (SETUP_QUOTA[p] ?? 0) - (used[p] ?? 0));
+    }
+  }
+  const out: PieceChar[] = [];
+  for (const p of full) {
+    const n = remain[p] ?? 0;
+    if (n > 0) {
+      out.push(p);
+      remain[p] = n - 1;
+    }
+  }
+  return out;
+}
 
 export type Side = "red" | "black";
 

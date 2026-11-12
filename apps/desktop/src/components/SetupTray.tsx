@@ -1,111 +1,143 @@
 import {
-  SETUP_TRAY_BLACK,
-  SETUP_TRAY_RED,
+  SETUP_INVENTORY_BLACK,
+  SETUP_INVENTORY_RED,
   pieceLabel,
+  pieceSide,
+  setupInventoryRemaining,
+  type BoardGrid,
   type PieceChar,
   type Side,
 } from "../fen";
 
 export type SetupTrayProps = {
-  trayPiece: PieceChar | null;
+  board: BoardGrid;
+  hand: PieceChar | null;
   sideToMove: Side;
   onSelectPiece: (piece: PieceChar | null) => void;
   onSideToMove: (side: Side) => void;
-  onClearKingsOnly: () => void;
+  onClearBoard: () => void;
+  onLoadStart: () => void;
   onDone: () => void;
   onCancel: () => void;
 };
 
+function InventoryGrid({
+  pieces,
+  hand,
+  label,
+  onSelectPiece,
+}: {
+  pieces: PieceChar[];
+  hand: PieceChar | null;
+  label: string;
+  onSelectPiece: (piece: PieceChar | null) => void;
+}) {
+  const selectedIdx = hand ? pieces.indexOf(hand) : -1;
+  return (
+    <div className="xq-setup-rail__grid" role="group" aria-label={label}>
+      {pieces.map((p, i) => {
+        const selected = i === selectedIdx;
+        return (
+          <button
+            key={`${p}-${i}`}
+            type="button"
+            className={
+              selected
+                ? "xq-setup-rail__slot xq-setup-rail__slot--selected"
+                : "xq-setup-rail__slot"
+            }
+            aria-label={pieceLabel(p)}
+            aria-pressed={selected}
+            title={pieceLabel(p)}
+            onClick={() => onSelectPiece(selected ? null : p)}
+          >
+            <span
+              className={`xq-piece xq-piece--${pieceSide(p)} xq-setup-rail__glyph`}
+              aria-hidden
+            >
+              {pieceLabel(p)}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function SetupTray({
-  trayPiece,
+  board,
+  hand,
   sideToMove,
   onSelectPiece,
   onSideToMove,
-  onClearKingsOnly,
+  onClearBoard,
+  onLoadStart,
   onDone,
   onCancel,
 }: SetupTrayProps) {
+  const black = setupInventoryRemaining(board, SETUP_INVENTORY_BLACK);
+  const red = setupInventoryRemaining(board, SETUP_INVENTORY_RED);
+
   return (
-    <section className="xq-setup" aria-label="摆子">
-      <header className="xq-setup__head">
-        <span className="xq-panel__badge">摆子</span>
-        <span className="xq-setup__hint">
-          点托盘再点棋盘放置；点棋盘上的子可移除。完成后进入分析。
-        </span>
-      </header>
-      <div className="xq-setup__tray" role="group" aria-label="红方棋子">
-        {SETUP_TRAY_RED.map((p) => (
-          <button
-            key={p}
-            type="button"
-            className={
-              trayPiece === p
-                ? "xq-btn xq-btn--primary xq-setup__piece"
-                : "xq-btn xq-setup__piece"
-            }
-            aria-pressed={trayPiece === p}
-            title={pieceLabel(p)}
-            onClick={() => onSelectPiece(trayPiece === p ? null : p)}
-          >
-            {pieceLabel(p)}
-          </button>
-        ))}
+    <aside className="xq-setup-panel" aria-label="摆子">
+      <div className="xq-setup-rail" aria-label="棋子库存">
+        <InventoryGrid
+          pieces={black}
+          hand={hand}
+          label="黑方棋子"
+          onSelectPiece={onSelectPiece}
+        />
+        <InventoryGrid
+          pieces={red}
+          hand={hand}
+          label="红方棋子"
+          onSelectPiece={onSelectPiece}
+        />
       </div>
-      <div className="xq-setup__tray" role="group" aria-label="黑方棋子">
-        {SETUP_TRAY_BLACK.map((p) => (
-          <button
-            key={p}
-            type="button"
-            className={
-              trayPiece === p
-                ? "xq-btn xq-btn--primary xq-setup__piece"
-                : "xq-btn xq-setup__piece"
-            }
-            aria-pressed={trayPiece === p}
-            title={pieceLabel(p)}
-            onClick={() => onSelectPiece(trayPiece === p ? null : p)}
-          >
-            {pieceLabel(p)}
-          </button>
-        ))}
+      <div className="xq-setup-panel__actions">
+        <button type="button" className="xq-btn" onClick={onClearBoard}>
+          清空棋盘
+        </button>
+        <button
+          type="button"
+          className="xq-btn xq-btn--primary"
+          onClick={onLoadStart}
+        >
+          初始棋盘
+        </button>
       </div>
-      <div className="xq-setup__footer">
-        <div className="xq-newgame__row" role="group" aria-label="下一手">
-          <label className="xq-newgame__choice">
-            <input
-              type="radio"
-              name="xq-setup-side"
-              checked={sideToMove === "red"}
-              onChange={() => onSideToMove("red")}
-            />
-            红走
-          </label>
-          <label className="xq-newgame__choice">
-            <input
-              type="radio"
-              name="xq-setup-side"
-              checked={sideToMove === "black"}
-              onChange={() => onSideToMove("black")}
-            />
-            黑走
-          </label>
-        </div>
-        <div className="xq-engine__actions">
-          <button type="button" className="xq-btn" onClick={onClearKingsOnly}>
-            清空为仅将帅
-          </button>
-          <button
-            type="button"
-            className="xq-btn xq-btn--primary"
-            onClick={onDone}
-          >
-            完成摆子
-          </button>
-          <button type="button" className="xq-btn" onClick={onCancel}>
-            取消
-          </button>
-        </div>
+      <div className="xq-setup-panel__side" role="group" aria-label="下一手">
+        <label className="xq-newgame__choice">
+          <input
+            type="radio"
+            name="xq-setup-side"
+            checked={sideToMove === "black"}
+            onChange={() => onSideToMove("black")}
+          />
+          该黑方走
+        </label>
+        <label className="xq-newgame__choice">
+          <input
+            type="radio"
+            name="xq-setup-side"
+            checked={sideToMove === "red"}
+            onChange={() => onSideToMove("red")}
+          />
+          该红方走
+        </label>
       </div>
-    </section>
+      <div className="xq-setup-panel__exit">
+        <button
+          type="button"
+          className="xq-btn xq-btn--primary"
+          onClick={onDone}
+        >
+          完成摆子
+        </button>
+        <button type="button" className="xq-btn" onClick={onCancel}>
+          取消
+        </button>
+      </div>
+    </aside>
   );
 }
