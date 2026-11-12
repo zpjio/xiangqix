@@ -42,9 +42,35 @@ export function inPalace(side: Side, sq: Sq): boolean {
   return side === "red" ? sq.rank <= 2 : sq.rank >= 7;
 }
 
+/** Advisor legal points: palace diagonal 「X」 (5 squares), own side only. */
+function inAdvisorHome(side: Side, sq: Sq): boolean {
+  if (!inPalace(side, sq)) return false;
+  const homeRank = side === "red" ? 0 : 9;
+  const midRank = side === "red" ? 1 : 8;
+  const tipRank = side === "red" ? 2 : 7;
+  if (sq.rank === midRank) return sq.file === 4;
+  if (sq.rank === homeRank || sq.rank === tipRank) {
+    return sq.file === 3 || sq.file === 5;
+  }
+  return false;
+}
+
+/** Elephant legal points: 田-path intersections on own half (7 squares). */
+function inElephantHome(side: Side, sq: Sq): boolean {
+  const filesOk =
+    (sq.file === 2 || sq.file === 6) &&
+    (side === "red"
+      ? sq.rank === 0 || sq.rank === 4
+      : sq.rank === 9 || sq.rank === 5);
+  const midOk =
+    (sq.file === 0 || sq.file === 4 || sq.file === 8) &&
+    (side === "red" ? sq.rank === 2 : sq.rank === 7);
+  return filesOk || midOk;
+}
+
 /**
  * Setup-mode placement rules (static square legality, not move generation):
- * kings/advisors in palace; elephants own half; pawns not behind their start line.
+ * kings in palace; advisors on palace X; elephants on 田 points; pawns not behind start.
  */
 export function setupPlacementCheck(
   piece: PieceChar,
@@ -61,16 +87,24 @@ export function setupPlacementCheck(
       if (!inPalace("black", sq)) return { ok: false, reason: "黑将须在九宫内" };
       break;
     case "A":
-      if (!inPalace("red", sq)) return { ok: false, reason: "仕须在九宫内" };
+      if (!inAdvisorHome("red", sq)) {
+        return { ok: false, reason: "仕只能放在己方九宫斜线" };
+      }
       break;
     case "a":
-      if (!inPalace("black", sq)) return { ok: false, reason: "士须在九宫内" };
+      if (!inAdvisorHome("black", sq)) {
+        return { ok: false, reason: "士只能放在己方九宫斜线" };
+      }
       break;
     case "B":
-      if (sq.rank > 4) return { ok: false, reason: "相不能过河" };
+      if (!inElephantHome("red", sq)) {
+        return { ok: false, reason: "相只能放在己方象位" };
+      }
       break;
     case "b":
-      if (sq.rank < 5) return { ok: false, reason: "象不能过河" };
+      if (!inElephantHome("black", sq)) {
+        return { ok: false, reason: "象只能放在己方象位" };
+      }
       break;
     case "P":
       // Red pawns start at rank 3 and only advance; never on ranks 0–2.
