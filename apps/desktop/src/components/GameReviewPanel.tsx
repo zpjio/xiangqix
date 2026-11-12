@@ -1,5 +1,6 @@
 import React from 'react';
 import { RotateCcw, Sparkles, Target } from 'lucide-react';
+import type { GameReviewProfile, PhaseScore } from '../gameReview';
 import { MoveRecord, Position } from '../types/xiangqi';
 import { EvalGraph } from './EvalGraph';
 
@@ -12,6 +13,11 @@ interface GameReviewPanelProps {
   accuracyBlack: number | null;
   reviewStatus: 'idle' | 'running' | 'done' | 'cancelled' | 'unavailable';
   reviewProgress: { done: number; total: number } | null;
+  reviewProfile: GameReviewProfile;
+  phases: PhaseScore[] | null;
+  /** Red-advantage pawns at ply 0 from completed review. */
+  startEvalScore?: number | null;
+  onChangeProfile: (profile: GameReviewProfile) => void;
   onStartReview: () => void;
   onCancelReview: () => void;
   onJumpPly: (ply: number) => void;
@@ -24,6 +30,11 @@ function formatAccuracy(v: number | null): string {
   return `${v}%`;
 }
 
+function formatPhaseScore(v: number | null): string {
+  if (v == null) return '—';
+  return String(v);
+}
+
 export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   moves,
   currentPly,
@@ -33,6 +44,10 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   accuracyBlack,
   reviewStatus,
   reviewProgress,
+  reviewProfile,
+  phases,
+  startEvalScore,
+  onChangeProfile,
   onStartReview,
   onCancelReview,
   onJumpPly,
@@ -47,13 +62,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
 
   const reviewed = reviewStatus === 'done';
   const criticalMistakes = reviewed
-    ? moves.filter((m) => m.quality === '缓' || m.quality === '败')
+    ? moves.filter((m) => m.quality === '差' || m.quality === '错')
     : [];
+  const engineUnavailable = reviewStatus === 'unavailable';
 
   return (
     <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="xq-text-secondary font-medium">整局棋谱分析</span>
+        <span className="xq-text-secondary font-medium">棋谱分析</span>
         <div className="flex items-center gap-1.5">
           {reviewStatus === 'running' ? (
             <button
@@ -63,21 +79,54 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
             >
               取消
             </button>
-          ) : (
+          ) : reviewed ? (
             <button
               type="button"
               onClick={onStartReview}
-              className="px-2.5 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+              disabled={engineUnavailable}
+              title={engineUnavailable ? '引擎未就绪' : '重新分析本局'}
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {reviewed ? '重新分析' : '开始复盘'}
+              重新分析
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
-      {reviewStatus === 'unavailable' && (
+      {/* 思考档位（偏好持久化） */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="xq-text-muted">思考档位</span>
+        <div className="flex items-center gap-1">
+          {(
+            [
+              { id: 'shallow', label: '浅' },
+              { id: 'standard', label: '标准' },
+            ] as const
+          ).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              disabled={reviewStatus === 'running'}
+              onClick={() => onChangeProfile(p.id)}
+              className={`px-2.5 py-1 rounded-md text-xs cursor-pointer disabled:opacity-40 ${
+                reviewProfile === p.id ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {engineUnavailable && (
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] xq-text-secondary">
-          引擎未就绪，无法复盘。不会显示假精准度；请先安装或连接引擎后再点「开始复盘」。
+          引擎未就绪，无法棋谱分析。不会显示假精准度；请先安装或连接引擎。
+        </div>
+      )}
+
+      {reviewStatus === 'idle' && !engineUnavailable && moves.length < 1 && (
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] xq-text-muted">
+          至少需要一着棋才能进行棋谱分析。
         </div>
       )}
 
@@ -113,16 +162,16 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           <div className="text-xl font-mono-tabular font-bold text-[#C8372D]">
             {reviewed ? formatAccuracy(accuracyRed) : '—'}
           </div>
-          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
+          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
             {reviewed ? (
               <>
-                <span>妙 {countQuality(redMoves, '妙')}</span>
-                <span>·</span>
                 <span>优 {countQuality(redMoves, '优')}</span>
+                <span>·</span>
+                <span>良 {countQuality(redMoves, '良')}</span>
                 <span>·</span>
                 <span>
                   失误{' '}
-                  {countQuality(redMoves, '缓') + countQuality(redMoves, '败')}
+                  {countQuality(redMoves, '差') + countQuality(redMoves, '错')}
                 </span>
               </>
             ) : (
@@ -138,14 +187,17 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           <div className="text-xl font-mono-tabular font-bold xq-text-primary">
             {reviewed ? formatAccuracy(accuracyBlack) : '—'}
           </div>
-          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular">
+          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
             {reviewed ? (
               <>
                 <span>优 {countQuality(blackMoves, '优')}</span>
                 <span>·</span>
-                <span>缓 {countQuality(blackMoves, '缓')}</span>
+                <span>良 {countQuality(blackMoves, '良')}</span>
                 <span>·</span>
-                <span className="text-[#E04F44]">败 {countQuality(blackMoves, '败')}</span>
+                <span className="text-[#E04F44]">
+                  差/错{' '}
+                  {countQuality(blackMoves, '差') + countQuality(blackMoves, '错')}
+                </span>
               </>
             ) : (
               <span>完成引擎复盘后统计</span>
@@ -154,14 +206,39 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         </div>
       </div>
 
+      {/* 开 / 中 / 残分段简报 */}
+      {reviewed && phases && phases.length > 0 && (
+        <div className="space-y-1.5">
+          <span className="xq-text-secondary font-medium">开 / 中 / 残分段</span>
+          <div className="grid grid-cols-3 gap-2">
+            {phases.map((ph) => (
+              <div
+                key={ph.phase}
+                className="p-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-0.5"
+              >
+                <div className="font-medium xq-text-secondary">{ph.label}</div>
+                <div className="font-mono-tabular text-[11px]">
+                  红 {formatPhaseScore(ph.red)} · 黑 {formatPhaseScore(ph.black)}
+                </div>
+                <div className="text-[10px] xq-text-muted">
+                  失误 红{ph.redMistakes}/黑{ph.blackMistakes}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 2. 内嵌整局局势演化曲线 */}
       <EvalGraph
         moves={moves}
         currentPly={currentPly}
         onSelectPly={(ply) => onJumpPly(ply)}
+        hasReviewScores={reviewed}
+        startScore={startEvalScore}
       />
 
-      {/* 3. 败着重练实时反馈横幅 */}
+      {/* 3. 失误重练实时反馈横幅 */}
       {retryFeedback && (
         <div className="p-2.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 text-xs flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
@@ -169,7 +246,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         </div>
       )}
 
-      {/* 4. 胜负手与败着诊断列表（支持一键「在此手重练」） */}
+      {/* 4. 差/错着诊断列表（支持一键「在此手重练」） */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
@@ -202,7 +279,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                 >
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      m.quality === '败'
+                      m.quality === '错'
                         ? 'bg-[#C8372D] text-white'
                         : 'bg-[#D06228]/25 text-[#E8834A] border border-[#D06228]/50'
                     }`}
@@ -213,10 +290,12 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                     第{m.ply}手
                   </span>
                   <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
-                  <span className="font-mono-tabular text-[11px] text-[#E04F44]">
-                    (评分 {m.evalScore >= 0 ? '+' : ''}
-                    {m.evalScore.toFixed(2)})
-                  </span>
+                  {typeof m.evalScore === 'number' && (
+                    <span className="font-mono-tabular text-[11px] text-[#E04F44]">
+                      (评分 {m.evalScore >= 0 ? '+' : ''}
+                      {m.evalScore.toFixed(2)})
+                    </span>
+                  )}
                 </button>
 
                 <div className="flex items-center gap-1.5">

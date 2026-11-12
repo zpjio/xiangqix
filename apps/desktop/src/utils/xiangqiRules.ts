@@ -1,7 +1,6 @@
 import {
   Camp,
   HandicapType,
-  MoveQuality,
   MoveRecord,
   Piece,
   PieceType,
@@ -552,52 +551,20 @@ export function createSampleSessionMoves(): {
   moves: MoveRecord[];
 } {
   const initialPieces = createInitialPieces();
-  const script: {
-    from: [number, number];
-    to: [number, number];
-    evalScore: number;
-    quality: MoveQuality;
-    bestAlternative?: string;
-    bestFrom?: [number, number];
-    bestTo?: [number, number];
-    comment?: string;
-  }[] = [
-    { from: [7, 7], to: [7, 4], evalScore: 0.32, quality: '优', comment: '中炮开局，控制中路' },
-    { from: [0, 7], to: [2, 6], evalScore: 0.28, quality: '优', comment: '屏风马稳健护中卒' },
-    { from: [9, 7], to: [7, 6], evalScore: 0.36, quality: '优' },
-    { from: [0, 8], to: [0, 7], evalScore: 0.31, quality: '良' },
-    { from: [9, 8], to: [9, 7], evalScore: 0.42, quality: '优', comment: '直车抢占肋道要道' },
-    { from: [0, 1], to: [2, 2], evalScore: 0.38, quality: '优' },
-    { from: [6, 6], to: [5, 6], evalScore: 0.48, quality: '优', comment: '挺七兵活通马路' },
-    { from: [3, 6], to: [4, 6], evalScore: 0.44, quality: '良' },
-    { from: [9, 1], to: [7, 2], evalScore: 0.55, quality: '优' },
-    {
-      from: [2, 7],
-      to: [2, 5],
-      evalScore: 1.48,
-      quality: '缓',
-      bestAlternative: '象3进5',
-      bestFrom: [0, 2],
-      bestTo: [2, 4],
-      comment: '士角炮步调偏缓，后防空虚，宜先飞象固防',
-    },
-    {
-      from: [9, 7],
-      to: [3, 7],
-      evalScore: 1.72,
-      quality: '妙',
-      comment: '过河车深插卒林，压制黑方右翼子力',
-    },
-    {
-      from: [2, 5],
-      to: [6, 5],
-      evalScore: 2.95,
-      quality: '败',
-      bestAlternative: '车1平2',
-      bestFrom: [0, 0],
-      bestTo: [0, 1],
-      comment: '孤炮贪进险地，导致左翼车马受困，红方大优',
-    },
+  // Demo mainline only — no fake eval / quality / engine comments.
+  const script: { from: [number, number]; to: [number, number] }[] = [
+    { from: [7, 7], to: [7, 4] },
+    { from: [0, 7], to: [2, 6] },
+    { from: [9, 7], to: [7, 6] },
+    { from: [0, 8], to: [0, 7] },
+    { from: [9, 8], to: [9, 7] },
+    { from: [0, 1], to: [2, 2] },
+    { from: [6, 6], to: [5, 6] },
+    { from: [3, 6], to: [4, 6] },
+    { from: [9, 1], to: [7, 2] },
+    { from: [2, 7], to: [2, 5] },
+    { from: [9, 7], to: [3, 7] },
+    { from: [2, 5], to: [6, 5] },
   ];
 
   let current = initialPieces.map((p) => ({ ...p }));
@@ -626,12 +593,6 @@ export function createSampleSessionMoves(): {
       to: { row: step.to[0], col: step.to[1] },
       captured: captured ? { ...captured } : undefined,
       notation,
-      evalScore: step.evalScore,
-      // Leave quality unset until engine game review annotates.
-      bestAlternative: step.bestAlternative,
-      bestFrom: step.bestFrom ? { row: step.bestFrom[0], col: step.bestFrom[1] } : undefined,
-      bestTo: step.bestTo ? { row: step.bestTo[0], col: step.bestTo[1] } : undefined,
-      comment: step.comment,
       piecesSnapshot: current.map((p) => ({ ...p })),
     });
   });

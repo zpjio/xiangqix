@@ -53,7 +53,6 @@ import {
   createInitialPieces,
   createKingsOnlyPieces,
   createSampleSessionMoves,
-  evaluateBoardScore,
   formatChineseMoveNotation,
   formatGameToPgn,
   getPieceAt,
@@ -106,8 +105,8 @@ import {
   runGameReview,
   scoreFromAvgLoss,
   scoreWithEngine,
+  type GameReviewProfile,
   type GameReviewRuntime,
-  type MoveQuality as ReviewMoveQuality,
 } from './gameReview';
 import {
   PLAY_DIFFICULTIES,
@@ -121,24 +120,6 @@ import {
   uciMovesToRecords,
   type PendingConnectMove,
 } from './sessionLoad';
-
-function mapReviewQuality(q: ReviewMoveQuality): MoveRecord['quality'] {
-  switch (q) {
-    case '优':
-      return '优';
-    case '良':
-      return '良';
-    case '中':
-      // UI has no「中」; treat as acceptable, not a critical mistake.
-      return '良';
-    case '差':
-      return '缓';
-    case '错':
-      return '败';
-    default:
-      return '良';
-  }
-}
 
 function avgOrNull(xs: number[]): number | null {
   if (xs.length === 0) return null;
@@ -251,6 +232,9 @@ export default function App() {
   const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3);
   const [engineDepth, setEngineDepth] = useState<18 | 24 | 30>(initialPrefs.engineDepthPreset);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
+  const [gameReviewProfile, setGameReviewProfile] = useState<GameReviewProfile>(
+    initialPrefs.gameReviewProfile
+  );
   const [multiPvData, setMultiPvData] = useState<{ lines: MultiPVLine[]; arrows: MultiPVArrow[] }>({ lines: [], arrows: [] });
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [hoveredArrow, setHoveredArrow] = useState<MultiPVArrow | null>(null);
@@ -378,6 +362,7 @@ export default function App() {
       threatRadar: threatRadarEnabled,
       flipped,
       sidebarOpen: !sidebarCollapsed,
+      gameReviewProfile,
     };
     savePrefs(prefs);
   }, [
@@ -392,6 +377,7 @@ export default function App() {
     threatRadarEnabled,
     flipped,
     sidebarCollapsed,
+    gameReviewProfile,
   ]);
 
   // Live UCI analysis (no silent mock when engine missing)
@@ -679,11 +665,49 @@ export default function App() {
     };
   }, [selectedPiece, pieces, turn, workspace, isBotThinking]);
 
-  const currentEvalScore = useMemo(() => {
-    if (multiPvData.lines[0]) return multiPvData.lines[0].scoreCp;
-    if (lastMove) return lastMove.evalScore;
-    return evaluateBoardScore(pieces);
-  }, [multiPvData, lastMove, pieces]);
+  const currentEngineEval = useMemo(() => {
+    const live = multiPvData.lines[0];
+    if (live) {
+      return {
+        scoreCp: live.scoreCp,
+        mateIn: live.mate,
+        hasEngineScore: true as const,
+      };
+    }
+    // After game review: use scored ply eval (red-advantage pawns) on mainline only.
+    // Variation plies do not share mainline eval indices.
+    if (
+      !variationMoves &&
+      reviewRuntime?.status === 'done' &&
+      reviewRuntime.evals.length > 0
+    ) {
+      const plyEval = reviewRuntime.evals[currentPly];
+      if (plyEval && Number.isFinite(plyEval.redCp)) {
+        return {
+          scoreCp: Number((plyEval.redCp / 100).toFixed(2)),
+          mateIn: undefined as number | undefined,
+          hasEngineScore: true as const,
+        };
+      }
+    }
+    if (
+      !variationMoves &&
+      lastMove &&
+      typeof lastMove.evalScore === 'number' &&
+      lastMove.quality
+    ) {
+      return {
+        scoreCp: lastMove.evalScore,
+        mateIn: lastMove.mateIn,
+        hasEngineScore: true as const,
+      };
+    }
+    return {
+      scoreCp: null as number | null,
+      mateIn: undefined as number | undefined,
+      hasEngineScore: false as const,
+    };
+  }, [multiPvData, lastMove, reviewRuntime, currentPly, variationMoves]);
 
   const materialStats = useMemo(() => calculateMaterialAndCaptures(pieces), [pieces]);
 
@@ -921,7 +945,6 @@ export default function App() {
                 to: parsed.to,
                 captured: botCap ? { ...botCap } : undefined,
                 notation: botNotation,
-                evalScore: evaluateBoardScore(afterBot),
                 piecesSnapshot: afterBot,
               };
               playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
@@ -984,7 +1007,6 @@ export default function App() {
         .filter((p) => !(p.row === to.row && p.col === to.col))
         .map((p) => (p.id === moving.id ? { ...p, row: to.row, col: to.col } : p));
 
-      const nextEval = evaluateBoardScore(nextPieces);
       const nextPly = currentPly + 1;
       const newRecord: MoveRecord = {
         ply: nextPly,
@@ -993,7 +1015,6 @@ export default function App() {
         to,
         captured: captured ? { ...captured } : undefined,
         notation,
-        evalScore: nextEval,
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
 
@@ -1503,7 +1524,9 @@ export default function App() {
             FEN: startFen,
           },
           activeMovesList.map((m) =>
-            Number.isFinite(m.evalScore) ? Math.round(m.evalScore * 100) : null
+            typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
+              ? Math.round(m.evalScore * 100)
+              : null
           )
         );
         if (!cancelled && text) {
@@ -1532,7 +1555,7 @@ export default function App() {
         : {
             status: 'cancelled',
             gen: reviewGenRef.current,
-            profile: initialPrefs.gameReviewProfile,
+            profile: gameReviewProfile,
             donePlies: 0,
             totalPlies: 0,
             evals: [],
@@ -1541,7 +1564,7 @@ export default function App() {
           }
     );
     setStatusMessage('已取消棋谱分析');
-  }, [initialPrefs.gameReviewProfile]);
+  }, [gameReviewProfile]);
 
   const handleStartGameReview = useCallback(() => {
     if (mainMoves.length < 1) {
@@ -1555,7 +1578,7 @@ export default function App() {
       setReviewRuntime({
         status: 'idle',
         gen: reviewGenRef.current,
-        profile: initialPrefs.gameReviewProfile,
+        profile: gameReviewProfile,
         donePlies: 0,
         totalPlies: mainMoves.length + 1,
         evals: [],
@@ -1573,7 +1596,7 @@ export default function App() {
     setVariationMoves(null);
     setBranchOriginPly(null);
 
-    const profile = initialPrefs.gameReviewProfile;
+    const profile = gameReviewProfile;
     const startFen = startFenFromSession(
       mainMoves,
       sessionStartPieces,
@@ -1686,9 +1709,11 @@ export default function App() {
           const evalAfter = result.evals[ann.ply]?.redCp;
           return {
             ...mv,
-            quality: mapReviewQuality(ann.quality),
+            quality: ann.quality,
             evalScore:
-              typeof evalAfter === 'number' ? Number((evalAfter / 100).toFixed(2)) : mv.evalScore,
+              typeof evalAfter === 'number'
+                ? Number((evalAfter / 100).toFixed(2))
+                : mv.evalScore,
             bestAlternative,
             bestFrom,
             bestTo,
@@ -1704,18 +1729,50 @@ export default function App() {
   }, [
     mainMoves,
     engineStatus,
-    initialPrefs.gameReviewProfile,
+    gameReviewProfile,
     sessionStartPieces,
     sessionStartTurn,
+    sampleSession.initialPieces,
   ]);
 
+  /** Navigate to study + 复盘报告 and start whole-game review (batch). */
+  const openGameReviewAndStart = useCallback(() => {
+    setIsAnalyzing(false);
+    void stopLiveAnalysis();
+    // Drop stale done/cancelled runtime so「分析本局」/「棋谱分析」always
+    // re-score the current mainline (tab-entry effect skips when annotations exist).
+    setReviewRuntime(null);
+    setReviewAccuracy({ red: null, black: null });
+    setWorkspace('study');
+    setRightTab('review');
+    // Explicit start — do not rely on the tab-entry effect alone.
+    handleStartGameReview();
+  }, [handleStartGameReview]);
+
+  /** Exit play (keep mainline) → 棋谱分析. */
+  const handleAnalyzeThisGame = useCallback(() => {
+    if (mainMoves.length < 1) {
+      setStatusMessage('至少需要一着棋才能分析本局');
+      return;
+    }
+    botSearchGenRef.current += 1;
+    setIsBotThinking(false);
+    pendingEngineReplyRef.current = false;
+    setIsAnalyzing(false);
+    void stopLiveAnalysis();
+    setStatusMessage('已退出人机，开始棋谱分析');
+    openGameReviewAndStart();
+  }, [mainMoves.length, openGameReviewAndStart]);
+
   // Entering the review tab kicks off analysis when engine is ready (no fake %).
+  // Explicit「棋谱分析」/「分析本局」call handleStartGameReview themselves after clearing stale state.
   useEffect(() => {
     if (rightTab !== 'review') return;
+    if (workspace !== 'study') return;
     if (reviewRuntime?.status === 'running') return;
     if (reviewRuntime?.status === 'done' && reviewRuntime.annotations.length > 0) return;
     handleStartGameReview();
-  }, [rightTab]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
+  }, [rightTab, workspace]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
 
   const topCamp: Camp = flipped ? 'red' : 'black';
   const bottomCamp: Camp = flipped ? 'black' : 'red';
@@ -1781,7 +1838,9 @@ export default function App() {
               {workspace !== 'setup' && (
                 <div className="py-0.5 flex items-stretch">
                   <EvalBar
-                    scoreCp={currentEvalScore}
+                    scoreCp={currentEngineEval.scoreCp}
+                    mateIn={currentEngineEval.mateIn}
+                    hasEngineScore={currentEngineEval.hasEngineScore}
                     flipped={flipped}
                     heightClass="h-full"
                   />
@@ -1867,6 +1926,10 @@ export default function App() {
               totalPlies={activeMovesList.length}
               isReplaying={isReplaying}
               disabled={workspace === 'setup'}
+              hintDisabled={
+                engineStatus !== 'ready' &&
+                !(workspace === 'challenge' && currentPly === 0)
+              }
               onJumpPly={handleJumpPly}
               onToggleReplay={() => setIsReplaying((prev) => !prev)}
               onFlipBoard={() => setFlipped((prev) => !prev)}
@@ -1913,11 +1976,22 @@ export default function App() {
               lines={multiPvData.lines}
               installProgressMessage={installProgressMessage}
               engineLabel={engineLabel}
+              workspace={workspace}
+              analysisBlockedReason={
+                reviewRuntime?.status === 'running'
+                  ? '棋谱分析进行中，请先取消后再开始实时分析'
+                  : null
+              }
               onInstallEngine={handleInstallEngine}
               onOpenEngineSettings={() => setActiveModal('settings')}
-              onToggleAnalysis={() => setIsAnalyzing((prev) => !prev)}
+              onToggleAnalysis={() => {
+                if (workspace === 'play' || workspace === 'challenge') return;
+                if (reviewRuntime?.status === 'running') return;
+                setIsAnalyzing((prev) => !prev);
+              }}
               onToggleThreatRadar={() => setThreatRadarEnabled((prev) => !prev)}
               onSelectMultiPVMove={(from, to) => {
+                if (workspace === 'play' || workspace === 'challenge') return;
                 void executeMoveOnBoard(from, to);
               }}
               onHoverMultiPVMove={setHoveredArrow}
@@ -2090,6 +2164,29 @@ export default function App() {
                     )}
                   </div>
                 </div>
+
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={mainMoves.length < 1}
+                    onClick={handleAnalyzeThisGame}
+                    title={
+                      mainMoves.length < 1
+                        ? '至少需要一着棋'
+                        : '退出人机并对当前主线做棋谱分析'
+                    }
+                    className="w-full py-2 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    分析本局
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchWorkspace('study')}
+                    className="w-full py-2 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                  >
+                    退出人机
+                  </button>
+                </div>
               </div>
             ) : workspace === 'setup' ? (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[13px]">
@@ -2180,6 +2277,16 @@ export default function App() {
                           }
                         : null
                     }
+                    reviewProfile={gameReviewProfile}
+                    phases={reviewRuntime?.report?.phases ?? null}
+                    startEvalScore={
+                      reviewRuntime?.status === 'done' &&
+                      reviewRuntime.evals[0] &&
+                      Number.isFinite(reviewRuntime.evals[0].redCp)
+                        ? Number((reviewRuntime.evals[0].redCp / 100).toFixed(2))
+                        : null
+                    }
+                    onChangeProfile={setGameReviewProfile}
                     onStartReview={handleStartGameReview}
                     onCancelReview={handleCancelGameReview}
                     onJumpPly={(ply) => handleJumpPly(ply, false)}
@@ -2312,6 +2419,25 @@ export default function App() {
         }}
         onTriggerHint={handleTriggerHint}
         onStatus={setStatusMessage}
+        isAnalyzing={isAnalyzing}
+        workspace={workspace}
+        onToggleLiveAnalysis={() => {
+          if (workspace === 'play' || workspace === 'challenge') {
+            setStatusMessage('人机/残局中请用「分析本局」或退出后再开始实时分析');
+            return;
+          }
+          if (engineStatus !== 'ready') {
+            setStatusMessage('引擎未就绪，无法开始分析');
+            return;
+          }
+          if (reviewRuntime?.status === 'running') {
+            setStatusMessage('棋谱分析进行中，请先取消');
+            return;
+          }
+          setIsAnalyzing((prev) => !prev);
+        }}
+        onStartGameReview={openGameReviewAndStart}
+        onAnalyzeThisGame={handleAnalyzeThisGame}
       />
     </div>
   );

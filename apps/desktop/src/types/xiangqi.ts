@@ -22,7 +22,8 @@ export interface Position {
   col: number;
 }
 
-export type MoveQuality = '妙' | '优' | '良' | '缓' | '败';
+/** Engine game-review quality labels (docs/game-review.md). */
+export type MoveQuality = '优' | '良' | '中' | '差' | '错';
 
 export interface MoveRecord {
   ply: number;
@@ -31,10 +32,11 @@ export interface MoveRecord {
   to: Position;
   captured?: Piece;
   notation: string; // 如 "炮二平五"
-  evalScore: number; // 红方视角分值，如 +0.45
+  /** Red-advantage pawns from engine review (or live analysis); unset until scored. */
+  evalScore?: number;
   mateIn?: number; // 如 +3 表示红杀3
   quality?: MoveQuality;
-  bestAlternative?: string; // 若为缓/败着，记录引擎推荐正着
+  bestAlternative?: string; // 若为差/错着，记录引擎推荐正着
   bestFrom?: Position;
   bestTo?: Position;
   comment?: string;
