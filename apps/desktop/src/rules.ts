@@ -326,6 +326,31 @@ export function localApplyMove(fen: string, uci: string): string | null {
   return boardToFen(next, nextSide);
 }
 
+/** Validate a free-placement setup position before leaving 摆子 mode. */
+export function validateSetupPosition(
+  fen: string,
+): { ok: true } | { ok: false; reason: string } {
+  let board: BoardGrid;
+  try {
+    board = parseFen(fen).board;
+  } catch {
+    return { ok: false, reason: "局面无效" };
+  }
+  let redKings = 0;
+  let blackKings = 0;
+  for (let rank = 0; rank < RANKS; rank++) {
+    for (let file = 0; file < FILES; file++) {
+      const p = board[rank][file];
+      if (p === "K") redKings += 1;
+      if (p === "k") blackKings += 1;
+    }
+  }
+  if (redKings !== 1) return { ok: false, reason: "须恰好一枚红帅" };
+  if (blackKings !== 1) return { ok: false, reason: "须恰好一枚黑将" };
+  if (kingsFacing(board)) return { ok: false, reason: "将帅照面，请隔子或错开" };
+  return { ok: true };
+}
+
 /** Replay the first `ply` moves from startFen. */
 export function localReplay(
   startFen: string,

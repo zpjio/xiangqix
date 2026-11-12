@@ -16,6 +16,9 @@ export type GameInfoDialogProps = {
   initial: GameInfoFields;
   onClose: () => void;
   onSave: (fields: GameInfoFields) => void | Promise<void>;
+  /** Optional deep links (session editor only; omit for library row edit). */
+  onEditFen?: () => void;
+  onOpenNewGame?: () => void;
 };
 
 const RESULT_OPTIONS = [
@@ -79,12 +82,18 @@ export function GameInfoDialog({
   initial,
   onClose,
   onSave,
+  onEditFen,
+  onOpenNewGame,
 }: GameInfoDialogProps) {
   const [fields, setFields] = useState<GameInfoFields>(initial);
   const [busy, setBusy] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
-    if (open) setFields(initial);
+    if (open) {
+      setFields(initial);
+      setMoreOpen(Boolean(initial.site.trim() || initial.opening.trim()));
+    }
   }, [open, initial]);
 
   if (!open) return null;
@@ -109,9 +118,34 @@ export function GameInfoDialog({
             关闭
           </button>
         </header>
-        <p className="xq-library__hint">
-          修改对局信息（选手、赛事、结果等）。摆子/FEN 请用「编辑局面」。
-        </p>
+        {(onEditFen || onOpenNewGame) && (
+          <div className="xq-game-info__links">
+            {onEditFen ? (
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onEditFen();
+                }}
+              >
+                编辑局面…
+              </button>
+            ) : null}
+            {onOpenNewGame ? (
+              <button
+                type="button"
+                className="xq-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenNewGame();
+                }}
+              >
+                新开或导入…
+              </button>
+            ) : null}
+          </div>
+        )}
         <div className="xq-game-info__grid">
           <label className="xq-game-info__field">
             <span>红方</span>
@@ -141,15 +175,6 @@ export function GameInfoDialog({
             />
           </label>
           <label className="xq-game-info__field">
-            <span>地点</span>
-            <input
-              className="xq-input"
-              value={fields.site}
-              onChange={set("site")}
-              autoComplete="off"
-            />
-          </label>
-          <label className="xq-game-info__field">
             <span>日期</span>
             <input
               className="xq-input"
@@ -173,16 +198,37 @@ export function GameInfoDialog({
               ))}
             </select>
           </label>
-          <label className="xq-game-info__field xq-game-info__field--wide">
-            <span>开局</span>
-            <input
-              className="xq-input"
-              value={fields.opening}
-              onChange={set("opening")}
-              autoComplete="off"
-            />
-          </label>
         </div>
+        <button
+          type="button"
+          className="xq-btn xq-game-info__more-toggle"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((o) => !o)}
+        >
+          {moreOpen ? "收起更多" : "更多（地点 / 开局）"}
+        </button>
+        {moreOpen ? (
+          <div className="xq-game-info__grid">
+            <label className="xq-game-info__field">
+              <span>地点</span>
+              <input
+                className="xq-input"
+                value={fields.site}
+                onChange={set("site")}
+                autoComplete="off"
+              />
+            </label>
+            <label className="xq-game-info__field xq-game-info__field--wide">
+              <span>开局</span>
+              <input
+                className="xq-input"
+                value={fields.opening}
+                onChange={set("opening")}
+                autoComplete="off"
+              />
+            </label>
+          </div>
+        ) : null}
         <div className="xq-engine__actions">
           <button
             type="button"

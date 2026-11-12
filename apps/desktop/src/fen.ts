@@ -6,6 +6,30 @@ export const RANKS = 10;
 export const START_FEN =
   "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
+/** Only kings on e-file (palace center); red to move. For board setup mode. */
+export const KINGS_ONLY_FEN =
+  "4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1";
+
+/** Red then black tray order for setup mode. */
+export const SETUP_TRAY_RED: PieceChar[] = [
+  "K",
+  "A",
+  "B",
+  "N",
+  "R",
+  "C",
+  "P",
+];
+export const SETUP_TRAY_BLACK: PieceChar[] = [
+  "k",
+  "a",
+  "b",
+  "n",
+  "r",
+  "c",
+  "p",
+];
+
 export type Side = "red" | "black";
 
 export type PieceChar =

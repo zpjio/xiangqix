@@ -47,6 +47,7 @@ import {
   type NewGameMode,
   type NewGamePlayOpts,
 } from "./components/NewGameDialog";
+import { SetupTray } from "./components/SetupTray";
 import {
   analyzeFen,
   analyzeFenStream,
@@ -105,9 +106,11 @@ import {
 } from "./playVsEngine";
 import {
   FILES,
+  KINGS_ONLY_FEN,
   RANKS,
   START_FEN,
   boardToFen,
+  cloneBoard,
   parseFen,
   pieceSide,
   squareToUci,
@@ -127,7 +130,7 @@ import {
   savePrefs,
   type UiScale,
 } from "./prefs";
-import { localOutcome } from "./rules";
+import { localOutcome, validateSetupPosition } from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
@@ -367,6 +370,11 @@ function App() {
   const [explore, setExplore] = useState<ExploreState | null>(null);
   const resettingRef = useRef(false);
   const [play, setPlay] = useState<PlayState | null>(null);
+  /** Free-placement setup mode (摆子); mutually exclusive with explore/play. */
+  const [setup, setSetup] = useState<{
+    trayPiece: PieceChar | null;
+    sideToMove: Side;
+  } | null>(null);
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [newGameInitialMode, setNewGameInitialMode] =
     useState<NewGameMode>("analysis");
@@ -748,6 +756,7 @@ function App() {
       setExplore(null);
       playRef.current = null;
       setPlay(null);
+      setSetup(null);
       setGame({
         board,
         side,
@@ -771,6 +780,123 @@ function App() {
       setStatus(`局面无效：${String(e)}`);
     }
   }, [clearGameReview]);
+
+  const enterSetupKingsOnly = useCallback(() => {
+    if (connectActive.running) {
+      setStatus("连线运行中 · 请先停止连线再摆子");
+      return;
+    }
+    reviewPlayingRef.current = false;
+    reviewGenRef.current += 1;
+    setReviewPlaying(false);
+    clearGameReview();
+    exploreRef.current = null;
+    setExplore(null);
+    playRef.current = null;
+    setPlay(null);
+    void stopEngine();
+    setAnalyzing(false);
+    setLiveLines([]);
+    const { board, side } = parseFen(KINGS_ONLY_FEN);
+    setGame({
+      board,
+      side,
+      moves: [],
+      viewPly: 0,
+      startFen: KINGS_ONLY_FEN,
+      lastMove: null,
+      headers: { FEN: KINGS_ONLY_FEN },
+      result: "*",
+      storeId: null,
+      storeSource: null,
+      pinned: false,
+    });
+    setSetup({ trayPiece: null, sideToMove: "red" });
+    setSelected(null);
+    setHints([]);
+    setMoveAnim(null);
+    setMateBanner(null);
+    setStatus("摆子模式 · 点托盘再点棋盘放置");
+  }, [clearGameReview, connectActive.running]);
+
+  const cancelSetup = useCallback(() => {
+    // Restore board to startFen so replay/export stay consistent.
+    const fen = gameRef.current.startFen || KINGS_ONLY_FEN;
+    try {
+      const { board, side } = parseFen(fen);
+      setGame((g) => ({
+        ...g,
+        board,
+        side,
+        moves: [],
+        viewPly: 0,
+        lastMove: null,
+      }));
+    } catch {
+      const { board, side } = parseFen(KINGS_ONLY_FEN);
+      setGame((g) => ({
+        ...g,
+        board,
+        side,
+        moves: [],
+        viewPly: 0,
+        startFen: KINGS_ONLY_FEN,
+        lastMove: null,
+        headers: { FEN: KINGS_ONLY_FEN },
+      }));
+    }
+    setSetup(null);
+    setSelected(null);
+    setHints([]);
+    setStatus("已取消摆子");
+  }, []);
+
+  const completeSetup = useCallback(() => {
+    if (!setup) return;
+    const fen = boardToFen(game.board, setup.sideToMove);
+    const check = validateSetupPosition(fen);
+    if (!check.ok) {
+      setStatus(`无法完成摆子：${check.reason}`);
+      return;
+    }
+    const { board, side } = parseFen(fen);
+    setGame({
+      board,
+      side,
+      moves: [],
+      viewPly: 0,
+      startFen: fen,
+      lastMove: null,
+      headers: fen !== START_FEN ? { FEN: fen } : {},
+      result: "*",
+      storeId: null,
+      storeSource: null,
+      pinned: false,
+    });
+    setSetup(null);
+    setSelected(null);
+    setHints([]);
+    setStatus("摆子完成 · 可开始分析");
+  }, [game.board, setup]);
+
+  const clearSetupToKings = useCallback(() => {
+    const { board, side } = parseFen(KINGS_ONLY_FEN);
+    setGame((g) => ({
+      ...g,
+      board,
+      side,
+      moves: [],
+      viewPly: 0,
+      startFen: KINGS_ONLY_FEN,
+      lastMove: null,
+      headers: { FEN: KINGS_ONLY_FEN },
+      result: "*",
+    }));
+    setSetup((s) => (s ? { ...s, trayPiece: null, sideToMove: "red" } : s));
+    setSelected(null);
+    setHints([]);
+    setStatus("已清空为仅将帅");
+  }, []);
 
   const importBoardImageClipboard = useCallback(async () => {
     if (!IS_TAURI) {
@@ -991,6 +1117,7 @@ function App() {
         setExplore(null);
         playRef.current = null;
         setPlay(null);
+        setSetup(null);
         setSelected(null);
         setHints([]);
         setAnalyzing(false);
@@ -1281,10 +1408,14 @@ function App() {
   }, [exitPlay]);
 
   const enterPlay = useCallback(
-    (opts: NewGamePlayOpts) => {
+    (opts: NewGamePlayOpts): boolean => {
       if (connectActive.running) {
         setStatus("连线运行中 · 请先停止连线再人机对弈");
-        return;
+        return false;
+      }
+      if (setup) {
+        setStatus("摆子中 · 请先完成或取消摆子再人机对弈");
+        return false;
       }
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
@@ -1340,8 +1471,9 @@ function App() {
       setStatus(
         `人机对弈 · 我方${humanSide === "red" ? "红" : "黑"} · ${label}`,
       );
+      return true;
     },
-    [clearGameReview, connectActive.running, playPeekPref],
+    [clearGameReview, connectActive.running, playPeekPref, setup],
   );
 
   const selectPly = useCallback(
@@ -1652,6 +1784,10 @@ function App() {
         setStatus("人机对弈中 · 请先退出人机再推演");
         return;
       }
+      if (setup) {
+        setStatus("摆子中 · 请先完成或取消摆子再推演");
+        return;
+      }
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
@@ -1682,7 +1818,7 @@ function App() {
         setStatus("推演中 · 可替红黑双方走子");
       }
     },
-    [applyExploreMove, spectateLocked],
+    [applyExploreMove, setup, spectateLocked],
   );
 
   const playEngineBestInExplore = useCallback(async () => {
@@ -1969,6 +2105,10 @@ function App() {
   startGameReviewRef.current = startGameReview;
 
   const runAnalysis = useCallback(async () => {
+    if (setup) {
+      setStatus("摆子中 · 请先完成或取消摆子再分析");
+      return;
+    }
     if (playRef.current) {
       setStatus("人机对弈中 · 请用「偷看思路」或先退出人机");
       return;
@@ -2036,6 +2176,7 @@ function App() {
     fen,
     multipv,
     ponder,
+    setup,
     thinkMode,
     thinkdepth,
     thinktimeSec,
@@ -2255,6 +2396,34 @@ function App() {
   const onSquareClick = useCallback(
     async (sq: SquareRef) => {
       unlockMoveSounds();
+      if (setup) {
+        const board = cloneBoard(game.board);
+        const existing = board[sq.rank][sq.file];
+        if (setup.trayPiece) {
+          board[sq.rank][sq.file] = setup.trayPiece;
+          setGame((g) => ({
+            ...g,
+            board,
+            side: setup.sideToMove,
+            lastMove: null,
+          }));
+          setStatus(`已放置 ${setup.trayPiece}`);
+        } else if (existing) {
+          board[sq.rank][sq.file] = null;
+          setGame((g) => ({
+            ...g,
+            board,
+            side: setup.sideToMove,
+            lastMove: null,
+          }));
+          setStatus("已移除棋子");
+        } else {
+          setStatus("请先点托盘选择棋子");
+        }
+        setSelected(null);
+        setHints([]);
+        return;
+      }
       const ex = exploreRef.current;
       const p = playRef.current;
       const board = ex?.board ?? game.board;
@@ -2339,14 +2508,15 @@ function App() {
       pauseReview,
       selectPiece,
       selected,
+      setup,
     ],
   );
 
-  const importPgnText = useCallback(async (text: string) => {
+  const importPgnText = useCallback(async (text: string): Promise<boolean> => {
     const parsed = await parsePgn(text);
     if (!parsed) {
       setStatus("棋谱解析失败（需桌面端）");
-      return;
+      return false;
     }
     const start = parsed.startFen ?? START_FEN;
     const { board, side } = parseFen(parsed.endFen);
@@ -2360,6 +2530,7 @@ function App() {
     setExplore(null);
     playRef.current = null;
     setPlay(null);
+    setSetup(null);
     void stopEngine();
     setAnalyzing(false);
     setGame({
@@ -2387,6 +2558,7 @@ function App() {
         ? ` · 文件含 ${parsed.gameCount} 局，已载入第 1 局（多局请用棋谱库导入）`
         : "";
     setStatus(`已导入 ${moves.length} 手 · 可点着法复盘${extra}`);
+    return true;
   }, [clearGameReview]);
 
   const openGameRecord = useCallback((rec: GameRecord) => {
@@ -2420,6 +2592,7 @@ function App() {
       setExplore(null);
       playRef.current = null;
       setPlay(null);
+      setSetup(null);
       reviewPlayingRef.current = false;
       reviewGenRef.current += 1;
       setReviewPlaying(false);
@@ -2734,10 +2907,35 @@ function App() {
       },
       {
         id: "position.reset",
-        label: "新开一局",
+        label: "新开 / 导入",
         hint: "棋盘",
         run: () => openNewGameDialog("analysis"),
       },
+      {
+        id: "position.import",
+        label: "导入棋谱…",
+        hint: "新开",
+        run: () => openNewGameDialog("import"),
+      },
+      {
+        id: "position.setup",
+        label: setup ? "完成摆子" : "仅将帅后摆子",
+        hint: "摆子",
+        run: () => {
+          if (setup) completeSetup();
+          else enterSetupKingsOnly();
+        },
+      },
+      ...(setup
+        ? [
+            {
+              id: "position.setupCancel",
+              label: "取消摆子",
+              hint: "摆子",
+              run: () => cancelSetup(),
+            } satisfies PaletteAction,
+          ]
+        : []),
       {
         id: "ply.first",
         label: "到开局",
@@ -2804,6 +3002,12 @@ function App() {
         label: "编辑棋局",
         hint: "棋谱",
         run: () => setGameInfoOpen(true),
+      },
+      {
+        id: "game.newOrImport",
+        label: "新开或导入…",
+        hint: "编辑",
+        run: () => openNewGameDialog("analysis"),
       },
       {
         id: "game.save",
@@ -2945,12 +3149,15 @@ function App() {
     [
       analyzeThisGame,
       cancelGameReview,
+      cancelSetup,
       commitExplore,
+      completeSetup,
       deleteLastMove,
       doCloud,
       doExportPgn,
       doExportPgnFile,
       enterExplore,
+      enterSetupKingsOnly,
       exitExplore,
       exitPlay,
       explore,
@@ -2977,6 +3184,7 @@ function App() {
       cycleReviewSpeed,
       reviewPlaying,
       reviewSpeed,
+      setup,
       sidebarOpen,
       stopAnalysis,
       takebackPlay,
@@ -3066,7 +3274,7 @@ function App() {
     <div
       className={`xq-app${sidebarOpen ? "" : " xq-app--sidebar-collapsed"}${
         explore ? " xq-app--explore" : ""
-      }${play ? " xq-app--play" : ""}`}
+      }${play ? " xq-app--play" : ""}${setup ? " xq-app--setup" : ""}`}
     >
       <header className="xq-titlebar">
         <div className="xq-brand">
@@ -3172,6 +3380,18 @@ function App() {
               </button>
               {editMenuOpen ? (
                 <div className="xq-menu__list" role="menu">
+                  <button
+                    type="button"
+                    className="xq-menu__item"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setEditMenuOpen(false);
+                      openNewGameDialog("analysis");
+                    }}
+                  >
+                    新开或导入…
+                  </button>
                   <button
                     type="button"
                     className="xq-menu__item"
@@ -3363,8 +3583,25 @@ function App() {
               onFlip={toggleFlip}
               onNewGame={() => openNewGameDialog(play ? "play" : "analysis")}
             />
+            {setup ? (
+              <SetupTray
+                trayPiece={setup.trayPiece}
+                sideToMove={setup.sideToMove}
+                onSelectPiece={(piece) =>
+                  setSetup((s) => (s ? { ...s, trayPiece: piece } : s))
+                }
+                onSideToMove={(side) => {
+                  setSetup((s) => (s ? { ...s, sideToMove: side } : s));
+                  setGame((g) => ({ ...g, side }));
+                }}
+                onClearKingsOnly={clearSetupToKings}
+                onDone={completeSetup}
+                onCancel={cancelSetup}
+              />
+            ) : null}
             {!explore &&
             !play &&
+            !setup &&
             (gameReview.status === "running" ||
               gameReview.status === "done" ||
               gameReview.evals.some(Boolean)) ? (
@@ -3418,7 +3655,15 @@ function App() {
               moves={displayMoves}
               currentPly={displayViewPly}
               onSelectPly={(ply) => void navigatePly(ply)}
-              badge={explore ? "推演" : play ? "人机" : undefined}
+              badge={
+                setup
+                  ? "摆子"
+                  : explore
+                    ? "推演"
+                    : play
+                      ? "人机"
+                      : undefined
+              }
               emptyHint={
                 explore
                   ? "推演中 · 点击棋子替红黑双方试走"
@@ -3502,8 +3747,15 @@ function App() {
       <footer className="xq-status" role="status">
         <span className="xq-status__msg">{status}</span>
         <span className="xq-status__meta" title={fen}>
-          {explore ? "推演 · " : play ? "人机 · " : ""}
-          {displaySide === "red" ? "红走" : "黑走"} · {displayViewPly}/
+          {setup
+            ? "摆子 · "
+            : explore
+              ? "推演 · "
+              : play
+                ? "人机 · "
+                : ""}
+          {(setup?.sideToMove ?? displaySide) === "red" ? "红走" : "黑走"} ·{" "}
+          {displayViewPly}/
           {displayMoves.length}
         </span>
       </footer>
@@ -3652,8 +3904,23 @@ function App() {
         onStartAnalysis={() => {
           resetPosition();
         }}
-        onStartPlay={(opts) => {
-          enterPlay(opts);
+        onStartSetup={() => {
+          enterSetupKingsOnly();
+        }}
+        onEditFen={() => {
+          setFenDraft(fen);
+          setFenEditOpen(true);
+        }}
+        onStartPlay={(opts) => enterPlay(opts)}
+        onImportPgnText={(text) => importPgnText(text)}
+        onImportPgnFile={() => {
+          importPgnFile();
+        }}
+        onImportImage={() => {
+          setImageBoardOpen(true);
+        }}
+        onOpenLibrary={() => {
+          openLibrary("library");
         }}
       />
 
@@ -3792,6 +4059,11 @@ function App() {
         initial={gameInfoFromHeaders(game.headers, game.result)}
         onClose={() => setGameInfoOpen(false)}
         onSave={applyGameInfo}
+        onEditFen={() => {
+          setFenDraft(fen);
+          setFenEditOpen(true);
+        }}
+        onOpenNewGame={() => openNewGameDialog("analysis")}
       />
     </div>
   );
