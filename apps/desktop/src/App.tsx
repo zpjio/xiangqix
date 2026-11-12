@@ -111,7 +111,9 @@ import {
   START_FEN,
   boardToFen,
   cloneBoard,
+  emptyBoard,
   parseFen,
+  pieceLabel,
   pieceSide,
   squareToUci,
   type BoardGrid,
@@ -130,7 +132,11 @@ import {
   savePrefs,
   type UiScale,
 } from "./prefs";
-import { localOutcome, validateSetupPosition } from "./rules";
+import {
+  legalSetupSquare,
+  localOutcome,
+  validateSetupPosition,
+} from "./rules";
 import "./App.css";
 
 const IS_TAURI = isTauriRuntime();
@@ -372,8 +378,12 @@ function App() {
   const [play, setPlay] = useState<PlayState | null>(null);
   /** Free-placement setup mode (摆子); mutually exclusive with explore/play. */
   const [setup, setSetup] = useState<{
-    trayPiece: PieceChar | null;
+    hand: PieceChar | null;
+    /** Board square the hand was lifted from; null if from inventory. */
+    handFrom: SquareRef | null;
     sideToMove: Side;
+    /** Snapshot to restore on 取消. */
+    restore: GameState;
   } | null>(null);
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [newGameInitialMode, setNewGameInitialMode] =
@@ -797,6 +807,18 @@ function App() {
     void stopEngine();
     setAnalyzing(false);
     setLiveLines([]);
+    const restore: GameState = {
+      ...gameRef.current,
+      board: cloneBoard(gameRef.current.board),
+      moves: gameRef.current.moves.map((m) => ({ ...m })),
+      headers: { ...gameRef.current.headers },
+      lastMove: gameRef.current.lastMove
+        ? {
+            from: { ...gameRef.current.lastMove.from },
+            to: { ...gameRef.current.lastMove.to },
+          }
+        : null,
+    };
     const { board, side } = parseFen(KINGS_ONLY_FEN);
     setGame({
       board,
@@ -811,58 +833,58 @@ function App() {
       storeSource: null,
       pinned: false,
     });
-    setSetup({ trayPiece: null, sideToMove: "red" });
+    setSetup({
+      hand: null,
+      handFrom: null,
+      sideToMove: "red",
+      restore,
+    });
     setSelected(null);
     setHints([]);
     setMoveAnim(null);
     setMateBanner(null);
-    setStatus("摆子模式 · 点托盘再点棋盘放置");
+    setStatus("摆子模式 · 点右侧棋子或盘上子再点落点");
   }, [clearGameReview, connectActive.running]);
 
   const cancelSetup = useCallback(() => {
-    // Restore board to startFen so replay/export stay consistent.
-    const fen = gameRef.current.startFen || KINGS_ONLY_FEN;
-    try {
-      const { board, side } = parseFen(fen);
-      setGame((g) => ({
-        ...g,
-        board,
-        side,
-        moves: [],
-        viewPly: 0,
-        lastMove: null,
-      }));
-    } catch {
-      const { board, side } = parseFen(KINGS_ONLY_FEN);
-      setGame((g) => ({
-        ...g,
-        board,
-        side,
-        moves: [],
-        viewPly: 0,
-        startFen: KINGS_ONLY_FEN,
-        lastMove: null,
-        headers: { FEN: KINGS_ONLY_FEN },
-      }));
+    const snap = setup?.restore;
+    if (snap) {
+      setGame({
+        ...snap,
+        board: cloneBoard(snap.board),
+        moves: snap.moves.map((m) => ({ ...m })),
+        headers: { ...snap.headers },
+        lastMove: snap.lastMove
+          ? { from: { ...snap.lastMove.from }, to: { ...snap.lastMove.to } }
+          : null,
+      });
     }
     setSetup(null);
     setSelected(null);
     setHints([]);
     setStatus("已取消摆子");
-  }, []);
+  }, [setup]);
 
   const completeSetup = useCallback(() => {
     if (!setup) return;
-    const fen = boardToFen(game.board, setup.sideToMove);
+    // Put held piece back before validating.
+    let board = cloneBoard(game.board);
+    if (setup.hand && setup.handFrom) {
+      board[setup.handFrom.rank][setup.handFrom.file] = setup.hand;
+    } else if (setup.hand) {
+      setStatus("请先落下手中棋子再完成");
+      return;
+    }
+    const fen = boardToFen(board, setup.sideToMove);
     const check = validateSetupPosition(fen);
     if (!check.ok) {
       setStatus(`无法完成摆子：${check.reason}`);
       return;
     }
-    const { board, side } = parseFen(fen);
+    const parsed = parseFen(fen);
     setGame({
-      board,
-      side,
+      board: parsed.board,
+      side: parsed.side,
       moves: [],
       viewPly: 0,
       startFen: fen,
@@ -879,23 +901,43 @@ function App() {
     setStatus("摆子完成 · 可开始分析");
   }, [game.board, setup]);
 
-  const clearSetupToKings = useCallback(() => {
-    const { board, side } = parseFen(KINGS_ONLY_FEN);
+  const clearSetupBoard = useCallback(() => {
+    setGame((g) => ({
+      ...g,
+      board: emptyBoard(),
+      side: setup?.sideToMove ?? "red",
+      moves: [],
+      viewPly: 0,
+      lastMove: null,
+    }));
+    setSetup((s) =>
+      s ? { ...s, hand: null, handFrom: null } : s,
+    );
+    setSelected(null);
+    setHints([]);
+    setStatus("已清空棋盘");
+  }, [setup?.sideToMove]);
+
+  const loadSetupStartPosition = useCallback(() => {
+    const { board, side } = parseFen(START_FEN);
     setGame((g) => ({
       ...g,
       board,
       side,
       moves: [],
       viewPly: 0,
-      startFen: KINGS_ONLY_FEN,
       lastMove: null,
-      headers: { FEN: KINGS_ONLY_FEN },
+      headers: {},
       result: "*",
     }));
-    setSetup((s) => (s ? { ...s, trayPiece: null, sideToMove: "red" } : s));
+    setSetup((s) =>
+      s
+        ? { ...s, hand: null, handFrom: null, sideToMove: side }
+        : s,
+    );
     setSelected(null);
     setHints([]);
-    setStatus("已清空为仅将帅");
+    setStatus("已恢复初始棋盘");
   }, []);
 
   const importBoardImageClipboard = useCallback(async () => {
@@ -2399,16 +2441,62 @@ function App() {
       if (setup) {
         const board = cloneBoard(game.board);
         const existing = board[sq.rank][sq.file];
-        if (setup.trayPiece) {
-          board[sq.rank][sq.file] = setup.trayPiece;
+        if (setup.hand) {
+          if (
+            setup.handFrom &&
+            setup.handFrom.file === sq.file &&
+            setup.handFrom.rank === sq.rank
+          ) {
+            board[sq.rank][sq.file] = setup.hand;
+            setGame((g) => ({
+              ...g,
+              board,
+              side: setup.sideToMove,
+              lastMove: null,
+            }));
+            setSetup((s) =>
+              s ? { ...s, hand: null, handFrom: null } : s,
+            );
+            setSelected(null);
+            setHints([]);
+            setStatus("已放回");
+            return;
+          }
+          if (!legalSetupSquare(setup.hand, sq)) {
+            flashReject(sq);
+            setStatus(
+              setup.hand === "K" || setup.hand === "k"
+                ? "将帅须放在九宫内"
+                : "此处不可放置",
+            );
+            return;
+          }
+          if (
+            existing &&
+            (existing === "K" || existing === "k") &&
+            setup.hand !== "K" &&
+            setup.hand !== "k"
+          ) {
+            flashReject(sq);
+            setStatus("请先拿起将帅再放置其他棋子");
+            return;
+          }
+          board[sq.rank][sq.file] = setup.hand;
           setGame((g) => ({
             ...g,
             board,
             side: setup.sideToMove,
             lastMove: null,
           }));
-          setStatus(`已放置 ${setup.trayPiece}`);
-        } else if (existing) {
+          setSetup((s) =>
+            s ? { ...s, hand: null, handFrom: null } : s,
+          );
+          setSelected(null);
+          setHints([]);
+          setStatus(`已放置 ${pieceLabel(setup.hand)}`);
+          return;
+        }
+        if (existing) {
           board[sq.rank][sq.file] = null;
           setGame((g) => ({
             ...g,
@@ -2416,10 +2504,21 @@ function App() {
             side: setup.sideToMove,
             lastMove: null,
           }));
-          setStatus("已移除棋子");
-        } else {
-          setStatus("请先点托盘选择棋子");
+          setSetup((s) =>
+            s
+              ? {
+                  ...s,
+                  hand: existing,
+                  handFrom: { file: sq.file, rank: sq.rank },
+                }
+              : s,
+          );
+          setSelected({ file: sq.file, rank: sq.rank });
+          setHints([]);
+          setStatus(`已拿起 ${pieceLabel(existing)} · 点落点放置`);
+          return;
         }
+        setStatus("请先点右侧棋子或盘上子");
         setSelected(null);
         setHints([]);
         return;
@@ -3485,37 +3584,85 @@ function App() {
       <div className="xq-shell">
         <main className="xq-canvas" aria-label="棋盘区">
           <div className="xq-board-stage">
-            <div
-              className={
-                mainEvalCp != null
-                  ? "xq-board-with-eval xq-board-with-eval--bar"
-                  : "xq-board-with-eval xq-board-with-eval--bar xq-board-with-eval--idle"
-              }
-            >
-              <div className="xq-eval-bar-slot" aria-hidden={mainEvalCp == null}>
-                <EvalBar
-                  scoreCp={mainEvalCp}
-                  sideToMove={displaySide}
+            <div className={setup ? "xq-setup-row" : undefined}>
+              <div
+                className={
+                  mainEvalCp != null
+                    ? "xq-board-with-eval xq-board-with-eval--bar"
+                    : "xq-board-with-eval xq-board-with-eval--bar xq-board-with-eval--idle"
+                }
+              >
+                <div
+                  className="xq-eval-bar-slot"
+                  aria-hidden={mainEvalCp == null}
+                >
+                  <EvalBar
+                    scoreCp={mainEvalCp}
+                    sideToMove={displaySide}
+                    flipped={flipped}
+                  />
+                </div>
+                <Board
+                  board={displayBoard}
+                  selected={selected}
+                  lastMove={displayLastMove}
+                  hints={hints}
+                  arrows={arrows}
                   flipped={flipped}
+                  sideToMove={displaySide}
+                  rejectSq={rejectSq}
+                  checkSq={checkSq}
+                  moveAnim={moveAnim}
+                  interactive={
+                    !spectateLocked &&
+                    !(play?.engineThinking)
+                  }
+                  onSquareClick={(sq) => void onSquareClick(sq)}
                 />
               </div>
-              <Board
-                board={displayBoard}
-                selected={selected}
-                lastMove={displayLastMove}
-                hints={hints}
-                arrows={arrows}
-                flipped={flipped}
-                sideToMove={displaySide}
-                rejectSq={rejectSq}
-                checkSq={checkSq}
-                moveAnim={moveAnim}
-                interactive={
-                  !spectateLocked &&
-                  !(play?.engineThinking)
-                }
-                onSquareClick={(sq) => void onSquareClick(sq)}
-              />
+              {setup ? (
+                <SetupTray
+                  board={game.board}
+                  hand={setup.hand}
+                  sideToMove={setup.sideToMove}
+                  onSelectPiece={(piece) => {
+                    if (setup.hand && setup.handFrom) {
+                      const from = setup.handFrom;
+                      const held = setup.hand;
+                      setGame((g) => {
+                        const board = cloneBoard(g.board);
+                        board[from.rank][from.file] = held;
+                        return {
+                          ...g,
+                          board,
+                          side: setup.sideToMove,
+                          lastMove: null,
+                        };
+                      });
+                    }
+                    setSetup((s) =>
+                      s
+                        ? {
+                            ...s,
+                            hand: piece,
+                            handFrom: null,
+                          }
+                        : s,
+                    );
+                    setSelected(null);
+                    setHints([]);
+                    if (piece) setStatus(`已选 ${pieceLabel(piece)}`);
+                  }}
+                  onSideToMove={(side) => {
+                    setSetup((s) => (s ? { ...s, sideToMove: side } : s));
+                    setGame((g) => ({ ...g, side }));
+                  }}
+                  onClearBoard={clearSetupBoard}
+                  onLoadStart={loadSetupStartPosition}
+                  onDone={completeSetup}
+                  onCancel={cancelSetup}
+                />
+              ) : null}
             </div>
             {explore ? (
               <p className="xq-explore-cue" role="status">
@@ -3583,22 +3730,6 @@ function App() {
               onFlip={toggleFlip}
               onNewGame={() => openNewGameDialog(play ? "play" : "analysis")}
             />
-            {setup ? (
-              <SetupTray
-                trayPiece={setup.trayPiece}
-                sideToMove={setup.sideToMove}
-                onSelectPiece={(piece) =>
-                  setSetup((s) => (s ? { ...s, trayPiece: piece } : s))
-                }
-                onSideToMove={(side) => {
-                  setSetup((s) => (s ? { ...s, sideToMove: side } : s));
-                  setGame((g) => ({ ...g, side }));
-                }}
-                onClearKingsOnly={clearSetupToKings}
-                onDone={completeSetup}
-                onCancel={cancelSetup}
-              />
-            ) : null}
             {!explore &&
             !play &&
             !setup &&

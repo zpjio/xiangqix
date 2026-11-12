@@ -36,9 +36,17 @@ function kindOf(p: PieceChar): string {
   return p.toLowerCase();
 }
 
-function inPalace(side: Side, sq: Sq): boolean {
+/** True when `sq` lies inside the palace for `side`. */
+export function inPalace(side: Side, sq: Sq): boolean {
   if (sq.file < 3 || sq.file > 5) return false;
   return side === "red" ? sq.rank <= 2 : sq.rank >= 7;
+}
+
+/** Setup-mode placement: kings must stay in their own palace; other pieces free. */
+export function legalSetupSquare(piece: PieceChar, sq: Sq): boolean {
+  if (piece === "K") return inPalace("red", sq);
+  if (piece === "k") return inPalace("black", sq);
+  return inBounds(sq.file, sq.rank);
 }
 
 function pushIfOk(
@@ -338,15 +346,29 @@ export function validateSetupPosition(
   }
   let redKings = 0;
   let blackKings = 0;
+  let redKingSq: Sq | null = null;
+  let blackKingSq: Sq | null = null;
   for (let rank = 0; rank < RANKS; rank++) {
     for (let file = 0; file < FILES; file++) {
       const p = board[rank][file];
-      if (p === "K") redKings += 1;
-      if (p === "k") blackKings += 1;
+      if (p === "K") {
+        redKings += 1;
+        redKingSq = { file, rank };
+      }
+      if (p === "k") {
+        blackKings += 1;
+        blackKingSq = { file, rank };
+      }
     }
   }
   if (redKings !== 1) return { ok: false, reason: "须恰好一枚红帅" };
   if (blackKings !== 1) return { ok: false, reason: "须恰好一枚黑将" };
+  if (redKingSq && !inPalace("red", redKingSq)) {
+    return { ok: false, reason: "红帅须在九宫内" };
+  }
+  if (blackKingSq && !inPalace("black", blackKingSq)) {
+    return { ok: false, reason: "黑将须在九宫内" };
+  }
   if (kingsFacing(board)) return { ok: false, reason: "将帅照面，请隔子或错开" };
   return { ok: true };
 }
