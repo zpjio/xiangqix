@@ -15,6 +15,24 @@
 
 `apps/desktop/src-tauri/target/release/bundle/`
 
+## 应用图标
+
+品牌标为红底「象」（与标题栏一致），源图 `apps/desktop/app-icon-src/xq-logo-1024.png`。
+
+| 平台 | 打包用图标 | 安装后出现位置 |
+|------|------------|----------------|
+| Windows | `icons/icon.ico` | 资源管理器 / 任务栏 / NSIS·MSI 安装包 |
+| macOS | `icons/icon.icns` | Dock / Finder / `.app`·DMG |
+| Linux | `icons/icon.png` 等 PNG | `.desktop` / 启动器 / `.deb`·AppImage |
+
+重新生成全套尺寸：
+
+```bash
+cd apps/desktop && npx tauri icon app-icon-src/xq-logo-1024.png -o src-tauri/icons
+```
+
+运行时窗口图标由 `src-tauri/src/lib.rs` 的 `set_icon(icon.png)` 再设一遍，避免仅依赖 shell 缓存。
+
 ## Linux
 
 | 产物 | 说明 |
@@ -26,12 +44,12 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ## Windows
 
-- Runner / 本机：`npm run tauri build` → NSIS（`bundle.targets` 含 `nsis`）
+- Runner / 本机：`npm run tauri build` → NSIS / MSI（`bundle.targets` 含 `nsis`、`msi`）
 - 连线实验：`cargo build -p xq_connect_win --release --features win32-capture`（非正式 v1.0 功能）
 
 ## macOS
 
-- 本机或 Apple runner 构建；公证另议。v1.0 以 Windows + Linux 为主渠道。
+- 本机或 Apple runner：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）；公证另议。
 
 ## 移动
 

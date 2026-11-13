@@ -37,6 +37,27 @@ use games_cmd::{
     GamesState,
 };
 use std::sync::Arc;
+use tauri::{image::Image, AppHandle, Manager, RunEvent};
+
+/// Apply the brand window icon (macOS Dock / Windows taskbar / Linux launcher).
+/// Packaged installs also ship `bundle.icon` (ico / icns / png) via tauri.conf.
+fn apply_window_icons(app: &AppHandle) {
+    let icon = match Image::from_bytes(include_bytes!("../icons/icon.png")).or_else(|err| {
+        eprintln!("decode icon.png failed: {err}; trying 128x128");
+        Image::from_bytes(include_bytes!("../icons/128x128.png"))
+    }) {
+        Ok(icon) => icon,
+        Err(err) => {
+            eprintln!("decode window icon failed: {err}");
+            return;
+        }
+    };
+    for (label, window) in app.webview_windows() {
+        if let Err(err) = window.set_icon(icon.clone()) {
+            eprintln!("set_icon({label}) failed: {err}");
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -45,6 +66,10 @@ pub fn run() {
         .manage(Arc::new(EngineState::default()))
         .manage(ConnectState::default())
         .manage(GamesState::default())
+        .setup(|app| {
+            apply_window_icons(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_get_version,
             app_product_links,
@@ -127,6 +152,11 @@ pub fn run() {
             connect_classify_board_image,
             connect_pick_and_classify_board_image,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let RunEvent::Ready = event {
+                apply_window_icons(app_handle);
+            }
+        });
 }
