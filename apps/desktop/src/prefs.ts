@@ -49,6 +49,8 @@ export type DesktopPrefs = {
   threatRadar: boolean;
   useTraditionalChar: boolean;
   engineDepthPreset: 18 | 24 | 30;
+  /** User-picked second UCI binary. Absent or empty means no second engine. */
+  secondaryEnginePath: string;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -79,6 +81,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   threatRadar: false,
   useTraditionalChar: false,
   engineDepthPreset: 24,
+  secondaryEnginePath: "",
 };
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
@@ -97,7 +100,7 @@ function parseUiScale(v: unknown): UiScale {
 }
 
 function parseUiTheme(v: unknown): UiTheme {
-  if (v === "light" || v === "dark") return v;
+  if (v === "light" || v === "dark" || v === "eyecare") return v;
   return DEFAULT_PREFS.uiTheme;
 }
 
@@ -173,6 +176,10 @@ export function loadPrefs(): DesktopPrefs {
       threatRadar: Boolean(parsed.threatRadar),
       useTraditionalChar: Boolean(parsed.useTraditionalChar),
       engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),
+      secondaryEnginePath:
+        typeof parsed.secondaryEnginePath === "string"
+          ? parsed.secondaryEnginePath
+          : "",
     };
   } catch {
     return { ...DEFAULT_PREFS };

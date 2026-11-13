@@ -23,7 +23,9 @@ use connect_cmd::{
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_stream, engine_get_config, engine_options,
     engine_pick_binary, engine_pick_eval_file, engine_set_config, engine_set_option, engine_start,
-    engine_status, engine_stop, parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move,
+    engine_secondary_analyze_stream, engine_secondary_start, engine_secondary_stop,
+    engine_set_secondary_program, engine_status, engine_stop, parity_thinktype_help, pgn_export,
+    pgn_parse, rules_apply_move,
     rules_legal_moves, rules_replay, rules_start_fen, EngineState,
 };
 use engine_install::{
@@ -62,6 +64,10 @@ pub fn run() {
             engine_install_recommended,
             engine_open_pikafish_page,
             engine_stop,
+            engine_set_secondary_program,
+            engine_secondary_start,
+            engine_secondary_analyze_stream,
+            engine_secondary_stop,
             rules_start_fen,
             rules_legal_moves,
             rules_apply_move,

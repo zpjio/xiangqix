@@ -62,7 +62,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
 
   const reviewed = reviewStatus === 'done';
   const criticalMistakes = reviewed
-    ? moves.filter((m) => m.quality === '差' || m.quality === '错')
+    ? moves.filter((m) => m.quality === '缓' || m.quality === '败')
     : [];
   const engineUnavailable = reviewStatus === 'unavailable';
 
@@ -165,13 +165,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
             {reviewed ? (
               <>
+                <span>妙 {countQuality(redMoves, '妙')}</span>
+                <span>·</span>
                 <span>优 {countQuality(redMoves, '优')}</span>
                 <span>·</span>
                 <span>良 {countQuality(redMoves, '良')}</span>
                 <span>·</span>
                 <span>
-                  失误{' '}
-                  {countQuality(redMoves, '差') + countQuality(redMoves, '错')}
+                  失误 {countQuality(redMoves, '缓') + countQuality(redMoves, '败')}
                 </span>
               </>
             ) : (
@@ -190,13 +191,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
             {reviewed ? (
               <>
+                <span>妙 {countQuality(blackMoves, '妙')}</span>
+                <span>·</span>
                 <span>优 {countQuality(blackMoves, '优')}</span>
                 <span>·</span>
                 <span>良 {countQuality(blackMoves, '良')}</span>
                 <span>·</span>
-                <span className="text-[#E04F44]">
-                  差/错{' '}
-                  {countQuality(blackMoves, '差') + countQuality(blackMoves, '错')}
+                <span className="text-[var(--xq-badge-blunder)]">
+                  失误 {countQuality(blackMoves, '缓') + countQuality(blackMoves, '败')}
                 </span>
               </>
             ) : (
@@ -257,7 +259,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         </div>
 
         {!reviewed && reviewStatus !== 'running' && (
-          <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出差/错着。</p>
+          <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出缓着与败着。</p>
         )}
 
         {criticalMistakes.map((m) => {
@@ -279,9 +281,9 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                 >
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      m.quality === '错'
-                        ? 'bg-[#C8372D] text-white'
-                        : 'bg-[#D06228]/25 text-[#E8834A] border border-[#D06228]/50'
+                      m.quality === '败'
+                        ? 'bg-[var(--xq-badge-blunder)] text-white'
+                        : 'bg-[var(--xq-badge-mistake)]/20 text-[var(--xq-badge-mistake)] border border-[var(--xq-badge-mistake)]/50'
                     }`}
                   >
                     {m.quality}着

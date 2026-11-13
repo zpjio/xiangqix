@@ -1,41 +1,36 @@
 import {
+  BLACK_ROAD_NUMERALS,
+  INITIAL_FEN,
+  MATERIAL_QUOTA_WEIGHTS,
+  PIECE_LABELS,
+  RED_ROAD_NUMERALS,
+} from '../constants/xiangqiConstants';
+import {
   Camp,
+  CompactLibraryMove,
   HandicapType,
   MoveRecord,
   Piece,
   PieceType,
   Position,
 } from '../types/xiangqi';
+import {
+  playCheckChimeSound,
+  playCheckmateGongSound,
+  playInvalidWarningSound,
+  playWoodClackSound,
+} from './soundEffects';
 
-export const PIECE_LABELS: Record<
-  Camp,
-  Record<PieceType, { traditional: string; simplified: string; roleDesc: string }>
-> = {
-  red: {
-    general: { traditional: '帥', simplified: '帅', roleDesc: '九宫主帅 · 直行一格' },
-    advisor: { traditional: '仕', simplified: '仕', roleDesc: '九宫斜行' },
-    elephant: { traditional: '相', simplified: '相', roleDesc: '田字飞相 · 不过河' },
-    horse: { traditional: '傌', simplified: '马', roleDesc: '日字跳马 · 蹩马腿' },
-    chariot: { traditional: '俥', simplified: '车', roleDesc: '纵横直线行走' },
-    cannon: { traditional: '炮', simplified: '炮', roleDesc: '隔子打子' },
-    soldier: { traditional: '兵', simplified: '兵', roleDesc: '过河可横行' },
-  },
-  black: {
-    general: { traditional: '將', simplified: '将', roleDesc: '九宫主将 · 直行一格' },
-    advisor: { traditional: '士', simplified: '士', roleDesc: '九宫斜行' },
-    elephant: { traditional: '象', simplified: '象', roleDesc: '田字飞象 · 不过河' },
-    horse: { traditional: '馬', simplified: '马', roleDesc: '日字跳马 · 蹩马腿' },
-    chariot: { traditional: '車', simplified: '车', roleDesc: '纵横直线行走' },
-    cannon: { traditional: '砲', simplified: '炮', roleDesc: '隔子打子' },
-    soldier: { traditional: '卒', simplified: '卒', roleDesc: '过河可横行' },
-  },
+export {
+  BLACK_ROAD_NUMERALS,
+  INITIAL_FEN,
+  PIECE_LABELS,
+  playCheckChimeSound,
+  playCheckmateGongSound,
+  playInvalidWarningSound,
+  playWoodClackSound,
+  RED_ROAD_NUMERALS,
 };
-
-export const RED_ROAD_NUMERALS = ['九', '八', '七', '六', '五', '四', '三', '二', '一'];
-export const BLACK_ROAD_NUMERALS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
-
-export const INITIAL_FEN =
-  'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
 
 export function createInitialPieces(handicap: HandicapType = 'even'): Piece[] {
   const full: Piece[] = [
@@ -91,34 +86,70 @@ export function createKingsOnlyPieces(): Piece[] {
   ];
 }
 
+export function buildBoardGrid(pieces: Piece[]): (Piece | null)[] {
+  const grid: (Piece | null)[] = new Array(90).fill(null);
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.row >= 0 && p.row <= 9 && p.col >= 0 && p.col <= 8) {
+      grid[p.row * 9 + p.col] = p;
+    }
+  }
+  return grid;
+}
+
+export function getPieceAtGrid(
+  grid: (Piece | null)[],
+  row: number,
+  col: number
+): Piece | null {
+  if (row < 0 || row > 9 || col < 0 || col > 8) return null;
+  return grid[row * 9 + col];
+}
+
 export function getPieceAt(pieces: Piece[], row: number, col: number): Piece | undefined {
   return pieces.find((p) => p.row === row && p.col === col);
 }
 
-// 计算红黑双方子力净分差
+// 计算红黑双方子力净分差（单次遍历 O(32) 统计）
 export function calculateMaterialAndCaptures(pieces: Piece[]): {
   redCapturedBlack: PieceType[];
   blackCapturedRed: PieceType[];
   netAdvantageRed: number;
   advantageSummary: string;
 } {
-  const initialQuota: { type: PieceType; count: number; weight: number }[] = [
-    { type: 'chariot', count: 2, weight: 9 },
-    { type: 'cannon', count: 2, weight: 4.5 },
-    { type: 'horse', count: 2, weight: 4 },
-    { type: 'advisor', count: 2, weight: 2 },
-    { type: 'elephant', count: 2, weight: 2 },
-    { type: 'soldier', count: 5, weight: 1 },
-  ];
+  const redCounts: Record<PieceType, number> = {
+    general: 0,
+    advisor: 0,
+    elephant: 0,
+    horse: 0,
+    chariot: 0,
+    cannon: 0,
+    soldier: 0,
+  };
+  const blackCounts: Record<PieceType, number> = {
+    general: 0,
+    advisor: 0,
+    elephant: 0,
+    horse: 0,
+    chariot: 0,
+    cannon: 0,
+    soldier: 0,
+  };
+
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.camp === 'red') redCounts[p.type]++;
+    else blackCounts[p.type]++;
+  }
 
   const redCapturedBlack: PieceType[] = [];
   const blackCapturedRed: PieceType[] = [];
   let redTotal = 0;
   let blackTotal = 0;
 
-  for (const item of initialQuota) {
-    const redAlive = pieces.filter((p) => p.camp === 'red' && p.type === item.type).length;
-    const blackAlive = pieces.filter((p) => p.camp === 'black' && p.type === item.type).length;
+  for (const item of MATERIAL_QUOTA_WEIGHTS) {
+    const redAlive = redCounts[item.type];
+    const blackAlive = blackCounts[item.type];
 
     redTotal += redAlive * item.weight;
     blackTotal += blackAlive * item.weight;
@@ -156,37 +187,18 @@ function isInsidePalace(camp: Camp, row: number, col: number): boolean {
   return row >= 7 && row <= 9;
 }
 
-function countObstaclesBetween(
+export function getLegalMovesForPiece(
+  piece: Piece,
   pieces: Piece[],
-  r1: number,
-  c1: number,
-  r2: number,
-  c2: number
-): number {
-  let count = 0;
-  if (r1 === r2) {
-    const minC = Math.min(c1, c2);
-    const maxC = Math.max(c1, c2);
-    for (let c = minC + 1; c < maxC; c++) {
-      if (getPieceAt(pieces, r1, c)) count++;
-    }
-  } else if (c1 === c2) {
-    const minR = Math.min(r1, r2);
-    const maxR = Math.max(r1, r2);
-    for (let r = minR + 1; r < maxR; r++) {
-      if (getPieceAt(pieces, r, c1)) count++;
-    }
-  }
-  return count;
-}
-
-export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[] {
+  prebuiltGrid?: (Piece | null)[]
+): Position[] {
+  const grid = prebuiltGrid || buildBoardGrid(pieces);
   const moves: Position[] = [];
   const { row, col, camp, type } = piece;
 
   const tryAdd = (r: number, c: number) => {
     if (r < 0 || r > 9 || c < 0 || c > 8) return;
-    const target = getPieceAt(pieces, r, c);
+    const target = grid[r * 9 + c];
     if (!target || target.camp !== camp) {
       moves.push({ row: r, col: c });
     }
@@ -207,10 +219,15 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
           tryAdd(nr, nc);
         }
       }
-      const enemyGeneral = pieces.find((p) => p.type === 'general' && p.camp !== camp);
-      if (enemyGeneral && enemyGeneral.col === col) {
-        if (countObstaclesBetween(pieces, row, col, enemyGeneral.row, enemyGeneral.col) === 0) {
-          moves.push({ row: enemyGeneral.row, col: enemyGeneral.col });
+      // 飞将照面判定：沿同列向敌方宫城方向扫描首个棋子，无需遍历 pieces
+      const flyDir = camp === 'red' ? -1 : 1;
+      for (let nr = row + flyDir; nr >= 0 && nr <= 9; nr += flyDir) {
+        const hit = grid[nr * 9 + col];
+        if (hit) {
+          if (hit.camp !== camp && hit.type === 'general') {
+            moves.push({ row: nr, col });
+          }
+          break;
         }
       }
       break;
@@ -245,7 +262,7 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
         if (camp === 'red' && nr < 5) continue;
         const eyeR = row + dr / 2;
         const eyeC = col + dc / 2;
-        if (!getPieceAt(pieces, eyeR, eyeC)) {
+        if (!grid[eyeR * 9 + eyeC]) {
           tryAdd(nr, nc);
         }
       }
@@ -263,8 +280,9 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
         { dr: 1, dc: 2, legR: 0, legC: 1 },
       ];
       for (const j of jumps) {
-        const legPiece = getPieceAt(pieces, row + j.legR, col + j.legC);
-        if (!legPiece) {
+        const lr = row + j.legR;
+        const lc = col + j.legC;
+        if (lr >= 0 && lr <= 9 && lc >= 0 && lc <= 8 && !grid[lr * 9 + lc]) {
           tryAdd(row + j.dr, col + j.dc);
         }
       }
@@ -281,7 +299,7 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
         let nr = row + dr;
         let nc = col + dc;
         while (nr >= 0 && nr <= 9 && nc >= 0 && nc <= 8) {
-          const target = getPieceAt(pieces, nr, nc);
+          const target = grid[nr * 9 + nc];
           if (!target) {
             moves.push({ row: nr, col: nc });
           } else {
@@ -308,7 +326,7 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
         let nc = col + dc;
         let jumped = false;
         while (nr >= 0 && nr <= 9 && nc >= 0 && nc <= 8) {
-          const target = getPieceAt(pieces, nr, nc);
+          const target = grid[nr * 9 + nc];
           if (!jumped) {
             if (!target) {
               moves.push({ row: nr, col: nc });
@@ -344,17 +362,262 @@ export function getLegalMovesForPiece(piece: Piece, pieces: Piece[]): Position[]
   return moves;
 }
 
-export function isCampInCheck(pieces: Piece[], camp: Camp): Position | null {
-  const general = pieces.find((p) => p.type === 'general' && p.camp === camp);
-  if (!general) return null;
+const ORTHO_DIRS: readonly [number, number][] = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+];
+
+const HORSE_CHECK_OFFSETS: readonly { hr: number; hc: number; legR: number; legC: number }[] = [
+  { hr: -2, hc: -1, legR: -1, legC: -1 },
+  { hr: -2, hc: 1, legR: -1, legC: 1 },
+  { hr: 2, hc: -1, legR: 1, legC: -1 },
+  { hr: 2, hc: 1, legR: 1, legC: 1 },
+  { hr: -1, hc: -2, legR: -1, legC: -1 },
+  { hr: 1, hc: -2, legR: 1, legC: -1 },
+  { hr: -1, hc: 2, legR: -1, legC: 1 },
+  { hr: 1, hc: 2, legR: 1, legC: 1 },
+];
+
+// 核心原位网格将军检测：给定 90 格网格与将/帅坐标 (gr, gc)，零内存分配完成常数级 O(1) 向心反查
+function isGeneralInCheckOnGrid(
+  grid: (Piece | null)[],
+  camp: Camp,
+  gr: number,
+  gc: number
+): boolean {
   const enemyCamp: Camp = camp === 'red' ? 'black' : 'red';
-  for (const enemy of pieces.filter((p) => p.camp === enemyCamp)) {
-    const moves = getLegalMovesForPiece(enemy, pieces);
-    if (moves.some((m) => m.row === general.row && m.col === general.col)) {
-      return { row: general.row, col: general.col };
+
+  // 1. 车、炮与将帅照面（四向正交射线）
+  for (let d = 0; d < 4; d++) {
+    const [dr, dc] = ORTHO_DIRS[d];
+    let nr = gr + dr;
+    let nc = gc + dc;
+    let screenFound = false;
+    while (nr >= 0 && nr <= 9 && nc >= 0 && nc <= 8) {
+      const p = grid[nr * 9 + nc];
+      if (p) {
+        if (!screenFound) {
+          if (p.camp === enemyCamp && (p.type === 'chariot' || p.type === 'general')) {
+            return true;
+          }
+          screenFound = true;
+        } else {
+          if (p.camp === enemyCamp && p.type === 'cannon') {
+            return true;
+          }
+          break;
+        }
+      }
+      nr += dr;
+      nc += dc;
     }
   }
-  return null;
+
+  // 2. 敌方马位反查（含蹩马腿检验）
+  for (let i = 0; i < 8; i++) {
+    const hc = HORSE_CHECK_OFFSETS[i];
+    const r = gr + hc.hr;
+    const c = gc + hc.hc;
+    if (r < 0 || r > 9 || c < 0 || c > 8) continue;
+    const p = grid[r * 9 + c];
+    if (p && p.camp === enemyCamp && p.type === 'horse') {
+      const lr = gr + hc.legR;
+      const lc = gc + hc.legC;
+      if (lr >= 0 && lr <= 9 && lc >= 0 && lc <= 8 && !grid[lr * 9 + lc]) {
+        return true;
+      }
+    }
+  }
+
+  // 3. 敌方兵/卒反查（前方与左右临位）
+  const soldierFromRow = camp === 'red' ? gr - 1 : gr + 1;
+  if (soldierFromRow >= 0 && soldierFromRow <= 9) {
+    const frontP = grid[soldierFromRow * 9 + gc];
+    if (frontP && frontP.camp === enemyCamp && frontP.type === 'soldier') return true;
+  }
+  if (gc - 1 >= 0) {
+    const leftP = grid[gr * 9 + (gc - 1)];
+    if (leftP && leftP.camp === enemyCamp && leftP.type === 'soldier') return true;
+  }
+  if (gc + 1 <= 8) {
+    const rightP = grid[gr * 9 + (gc + 1)];
+    if (rightP && rightP.camp === enemyCamp && rightP.type === 'soldier') return true;
+  }
+
+  return false;
+}
+
+// 向心射线将军检测：从将/帅位置向四向、马位与兵卒位反查，复杂度降为常数级 O(1)
+export function isCampInCheck(
+  pieces: Piece[],
+  camp: Camp,
+  prebuiltGrid?: (Piece | null)[]
+): Position | null {
+  const general = pieces.find((p) => p.type === 'general' && p.camp === camp);
+  if (!general) return null;
+  const grid = prebuiltGrid || buildBoardGrid(pieces);
+  return isGeneralInCheckOnGrid(grid, camp, general.row, general.col)
+    ? { row: general.row, col: general.col }
+    : null;
+}
+
+// 过滤送将、将帅照面及未应将着法：采用原位 90 格网格试走与回溯，消除候选走法枚举中的数组克隆与重复建网
+export function getSafeLegalMovesForPiece(
+  piece: Piece,
+  pieces: Piece[],
+  prebuiltGrid?: (Piece | null)[]
+): Position[] {
+  const grid = prebuiltGrid || buildBoardGrid(pieces);
+  const candidates = getLegalMovesForPiece(piece, pieces, grid);
+  if (candidates.length === 0) return [];
+
+  const myGeneral =
+    piece.type === 'general'
+      ? piece
+      : pieces.find((p) => p.type === 'general' && p.camp === piece.camp);
+  if (!myGeneral) return candidates;
+
+  const safeMoves: Position[] = [];
+  const fromIdx = piece.row * 9 + piece.col;
+  const isMovingGeneral = piece.type === 'general';
+
+  for (let i = 0; i < candidates.length; i++) {
+    const to = candidates[i];
+    const toIdx = to.row * 9 + to.col;
+    const displaced = grid[toIdx];
+
+    // 原位试走
+    grid[fromIdx] = null;
+    grid[toIdx] = piece;
+
+    const gr = isMovingGeneral ? to.row : myGeneral.row;
+    const gc = isMovingGeneral ? to.col : myGeneral.col;
+    const stillInCheck = isGeneralInCheckOnGrid(grid, piece.camp, gr, gc);
+
+    // 立即原位回溯恢复
+    grid[fromIdx] = piece;
+    grid[toIdx] = displaced;
+
+    if (!stillInCheck) {
+      safeMoves.push(to);
+    }
+  }
+  return safeMoves;
+}
+
+// 精准提取所有正在照将（将军）的敌方棋子坐标，支持双将多线攻击雷达
+export function getCheckingAttackers(
+  pieces: Piece[],
+  targetCamp: Camp,
+  prebuiltGrid?: (Piece | null)[]
+): { from: Position; to: Position }[] {
+  const general = pieces.find((p) => p.type === 'general' && p.camp === targetCamp);
+  if (!general) return [];
+  const grid = prebuiltGrid || buildBoardGrid(pieces);
+  const enemyCamp: Camp = targetCamp === 'red' ? 'black' : 'red';
+  const attackers: { from: Position; to: Position }[] = [];
+  const gr = general.row;
+  const gc = general.col;
+
+  // 1. 车、炮与将帅照面
+  for (let d = 0; d < 4; d++) {
+    const [dr, dc] = ORTHO_DIRS[d];
+    let nr = gr + dr;
+    let nc = gc + dc;
+    let screenFound = false;
+    while (nr >= 0 && nr <= 9 && nc >= 0 && nc <= 8) {
+      const p = grid[nr * 9 + nc];
+      if (p) {
+        if (!screenFound) {
+          if (p.camp === enemyCamp && (p.type === 'chariot' || p.type === 'general')) {
+            attackers.push({ from: { row: p.row, col: p.col }, to: { row: gr, col: gc } });
+          }
+          screenFound = true;
+        } else {
+          if (p.camp === enemyCamp && p.type === 'cannon') {
+            attackers.push({ from: { row: p.row, col: p.col }, to: { row: gr, col: gc } });
+          }
+          break;
+        }
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  // 2. 敌方马照将
+  for (let i = 0; i < 8; i++) {
+    const hc = HORSE_CHECK_OFFSETS[i];
+    const r = gr + hc.hr;
+    const c = gc + hc.hc;
+    if (r < 0 || r > 9 || c < 0 || c > 8) continue;
+    const p = grid[r * 9 + c];
+    if (p && p.camp === enemyCamp && p.type === 'horse') {
+      const lr = gr + hc.legR;
+      const lc = gc + hc.legC;
+      if (lr >= 0 && lr <= 9 && lc >= 0 && lc <= 8 && !grid[lr * 9 + lc]) {
+        attackers.push({ from: { row: p.row, col: p.col }, to: { row: gr, col: gc } });
+      }
+    }
+  }
+
+  // 3. 敌方兵/卒照将
+  const soldierFromRow = targetCamp === 'red' ? gr - 1 : gr + 1;
+  const soldierSpots: [number, number][] = [
+    [soldierFromRow, gc],
+    [gr, gc - 1],
+    [gr, gc + 1],
+  ];
+  for (const [sr, sc] of soldierSpots) {
+    if (sr < 0 || sr > 9 || sc < 0 || sc > 8) continue;
+    const p = grid[sr * 9 + sc];
+    if (p && p.camp === enemyCamp && p.type === 'soldier') {
+      attackers.push({ from: { row: p.row, col: p.col }, to: { row: gr, col: gc } });
+    }
+  }
+
+  return attackers;
+}
+
+// 校验指定行棋方是否仍存在至少一步不致己方被将的合法着法（找到第一步安全着法即刻短路返回）
+export function hasAnyLegalMoves(
+  pieces: Piece[],
+  camp: Camp,
+  prebuiltGrid?: (Piece | null)[]
+): boolean {
+  const grid = prebuiltGrid || buildBoardGrid(pieces);
+  const myGeneral = pieces.find((p) => p.type === 'general' && p.camp === camp);
+  if (!myGeneral) return false;
+
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.camp !== camp) continue;
+    const candidates = getLegalMovesForPiece(p, pieces, grid);
+    if (candidates.length === 0) continue;
+
+    const fromIdx = p.row * 9 + p.col;
+    const isMovingGeneral = p.type === 'general';
+    for (let j = 0; j < candidates.length; j++) {
+      const to = candidates[j];
+      const toIdx = to.row * 9 + to.col;
+      const displaced = grid[toIdx];
+
+      grid[fromIdx] = null;
+      grid[toIdx] = p;
+      const gr = isMovingGeneral ? to.row : myGeneral.row;
+      const gc = isMovingGeneral ? to.col : myGeneral.col;
+      const stillInCheck = isGeneralInCheckOnGrid(grid, camp, gr, gc);
+      grid[fromIdx] = p;
+      grid[toIdx] = displaced;
+
+      if (!stillInCheck) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // 标准现代简体象棋记谱法（如：炮二平五、马8进7、车一平二）
@@ -426,12 +689,13 @@ export function piecesToFen(pieces: Piece[], turn: Camp = 'red'): string {
     },
   };
 
+  const grid = buildBoardGrid(pieces);
   const rows: string[] = [];
   for (let r = 0; r < 10; r++) {
     let empty = 0;
     let rowStr = '';
     for (let c = 0; c < 9; c++) {
-      const p = getPieceAt(pieces, r, c);
+      const p = grid[r * 9 + c];
       if (!p) {
         empty++;
       } else {
@@ -446,6 +710,51 @@ export function piecesToFen(pieces: Piece[], turn: Camp = 'red'): string {
     rows.push(rowStr);
   }
   return `${rows.join('/')} ${turn === 'red' ? 'w' : 'b'} - - 0 1`;
+}
+
+export function getPositionKeyFromPieces(pieces: Piece[], turn: Camp = 'red'): string {
+  const fullFen = piecesToFen(pieces, turn);
+  const parts = fullFen.split(' ');
+  return `${parts[0]} ${parts[1] || 'w'}`;
+}
+
+export function replayCompactMoves(
+  basePieces: Piece[],
+  compactMoves: CompactLibraryMove[],
+  baseTurn: Camp = 'red'
+): { moves: MoveRecord[]; finalPieces: Piece[]; finalTurn: Camp } {
+  let current = basePieces.map((p) => ({ ...p }));
+  let currentTurn: Camp = baseTurn;
+  const records: MoveRecord[] = [];
+
+  for (let i = 0; i < compactMoves.length; i++) {
+    const step = compactMoves[i];
+    const moving = getPieceAt(current, step.from.row, step.from.col);
+    if (!moving) break;
+    const captured = getPieceAt(current, step.to.row, step.to.col);
+    const notation = formatChineseMoveNotation(moving, step.from, step.to);
+
+    current = current
+      .filter((p) => !(p.row === step.to.row && p.col === step.to.col))
+      .map((p) =>
+        p.id === moving.id ? { ...p, row: step.to.row, col: step.to.col } : p
+      );
+
+    records.push({
+      ply: i + 1,
+      piece: { ...moving },
+      from: { ...step.from },
+      to: { ...step.to },
+      captured: captured ? { ...captured } : undefined,
+      notation,
+      ...(typeof step.evalScore === 'number' ? { evalScore: step.evalScore } : {}),
+      ...(step.quality ? { quality: step.quality } : {}),
+      piecesSnapshot: current.map((p) => ({ ...p })),
+    });
+    currentTurn = moving.camp === 'red' ? 'black' : 'red';
+  }
+
+  return { moves: records, finalPieces: current, finalTurn: currentTurn };
 }
 
 export function parseFenToPieces(fen: string): { pieces: Piece[]; turn: Camp } | null {
@@ -521,7 +830,8 @@ export function formatGameToPgn(
     opening: string;
   },
   moves: MoveRecord[],
-  fen: string
+  baseFen: string,
+  includeAnnotations = false
 ): string {
   const headers = [
     `[Game "Chinese Chess"]`,
@@ -531,19 +841,340 @@ export function formatGameToPgn(
     `[Black "${meta.blackPlayer}"]`,
     `[Result "${meta.result}"]`,
     `[Opening "${meta.opening}"]`,
-    `[FEN "${fen}"]`,
+    `[FEN "${baseFen}"]`,
   ];
+
+  const formatSingleMove = (m?: MoveRecord) => {
+    if (!m) return '';
+    if (!includeAnnotations || (m.evalScore === undefined && !m.quality && !m.comment)) return m.notation;
+    const scoreStr = typeof m.evalScore === 'number'
+      ? `${m.evalScore >= 0 ? '+' : ''}${m.evalScore.toFixed(2)}`
+      : '';
+    const tagParts = [m.quality ? `评:${m.quality}` : '', scoreStr].filter(Boolean).join(' ');
+    const noteBody = m.comment ? `${tagParts} | ${m.comment}` : tagParts;
+    return `${m.notation} {${noteBody}}`;
+  };
 
   const moveLines: string[] = [];
   for (let i = 0; i < moves.length; i += 2) {
     const roundNo = Math.floor(i / 2) + 1;
-    const rMove = moves[i]?.notation || '';
-    const bMove = moves[i + 1]?.notation || '';
+    const rMove = formatSingleMove(moves[i]);
+    const bMove = formatSingleMove(moves[i + 1]);
     moveLines.push(`${roundNo}. ${rMove}${bMove ? ` ${bMove}` : ''}`);
   }
 
-  const body = moveLines.join(' ');
-  return `${headers.join('\n')}\n\n${body || '*'}`;
+  return moveLines.length > 0
+    ? `${headers.join('\n')}\n\n${moveLines.join(' ')}`
+    : headers.join('\n');
+}
+
+export function formatGameToWechatText(
+  meta: {
+    redPlayer: string;
+    blackPlayer: string;
+    event: string;
+    date: string;
+    result: string;
+    opening: string;
+  },
+  moves: MoveRecord[],
+  baseFen: string,
+  includeAnnotations = false
+): string {
+  const titleLine = `【${meta.redPlayer} vs ${meta.blackPlayer}】`;
+  const subParts = [meta.opening, meta.event, meta.result, meta.date].filter(Boolean);
+  const subLine = subParts.join(' · ');
+
+  const lines: string[] = [titleLine];
+  if (subLine) lines.push(subLine);
+
+  if (moves.length === 0) {
+    lines.push(`当前局面 FEN：${baseFen}`);
+    return lines.join('\n');
+  }
+
+  lines.push('');
+  for (let i = 0; i < moves.length; i += 2) {
+    const roundNo = Math.floor(i / 2) + 1;
+    const r = moves[i];
+    const b = moves[i + 1];
+    const rText = r ? r.notation : '';
+    const bText = b ? b.notation : '';
+    let row = `${roundNo}. ${rText}${bText ? `  ${bText}` : ''}`;
+    if (includeAnnotations) {
+      const notes: string[] = [];
+      const noteFor = (side: string, m: MoveRecord) => {
+        if (m.quality === undefined && m.evalScore === undefined && !m.comment) return;
+        const bits = [
+          m.quality || '',
+          typeof m.evalScore === 'number' ? `${m.evalScore >= 0 ? '+' : ''}${m.evalScore.toFixed(1)}` : '',
+          m.comment ? `: ${m.comment}` : '',
+        ].filter(Boolean).join(' ');
+        notes.push(`${side}(${bits})`);
+      };
+      if (r) noteFor('红', r);
+      if (b) noteFor('黑', b);
+      if (notes.length > 0) {
+        row += `  [${notes.join('；')}]`;
+      }
+    }
+    lines.push(row);
+  }
+  return lines.join('\n');
+}
+
+export function sanitizeExportFilename(rawName: string): string {
+  return rawName.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'xiangqi_game';
+}
+
+export function downloadTextFile(filename: string, content: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  try {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    // Ignore download restrictions
+  }
+}
+
+export interface ParsedPgnSession {
+  basePieces: Piece[];
+  baseTurn: Camp;
+  moves: MoveRecord[];
+  finalPieces: Piece[];
+  finalTurn: Camp;
+  metadata: Partial<{
+    redPlayer: string;
+    blackPlayer: string;
+    event: string;
+    date: string;
+    result: '红胜' | '黑胜' | '和棋' | '进行中';
+    opening: string;
+  }>;
+  hasExplicitFen: boolean;
+}
+
+const TRAD_TO_SIMP_CHAR_MAP: Record<string, string> = {
+  帥: '帅',
+  將: '将',
+  傌: '马',
+  馬: '马',
+  俥: '车',
+  車: '车',
+  砲: '炮',
+  包: '炮',
+  進: '进',
+  平: '平',
+  退: '退',
+  前: '前',
+  中: '中',
+  後: '后',
+  后: '后',
+  '１': '1',
+  '２': '2',
+  '３': '3',
+  '４': '4',
+  '５': '5',
+  '６': '6',
+  '７': '7',
+  '８': '8',
+  '９': '9',
+};
+
+function normalizePgnMoveToken(token: string): string {
+  let out = '';
+  for (const ch of token.trim()) {
+    out += TRAD_TO_SIMP_CHAR_MAP[ch] || ch;
+  }
+  return out;
+}
+
+function matchPieceCandidatesForChineseToken(
+  token: string,
+  camp: Camp,
+  pieces: Piece[],
+  grid: (Piece | null)[]
+): { piece: Piece; to: Position } | null {
+  const norm = normalizePgnMoveToken(token);
+  if (norm.length < 4) return null;
+
+  const isRed = camp === 'red';
+  const pieceTypeMap: Record<string, PieceType> = {
+    帅: 'general',
+    将: 'general',
+    仕: 'advisor',
+    士: 'advisor',
+    相: 'elephant',
+    象: 'elephant',
+    马: 'horse',
+    车: 'chariot',
+    炮: 'cannon',
+    兵: 'soldier',
+    卒: 'soldier',
+  };
+
+  // Handle "前车进一" / "后马进三" or standard "炮二平五"
+  let disambigPos: 'front' | 'back' | 'middle' | null = null;
+  let typeChar = norm[0];
+  let roadChar = norm[1];
+  const actionChar = norm[2];
+  const targetChar = norm[3];
+
+  if (norm[0] === '前' || norm[0] === '后' || norm[0] === '中') {
+    disambigPos = norm[0] === '前' ? 'front' : norm[0] === '后' ? 'back' : 'middle';
+    typeChar = norm[1];
+    roadChar = '';
+  }
+
+  const targetPieceType = pieceTypeMap[typeChar];
+  if (!targetPieceType) return null;
+
+  const roadIndex = roadChar
+    ? isRed
+      ? RED_ROAD_NUMERALS.indexOf(roadChar)
+      : BLACK_ROAD_NUMERALS.indexOf(roadChar)
+    : -1;
+  if (!disambigPos && roadIndex < 0) return null;
+
+  const sameCampType = pieces.filter((p) => p.camp === camp && p.type === targetPieceType);
+  let candidatePieces = sameCampType;
+
+  if (disambigPos) {
+    // Group by column with >= 2 pieces
+    const colCounts = new Map<number, Piece[]>();
+    for (const p of sameCampType) {
+      const arr = colCounts.get(p.col) || [];
+      arr.push(p);
+      colCounts.set(p.col, arr);
+    }
+    const multiColPieces: Piece[] = [];
+    for (const arr of colCounts.values()) {
+      if (arr.length >= 2) {
+        arr.sort((a, b) => (isRed ? a.row - b.row : b.row - a.row));
+        if (disambigPos === 'front') multiColPieces.push(arr[0]);
+        else if (disambigPos === 'back') multiColPieces.push(arr[arr.length - 1]);
+        else if (arr.length >= 3) multiColPieces.push(arr[1]);
+      }
+    }
+    candidatePieces = multiColPieces;
+  } else {
+    candidatePieces = sameCampType.filter((p) => p.col === roadIndex);
+  }
+
+  for (const p of candidatePieces) {
+    const legalTos = getLegalMovesForPiece(p, pieces, grid);
+    for (const to of legalTos) {
+      const stdNotation = formatChineseMoveNotation(p, { row: p.row, col: p.col }, to);
+      if (disambigPos) {
+        if (stdNotation.slice(2) === `${actionChar}${targetChar}`) {
+          return { piece: p, to };
+        }
+      } else if (stdNotation === norm) {
+        return { piece: p, to };
+      }
+    }
+  }
+  return null;
+}
+
+export function parsePgnTextToSession(
+  pgnText: string,
+  fallbackFen?: string
+): ParsedPgnSession | null {
+  const trimmed = pgnText.trim();
+  if (!trimmed) return null;
+
+  const headerMap: Record<string, string> = {};
+  const headerRegex = /\[([A-Za-z0-9_]+)\s+"([^"]*)"\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = headerRegex.exec(trimmed)) !== null) {
+    headerMap[match[1].toLowerCase()] = match[2].trim();
+  }
+
+  const rawFen = headerMap.fen || fallbackFen || INITIAL_FEN;
+  const parsedBase = parseFenToPieces(rawFen);
+  if (!parsedBase) return null;
+
+  // Strip header tags, comments {...}, parentheses (...), round markers, and result tokens
+  const body = trimmed
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b\d+\s*\./g, ' ')
+    .replace(/(?:1-0|0-1|1\/2-1\/2|\*|红胜|黑胜|和棋)/g, ' ');
+
+  const rawTokens = body
+    .split(/[\s,，;；]+/)
+    .map((t) => normalizePgnMoveToken(t))
+    .filter((t) => /^[前中后帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(t));
+
+  let current = parsedBase.pieces.map((p) => ({ ...p }));
+  let currentTurn: Camp = parsedBase.turn;
+  const moves: MoveRecord[] = [];
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const token = rawTokens[i];
+    const grid = buildBoardGrid(current);
+    const matched = matchPieceCandidatesForChineseToken(token, currentTurn, current, grid);
+    if (!matched) break;
+
+    const { piece: moving, to } = matched;
+    const from = { row: moving.row, col: moving.col };
+    const captured = getPieceAt(current, to.row, to.col);
+    const notation = formatChineseMoveNotation(moving, from, to);
+
+    current = current
+      .filter((p) => !(p.row === to.row && p.col === to.col))
+      .map((p) => (p.id === moving.id ? { ...p, row: to.row, col: to.col } : p));
+
+    moves.push({
+      ply: i + 1,
+      piece: { ...moving },
+      from,
+      to,
+      captured: captured ? { ...captured } : undefined,
+      notation,
+      piecesSnapshot: current.map((p) => ({ ...p })),
+    });
+    currentTurn = currentTurn === 'red' ? 'black' : 'red';
+  }
+
+  const rawResult = headerMap.result || '';
+  const mappedResult: '红胜' | '黑胜' | '和棋' | '进行中' | undefined =
+    rawResult === '1-0' || rawResult === '红胜'
+      ? '红胜'
+      : rawResult === '0-1' || rawResult === '黑胜'
+      ? '黑胜'
+      : rawResult === '1/2-1/2' || rawResult === '和棋'
+      ? '和棋'
+      : rawResult === '进行中'
+      ? '进行中'
+      : undefined;
+
+  return {
+    basePieces: parsedBase.pieces,
+    baseTurn: parsedBase.turn,
+    moves,
+    finalPieces: current,
+    finalTurn: currentTurn,
+    metadata: {
+      ...(headerMap.red ? { redPlayer: headerMap.red } : {}),
+      ...(headerMap.black ? { blackPlayer: headerMap.black } : {}),
+      ...(headerMap.event ? { event: headerMap.event } : {}),
+      ...(headerMap.date ? { date: headerMap.date } : {}),
+      ...(headerMap.opening ? { opening: headerMap.opening } : {}),
+      ...(mappedResult ? { result: mappedResult } : {}),
+    },
+    hasExplicitFen: Boolean(headerMap.fen),
+  };
 }
 
 export function createSampleSessionMoves(): {
@@ -551,7 +1182,6 @@ export function createSampleSessionMoves(): {
   moves: MoveRecord[];
 } {
   const initialPieces = createInitialPieces();
-  // Demo mainline only — no fake eval / quality / engine comments.
   const script: { from: [number, number]; to: [number, number] }[] = [
     { from: [7, 7], to: [7, 4] },
     { from: [0, 7], to: [2, 6] },
@@ -598,72 +1228,4 @@ export function createSampleSessionMoves(): {
   });
 
   return { initialPieces, moves: records };
-}
-
-let sharedAudioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (!sharedAudioCtx) {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      sharedAudioCtx = new AudioCtx();
-    }
-  }
-  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
-    sharedAudioCtx.resume().catch(() => {});
-  }
-  return sharedAudioCtx;
-}
-
-export function playWoodClackSound(
-  isCapture = false,
-  row = 4.5,
-  col = 4,
-  soundEnabled = true
-) {
-  if (!soundEnabled) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
-
-  try {
-    const now = ctx.currentTime;
-    const distFromCenter = Math.hypot(row - 4.5, col - 4);
-    const normDist = Math.min(1, distFromCenter / 6.02);
-    const baseFreq = Math.round(135 + normDist * 75);
-    const decaySec = Number((0.105 - normDist * 0.042).toFixed(3));
-
-    const triggerWoodStrike = (
-      startTime: number,
-      freq: number,
-      duration: number,
-      gainPeak: number
-    ) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, startTime);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(38, freq * 0.36), startTime + duration);
-
-      gain.gain.setValueAtTime(0.001, startTime);
-      gain.gain.linearRampToValueAtTime(gainPeak, startTime + 0.004);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(startTime);
-      osc.stop(startTime + duration + 0.01);
-    };
-
-    if (isCapture) {
-      triggerWoodStrike(now, baseFreq * 1.48, 0.048, 0.24);
-      triggerWoodStrike(now + 0.018, baseFreq, decaySec, 0.34);
-    } else {
-      triggerWoodStrike(now, baseFreq, decaySec, 0.26);
-    }
-  } catch {
-    // Ignore audio context errors
-  }
 }

@@ -20,6 +20,10 @@ pub struct EngineState {
     pub program: Mutex<Option<PathBuf>>,
     pub working_dir: Mutex<Option<PathBuf>>,
     pub eval_file: Mutex<Option<String>>,
+    /// Optional second process. Never downloaded; only a user-supplied path.
+    pub secondary_host: Mutex<Option<EngineHost>>,
+    pub secondary_program: Mutex<Option<PathBuf>>,
+    pub secondary_stream_gen: AtomicU64,
 }
 
 impl Default for EngineState {
@@ -30,6 +34,9 @@ impl Default for EngineState {
             program: Mutex::new(None),
             working_dir: Mutex::new(None),
             eval_file: Mutex::new(None),
+            secondary_host: Mutex::new(None),
+            secondary_program: Mutex::new(None),
+            secondary_stream_gen: AtomicU64::new(0),
         }
     }
 }
@@ -571,6 +578,176 @@ pub fn pgn_export(
     } else {
         Game::from_moves(moves, result, map).export()
     }
+}
+
+fn secondary_program(state: &EngineState) -> Option<PathBuf> {
+    state
+        .secondary_program
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|p| p.exists())
+}
+
+fn start_secondary_host(state: &EngineState) -> Result<String, String> {
+    let program = secondary_program(state).ok_or_else(|| {
+        "未配置第二引擎。请在设置中选择本机可执行文件，不会自动下载。".to_string()
+    })?;
+    let mut cfg = EngineConfig::new(program.clone());
+    cfg.working_dir = Some(engine_dir(&program));
+    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+    if let Some(old) = guard.take() {
+        let _ = old.quit();
+    }
+    let host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
+    *guard = Some(host);
+    Ok(format!("started {}", program.display()))
+}
+
+fn ensure_secondary_host(state: &EngineState) -> Result<(), String> {
+    let need = {
+        let guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+        guard.is_none()
+    };
+    if need {
+        start_secondary_host(state)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn engine_set_secondary_program(
+    state: State<'_, Arc<EngineState>>,
+    path: String,
+) -> Result<String, String> {
+    let program = PathBuf::from(path.trim());
+    if !program.exists() {
+        return Err(format!("第二引擎路径不存在：{}", program.display()));
+    }
+    *state
+        .secondary_program
+        .lock()
+        .map_err(|e| e.to_string())? = Some(program);
+    state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst);
+    {
+        let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+        if let Some(old) = guard.take() {
+            let _ = old.quit();
+        }
+    }
+    start_secondary_host(&state)
+}
+
+#[tauri::command]
+pub fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
+    start_secondary_host(&state)
+}
+
+/// Second analyze stream on the user-supplied binary. Emits `engine://secondary-info`.
+#[tauri::command]
+pub fn engine_secondary_analyze_stream(
+    app: AppHandle,
+    state: State<'_, Arc<EngineState>>,
+    opts: AnalyzeOpts,
+) -> Result<(), String> {
+    ensure_secondary_host(&state)?;
+    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+    let gen = state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
+    {
+        let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+        let host = guard.as_mut().ok_or("secondary engine not started")?;
+        let _ = host.stop();
+        let deadline = std::time::Instant::now() + Duration::from_millis(400);
+        while std::time::Instant::now() < deadline {
+            match host.poll_line(Duration::from_millis(20)) {
+                Ok(Some(EngineLine::BestMove(_))) => break,
+                Ok(Some(_)) | Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        drain_pending(host);
+        host.set_option("MultiPV", &multipv.to_string())
+            .map_err(|e| e.to_string())?;
+        host.position_fen(&opts.fen, &[])
+            .map_err(|e| e.to_string())?;
+        let thinktype = opts.thinktype.unwrap_or(2);
+        let thinkdepth = opts.thinkdepth.unwrap_or(24);
+        if thinktype == 1 {
+            let timeout = Duration::from_secs(120);
+            host.go_thinktype(1, 0, thinkdepth, timeout)
+                .map_err(|e| e.to_string())?;
+        } else {
+            host.go_infinite().map_err(|e| e.to_string())?;
+        }
+    }
+
+    let state_arc = Arc::clone(&state);
+    thread::spawn(move || {
+        let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
+        loop {
+            if state_arc.secondary_stream_gen.load(Ordering::SeqCst) != gen {
+                break;
+            }
+            let line = {
+                let Ok(mut guard) = state_arc.secondary_host.lock() else {
+                    break;
+                };
+                let Some(host) = guard.as_mut() else {
+                    break;
+                };
+                host.poll_line(Duration::from_millis(80))
+            };
+            match line {
+                Ok(Some(EngineLine::Info(info))) => {
+                    latest.push(info);
+                    if latest.len() > 64 {
+                        latest.drain(0..latest.len() - 48);
+                    }
+                    let (lines, hashfull) = fold_infos(multipv, &latest);
+                    if !lines.is_empty() {
+                        let _ = app.emit(
+                            "engine://secondary-info",
+                            StreamInfoEvent { lines, hashfull },
+                        );
+                    }
+                }
+                Ok(Some(EngineLine::BestMove(bm))) => {
+                    let _ = app.emit(
+                        "engine://secondary-bestmove",
+                        StreamBestmoveEvent {
+                            bestmove: bm.mv,
+                            ponder: bm.ponder,
+                        },
+                    );
+                    break;
+                }
+                Ok(Some(_)) | Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn engine_secondary_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
+    state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst);
+    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+    if let Some(host) = guard.as_mut() {
+        host.stop().map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            match host.poll_line(Duration::from_millis(20)) {
+                Ok(Some(EngineLine::BestMove(_))) => break,
+                Ok(Some(_)) | Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        drain_pending(host);
+    }
+    Ok(())
 }
 
 #[tauri::command]

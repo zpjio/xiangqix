@@ -3,28 +3,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Compass,
-  Lightbulb,
-  RotateCcw,
   Swords,
 } from 'lucide-react';
 import { Board } from './components/Board';
 import { BoardNav } from './components/BoardNav';
+import { ChallengeWorkbench } from './components/ChallengeWorkbench';
 import { DialogsModalSuite } from './components/DialogsModalSuite';
 import { EnginePanel } from './components/EnginePanel';
 import { EvalBar } from './components/EvalBar';
 import { GameReviewPanel } from './components/GameReviewPanel';
 import { MoveList } from './components/MoveList';
+import { OpeningBookPanel, type DrillGuard } from './components/OpeningBookPanel';
 import { PlayerSeatBar } from './components/PlayerSeatBar';
+import { SetupWorkbench } from './components/SetupWorkbench';
 import { StatusBar } from './components/StatusBar';
 import { Titlebar } from './components/Titlebar';
-import { CLASSICAL_CHALLENGES, INITIAL_LIBRARY_GAMES } from './data/catalogRegistry';
+import { INITIAL_FEN, accuracyFromQualities } from './constants/xiangqiConstants';
+import { CLASSICAL_CHALLENGES } from './data/catalogRegistry';
 import {
   ActiveModalId,
   AppTheme,
@@ -35,10 +36,14 @@ import {
   ExternalConnectState,
   FontScale,
   FontScheme,
+  CheckAttackLine,
+  CheckSealEffect,
   GameMetadata,
+  GameTerminalState,
   HandicapType,
   ImpactEffect,
   LibraryGameItem,
+  MoveQuality,
   MoveRecord,
   MultiPVArrow,
   MultiPVLine,
@@ -53,12 +58,20 @@ import {
   createInitialPieces,
   createKingsOnlyPieces,
   createSampleSessionMoves,
+  downloadTextFile,
   formatChineseMoveNotation,
   formatGameToPgn,
+  getCheckingAttackers,
   getPieceAt,
+  getSafeLegalMovesForPiece,
+  hasAnyLegalMoves,
   isCampInCheck,
   parseFenToPieces,
+  parsePgnTextToSession,
   piecesToFen,
+  playCheckChimeSound,
+  playCheckmateGongSound,
+  playInvalidWarningSound,
   playWoodClackSound,
 } from './utils/xiangqiRules';
 import {
@@ -66,14 +79,15 @@ import {
   boardFen,
   campFromFen,
   moveToUci,
-  legalTargetsFromUciList,
 } from './fenAdapter';
 import {
   engineBestMove,
   resolveInitialEngineStatus,
   runRecommendedInstall,
   startLiveAnalysis,
+  startSecondaryLiveAnalysis,
   stopLiveAnalysis,
+  stopSecondaryLiveAnalysis,
   isTauriRuntime,
 } from './hostEngine';
 import {
@@ -84,6 +98,7 @@ import {
   type DesktopPrefs,
 } from './prefs';
 import {
+  analyzeFen,
   applyMoveFen,
   connectPoll,
   connectStop,
@@ -94,16 +109,17 @@ import {
   gamesSetPinned,
   gamesUpsert,
   getEngineConfig,
-  legalMoves as hostLegalMoves,
   parsePgn,
+  gamesExportPgn,
   pickEngineBinary,
   setEngineConfig,
+  setEngineOption,
+  setSecondaryEngineProgram,
   type GameRecord,
 } from './engineBridge';
 import {
   cancelEngineQuietly,
   runGameReview,
-  scoreFromAvgLoss,
   scoreWithEngine,
   type GameReviewProfile,
   type GameReviewRuntime,
@@ -120,11 +136,13 @@ import {
   uciMovesToRecords,
   type PendingConnectMove,
 } from './sessionLoad';
-
-function avgOrNull(xs: number[]): number | null {
-  if (xs.length === 0) return null;
-  return xs.reduce((a, b) => a + b, 0) / xs.length;
-}
+import {
+  loadSolvedChallengeIds,
+  loadStudySnapshot,
+  saveSolvedChallengeIds,
+  saveStudySnapshot,
+  type StudySnapshot,
+} from './studySession';
 
 function skillTierToPlayDifficulty(tier: string): PlayDifficultyId {
   switch (tier) {
@@ -139,6 +157,21 @@ function skillTierToPlayDifficulty(tier: string): PlayDifficultyId {
     default:
       return 'amateur';
   }
+}
+
+function detectTerminal(board: Piece[], side: Camp): GameTerminalState | null {
+  if (hasAnyLegalMoves(board, side)) return null;
+  const winner: Camp = side === 'red' ? 'black' : 'red';
+  return {
+    kind: isCampInCheck(board, side) ? 'checkmate' : 'stalemate',
+    winner,
+    loser: side,
+  };
+}
+
+function isPristineStandardStart(board: Piece[], moveCount: number, side: Camp): boolean {
+  if (moveCount > 0 || side !== 'red' || board.length !== 32) return false;
+  return piecesToFen(board, 'red').split(' ')[0] === INITIAL_FEN.split(' ')[0];
 }
 
 function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
@@ -177,6 +210,9 @@ export default function App() {
   const [craftStyle, setCraftStyle] = useState<PieceCraftStyle>(initialPrefs.craftStyle);
   const [fontScheme] = useState<FontScheme>('kaiti-serif');
   const [useTraditionalChar, setUseTraditionalChar] = useState<boolean>(initialPrefs.useTraditionalChar);
+  const [secondaryEnginePath, setSecondaryEnginePath] = useState(initialPrefs.secondaryEnginePath);
+  const [engineThreads, setEngineThreads] = useState(initialPrefs.threads);
+  const [engineHashMb, setEngineHashMb] = useState(initialPrefs.hashMb);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -190,27 +226,29 @@ export default function App() {
   }, [appTheme, fontScale]);
 
   // ==================== 2. 核心工作空间、棋谱主线与无感内联分支 ====================
-  const sampleSession = useMemo(() => createSampleSessionMoves(), []);
   const [workspace, setWorkspace] = useState<WorkspaceMode>('study');
-  const [rightTab, setRightTab] = useState<'moves' | 'review'>('moves');
+  const [rightTab, setRightTab] = useState<'moves' | 'review' | 'opening'>('moves');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(!initialPrefs.sidebarOpen);
 
-  const [mainMoves, setMainMoves] = useState<MoveRecord[]>(sampleSession.moves);
-  const [variationMoves, setVariationMoves] = useState<MoveRecord[] | null>(null);
-  const [branchOriginPly, setBranchOriginPly] = useState<number | null>(null);
-  const [currentPly, setCurrentPly] = useState<number>(12);
-  const [pieces, setPieces] = useState<Piece[]>(
-    sampleSession.moves[11]?.piecesSnapshot || sampleSession.initialPieces
+  const [bootStudy] = useState(() => loadStudySnapshot());
+  const [mainMoves, setMainMoves] = useState<MoveRecord[]>(() => bootStudy?.mainMoves ?? []);
+  const [variationMoves, setVariationMoves] = useState<MoveRecord[] | null>(
+    () => bootStudy?.variationMoves ?? null
   );
+  const [branchOriginPly, setBranchOriginPly] = useState<number | null>(
+    () => bootStudy?.branchOriginPly ?? null
+  );
+  const [currentPly, setCurrentPly] = useState<number>(() => bootStudy?.ply ?? 0);
+  const [pieces, setPieces] = useState<Piece[]>(() => bootStudy?.pieces ?? createInitialPieces());
   const [sessionStartPieces, setSessionStartPieces] = useState<Piece[]>(
-    () => sampleSession.initialPieces.map((p) => ({ ...p }))
+    () => bootStudy?.basePieces ?? createInitialPieces()
   );
-  const [sessionStartTurn, setSessionStartTurn] = useState<Camp>('red');
-  const [turn, setTurn] = useState<Camp>('red');
+  const [sessionStartTurn, setSessionStartTurn] = useState<Camp>(() => bootStudy?.baseTurn ?? 'red');
+  const [turn, setTurn] = useState<Camp>(() => bootStudy?.turn ?? 'red');
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [legalTargets, setLegalTargets] = useState<Position[]>([]);
   const [impactEffect, setImpactEffect] = useState<ImpactEffect | null>(null);
-  const [flipped, setFlipped] = useState<boolean>(initialPrefs.flipped);
+  const [flipped, setFlipped] = useState<boolean>(() => bootStudy?.flipped ?? initialPrefs.flipped);
   const [reviewRuntime, setReviewRuntime] = useState<GameReviewRuntime | null>(null);
   const [reviewAccuracy, setReviewAccuracy] = useState<{
     red: number | null;
@@ -225,7 +263,9 @@ export default function App() {
   const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
   const [engineLabel, setEngineLabel] = useState<string>('本地 UCI 引擎');
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
-  const [sessionStoreId, setSessionStoreId] = useState<number | null>(null);
+  const [sessionStoreId, setSessionStoreId] = useState<number | null>(
+    () => bootStudy?.activeLibraryGameId ?? null
+  );
   const [exportedPgn, setExportedPgn] = useState<string>('');
   const pendingConnectRef = useRef<PendingConnectMove[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -324,19 +364,19 @@ export default function App() {
       if (cancelled) return;
       setEngineStatus(st);
       if (st === 'ready') {
-        setIsAnalyzing(true);
-        setStatusMessage(isTauriRuntime() ? '引擎可用' : '浏览器预览（无本机引擎）');
+        setIsAnalyzing(workspaceRef.current === 'study');
+        setStatusMessage('引擎可用');
         void refreshEngineLabel();
       } else {
-        setStatusMessage(isTauriRuntime() ? '未检测到引擎 · 请安装 Pikafish' : '浏览器预览 · 请用桌面客户端启用引擎');
+        setStatusMessage(
+          isTauriRuntime() ? '未检测到引擎 · 请安装 Pikafish' : '浏览器预览无法进行引擎分析，请使用桌面客户端'
+        );
       }
       try {
         const rows = await gamesList({ limit: 200 });
-        if (!cancelled && rows.length) {
-          setLibraryGames(rows.map(gameRecordToLibraryItem));
-        }
+        if (!cancelled) setLibraryGames(rows.map(gameRecordToLibraryItem));
       } catch {
-        /* keep catalog samples */
+        if (!cancelled) setLibraryGames([]);
       }
     })();
     return () => {
@@ -359,6 +399,7 @@ export default function App() {
       useTraditionalChar,
       multipv: multiPvCount,
       engineDepthPreset: engineDepth,
+      secondaryEnginePath,
       threatRadar: threatRadarEnabled,
       flipped,
       sidebarOpen: !sidebarCollapsed,
@@ -374,45 +415,58 @@ export default function App() {
     useTraditionalChar,
     multiPvCount,
     engineDepth,
+    secondaryEnginePath,
     threatRadarEnabled,
     flipped,
     sidebarCollapsed,
     gameReviewProfile,
   ]);
 
-  // Live UCI analysis (no silent mock when engine missing)
+  const deferredPieces = useDeferredValue(pieces);
+  const deferredTurn = useDeferredValue(turn);
+
+  // Live UCI analysis only in 复盘分析. Debounce while the board is stepping.
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
-    if (engineStatus !== 'ready' || !isAnalyzing || workspace === 'setup') {
+    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study') {
       setMultiPvData({ lines: [], arrows: [] });
+      setAnalysisFen('');
       void stopLiveAnalysis();
       return;
     }
-    void (async () => {
-      try {
-        stop = await startLiveAnalysis({
-          pieces,
-          turn,
-          multipv: multiPvCount,
-          thinkdepth: engineDepth,
-          onUpdate: (data) => {
-            if (!cancelled) setMultiPvData(data);
-          },
-        });
-      } catch (e) {
-        if (!cancelled) {
-          setMultiPvData({ lines: [], arrows: [] });
-          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');
+    const fen = boardFen(deferredPieces, deferredTurn);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          stop = await startLiveAnalysis({
+            pieces: deferredPieces,
+            turn: deferredTurn,
+            multipv: multiPvCount,
+            thinkdepth: engineDepth,
+            onUpdate: (data) => {
+              if (cancelled) return;
+              setAnalysisFen(fen);
+              setMultiPvData(data);
+              setPrimaryStarted(true);
+            },
+          });
+        } catch (e) {
+          if (!cancelled) {
+            setMultiPvData({ lines: [], arrows: [] });
+            setAnalysisFen('');
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');
+          }
         }
-      }
-    })();
+      })();
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
       stop?.();
       void stopLiveAnalysis();
     };
-  }, [engineStatus, isAnalyzing, workspace, pieces, turn, multiPvCount, engineDepth]);
+  }, [engineStatus, isAnalyzing, workspace, deferredPieces, deferredTurn, multiPvCount, engineDepth]);
 
   // 外部平台连线状态（复用复盘分析）
   const [connectState, setConnectState] = useState<ExternalConnectState>({
@@ -453,17 +507,36 @@ export default function App() {
   const [setupTurn, setSetupTurn] = useState<Camp>('red');
 
   // 对局名录与弹窗状态
-  const [metadata, setMetadata] = useState<GameMetadata>({
-    redPlayer: '红方',
-    blackPlayer: '黑方',
-    event: '未命名对局',
-    date: new Date().toISOString().slice(0, 10),
-    result: '进行中',
-    site: '',
-    opening: '',
-    isFavorite: false,
-  });
-  const [libraryGames, setLibraryGames] = useState<LibraryGameItem[]>(INITIAL_LIBRARY_GAMES);
+  const [metadata, setMetadata] = useState<GameMetadata>(
+    () =>
+      bootStudy?.metadata ?? {
+        redPlayer: '红方',
+        blackPlayer: '黑方',
+        event: '未命名对局',
+        date: new Date().toISOString().slice(0, 10),
+        result: '进行中',
+        site: '',
+        opening: '',
+        isFavorite: false,
+      }
+  );
+  const [libraryGames, setLibraryGames] = useState<LibraryGameItem[]>([]);
+  const [primaryStarted, setPrimaryStarted] = useState(false);
+  const [secondaryStarted, setSecondaryStarted] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [secondaryLines, setSecondaryLines] = useState<MultiPVLine[]>([]);
+  const [analysisFen, setAnalysisFen] = useState('');
+  const [checkAttackLines, setCheckAttackLines] = useState<CheckAttackLine[]>([]);
+  const [checkSealEffect, setCheckSealEffect] = useState<CheckSealEffect | null>(null);
+  const [illegalCheckCamp, setIllegalCheckCamp] = useState<Camp | null>(null);
+  const [illegalMoveWarning, setIllegalMoveWarning] = useState<string | null>(null);
+  const [terminalOutcome, setTerminalOutcome] = useState<GameTerminalState | null>(null);
+  const [terminalDismissed, setTerminalDismissed] = useState(false);
+  const [openingDrillActive, setOpeningDrillActive] = useState(false);
+  const [solvedChallengeIds, setSolvedChallengeIds] = useState<string[]>(() => loadSolvedChallengeIds());
+  const drillGuardRef = useRef<DrillGuard | null>(null);
+  const workspaceRef = useRef<WorkspaceMode>('study');
+  const studySnapRef = useRef<StudySnapshot | null>(null);
 
   const rememberSessionStart = useCallback((startPieces: Piece[], startTurn: Camp) => {
     setSessionStartPieces(startPieces.map((p) => ({ ...p })));
@@ -484,17 +557,45 @@ export default function App() {
   const refreshLibrary = useCallback(async () => {
     try {
       const rows = await gamesList({ limit: 200 });
-      if (rows.length) {
-        setLibraryGames(rows.map(gameRecordToLibraryItem));
-      }
+      setLibraryGames(rows.map(gameRecordToLibraryItem));
     } catch {
-      /* keep */
+      setLibraryGames([]);
     }
   }, []);
 
   const handleApplyPgn = useCallback(async (text: string): Promise<boolean> => {
+    const local = parsePgnTextToSession(text);
+    if (local && (local.moves.length > 0 || local.basePieces.length > 0)) {
+      const endPieces = local.moves.length ? local.finalPieces : local.basePieces;
+      const endTurn = local.moves.length ? local.finalTurn : local.baseTurn;
+      setPieces(endPieces);
+      setTurn(endTurn);
+      setMainMoves(local.moves);
+      setVariationMoves(null);
+      setBranchOriginPly(null);
+      setCurrentPly(local.moves.length);
+      setSessionStoreId(null);
+      rememberSessionStart(local.basePieces, local.baseTurn);
+      setWorkspace('study');
+      setIsAnalyzing(false);
+      setReviewRuntime(null);
+      setMetadata((prev) => ({
+        ...prev,
+        redPlayer: local.metadata.redPlayer || prev.redPlayer,
+        blackPlayer: local.metadata.blackPlayer || prev.blackPlayer,
+        event: local.metadata.event || prev.event,
+        date: local.metadata.date || prev.date,
+        opening: local.metadata.opening || prev.opening,
+        result: local.metadata.result || prev.result,
+        isFavorite: false,
+      }));
+      setStatusMessage(
+        local.moves.length ? `已载入 PGN · ${local.moves.length} 手` : '已载入 PGN 局面'
+      );
+      return true;
+    }
     if (!isTauriRuntime()) {
-      setStatusMessage('浏览器预览无法解析 PGN · 请使用桌面客户端');
+      setStatusMessage('PGN 无法按中文记谱解析，浏览器预览也不能走宿主解析');
       return false;
     }
     const parsed = await parsePgn(text);
@@ -642,31 +743,19 @@ export default function App() {
     [pieces, selectedPieceId]
   );
 
-  // Host-rules legal targets (Tauri rules_legal_moves → local rules.ts fallback).
   useEffect(() => {
-    if (!selectedPiece || workspace === 'setup' || isBotThinking) {
+    if (!selectedPiece || workspace === 'setup' || isBotThinking || selectedPiece.camp !== turn) {
       setLegalTargets([]);
       return;
     }
-    let cancelled = false;
-    const from = { row: selectedPiece.row, col: selectedPiece.col };
-    const fen = boardFen(pieces, turn);
-    void (async () => {
-      try {
-        const ucis = await hostLegalMoves(fen);
-        if (cancelled) return;
-        setLegalTargets(legalTargetsFromUciList(ucis, from));
-      } catch {
-        if (!cancelled) setLegalTargets([]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    setLegalTargets(getSafeLegalMovesForPiece(selectedPiece, pieces));
   }, [selectedPiece, pieces, turn, workspace, isBotThinking]);
 
+  const liveFen = boardFen(pieces, turn);
+  const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
+
   const currentEngineEval = useMemo(() => {
-    const live = multiPvData.lines[0];
+    const live = analysisFresh ? multiPvData.lines[0] : undefined;
     if (live) {
       return {
         scoreCp: live.scoreCp,
@@ -693,8 +782,7 @@ export default function App() {
     if (
       !variationMoves &&
       lastMove &&
-      typeof lastMove.evalScore === 'number' &&
-      lastMove.quality
+      typeof lastMove.evalScore === 'number'
     ) {
       return {
         scoreCp: lastMove.evalScore,
@@ -707,22 +795,23 @@ export default function App() {
       mateIn: undefined as number | undefined,
       hasEngineScore: false as const,
     };
-  }, [multiPvData, lastMove, reviewRuntime, currentPly, variationMoves]);
+  }, [analysisFresh, multiPvData, lastMove, reviewRuntime, currentPly, variationMoves]);
 
   const materialStats = useMemo(() => calculateMaterialAndCaptures(pieces), [pieces]);
 
   // Threat radar: engine PV as if it were the opponent to move on this position.
   useEffect(() => {
-    if (engineStatus !== 'ready' || !threatRadarEnabled || workspace === 'setup') {
+    if (engineStatus !== 'ready' || !threatRadarEnabled || workspace !== 'study') {
       setThreatArrow(null);
       return;
     }
     let cancelled = false;
-    const opponent: Camp = turn === 'red' ? 'black' : 'red';
+    const opponent: Camp = deferredTurn === 'red' ? 'black' : 'red';
+    const timer = window.setTimeout(() => {
     void (async () => {
       try {
         const best = await engineBestMove({
-          fen: boardFen(pieces, opponent),
+          fen: boardFen(deferredPieces, opponent),
           multipv: 1,
           thinktype: 1,
           thinkdepth: Math.min(12, engineDepth),
@@ -734,7 +823,7 @@ export default function App() {
           setThreatArrow(null);
           return;
         }
-        const piece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
+        const piece = getPieceAt(deferredPieces, parsed.from.row, parsed.from.col);
         const notation = piece
           ? formatChineseMoveNotation(piece, parsed.from, parsed.to)
           : best || '';
@@ -750,10 +839,12 @@ export default function App() {
         if (!cancelled) setThreatArrow(null);
       }
     })();
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [engineStatus, threatRadarEnabled, workspace, pieces, turn, engineDepth]);
+  }, [engineStatus, threatRadarEnabled, workspace, deferredPieces, deferredTurn, engineDepth]);
 
 
   const inCheckCamp = useMemo((): Camp | null => {
@@ -769,9 +860,178 @@ export default function App() {
     [selectedChallengeId]
   );
 
+  const captureStudy = useCallback(
+    (): StudySnapshot => ({
+      pieces,
+      basePieces: sessionStartPieces,
+      baseTurn: sessionStartTurn,
+      turn,
+      mainMoves,
+      variationMoves,
+      branchOriginPly,
+      ply: currentPly,
+      metadata,
+      activeLibraryGameId: sessionStoreId,
+      flipped,
+    }),
+    [
+      pieces,
+      sessionStartPieces,
+      sessionStartTurn,
+      turn,
+      mainMoves,
+      variationMoves,
+      branchOriginPly,
+      currentPly,
+      metadata,
+      sessionStoreId,
+      flipped,
+    ]
+  );
+
+  const applyStudySnapshot = useCallback((snap: StudySnapshot | null) => {
+    if (!snap) {
+      const init = createInitialPieces();
+      setPieces(init);
+      setSessionStartPieces(init.map((p) => ({ ...p })));
+      setSessionStartTurn('red');
+      setTurn('red');
+      setMainMoves([]);
+      setVariationMoves(null);
+      setBranchOriginPly(null);
+      setCurrentPly(0);
+      setSessionStoreId(null);
+      return;
+    }
+    setPieces(snap.pieces.map((p) => ({ ...p })));
+    setSessionStartPieces(snap.basePieces.map((p) => ({ ...p })));
+    setSessionStartTurn(snap.baseTurn);
+    setTurn(snap.turn);
+    setMainMoves(snap.mainMoves);
+    setVariationMoves(snap.variationMoves);
+    setBranchOriginPly(snap.branchOriginPly);
+    setCurrentPly(snap.ply);
+    setMetadata(snap.metadata);
+    setSessionStoreId(snap.activeLibraryGameId);
+    setFlipped(snap.flipped);
+  }, []);
+
+  useEffect(() => {
+    workspaceRef.current = workspace;
+  }, [workspace]);
+
+  useEffect(() => {
+    if (workspace !== 'study') return;
+    const snap = captureStudy();
+    studySnapRef.current = snap;
+    const timer = window.setTimeout(() => saveStudySnapshot(snap), 350);
+    return () => window.clearTimeout(timer);
+  }, [workspace, captureStudy]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (workspaceRef.current === 'study' && studySnapRef.current) {
+        saveStudySnapshot(studySnapRef.current);
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, []);
+
+  useEffect(() => {
+    if (!checkSealEffect) return;
+    const timer = window.setTimeout(() => setCheckSealEffect(null), 1300);
+    return () => window.clearTimeout(timer);
+  }, [checkSealEffect]);
+
+  useEffect(() => {
+    if (!illegalMoveWarning) return;
+    const timer = window.setTimeout(() => setIllegalMoveWarning(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [illegalMoveWarning]);
+
+  useEffect(() => {
+    if (!illegalCheckCamp) return;
+    const timer = window.setTimeout(() => setIllegalCheckCamp(null), 450);
+    return () => window.clearTimeout(timer);
+  }, [illegalCheckCamp]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (engineThreads.trim()) {
+      void setEngineOption('Threads', engineThreads.trim()).catch(() => undefined);
+    }
+    if (engineHashMb.trim()) {
+      void setEngineOption('Hash', engineHashMb.trim()).catch(() => undefined);
+    }
+  }, [engineThreads, engineHashMb]);
+
+  useEffect(() => {
+    if (!secondaryEnginePath || !isTauriRuntime()) {
+      setSecondaryStarted(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        await setSecondaryEngineProgram(secondaryEnginePath);
+        const { startSecondaryEngine } = await import('./engineBridge');
+        await startSecondaryEngine();
+        if (!cancelled) setSecondaryStarted(true);
+      } catch (e) {
+        if (!cancelled) {
+          setSecondaryStarted(false);
+          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎未能启动');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [secondaryEnginePath]);
+
+  useEffect(() => {
+    if (!compareMode || workspace !== 'study' || !secondaryStarted) {
+      setSecondaryLines([]);
+      void stopSecondaryLiveAnalysis();
+      return;
+    }
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          stop = await startSecondaryLiveAnalysis({
+            pieces: deferredPieces,
+            turn: deferredTurn,
+            onUpdate: (data) => {
+              if (!cancelled) setSecondaryLines(data.lines);
+            },
+          });
+        } catch (e) {
+          if (!cancelled) {
+            setSecondaryLines([]);
+            setCompareMode(false);
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎分析失败');
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stop?.();
+    };
+  }, [compareMode, workspace, secondaryStarted, deferredPieces, deferredTurn]);
+
   // ==================== 4. 切换工作空间与载入古谱/让子对局 ====================
   const handleSwitchWorkspace = useCallback(
     (nextWs: WorkspaceMode) => {
+      if (workspace === 'study' && nextWs !== 'study') {
+        const snap = captureStudy();
+        studySnapRef.current = snap;
+        saveStudySnapshot(snap);
+      }
       setWorkspace(nextWs);
       setIsReplaying(false);
       setSelectedPieceId(null);
@@ -779,10 +1039,27 @@ export default function App() {
       setHoveredArrow(null);
       setRetryMistakePly(null);
       setRetryFeedback(null);
+      setTerminalOutcome(null);
+      setTerminalDismissed(false);
+      setCheckSealEffect(null);
+      setCheckAttackLines([]);
+      setOpeningDrillActive(false);
 
       if (nextWs === 'study') {
-        // Keep current session; do not wipe to demo sample.
-        setIsAnalyzing(engineStatus === 'ready');
+        applyStudySnapshot(loadStudySnapshot());
+        setIsAnalyzing(false);
+        setReviewRuntime(null);
+      } else if (nextWs === 'opening') {
+        const init = createInitialPieces();
+        setPieces(init);
+        setMainMoves([]);
+        setVariationMoves(null);
+        setBranchOriginPly(null);
+        setCurrentPly(0);
+        setTurn('red');
+        setIsAnalyzing(false);
+        setReviewRuntime(null);
+        rememberSessionStart(init, 'red');
       } else if (nextWs === 'challenge') {
         const ch = CLASSICAL_CHALLENGES[0];
         setSelectedChallengeId(ch.id);
@@ -814,7 +1091,7 @@ export default function App() {
         setIsAnalyzing(false);
       }
     },
-    [handicap, engineStatus, rememberSessionStart]
+    [handicap, rememberSessionStart, workspace, captureStudy, applyStudySnapshot]
   );
 
   const handleSelectChallenge = (chId: string) => {
@@ -904,8 +1181,32 @@ export default function App() {
   );
 
   /** Engine plays black in play/challenge. Generation guard drops stale replies. */
+  const publishTone = useCallback(
+    (board: Piece[], sideToMove: Camp) => {
+      const terminal = detectTerminal(board, sideToMove);
+      setTerminalOutcome(terminal);
+      setTerminalDismissed(false);
+      const checked = isCampInCheck(board, sideToMove);
+      if (checked) {
+        setCheckAttackLines(getCheckingAttackers(board, sideToMove));
+        setCheckSealEffect({ id: Date.now(), camp: sideToMove });
+      } else {
+        setCheckAttackLines([]);
+        setCheckSealEffect(null);
+      }
+      if (terminal) playCheckmateGongSound(soundEnabled);
+      else if (checked) playCheckChimeSound(soundEnabled);
+      return terminal;
+    },
+    [soundEnabled]
+  );
+
   const requestEngineReply = useCallback(
     (boardPieces: Piece[], afterPly: number) => {
+      if (detectTerminal(boardPieces, 'black')) {
+        publishTone(boardPieces, 'black');
+        return;
+      }
       const gen = ++botSearchGenRef.current;
       setIsBotThinking(true);
       void (async () => {
@@ -952,6 +1253,7 @@ export default function App() {
               setMainMoves((prev) => [...prev.slice(0, afterPly), botRec]);
               setCurrentPly(afterPly + 1);
               setTurn('red');
+              publishTone(afterBot, 'red');
             }
           } else if (!isTauriRuntime()) {
             setStatusMessage('浏览器预览无法人机对弈 · 请使用桌面客户端');
@@ -965,36 +1267,34 @@ export default function App() {
         }
       })();
     },
-    [skillTier, soundEnabled]
+    [skillTier, soundEnabled, publishTone]
   );
 
   useEffect(() => {
     if (!pendingEngineReplyRef.current) return;
+    if (workspace !== 'play' && workspace !== 'challenge') return;
     if (turn !== 'black' || isBotThinking) return;
+    if (detectTerminal(pieces, turn)) return;
     if (currentPly !== 0) {
       pendingEngineReplyRef.current = false;
       return;
     }
     pendingEngineReplyRef.current = false;
     requestEngineReply(pieces, 0);
-  }, [turn, isBotThinking, currentPly, pieces, requestEngineReply]);
+  }, [turn, isBotThinking, currentPly, pieces, requestEngineReply, workspace]);
 
   const executeMoveOnBoard = useCallback(
-    async (from: Position, to: Position) => {
+    (from: Position, to: Position) => {
       const moving = getPieceAt(pieces, from.row, from.col);
       if (!moving) return;
       if (moving.camp !== turn) return;
 
-      const fen = boardFen(pieces, turn);
-      const uci = moveToUci(from, to);
-      let nextFen: string | null = null;
-      try {
-        nextFen = await applyMoveFen(fen, uci);
-      } catch {
-        nextFen = null;
-      }
-      if (!nextFen) {
-        setStatusMessage('非法着法，已拒绝');
+      const legal = getSafeLegalMovesForPiece(moving, pieces);
+      const allowed = legal.some((sq) => sq.row === to.row && sq.col === to.col);
+      if (!allowed) {
+        setIllegalCheckCamp(moving.camp);
+        setIllegalMoveWarning('这步棋不合法');
+        playInvalidWarningSound(soundEnabled);
         setSelectedPieceId(null);
         setLegalTargets([]);
         return;
@@ -1034,6 +1334,7 @@ export default function App() {
       const nextTurn: Camp = moving.camp === 'red' ? 'black' : 'red';
       setTurn(nextTurn);
       setCurrentPly(nextPly);
+      const terminal = publishTone(nextPieces, nextTurn);
 
       // 检查是否处于「败着重练 (Retry Mistake)」考核中
       if (retryMistakePly !== null && retryTargetMove) {
@@ -1079,25 +1380,51 @@ export default function App() {
         setMainMoves((prev) => [...prev.slice(0, currentPly), newRecord]);
       }
 
-      // 古谱/人机：轮到黑方（引擎）则应手
-      if ((workspace === 'challenge' || workspace === 'play') && nextTurn === 'black') {
-        if (workspace === 'challenge' && nextPly === 1) {
-          const hm = currentChallenge.hintMove;
-          if (
-            from.row === hm.from.row &&
-            from.col === hm.from.col &&
-            to.row === hm.to.row &&
-            to.col === hm.to.col
-          ) {
-            setChallengeStatusBanner(
-              `好棋！走出《${currentChallenge.sourceBook}》正着「${notation}」！`
-            );
-          } else {
-            setChallengeStatusBanner(
-              `已走出「${notation}」，黑方应对中（可点「支招」查看正着）`
-            );
-          }
+      if (workspace === 'challenge' && nextPly === 1 && moving.camp === 'red') {
+        const hm = currentChallenge.hintMove;
+        const matchesHint =
+          from.row === hm.from.row &&
+          from.col === hm.from.col &&
+          to.row === hm.to.row &&
+          to.col === hm.to.col;
+        if (matchesHint) {
+          setSolvedChallengeIds((prev) => {
+            if (prev.includes(currentChallenge.id)) return prev;
+            const next = [...prev, currentChallenge.id];
+            saveSolvedChallengeIds(next);
+            return next;
+          });
+          setChallengeStatusBanner(
+            `好棋！走出《${currentChallenge.sourceBook}》正着「${notation}」`
+          );
+        } else if (engineStatus === 'ready' && isTauriRuntime()) {
+          const fenAfter = boardFen(nextPieces, nextTurn);
+          void analyzeFen({ fen: fenAfter, multipv: 1, thinktype: 1, thinkdepth: 12, movetimeMs: 400 })
+            .then((res) => {
+              const cp = res.lines[0]?.scoreCp;
+              if (typeof cp !== 'number') return;
+              const redPawns = nextTurn === 'red' ? cp / 100 : -cp / 100;
+              if (redPawns < 5) return;
+              setSolvedChallengeIds((prev) => {
+                if (prev.includes(currentChallenge.id)) return prev;
+                const next = [...prev, currentChallenge.id];
+                saveSolvedChallengeIds(next);
+                return next;
+              });
+              setChallengeStatusBanner(`局面红方优势已达 ${redPawns.toFixed(1)}，记为解出`);
+            })
+            .catch(() => undefined);
+          setChallengeStatusBanner(`已走出「${notation}」`);
+        } else {
+          setChallengeStatusBanner(`已走出「${notation}」。引擎未就绪，不按评估自动判解`);
         }
+      }
+
+      if (
+        !terminal &&
+        (workspace === 'challenge' || workspace === 'play') &&
+        nextTurn === 'black'
+      ) {
         requestEngineReply(nextPieces, nextPly);
       }
     },
@@ -1114,6 +1441,8 @@ export default function App() {
       branchOriginPly,
       currentChallenge,
       requestEngineReply,
+      publishTone,
+      engineStatus,
     ]
   );
 
@@ -1140,10 +1469,15 @@ export default function App() {
     }
 
     if (selectedPiece && legalTargets.some((m) => m.row === row && m.col === col)) {
-      void executeMoveOnBoard(
-        { row: selectedPiece.row, col: selectedPiece.col },
-        { row, col }
-      );
+      const from = { row: selectedPiece.row, col: selectedPiece.col };
+      const to = { row, col };
+      if (workspace === 'opening' && drillGuardRef.current && !drillGuardRef.current(from, to)) {
+        playInvalidWarningSound(soundEnabled);
+        setSelectedPieceId(null);
+        setLegalTargets([]);
+        return;
+      }
+      executeMoveOnBoard(from, to);
       return;
     }
 
@@ -1243,6 +1577,51 @@ export default function App() {
         setActiveModal((prev) => (prev === 'command-palette' ? null : 'command-palette'));
         return;
       }
+      if (activeModal === 'command-palette') {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        const input = e.target as HTMLInputElement | null;
+        const query = tag === 'input' ? (input?.value ?? '') : '';
+        if (query.trim()) return;
+        const key = e.key.toLowerCase();
+        const workspaces: WorkspaceMode[] = ['study', 'opening', 'challenge', 'play', 'setup'];
+        if (key >= '1' && key <= '5') {
+          e.preventDefault();
+          handleSwitchWorkspace(workspaces[Number(key) - 1]);
+          setActiveModal(null);
+        } else if (key === 'e') {
+          e.preventDefault();
+          setActiveModal('fen-pgn');
+        } else if (key === 'f') {
+          e.preventDefault();
+          setImportTab('fen-pgn');
+          setActiveModal('fen-pgn');
+        } else if (key === 'i') {
+          e.preventDefault();
+          setImportTab('image');
+          setActiveModal('fen-pgn');
+        } else if (key === 'l') {
+          e.preventDefault();
+          setActiveModal('connect');
+        } else if (key === 'h') {
+          e.preventDefault();
+          handleTriggerHint();
+          setActiveModal(null);
+        } else if (key === 't') {
+          e.preventDefault();
+          setAppTheme((prev) => (prev === 'dark' ? 'light' : prev === 'light' ? 'eyecare' : 'dark'));
+        } else if (key === 'y') {
+          e.preventDefault();
+          setAppTheme('eyecare');
+        } else if (key === 'c') {
+          e.preventDefault();
+          if (engineStatus === 'ready' && primaryStarted && secondaryStarted && secondaryEnginePath) {
+            setCompareMode((prev) => !prev);
+          } else {
+            setStatusMessage('双引擎对照需要主引擎与已启动的第二引擎');
+          }
+        }
+        return;
+      }
       if (activeModal) return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -1259,12 +1638,14 @@ export default function App() {
       } else if (e.key === 'End') {
         e.preventDefault();
         handleJumpPly((variationMoves || mainMoves).length);
-      } else if (e.key === ' ' && workspace === 'study') {
+      } else if (
+        e.key === ' ' &&
+        workspace === 'study' &&
+        !openingDrillActive
+      ) {
         e.preventDefault();
-        const best = multiPvData.lines[0]?.firstMove;
-        if (best) {
-          void executeMoveOnBoard(best.from, best.to);
-        }
+        const best = analysisFresh ? multiPvData.lines[0]?.firstMove : undefined;
+        if (best) executeMoveOnBoard(best.from, best.to);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1278,65 +1659,84 @@ export default function App() {
     executeMoveOnBoard,
     variationMoves,
     mainMoves,
+    openingDrillActive,
+    analysisFresh,
+    handleSwitchWorkspace,
+    handleTriggerHint,
+    engineStatus,
+    primaryStarted,
+    secondaryStarted,
+    secondaryEnginePath,
   ]);
 
   // 收藏当前棋局：写入库并 pin
-  const handleToggleCurrentFavorite = useCallback(() => {
-    const nextFav = !metadata.isFavorite;
+  const handleSaveCurrentGame = useCallback(() => {
+    if (isPristineStandardStart(pieces, mainMoves.length, turn) && !variationMoves) {
+      setStatusMessage('标准开局空谱不能保存');
+      return;
+    }
+    if (!isTauriRuntime()) {
+      setStatusMessage('浏览器预览无法写入棋谱库');
+      return;
+    }
     void (async () => {
-      if (!isTauriRuntime()) {
-        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
-        setStatusMessage(
-          nextFav ? '浏览器预览仅本地标记收藏' : '已取消本地收藏标记'
-        );
-        return;
-      }
       try {
-        const startFen = startFenFromSession(
-          mainMoves,
-          sessionStartPieces,
-          sessionStartTurn
-        );
-        const ucis = movesToUciList(mainMoves);
-        let id = sessionStoreId;
+        const startFen = startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn);
+        const ucis = movesToUciList(variationMoves || mainMoves);
         const upserted = await gamesUpsert({
-          id: id ?? undefined,
+          id: sessionStoreId ?? undefined,
           source: 'library',
-          origin: 'ui-favorite',
-          pinned: nextFav,
+          origin: 'ui-save',
+          pinned: metadata.isFavorite,
           red: metadata.redPlayer,
           black: metadata.blackPlayer,
           event: metadata.event,
           date: metadata.date,
-          result: resultToPgnToken(
-            metadata.result === '进行中' ? '*' : metadata.result
-          ),
+          result: resultToPgnToken(metadata.result === '进行中' ? '*' : metadata.result),
           startFen,
           movesUci: ucis,
           headers: { Opening: metadata.opening },
         });
-        if (upserted) {
-          id = upserted.id;
-          setSessionStoreId(upserted.id);
-          await gamesSetPinned(upserted.id, nextFav);
-        } else if (id != null) {
-          await gamesSetPinned(id, nextFav);
-        }
+        if (upserted) setSessionStoreId(upserted.id);
+        await refreshLibrary();
+        setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '保存失败');
+      }
+    })();
+  }, [
+    pieces,
+    turn,
+    mainMoves,
+    variationMoves,
+    sessionStartPieces,
+    sessionStartTurn,
+    sessionStoreId,
+    metadata,
+    refreshLibrary,
+  ]);
+
+  const handleToggleCurrentFavorite = useCallback(() => {
+    if (sessionStoreId == null) {
+      setStatusMessage('请先保存到棋谱库再收藏');
+      return;
+    }
+    const nextFav = !metadata.isFavorite;
+    if (!isTauriRuntime()) {
+      setStatusMessage('浏览器预览无法写入收藏');
+      return;
+    }
+    void (async () => {
+      try {
+        await gamesSetPinned(sessionStoreId, nextFav);
         setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
         await refreshLibrary();
-        setStatusMessage(nextFav ? '已收藏并写入棋谱库' : '已取消收藏');
+        setStatusMessage(nextFav ? '已收藏' : '已取消收藏');
       } catch (e) {
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '收藏失败');
       }
     })();
-  }, [
-    metadata,
-    mainMoves,
-    sessionStartPieces,
-    sessionStartTurn,
-    sessionStoreId,
-    refreshLibrary,
-  ]);
+  }, [metadata.isFavorite, sessionStoreId, refreshLibrary]);
 
   const applyConnectEvent = useCallback(
     async (ev: PendingConnectMove): Promise<boolean> => {
@@ -1669,17 +2069,17 @@ export default function App() {
         return;
       }
 
-      const redLoss: number[] = [];
-      const blackLoss: number[] = [];
+      const redQ: MoveQuality[] = [];
+      const blackQ: MoveQuality[] = [];
       for (const ann of result.annotations) {
         const mv = mainMoves[ann.ply - 1];
-        if (!mv) continue;
-        if (mv.piece.camp === 'red') redLoss.push(ann.lossCp);
-        else blackLoss.push(ann.lossCp);
+        if (!mv || !ann.quality) continue;
+        if (mv.piece.camp === 'red') redQ.push(ann.quality);
+        else blackQ.push(ann.quality);
       }
       setReviewAccuracy({
-        red: scoreFromAvgLoss(avgOrNull(redLoss)),
-        black: scoreFromAvgLoss(avgOrNull(blackLoss)),
+        red: accuracyFromQualities(redQ),
+        black: accuracyFromQualities(blackQ),
       });
 
       setMainMoves((prev) =>
@@ -1695,7 +2095,7 @@ export default function App() {
             bestTo = bestParsed.to;
             const beforePieces =
               ann.ply <= 1
-                ? parseFenToPieces(startFen)?.pieces ?? sampleSession.initialPieces
+                ? parseFenToPieces(startFen)?.pieces ?? sessionStartPieces
                 : prev[ann.ply - 2]?.piecesSnapshot ?? mv.piecesSnapshot;
             const bestPiece = getPieceAt(
               beforePieces,
@@ -1718,7 +2118,7 @@ export default function App() {
             bestFrom,
             bestTo,
             comment:
-              ann.quality === '差' || ann.quality === '错'
+              ann.quality === '缓' || ann.quality === '败'
                 ? `损失约 ${ann.lossCp}cp；引擎正着 ${bestAlternative || ann.bestmove}`
                 : mv.comment,
           };
@@ -1732,7 +2132,6 @@ export default function App() {
     gameReviewProfile,
     sessionStartPieces,
     sessionStartTurn,
-    sampleSession.initialPieces,
   ]);
 
   /** Navigate to study + 复盘报告 and start whole-game review (batch). */
@@ -1774,6 +2173,182 @@ export default function App() {
     handleStartGameReview();
   }, [rightTab, workspace]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
 
+  const handleLoadSample = useCallback(() => {
+    const sample = createSampleSessionMoves();
+    const last = sample.moves[sample.moves.length - 1];
+    setMainMoves(sample.moves);
+    setVariationMoves(null);
+    setBranchOriginPly(null);
+    setCurrentPly(sample.moves.length);
+    setPieces(last ? last.piecesSnapshot.map((p) => ({ ...p })) : sample.initialPieces);
+    setTurn(last ? (last.piece.camp === 'red' ? 'black' : 'red') : 'red');
+    rememberSessionStart(sample.initialPieces, 'red');
+    setSessionStoreId(null);
+    setReviewRuntime(null);
+    setReviewAccuracy({ red: null, black: null });
+    setIsAnalyzing(false);
+    setWorkspace('study');
+    setStatusMessage('已载入示例对局，尚未开始分析');
+  }, [rememberSessionStart]);
+
+  const commitStudySession = useCallback(
+    (snap: StudySnapshot, message: string) => {
+      applyStudySnapshot(snap);
+      studySnapRef.current = snap;
+      saveStudySnapshot(snap);
+      setWorkspace('study');
+      setIsAnalyzing(false);
+      setReviewRuntime(null);
+      setVariationMoves(null);
+      setBranchOriginPly(null);
+      setStatusMessage(message);
+    },
+    [applyStudySnapshot]
+  );
+
+  const handleTransferLineToStudy = useCallback(() => {
+    const line = mainMoves;
+    commitStudySession(
+      {
+        pieces: pieces.map((p) => ({ ...p })),
+        basePieces: sessionStartPieces.map((p) => ({ ...p })),
+        baseTurn: sessionStartTurn,
+        turn,
+        mainMoves: line,
+        variationMoves: null,
+        branchOriginPly: null,
+        ply: currentPly,
+        metadata,
+        activeLibraryGameId: null,
+        flipped,
+      },
+      `已携带 ${line.length} 手进入复盘分析，分析尚未开始`
+    );
+  }, [
+    commitStudySession,
+    pieces,
+    sessionStartPieces,
+    sessionStartTurn,
+    turn,
+    mainMoves,
+    currentPly,
+    metadata,
+    flipped,
+  ]);
+
+  const handleFinishSetup = useCallback(() => {
+    const hasRed = pieces.some((p) => p.camp === 'red' && p.type === 'general');
+    const hasBlack = pieces.some((p) => p.camp === 'black' && p.type === 'general');
+    if (!hasRed || !hasBlack) {
+      setStatusMessage('红帅与黑将都在盘上才能完成摆子');
+      return;
+    }
+    const base = pieces.map((p) => ({ ...p }));
+    commitStudySession(
+      {
+        pieces: base,
+        basePieces: base,
+        baseTurn: setupTurn,
+        turn: setupTurn,
+        mainMoves: [],
+        variationMoves: null,
+        branchOriginPly: null,
+        ply: 0,
+        metadata: { ...metadata, isFavorite: false },
+        activeLibraryGameId: null,
+        flipped,
+      },
+      '摆子已转入复盘分析，分析尚未开始'
+    );
+  }, [pieces, setupTurn, metadata, flipped, commitStudySession]);
+
+  const handleNewGame = useCallback(() => {
+    if (workspace === 'play') {
+      handleStartHandicapGame(handicap, skillTier);
+      return;
+    }
+    if (workspace === 'challenge') {
+      handleSelectChallenge(currentChallenge.id);
+      return;
+    }
+    if (workspace === 'setup') {
+      setPieces(createInitialPieces());
+      setSetupTurn('red');
+      return;
+    }
+    const init = createInitialPieces();
+    setPieces(init);
+    setMainMoves([]);
+    setVariationMoves(null);
+    setBranchOriginPly(null);
+    setCurrentPly(0);
+    setTurn('red');
+    setSessionStoreId(null);
+    rememberSessionStart(init, 'red');
+    setReviewRuntime(null);
+    setIsAnalyzing(false);
+    setTerminalOutcome(null);
+  }, [workspace, handicap, skillTier, currentChallenge.id, rememberSessionStart]);
+
+  const secondaryEngineName = secondaryEnginePath
+    ? secondaryEnginePath.split(/[/\\]/).pop() || '第二引擎'
+    : '';
+  const bothEnginesLive =
+    engineStatus === 'ready' && primaryStarted && secondaryStarted && secondaryEnginePath.length > 0;
+  const compareReason = !secondaryEnginePath
+    ? '未指定第二引擎可执行文件'
+    : engineStatus !== 'ready'
+      ? '主引擎未就绪'
+      : !primaryStarted
+        ? '主引擎尚未启动'
+        : !secondaryStarted
+          ? '第二引擎尚未启动'
+          : null;
+  const primaryArrow = analysisFresh ? multiPvData.arrows[0] : undefined;
+  const secondaryFirst = secondaryLines[0]?.firstMove;
+  const movesAgree =
+    !!primaryArrow &&
+    !!secondaryFirst &&
+    primaryArrow.from.row === secondaryFirst.from.row &&
+    primaryArrow.from.col === secondaryFirst.from.col &&
+    primaryArrow.to.row === secondaryFirst.to.row &&
+    primaryArrow.to.col === secondaryFirst.to.col;
+  const displayArrows =
+    analysisFresh && primaryArrow
+      ? [{ ...primaryArrow, isConsensus: movesAgree && secondaryLines.length > 0 }]
+      : [];
+  const secondaryPvArrow =
+    analysisFresh && secondaryFirst && !movesAgree
+      ? {
+          rank: 2,
+          from: secondaryFirst.from,
+          to: secondaryFirst.to,
+          scoreText: secondaryLines[0]?.summaryText || '',
+          notation: secondaryFirst.notation,
+          isSecondaryEngine: true,
+        }
+      : null;
+  const threadCount = Number(engineThreads);
+  const hashCount = Number(engineHashMb);
+  const showEmptyStudy =
+    workspace === 'study' &&
+    mainMoves.length === 0 &&
+    currentPly === 0 &&
+    isPristineStandardStart(pieces, 0, turn);
+  const hintEnabled =
+    (workspace === 'challenge' && currentPly === 0) ||
+    (engineStatus === 'ready' && (workspace === 'study' || workspace === 'play' || workspace === 'challenge'));
+  const hintReason =
+    workspace === 'opening'
+      ? '开局研习的应手来自定式，不用引擎支招'
+      : workspace === 'setup'
+        ? '摆子编辑没有支招'
+        : engineStatus !== 'ready'
+          ? '引擎未就绪'
+          : undefined;
+  const canUndo = currentPly > 0 && !isBotThinking;
+  const undoReason = isBotThinking ? '引擎思考中' : currentPly <= 0 ? '没有可悔的着法' : undefined;
+
   const topCamp: Camp = flipped ? 'red' : 'black';
   const bottomCamp: Camp = flipped ? 'black' : 'red';
 
@@ -1785,17 +2360,20 @@ export default function App() {
         appTheme={appTheme}
         soundEnabled={soundEnabled}
         isConnected={connectState.connected}
+        libraryCount={libraryGames.length}
         onChangeWorkspace={handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
         onToggleSound={() => setSoundEnabled((prev) => !prev)}
-        onToggleTheme={() => setAppTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() =>
+          setAppTheme((prev) => (prev === 'dark' ? 'light' : prev === 'light' ? 'eyecare' : 'dark'))
+        }
       />
 
       {/* ==================== 2. 主工作台：中央棋盘画布 + 右侧专业工作台 ==================== */}
       <main className="flex-1 min-h-0 flex overflow-hidden relative">
         {/* 左侧主画布区：统一舞台容器确保上席位条、评估条+棋盘、下步进控制条左右边缘严格对齐 */}
-        <div className="flex-1 min-w-0 h-full overflow-y-auto px-6 py-2 flex flex-col items-center justify-center relative">
-          <div className="w-fit flex flex-col items-stretch gap-1.5">
+        <div className="flex-1 min-w-0 h-full overflow-y-auto px-6 py-2 flex flex-col items-center justify-center relative [container-type:size]">
+          <div className="w-full max-w-[820px] flex flex-col items-stretch gap-1.5">
             {/* 上方棋手信息栏 */}
             {workspace !== 'setup' && (
               <PlayerSeatBar
@@ -1850,14 +2428,31 @@ export default function App() {
               <Board
                 pieces={pieces}
                 selectedPieceId={selectedPieceId}
-                legalMoves={legalTargets}
+                legalMoves={workspace === 'setup' ? [] : legalTargets}
                 lastMove={lastMove}
-                multiPvArrows={multiPvData.arrows}
-                threatArrow={threatArrow}
+                multiPvArrows={workspace === 'study' ? displayArrows : []}
+                secondaryPvArrow={workspace === 'study' && compareMode ? secondaryPvArrow : null}
+                threatArrow={workspace === 'study' ? threatArrow : null}
                 hoveredArrow={hoveredArrow}
                 hintArrow={hintArrow}
                 impactEffect={impactEffect}
+                checkAttackLines={checkAttackLines}
+                checkSealEffect={checkSealEffect}
+                illegalCheckCamp={illegalCheckCamp}
+                terminalOutcome={terminalOutcome}
+                terminalDismissed={terminalDismissed}
+                onDismissTerminal={() => setTerminalDismissed(true)}
+                onRestoreTerminal={() => setTerminalDismissed(false)}
+                onTerminalPrimaryAction={
+                  workspace === 'play' || workspace === 'challenge' ? handleNewGame : undefined
+                }
+                terminalPrimaryLabel={workspace === 'challenge' ? '重摆' : '重开'}
+                onTerminalRestartAction={handleNewGame}
+                terminalRestartLabel={
+                  workspace === 'setup' ? '重摆' : workspace === 'play' || workspace === 'challenge' ? '重开' : '新局'
+                }
                 boardTheme={boardTheme}
+                appTheme={appTheme}
                 craftStyle={craftStyle}
                 fontScheme={fontScheme}
                 useTraditionalChar={useTraditionalChar}
@@ -1865,33 +2460,6 @@ export default function App() {
                 workspace={workspace}
                 isVariationActive={!!variationMoves}
                 onSelectIntersection={handleSelectIntersection}
-                setupSelectedTemplate={setupSelectedTemplate}
-                onSelectSetupTemplate={setSetupSelectedTemplate}
-                setupTurn={setupTurn}
-                onChangeSetupTurn={setSetupTurn}
-                onClearSetupToKings={() => setPieces(createKingsOnlyPieces())}
-                onResetSetupInitial={() => setPieces(createInitialPieces())}
-                onFinishSetup={() => {
-                  const fen = boardFen(pieces, setupTurn);
-                  void (async () => {
-                    const { validateSetupPosition } = await import('./rules');
-                    const check = validateSetupPosition(fen);
-                    if (!check.ok) {
-                      setStatusMessage(check.reason);
-                      return;
-                    }
-                    setTurn(setupTurn);
-                    setMainMoves([]);
-                    setVariationMoves(null);
-                    setBranchOriginPly(null);
-                    setCurrentPly(0);
-                    rememberSessionStart(pieces, setupTurn);
-                    setSessionStoreId(null);
-                    setWorkspace('study');
-                    setIsAnalyzing(engineStatus === 'ready');
-                    setStatusMessage('摆子完成，已进入研习');
-                  })();
-                }}
               />
             </div>
 
@@ -1922,16 +2490,20 @@ export default function App() {
 
             {/* 棋盘下方极简步进与操控栏 */}
             <BoardNav
+              workspace={workspace}
               currentPly={currentPly}
               totalPlies={activeMovesList.length}
               isReplaying={isReplaying}
-              disabled={workspace === 'setup'}
-              hintDisabled={
-                engineStatus !== 'ready' &&
-                !(workspace === 'challenge' && currentPly === 0)
-              }
+              disabled={isBotThinking}
+              hideReplay={openingDrillActive || workspace === 'play' || workspace === 'challenge' || workspace === 'setup'}
+              canNewGame
+              canUndo={canUndo}
+              undoDisabledReason={undoReason}
+              canHint={hintEnabled}
+              hintDisabledReason={hintReason}
               onJumpPly={handleJumpPly}
               onToggleReplay={() => setIsReplaying((prev) => !prev)}
+              onNewGame={handleNewGame}
               onFlipBoard={() => setFlipped((prev) => !prev)}
               onUndoMove={handleUndoMove}
               onTriggerHint={handleTriggerHint}
@@ -1956,7 +2528,10 @@ export default function App() {
 
         {/* ==================== 3. 右侧专业工作台 (加宽至 410px~450px 保证详细棋谱宽敞易读) ==================== */}
         {!sidebarCollapsed && (
-          <aside className="w-[410px] xl:w-[450px] h-full border-l xq-surface flex flex-col shrink-0 relative">
+          <aside
+            className="h-full border-l xq-surface flex flex-col shrink-0 relative"
+            style={{ width: 'clamp(390px, 38vw, 600px)' }}
+          >
             {/* 侧栏折叠按钮 */}
             <button
               type="button"
@@ -1967,16 +2542,20 @@ export default function App() {
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
 
-            {/* 上半区：常驻精炼引擎分析舱 (EnginePod) */}
+            {workspace === 'study' && (
             <EnginePanel
               engineStatus={engineStatus}
               installProgress={installProgress}
               isAnalyzing={isAnalyzing}
               threatRadarEnabled={threatRadarEnabled}
-              lines={multiPvData.lines}
+              lines={analysisFresh ? multiPvData.lines : []}
               installProgressMessage={installProgressMessage}
               engineLabel={engineLabel}
               workspace={workspace}
+              compareMode={compareMode}
+              compareDisabledReason={compareReason}
+              secondaryLines={secondaryLines}
+              secondaryEngineName={secondaryEngineName}
               analysisBlockedReason={
                 reviewRuntime?.status === 'running'
                   ? '棋谱分析进行中，请先取消后再开始实时分析'
@@ -1985,84 +2564,80 @@ export default function App() {
               onInstallEngine={handleInstallEngine}
               onOpenEngineSettings={() => setActiveModal('settings')}
               onToggleAnalysis={() => {
-                if (workspace === 'play' || workspace === 'challenge') return;
                 if (reviewRuntime?.status === 'running') return;
                 setIsAnalyzing((prev) => !prev);
               }}
+              onToggleCompare={() => {
+                if (!bothEnginesLive) {
+                  setStatusMessage(compareReason || '双引擎尚未同时就绪');
+                  return;
+                }
+                setCompareMode((prev) => !prev);
+              }}
               onToggleThreatRadar={() => setThreatRadarEnabled((prev) => !prev)}
               onSelectMultiPVMove={(from, to) => {
-                if (workspace === 'play' || workspace === 'challenge') return;
-                void executeMoveOnBoard(from, to);
+                executeMoveOnBoard(from, to);
               }}
               onHoverMultiPVMove={setHoveredArrow}
             />
+            )}
 
             {/* 下半区：根据当前工作空间自适应呈现 */}
-            {workspace === 'challenge' ? (
-              /* 残局题库工作台 */
-              <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[13px]">
-                <div className="flex items-center justify-between border-b xq-border pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <Compass className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-                    <span className="font-semibold text-sm">经典残局题库</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChallenge(currentChallenge.id)}
-                    className="px-2.5 py-1 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>重摆</span>
-                  </button>
-                </div>
-
-                {/* 关卡选择列表 */}
-                <div className="space-y-2">
-                  {CLASSICAL_CHALLENGES.map((ch) => {
-                    const isSelected = ch.id === currentChallenge.id;
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => handleSelectChallenge(ch.id)}
-                        className={`w-full p-3 rounded-lg text-left cursor-pointer space-y-1 ${
-                          isSelected ? 'xq-btn-option-active' : 'xq-btn-option'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-serif-sc font-bold text-sm">{ch.title}</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded border xq-border xq-text-secondary font-normal">
-                            {ch.difficulty}
-                          </span>
-                        </div>
-                        <div className="text-xs text-[var(--xq-accent-gold)] font-medium">
-                          {ch.objective}
-                        </div>
-                        <p className="text-xs xq-text-muted leading-relaxed font-normal">{ch.lore}</p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* 破局实时反馈与提示卡 */}
-                {challengeStatusBanner && (
-                  <div className="p-3 rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 space-y-2">
-                    <div className="flex items-center gap-1.5 font-semibold text-[var(--xq-accent-gold)]">
-                      <Award className="w-4 h-4" />
-                      <span>破局提示</span>
-                    </div>
-                    <p className="text-xs leading-relaxed">{challengeStatusBanner}</p>
-                    <button
-                      type="button"
-                      onClick={handleTriggerHint}
-                      className="px-3 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Lightbulb className="w-3.5 h-3.5" />
-                      <span>查看正着提示</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+            {workspace === 'opening' ? (
+              <OpeningBookPanel
+                mode="full"
+                pieces={pieces}
+                turn={turn}
+                moves={mainMoves}
+                onPlayMove={executeMoveOnBoard}
+                onPreviewMove={(from, to) => {
+                  if (!from || !to) {
+                    setHoveredArrow(null);
+                    return;
+                  }
+                  setHoveredArrow({
+                    rank: 1,
+                    from,
+                    to,
+                    scoreText: '',
+                    notation: '',
+                    isGhostPreview: true,
+                  });
+                }}
+                onTransferToStudy={handleTransferLineToStudy}
+                onResetLine={() => {
+                  const init = createInitialPieces();
+                  setPieces(init);
+                  setMainMoves([]);
+                  setVariationMoves(null);
+                  setBranchOriginPly(null);
+                  setCurrentPly(0);
+                  setTurn('red');
+                  rememberSessionStart(init, 'red');
+                }}
+                onDrillActiveChange={setOpeningDrillActive}
+                onDrillGuardChange={(guard) => {
+                  drillGuardRef.current = guard;
+                }}
+              />
+            ) : workspace === 'challenge' ? (
+              <ChallengeWorkbench
+                challenges={CLASSICAL_CHALLENGES}
+                selectedChallengeId={selectedChallengeId}
+                solvedChallengeIds={solvedChallengeIds}
+                challengeStatusBanner={challengeStatusBanner}
+                movesCount={mainMoves.length}
+                onSelectChallenge={handleSelectChallenge}
+                onToggleChallengeSolved={(id) => {
+                  setSolvedChallengeIds((prev) => {
+                    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+                    saveSolvedChallengeIds(next);
+                    return next;
+                  });
+                  setChallengeStatusBanner('已按用户标记更新解题记录');
+                }}
+                onTransferChallengeToStudy={handleTransferLineToStudy}
+              />
             ) : workspace === 'play' ? (
               /* 人机对弈工作台 */
               <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[13px]">
@@ -2189,13 +2764,21 @@ export default function App() {
                 </div>
               </div>
             ) : workspace === 'setup' ? (
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[13px]">
-                <div className="font-semibold text-sm">摆子编辑</div>
-                <p className="text-xs xq-text-secondary leading-relaxed">
-                  在棋盘上点击交点放置或移除棋子。完成后点「完成摆子」进入研习；完成前不会改写棋谱主线。
-                </p>
-              </div>
-            ) : (
+              <SetupWorkbench
+                pieces={pieces}
+                useTraditionalChar={useTraditionalChar}
+                setupSelectedTemplate={setupSelectedTemplate}
+                setupTurn={setupTurn}
+                onSelectSetupTemplate={setSetupSelectedTemplate}
+                onChangeSetupTurn={setSetupTurn}
+                onClearSetupToKings={() => setPieces(createKingsOnlyPieces())}
+                onResetSetupInitial={() => {
+                  setPieces(createInitialPieces());
+                  setSetupTurn('red');
+                }}
+                onFinishSetup={handleFinishSetup}
+              />
+            ) : workspace === 'study' ? (
               /* 默认「复盘分析」双页签：回合棋谱 ↔ 复盘报告 */
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
                 {/* 双页签切换栏 */}
@@ -2226,10 +2809,42 @@ export default function App() {
                       <Award className="w-4 h-4" />
                       <span>复盘报告</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setRightTab('opening')}
+                      className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                        rightTab === 'opening'
+                          ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                          : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                      }`}
+                    >
+                      <span>开局</span>
+                    </button>
                   </div>
                 </div>
 
-                {rightTab === 'moves' ? (
+                {rightTab === 'opening' ? (
+                  <OpeningBookPanel
+                    mode="compact"
+                    pieces={pieces}
+                    turn={turn}
+                    moves={mainMoves}
+                    onPlayMove={executeMoveOnBoard}
+                    onPreviewMove={() => undefined}
+                    onTransferToStudy={() => setRightTab('moves')}
+                    onEnterOpening={() => handleSwitchWorkspace('opening')}
+                  />
+                ) : rightTab === 'moves' ? (
+                  <>
+                  {showEmptyStudy && (
+                    <div className="px-4 py-3 border-b xq-border flex flex-wrap gap-2 text-xs">
+                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-primary cursor-pointer" onClick={handleLoadSample}>载入示例对局</button>
+                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => handleSwitchWorkspace('opening')}>开局研习</button>
+                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => handleOpenModal('fen-pgn', { importMode: 'fen-pgn' })}>导入</button>
+                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => setActiveModal('library')}>棋谱库</button>
+                    </div>
+                  )}
                   <MoveList
                     mainMoves={mainMoves}
                     variationMoves={variationMoves}
@@ -2253,9 +2868,11 @@ export default function App() {
                     }}
                     onOpenGameInfo={() => setActiveModal('game-info')}
                     onToggleFavorite={handleToggleCurrentFavorite}
+                    onSaveGame={handleSaveCurrentGame}
                     onSyncNextExternalMove={handleSyncNextExternalMove}
                     onDisconnectExternal={handleDisconnectExternal}
                   />
+                  </>
                 ) : (
                   <GameReviewPanel
                     moves={mainMoves}
@@ -2317,22 +2934,34 @@ export default function App() {
                   />
                 )}
               </div>
-            )}
+            ) : null}
           </aside>
         )}
       </main>
 
+      {statusMessage ? (
+        <div className="px-4 py-1 text-xs xq-text-secondary border-t xq-border bg-[var(--xq-bg-elevated)] truncate">
+          {statusMessage}
+        </div>
+      ) : null}
       {/* ==================== 4. 底栏 Status ==================== */}
       <StatusBar
         workspace={workspace}
-        isAnalyzing={engineStatus === 'ready' && isAnalyzing}
+        isAnalyzing={workspace === 'study' && engineStatus === 'ready' && isAnalyzing}
+        compareMode={compareMode && bothEnginesLive}
+        primaryEngineName={engineLabel || '皮卡鱼'}
+        secondaryEngineName={compareMode ? secondaryEngineName : ''}
+        engineThreads={threadCount > 0 ? threadCount : undefined}
+        engineHashMb={hashCount > 0 ? hashCount : undefined}
         turn={turn}
         currentPly={currentPly}
         totalPlies={activeMovesList.length}
         inCheckCamp={inCheckCamp}
+        terminalOutcome={terminalOutcome}
+        illegalMoveWarning={illegalMoveWarning}
         isVariationActive={!!variationMoves}
+        isOpeningDrillActive={openingDrillActive}
         advantageSummary={materialStats.advantageSummary}
-        statusMessage={statusMessage}
       />
 
       {/* ==================== 5. 全局对话框套件 ==================== */}
@@ -2355,8 +2984,52 @@ export default function App() {
         currentFen={piecesToFen(pieces, turn)}
         currentPgn={
           exportedPgn ||
-          formatGameToPgn(metadata, activeMovesList, piecesToFen(pieces, turn))
+          formatGameToPgn(
+            metadata,
+            mainMoves,
+            startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn),
+            false
+          )
         }
+        moves={mainMoves}
+        baseFen={startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn)}
+        onSaveCurrentGame={handleSaveCurrentGame}
+        threads={engineThreads}
+        hashMb={engineHashMb}
+        secondaryEnginePath={secondaryEnginePath}
+        onChangeThreads={setEngineThreads}
+        onChangeHashMb={setEngineHashMb}
+        onPickSecondaryEngine={() => {
+          void (async () => {
+            if (!isTauriRuntime()) {
+              setStatusMessage('浏览器预览无法选择第二引擎');
+              return;
+            }
+            const path = await pickEngineBinary();
+            if (!path) return;
+            setSecondaryEnginePath(path);
+            setSecondaryStarted(false);
+          })();
+        }}
+        onDownloadLibraryPgn={(id) => {
+          const n = Number(id);
+          if (!Number.isFinite(n) || n <= 0) return;
+          void gamesExportPgn([n]).then((text) => {
+            if (text) downloadTextFile(`game-${n}.pgn`, text);
+            else setStatusMessage('无法导出该棋谱');
+          });
+        }}
+        onPullConnectMove={async () => {
+          const events = await connectPoll();
+          const hit = events.find((ev) => ev.uci || ev.fen);
+          if (!hit) return '等待新着';
+          const ok = await applyConnectEvent({
+            uci: hit.uci || undefined,
+            fen: hit.fen || undefined,
+            message: hit.message || undefined,
+          });
+          return ok ? '已拉入一手' : '等待新着';
+        }}
         metadata={metadata}
         libraryGames={libraryGames}
         onClose={() => setActiveModal(null)}

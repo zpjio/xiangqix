@@ -10,6 +10,11 @@ interface EnginePanelProps {
   isAnalyzing: boolean;
   threatRadarEnabled: boolean;
   lines: MultiPVLine[];
+  compareMode?: boolean;
+  compareDisabledReason?: string | null;
+  secondaryLines?: MultiPVLine[];
+  secondaryEngineName?: string;
+  onToggleCompare?: () => void;
   /** Hide or mute live-analysis CTA in play/challenge (engine used by bot / hints). */
   workspace?: WorkspaceMode;
   analysisBlockedReason?: string | null;
@@ -21,7 +26,7 @@ interface EnginePanelProps {
   onHoverMultiPVMove: (arrow: MultiPVArrow | null) => void;
 }
 
-export const EnginePanel: React.FC<EnginePanelProps> = ({
+export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   engineStatus,
   installProgress,
   installProgressMessage,
@@ -29,6 +34,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
   isAnalyzing,
   threatRadarEnabled,
   lines,
+  compareMode = false,
+  compareDisabledReason = null,
+  secondaryLines = [],
+  secondaryEngineName = '',
+  onToggleCompare,
   workspace = 'study',
   analysisBlockedReason = null,
   onInstallEngine,
@@ -97,11 +107,22 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
                 <Radar className="w-3.5 h-3.5" />
                 <span>威胁雷达</span>
               </button>
+              <button
+                type="button"
+                onClick={onToggleCompare}
+                disabled={!!compareDisabledReason && !compareMode}
+                title={compareDisabledReason || `对照 ${secondaryEngineName || '第二引擎'}`}
+                className={`px-3 py-1 rounded-md text-[13px] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  compareMode ? 'xq-btn-engine-on' : 'xq-btn-secondary'
+                }`}
+              >
+                {compareMode ? '停止对照' : '对照'}
+              </button>
             </div>
 
             {isAnalyzing && primaryLine ? (
               <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                d={primaryLine.depth} · {primaryLine.nps} kn/s
+                d={primaryLine.depth}
                 {primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''}
               </span>
             ) : (
@@ -122,6 +143,18 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
             </span>
           </>
         )}
+      </div>
+
+      {compareMode && lines[0] && secondaryLines[0] && (
+        <div className="px-4 py-1.5 text-xs border-b xq-border bg-[var(--xq-bg-canvas)]">
+          {lines[0].firstMove.notation === secondaryLines[0].firstMove.notation
+            ? `主引擎与 ${secondaryEngineName || '第二引擎'} 首着一致`
+            : `主引擎 ${lines[0].firstMove.notation} · ${secondaryEngineName || '第二引擎'} ${secondaryLines[0].firstMove.notation}`}
+        </div>
+      )}
+      <div className="px-4 py-1 text-[11px] xq-text-muted border-b xq-border flex gap-3">
+        <span>皮卡鱼 · {engineStatus === 'ready' ? '已就绪' : engineStatus === 'installing' ? '安装中' : '未安装'}</span>
+        <span>{secondaryEngineName ? `第二引擎 · ${secondaryEngineName}` : '第二引擎 · 未指定'}</span>
       </div>
 
       {/* 主体：根据未安装 / 安装中 / 已就绪三种状态呈现 */}
@@ -275,4 +308,4 @@ export const EnginePanel: React.FC<EnginePanelProps> = ({
       )}
     </section>
   );
-};
+});

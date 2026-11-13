@@ -7,10 +7,12 @@ interface XiangqiPieceProps {
   isSelected?: boolean;
   isLastMove?: boolean;
   isInCheck?: boolean;
+  isAlertShaking?: boolean;
   craftStyle: PieceCraftStyle;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   onClick?: () => void;
+  onSelectIntersection?: (row: number, col: number) => void;
   sizeClass?: string;
 }
 
@@ -19,10 +21,12 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
   isSelected = false,
   isLastMove = false,
   isInCheck = false,
+  isAlertShaking = false,
   craftStyle,
   fontScheme,
   useTraditionalChar,
   onClick,
+  onSelectIntersection,
   sizeClass = 'w-full h-full',
 }) => {
   const isRed = piece.camp === 'red';
@@ -72,9 +76,9 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={onClick ?? (() => onSelectIntersection?.(piece.row, piece.col))}
       aria-label={`${isRed ? '红方' : '黑方'}${char}`}
-      className={`group relative rounded-full select-none cursor-pointer flex items-center justify-center transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-[#D4AF37] ${sizeClass} ${getSurfaceClass(
+      className={`group relative rounded-full select-none cursor-pointer flex items-center justify-center transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-[#D4AF37] ${isAlertShaking ? 'animate-illegal-shake' : ''} ${sizeClass} ${getSurfaceClass(
         piece.camp,
         craftStyle
       )} ${

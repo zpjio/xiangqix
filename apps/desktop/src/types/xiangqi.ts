@@ -22,8 +22,8 @@ export interface Position {
   col: number;
 }
 
-/** Engine game-review quality labels (docs/game-review.md). */
-export type MoveQuality = '优' | '良' | '中' | '差' | '错';
+/** Engine game-review quality labels. Best move is 妙; loss bands follow docs/game-review.md. */
+export type MoveQuality = '妙' | '优' | '良' | '缓' | '败';
 
 export interface MoveRecord {
   ply: number;
@@ -32,11 +32,11 @@ export interface MoveRecord {
   to: Position;
   captured?: Piece;
   notation: string; // 如 "炮二平五"
-  /** Red-advantage pawns from engine review (or live analysis); unset until scored. */
+  /** Red-advantage pawns from a real engine review; unset until scored. */
   evalScore?: number;
   mateIn?: number; // 如 +3 表示红杀3
   quality?: MoveQuality;
-  bestAlternative?: string; // 若为差/错着，记录引擎推荐正着
+  bestAlternative?: string;
   bestFrom?: Position;
   bestTo?: Position;
   comment?: string;
@@ -46,7 +46,7 @@ export interface MoveRecord {
 export type BoardTheme = 'xuan-rosewood' | 'imperial-lacquer' | 'song-celadon';
 export type PieceCraftStyle = 'boxwood-ebony' | 'ebony-gilt' | 'mutton-jade';
 export type FontScheme = 'kaiti-serif' | 'calligraphy-brush' | 'seal-script';
-export type AppTheme = 'dark' | 'light';
+export type AppTheme = 'dark' | 'light' | 'eyecare';
 export type FontScale = 'standard' | 'large' | 'xlarge';
 
 export interface ImpactEffect {
@@ -64,7 +64,9 @@ export interface MultiPVArrow {
   scoreText: string;
   notation: string;
   isThreat?: boolean; // 对手威胁雷达虚线箭头
-  isGhostPreview?: boolean; // 鼠标悬停幽灵预览箭头
+  isGhostPreview?: boolean;
+  isSecondaryEngine?: boolean;
+  isConsensus?: boolean;
 }
 
 export interface MultiPVLine {
@@ -83,16 +85,30 @@ export interface MultiPVLine {
   summaryText: string;
 }
 
-// 四大纯粹工作空间 (Top Bar 导航)
 export type WorkspaceMode =
-  | 'study'      // 研习复盘（双栏棋谱 + 无感内联分支 + 整局复盘报告）
-  | 'challenge'  // 古谱闯关（传世残局杀局挑战 + 锦囊提示）
-  | 'play'       // 人机对弈（支持传统让子：平先 / 让先 / 让左马 / 让双马）
-  | 'setup';     // 残局布阵（自由摆子与 FEN 工坊）
+  | 'study'
+  | 'opening'
+  | 'challenge'
+  | 'play'
+  | 'setup';
 
 export type HandicapType = 'even' | 'move-first' | 'left-horse' | 'two-horses';
 export type EngineSkillTier = 'scholar' | 'strategist' | 'grandmaster' | 'deity';
 export type EngineInstallStatus = 'missing' | 'installing' | 'ready';
+export type EngineProtocol = 'UCI' | 'UCCI';
+
+export interface EngineProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  version: string;
+  protocol: EngineProtocol;
+  styleLabel: string;
+  nnueFile: string;
+  sizeMb: number;
+  status: EngineInstallStatus;
+  installProgress: number;
+}
 
 export type ActiveModalId =
   | null
@@ -127,7 +143,9 @@ export interface ClassicalChallengeItem {
   id: string;
   title: string;
   sourceBook: string;
+  bookSeries: string;
   difficulty: '★★☆ · 进阶' | '★★★ · 高难' | '★★★★ · 绝杀';
+  expectedPlies: number;
   objective: string;
   lore: string;
   initialTurn: Camp;
@@ -146,12 +164,96 @@ export interface LibraryGameItem {
   blackPlayer: string;
   event: string;
   date: string;
-  result: '红胜' | '黑胜' | '和棋';
+  result: '红胜' | '黑胜' | '和棋' | '进行中';
   opening: string;
   pliesCount: number;
   accuracyRed: number;
   accuracyBlack: number;
   isFavorite: boolean;
-  category: 'master' | 'ancient' | 'recent';
+  category: 'master' | 'ancient' | 'user' | 'recent';
   fen?: string;
+  baseFen?: string;
+  movesData?: CompactLibraryMove[];
+}
+
+export interface CompactLibraryMove {
+  from: Position;
+  to: Position;
+  evalScore?: number;
+  quality?: MoveQuality;
+}
+
+export type OpeningBookCategory =
+  | '初始布局'
+  | '中炮体系'
+  | '仙人指路'
+  | '飞相局'
+  | '起马局';
+
+export interface OpeningMoveStat {
+  from: Position;
+  to: Position;
+  notation: string;
+  frequencyPct: number;
+  redWinPct: number;
+  drawPct: number;
+  blackWinPct: number;
+  targetOpeningName: string;
+  badge?: '主流' | '稳健' | '激烈' | '陷阱' | '古谱';
+}
+
+export interface OpeningBookNode {
+  positionKey: string;
+  openingName: string;
+  category: OpeningBookCategory;
+  matchKeyword: string;
+  plyDepth: number;
+  totalGames: number;
+  comment: string;
+  nextMoves: OpeningMoveStat[];
+}
+
+export interface OpeningPresetLine {
+  id: string;
+  title: string;
+  category: OpeningBookCategory;
+  matchKeyword: string;
+  difficulty: '基础' | '进阶' | '经典';
+  summary: string;
+  moves: { from: Position; to: Position }[];
+}
+
+export type OpeningPanelSubMode = 'explorer' | 'drill';
+export type OpeningDrillStatus = 'idle' | 'drilling' | 'mistake' | 'completed';
+
+export interface OpeningDrillProgress {
+  bestAccuracyPct: number;
+  completedCount: number;
+  lastPracticedAt: string;
+}
+
+export interface OpeningDrillRuntime {
+  presetId: string;
+  playerCamp: Camp;
+  stepIndex: number;
+  attempts: number;
+  mistakes: number;
+  status: OpeningDrillStatus;
+  feedback: string | null;
+}
+
+export interface CheckSealEffect {
+  id: number;
+  camp: Camp;
+}
+
+export interface CheckAttackLine {
+  from: Position;
+  to: Position;
+}
+
+export interface GameTerminalState {
+  kind: 'checkmate' | 'stalemate';
+  winner: Camp;
+  loser: Camp;
 }

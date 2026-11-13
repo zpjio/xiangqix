@@ -9,7 +9,7 @@ import { parseFen, type Side } from "./fen";
 
 export type GameReviewProfile = "shallow" | "standard";
 
-export type MoveQuality = "优" | "良" | "中" | "差" | "错";
+export type MoveQuality = "妙" | "优" | "良" | "缓" | "败";
 
 export type PlyEval = {
   /** Position after this many plies (0 = start). Red-advantage cp. */
@@ -68,12 +68,11 @@ export type GameReviewRuntime = {
   report: GameReviewReport | null;
 };
 
-/** Default loss thresholds (docs/game-review.md). */
+/** Loss thresholds. 妙 is the engine best move; remaining bands match docs/game-review.md. */
 export const QUALITY_THRESHOLDS = {
   excellent: 30,
   good: 80,
-  fair: 150,
-  poor: 250,
+  inaccuracy: 250,
 } as const;
 
 export function analyzeOptsForProfile(profile: GameReviewProfile): {
@@ -105,11 +104,11 @@ export function analyzeOptsForProfile(profile: GameReviewProfile): {
 }
 
 export function qualityFromLoss(lossCp: number, isBest: boolean): MoveQuality {
-  if (isBest || lossCp < QUALITY_THRESHOLDS.excellent) return "优";
+  if (isBest) return "妙";
+  if (lossCp < QUALITY_THRESHOLDS.excellent) return "优";
   if (lossCp < QUALITY_THRESHOLDS.good) return "良";
-  if (lossCp < QUALITY_THRESHOLDS.fair) return "中";
-  if (lossCp < QUALITY_THRESHOLDS.poor) return "差";
-  return "错";
+  if (lossCp < QUALITY_THRESHOLDS.inaccuracy) return "缓";
+  return "败";
 }
 
 /**
@@ -254,10 +253,10 @@ export function buildReport(
     const b = buckets[phase];
     if (redMoved) {
       b.redLoss.push(ann.lossCp);
-      if (ann.quality === "差" || ann.quality === "错") b.redMistakes += 1;
+      if (ann.quality === "缓" || ann.quality === "败") b.redMistakes += 1;
     } else {
       b.blackLoss.push(ann.lossCp);
-      if (ann.quality === "差" || ann.quality === "错") b.blackMistakes += 1;
+      if (ann.quality === "缓" || ann.quality === "败") b.blackMistakes += 1;
     }
   }
 
@@ -279,7 +278,7 @@ export function buildReport(
   });
 
   const mistakes = annotations.filter(
-    (a) => a.quality === "差" || a.quality === "错",
+    (a) => a.quality === "缓" || a.quality === "败",
   );
 
   return { phases: phaseScores, mistakes };

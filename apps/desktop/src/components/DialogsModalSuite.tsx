@@ -26,10 +26,11 @@ import {
   FontScale,
   GameMetadata,
   LibraryGameItem,
+  MoveRecord,
   PieceCraftStyle,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { INITIAL_FEN } from '../utils/xiangqiRules';
+import { INITIAL_FEN, downloadTextFile, formatGameToPgn, formatGameToWechatText } from '../utils/xiangqiRules';
 import {
   bytesToBase64,
   connectClassifyImage,
@@ -93,39 +94,20 @@ interface DialogsModalSuiteProps {
   /** Exit play → 棋谱分析. */
   onAnalyzeThisGame?: () => void;
   workspace?: WorkspaceMode;
+  moves?: MoveRecord[];
+  baseFen?: string;
+  onSaveCurrentGame?: () => void;
+  onDownloadLibraryPgn?: (id: string) => void;
+  threads?: string;
+  hashMb?: string;
+  secondaryEnginePath?: string;
+  onChangeThreads?: (value: string) => void;
+  onChangeHashMb?: (value: string) => void;
+  onPickSecondaryEngine?: () => void;
+  onPullConnectMove?: () => Promise<string>;
 }
 
-const SAMPLE_IMAGE_RECOGNITIONS: {
-  id: string;
-  title: string;
-  source: string;
-  fen: string;
-  summary: string;
-}[] = [
-  {
-    id: 'img-midgame',
-    title: '中盘车炮激战截图',
-    source: '天天象棋评测室截图',
-    fen: 'r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C4/9/RNBAKABNR w - - 0 8',
-    summary: '识别出 30 枚棋子（红方架中炮过河车，黑方屏风马固防）',
-  },
-  {
-    id: 'img-qixing',
-    title: '《七星聚会》棋书内页',
-    source: '印刷棋谱扫描图',
-    fen: '5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1',
-    summary: '识别出 14 枚棋子（红黑各 7 子，双车一炮对车三卒经典杀局）',
-  },
-  {
-    id: 'img-endgame',
-    title: '车马冷着攻杀实战图',
-    source: 'JJ象棋复盘截图',
-    fen: '3ak4/4a4/4b4/6N2/8R/9/9/9/4p4/3AK4 w - - 0 1',
-    summary: '识别出 9 枚棋子（红方车马联攻黑方双士单象）',
-  },
-];
-
-export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
+export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   activeModal,
   importTab = 'fen-pgn',
   appTheme,
@@ -173,6 +155,17 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
   onStartGameReview,
   onAnalyzeThisGame,
   workspace = 'study',
+  moves = [],
+  baseFen = currentFen,
+  onSaveCurrentGame,
+  onDownloadLibraryPgn,
+  threads = '',
+  hashMb = '',
+  secondaryEnginePath = '',
+  onChangeThreads,
+  onChangeHashMb,
+  onPickSecondaryEngine,
+  onPullConnectMove,
 }) => {
   const [cmdQuery, setCmdQuery] = useState('');
   const [importMode, setImportMode] = useState<'fen-pgn' | 'image'>('fen-pgn');
@@ -184,9 +177,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
 
   // 图片识别状态
   const [imgTurn, setImgTurn] = useState<Camp>('red');
-  const [selectedSampleImgId, setSelectedSampleImgId] = useState<string>(
-    SAMPLE_IMAGE_RECOGNITIONS[0].id
-  );
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [imgPath, setImgPath] = useState<string>('');
   const [imgBase64, setImgBase64] = useState<string | null>(null);
@@ -198,8 +188,13 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
 
   // 棋谱库与元数据编辑状态
   const [metaDraft, setMetaDraft] = useState<GameMetadata>(metadata);
-  const [libCategory, setLibCategory] = useState<'all' | 'favorite' | 'master' | 'ancient'>('all');
+  const [libCategory, setLibCategory] = useState<'all' | 'favorite' | 'master' | 'ancient' | 'user'>('all');
   const [libSearch, setLibSearch] = useState('');
+  const [libResult, setLibResult] = useState<'all' | string>('all');
+  const [libSort, setLibSort] = useState<'date' | 'event'>('date');
+  const [ioPage, setIoPage] = useState<'import' | 'export'>('import');
+  const [annotateExport, setAnnotateExport] = useState(false);
+  const [classifyNote, setClassifyNote] = useState('');
 
 
   // 关于检查更新状态
@@ -321,7 +316,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
       id: 'cmd-theme',
       label: '切换深浅外观主题',
       action: () => {
-        onChangeAppTheme(appTheme === 'dark' ? 'light' : 'dark');
+        onChangeAppTheme(appTheme === 'dark' ? 'light' : appTheme === 'light' ? 'eyecare' : 'dark');
         onClose();
       },
     },
@@ -335,6 +330,8 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
     if (libCategory === 'favorite' && !g.isFavorite) return false;
     if (libCategory === 'master' && g.category !== 'master') return false;
     if (libCategory === 'ancient' && g.category !== 'ancient') return false;
+    if (libCategory === 'user' && g.category !== 'user' && g.category !== 'recent') return false;
+    if (libResult !== 'all' && g.result !== libResult) return false;
     if (libSearch.trim()) {
       const q = libSearch.trim().toLowerCase();
       return (
@@ -345,7 +342,10 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
       );
     }
     return true;
-  });
+  }).slice().sort((a, b) =>
+    libSort === 'event' ? a.event.localeCompare(b.event) : b.date.localeCompare(a.date)
+  );
+  const hasAnnotations = moves.some((m) => typeof m.evalScore === 'number' || !!m.quality);
 
   return (
     <div
@@ -412,13 +412,14 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                 <div className="flex items-center gap-1.5 text-xs">
                   {(
                     [
-                      { id: 'all', label: '全部棋谱' },
+                      { id: 'all', label: `全部 (${libraryGames.length})` },
                       {
                         id: 'favorite',
-                        label: `★ 我的收藏 (${libraryGames.filter((g) => g.isFavorite).length})`,
+                        label: `收藏 (${libraryGames.filter((g) => g.isFavorite).length})`,
                       },
-                      { id: 'master', label: '现代名局' },
-                      { id: 'ancient', label: '古谱名局' },
+                      { id: 'master', label: `现代 (${libraryGames.filter((g) => g.category === 'master').length})` },
+                      { id: 'ancient', label: `古谱 (${libraryGames.filter((g) => g.category === 'ancient').length})` },
+                      { id: 'user', label: `自存 (${libraryGames.filter((g) => g.category === 'user' || g.category === 'recent').length})` },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -443,6 +444,44 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
               </button>
             </div>
 
+            <button
+              type="button"
+              className="w-full text-left text-xs px-3 py-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+              onClick={() => {
+                onSwitchWorkspace('opening');
+                onClose();
+              }}
+            >
+              开局定式在「开局研习」。这里只列出已保存的真实棋谱，当前 {libraryGames.length} 局。
+            </button>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <select
+                value={libResult}
+                onChange={(e) => setLibResult(e.target.value)}
+                className="px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+              >
+                <option value="all">全部结果</option>
+                <option value="红胜">红胜</option>
+                <option value="黑胜">黑胜</option>
+                <option value="和棋">和棋</option>
+                <option value="进行中">进行中</option>
+              </select>
+              <select
+                value={libSort}
+                onChange={(e) => setLibSort(e.target.value as 'date' | 'event')}
+                className="px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+              >
+                <option value="date">按日期</option>
+                <option value="event">按赛事</option>
+              </select>
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-md xq-btn-primary cursor-pointer"
+                onClick={() => onSaveCurrentGame?.()}
+              >
+                保存当前对局
+              </button>
+            </div>
             <div className="relative text-xs">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 xq-text-muted" />
               <input
@@ -511,6 +550,13 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => onDownloadLibraryPgn?.(game.id)}
+                        className="px-2 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                      >
+                        .pgn
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => onDeleteLibraryGame(game.id)}
                         className="p-1.5 rounded-md xq-btn-danger cursor-pointer"
                       >
@@ -564,6 +610,40 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
 
             {importMode === 'fen-pgn' ? (
               <div className="space-y-3.5 text-xs">
+                <div className="flex gap-2">
+                  <button type="button" className={`px-3 py-1 rounded-md cursor-pointer ${ioPage === 'import' ? 'xq-btn-option-active' : 'xq-btn-option'}`} onClick={() => setIoPage('import')}>导入</button>
+                  <button type="button" className={`px-3 py-1 rounded-md cursor-pointer ${ioPage === 'export' ? 'xq-btn-option-active' : 'xq-btn-option'}`} onClick={() => setIoPage('export')}>导出</button>
+                </div>
+                {ioPage === 'export' ? (
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={hasAnnotations && annotateExport}
+                        disabled={!hasAnnotations}
+                        onChange={(e) => setAnnotateExport(e.target.checked)}
+                      />
+                      <span>{hasAnnotations ? '导出时写入已有评分与着法质量' : '当前没有评分或质量，不能写入批注'}</span>
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => {
+                        const text = formatGameToPgn(metadata, moves, baseFen, hasAnnotations && annotateExport);
+                        navigator.clipboard?.writeText(text);
+                        downloadTextFile('xiangqi.pgn', text);
+                      }}>下载 .pgn</button>
+                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => {
+                        navigator.clipboard?.writeText(currentFen);
+                        downloadTextFile('xiangqi.fen', currentFen);
+                      }}>下载 .fen</button>
+                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(formatGameToPgn(metadata, moves, baseFen, hasAnnotations && annotateExport))}>复制 PGN</button>
+                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(currentFen)}>复制 FEN</button>
+                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(formatGameToWechatText(metadata, moves, baseFen))}>微信文本</button>
+                    </div>
+                    <p className="xq-text-muted break-all">[FEN] 使用局面起始编码，见导出文本。</p>
+                  </div>
+                ) : null}
+                {ioPage === 'import' ? (
+                <>
                 {/* FEN 区 */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -704,6 +784,8 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                     载入到棋盘
                   </button>
                 </div>
+                </>
+                ) : null}
               </div>
             ) : (
               /* 图片识别局面（极简一键识图：拖入/粘贴/选图 + 红黑先行 + 载入） */
@@ -786,37 +868,16 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                           setUploadedFileName(picked.split(/[/\\]/).pop() ?? picked);
                           setImgError('');
                         } else if (!isTauriRuntime()) {
-                          setImgError('预览无法选文件 · 可粘贴图片或试用示例');
+                          setImgError('浏览器预览无法选文件');
                         }
                       })();
                     }}
                   >
                     桌面选图…
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextIdx =
-                        (SAMPLE_IMAGE_RECOGNITIONS.findIndex(
-                          (s) => s.id === selectedSampleImgId
-                        ) +
-                          1) %
-                        SAMPLE_IMAGE_RECOGNITIONS.length;
-                      const sample = SAMPLE_IMAGE_RECOGNITIONS[nextIdx];
-                      setSelectedSampleImgId(sample.id);
-                      const baseFen = sample.fen.split(' ')[0];
-                      const finalFen = `${baseFen} ${imgTurn === 'red' ? 'w' : 'b'} - - 0 1`;
-                      onApplyFen(finalFen);
-                      onStatus?.(`已载入示例局面（非识图）：${sample.title}`);
-                      onSwitchWorkspace('study');
-                      onClose();
-                    }}
-                    className="text-xs text-[var(--xq-accent-gold)] font-medium hover:underline cursor-pointer"
-                  >
-                    载入示例局面
-                  </button>
                 </div>
                 {imgError ? <p className="text-red-400">{imgError}</p> : null}
+                {classifyNote ? <p className="text-xs xq-text-secondary break-all">{classifyNote}</p> : null}
                 <div className="flex items-center justify-between pt-2 border-t xq-border gap-3">
                   <div className="flex items-center gap-1.5">
                     <button
@@ -855,9 +916,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                           setImgError('');
                           try {
                             if (!imgPath && !imgBase64) {
-                              setImgError(
-                                '请先选图或粘贴截图；示例局面请点「载入示例局面」',
-                              );
+                              setImgError('请先选图或粘贴截图');
                               return;
                             }
                             const result = await connectClassifyImage({
@@ -867,8 +926,11 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                               side: imgTurn === 'red' ? 'w' : 'b',
                             });
                             onApplyFen(result.fen);
+                            setClassifyNote(
+                              `fen ${result.fen} · 棋子 ${result.pieceCount} · 空位 ${result.emptyCount}`
+                            );
                             onStatus?.(
-                              `识图成功 · ${result.pieceCount} 子 · 本地模板匹配`,
+                              `fen ${result.fen} · 棋子 ${result.pieceCount} · 空位 ${result.emptyCount}`
                             );
                             onSwitchWorkspace('study');
                             onClose();
@@ -900,6 +962,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
             onUpdateConnectState={onUpdateConnectState}
             onConnectedEnterStudy={() => onSwitchWorkspace('study')}
             onStatus={onStatus}
+            onPullOnce={onPullConnectMove}
           />
         )}
 
@@ -1069,7 +1132,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
                 <div className="font-semibold text-xs xq-text-secondary">界面主题（与顶栏按钮同步）</div>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={() => onChangeAppTheme('dark')}
@@ -1077,7 +1140,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                       appTheme === 'dark' ? 'xq-btn-option-active' : 'xq-btn-option'
                     }`}
                   >
-                    深色模式
+                    深色
                   </button>
                   <button
                     type="button"
@@ -1086,7 +1149,16 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                       appTheme === 'light' ? 'xq-btn-option-active' : 'xq-btn-option'
                     }`}
                   >
-                    浅色模式
+                    浅色
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeAppTheme('eyecare')}
+                    className={`py-1.5 rounded-md text-xs cursor-pointer ${
+                      appTheme === 'eyecare' ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    护眼
                   </button>
                 </div>
               </div>
@@ -1245,6 +1317,37 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
                 />
               </label>
             </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="xq-text-secondary">线程 Threads</span>
+                <input
+                  value={threads}
+                  onChange={(e) => onChangeThreads?.(e.target.value)}
+                  className="w-full px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+                  placeholder="留空则不改引擎选项"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="xq-text-secondary">哈希 Hash MB</span>
+                <input
+                  value={hashMb}
+                  onChange={(e) => onChangeHashMb?.(e.target.value)}
+                  className="w-full px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+                  placeholder="留空则不改引擎选项"
+                />
+              </label>
+              <div className="col-span-2 flex items-center gap-2">
+                <span className="xq-text-secondary shrink-0">第二引擎</span>
+                <span className="truncate flex-1">{secondaryEnginePath || '未指定可执行文件'}</span>
+                <button
+                  type="button"
+                  className="px-2 py-1 rounded-md xq-btn-secondary cursor-pointer"
+                  onClick={() => onPickSecondaryEngine?.()}
+                >
+                  选择
+                </button>
+              </div>
+            </div>
 
             {/* 底部内嵌关于栏 + 完成按钮 */}
             <div className="pt-2.5 border-t xq-border flex items-center justify-between gap-2">
@@ -1307,4 +1410,4 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = ({
       </div>
     </div>
   );
-};
+});

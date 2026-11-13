@@ -14,11 +14,12 @@ interface MoveListProps {
   onDiscardVariation: () => void;
   onOpenGameInfo: () => void;
   onToggleFavorite: () => void;
+  onSaveGame?: () => void;
   onSyncNextExternalMove?: () => void;
   onDisconnectExternal?: () => void;
 }
 
-export const MoveList: React.FC<MoveListProps> = ({
+export const MoveList: React.FC<MoveListProps> = React.memo(({
   mainMoves,
   variationMoves,
   branchOriginPly,
@@ -30,21 +31,22 @@ export const MoveList: React.FC<MoveListProps> = ({
   onDiscardVariation,
   onOpenGameInfo,
   onToggleFavorite,
+  onSaveGame,
   onSyncNextExternalMove,
   onDisconnectExternal,
 }) => {
   const getQualityBadgeStyle = (q?: MoveQuality) => {
     switch (q) {
+      case '妙':
+        return 'text-[var(--xq-badge-best)] border-[var(--xq-badge-best)]/40 bg-[var(--xq-badge-best)]/12 font-semibold';
       case '优':
-        return 'text-[#10B981] border-[#10B981]/30 bg-[#10B981]/8';
+        return 'text-[var(--xq-badge-good)] border-[var(--xq-badge-good)]/35 bg-[var(--xq-badge-good)]/10';
       case '良':
         return 'xq-text-secondary border-[var(--xq-border-subtle)] bg-[var(--xq-bg-elevated)]';
-      case '中':
-        return 'text-[#F59E0B] border-[#F59E0B]/35 bg-[#F59E0B]/10 font-medium';
-      case '差':
-        return 'text-[#F59E0B] border-[#F59E0B]/40 bg-[#F59E0B]/12 font-medium';
-      case '错':
-        return 'text-[#EF4444] border-[#EF4444]/50 bg-[#EF4444]/15 font-semibold';
+      case '缓':
+        return 'text-[var(--xq-badge-mistake)] border-[var(--xq-badge-mistake)]/40 bg-[var(--xq-badge-mistake)]/12 font-medium';
+      case '败':
+        return 'text-[var(--xq-badge-blunder)] border-[var(--xq-badge-blunder)]/50 bg-[var(--xq-badge-blunder)]/15 font-semibold';
       default:
         return '';
     }
@@ -84,10 +86,19 @@ export const MoveList: React.FC<MoveListProps> = ({
           <span className="text-xs xq-text-secondary">{metadata.opening}</span>
         </button>
 
+        <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onSaveGame}
+          title="保存或更新棋谱库中的本局"
+          className="px-2.5 py-1 rounded-md cursor-pointer flex items-center gap-1.5 text-xs xq-btn-secondary"
+        >
+          <span>保存</span>
+        </button>
         <button
           type="button"
           onClick={onToggleFavorite}
-          title={metadata.isFavorite ? '已收藏至棋谱库（点击取消）' : '收藏本局至棋谱库'}
+          title={metadata.isFavorite ? '已收藏' : '仅对已保存的棋谱收藏'}
           className={`px-2.5 py-1 rounded-md cursor-pointer flex items-center gap-1.5 text-xs shrink-0 ${
             metadata.isFavorite ? 'xq-btn-option-active' : 'xq-btn-secondary'
           }`}
@@ -99,6 +110,7 @@ export const MoveList: React.FC<MoveListProps> = ({
           />
           <span>{metadata.isFavorite ? '已收藏' : '收藏'}</span>
         </button>
+        </div>
       </div>
 
       {/* 若处于外部平台连线观棋中，在棋谱顶部显示轻量连线同步条 */}
@@ -349,4 +361,4 @@ export const MoveList: React.FC<MoveListProps> = ({
       </div>
     </div>
   );
-};
+});

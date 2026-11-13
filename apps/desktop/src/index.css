@@ -1,133 +1,196 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
-/* ============================================================================
-   象棋X (XiangqiX) 设计简报 §8 标准 Token 体系 (--xq-* & xq-*)
-   支持 html[data-theme="dark"] (紫檀夜案) 与 html[data-theme="light"] (宣纸书斋)
-   ============================================================================ */
+/* Three themes: dark #161514, light #EAECE8, eyecare #E5DEC9. */
 
 :root,
 html[data-theme="dark"] {
-  --xq-bg-canvas: #121316;
-  --xq-bg-surface: #181A1F;
-  --xq-bg-elevated: #21242C;
-  --xq-bg-hover: #2A2E38;
-  --xq-bg-active: #323744;
-  --xq-bg-backdrop: rgba(9, 10, 13, 0.72);
+  --xq-bg-canvas: #161514;
+  --xq-bg-surface: #1E1C1A;
+  --xq-bg-elevated: #262320;
+  --xq-bg-hover: #312C28;
+  --xq-bg-active: #3A342E;
+  --xq-bg-backdrop: rgba(12, 10, 8, 0.72);
 
-  --xq-text-primary: #F3F4F6;
-  --xq-text-secondary: #A1A7B3;
-  --xq-text-muted: #6E7685;
-  --xq-text-inverse: #121316;
+  --xq-text-primary: #F4EFE6;
+  --xq-text-secondary: #C4B8A8;
+  --xq-text-muted: #8C8174;
+  --xq-text-inverse: #161514;
 
-  --xq-border-subtle: rgba(255, 255, 255, 0.09);
-  --xq-border-strong: rgba(255, 255, 255, 0.18);
+  --xq-border-subtle: rgba(244, 239, 230, 0.1);
+  --xq-border-strong: rgba(244, 239, 230, 0.2);
 
-  --xq-accent-primary: #D49B35;
-  --xq-accent-primary-hover: #E0A842;
-  --xq-accent-gold: #E5A93C;
-  --xq-accent-jade: #10B981;
+  --xq-accent-primary: #C9963A;
+  --xq-accent-primary-hover: #DBA84A;
+  --xq-accent-gold: #E0B15A;
+  --xq-accent-jade: #3D9A78;
+  --xq-accent-azure: #4C8DDB;
+  --xq-accent-crimson: #D15A4E;
+  --xq-accent-amber: #D08A3A;
 
-  /* 统一按钮语义变量 (Dark) */
-  --xq-btn-primary-bg: #D49B35;
-  --xq-btn-primary-hover: #E0A842;
-  --xq-btn-primary-text: #121316;
-  --xq-btn-primary-border: #E5B55A;
+  --xq-btn-primary-bg: #C9963A;
+  --xq-btn-primary-hover: #DBA84A;
+  --xq-btn-primary-text: #161514;
+  --xq-btn-primary-border: #E0B15A;
 
-  --xq-btn-secondary-bg: #22262F;
-  --xq-btn-secondary-hover: #2C313D;
-  --xq-btn-secondary-text: #E5E7EB;
-  --xq-btn-secondary-border: rgba(255, 255, 255, 0.12);
+  --xq-btn-secondary-bg: #262320;
+  --xq-btn-secondary-hover: #312C28;
+  --xq-btn-secondary-text: #F4EFE6;
+  --xq-btn-secondary-border: rgba(244, 239, 230, 0.14);
 
-  --xq-btn-option-bg: #1A1D24;
-  --xq-btn-option-hover: #242832;
-  --xq-btn-option-text: #A1A7B3;
-  --xq-btn-option-border: rgba(255, 255, 255, 0.09);
+  --xq-btn-option-bg: #1E1C1A;
+  --xq-btn-option-hover: #312C28;
+  --xq-btn-option-text: #C4B8A8;
+  --xq-btn-option-border: rgba(244, 239, 230, 0.1);
 
-  --xq-btn-option-active-bg: rgba(212, 155, 53, 0.18);
-  --xq-btn-option-active-text: #F5C45E;
-  --xq-btn-option-active-border: #D49B35;
+  --xq-btn-option-active-bg: rgba(224, 177, 90, 0.18);
+  --xq-btn-option-active-text: #F0C56E;
+  --xq-btn-option-active-border: #E0B15A;
 
-  --xq-mode-explore: #E5A93C;
-  --xq-mode-play: #10B981;
-  --xq-mode-setup: #F59E0B;
-  --xq-mode-connect: #3B82F6;
+  --xq-eval-red: #C4453C;
+  --xq-eval-black: #2A2622;
+  --xq-frame-shadow: 0 18px 36px -12px rgba(0, 0, 0, 0.65);
 
-  --xq-eval-red: #C8372D;
-  --xq-eval-black: #27272A;
+  --xq-badge-best: #3D9A78;
+  --xq-badge-good: #6FBF8A;
+  --xq-badge-inaccuracy: #D08A3A;
+  --xq-badge-mistake: #E08A3C;
+  --xq-badge-blunder: #D15A4E;
 
-  --xq-badge-best: #10B981;
-  --xq-badge-good: #34D399;
-  --xq-badge-inaccuracy: #F59E0B;
-  --xq-badge-mistake: #F97316;
-  --xq-badge-blunder: #EF4444;
-
-  --xq-font-scale: 1;
+  --xq-engraved-red: #E7B2A4;
+  --xq-engraved-gold: #E4C27A;
+  --xq-piece-boxwood-2: #C4A36A;
+  --xq-piece-ebony-2: #2A211C;
 }
 
 html[data-theme="light"] {
-  --xq-bg-canvas: #F2F4F7;
-  --xq-bg-surface: #FFFFFF;
-  --xq-bg-elevated: #F8FAFC;
-  --xq-bg-hover: #EDF1F7;
-  --xq-bg-active: #E2E8F0;
-  --xq-bg-backdrop: rgba(15, 23, 42, 0.42);
+  --xq-bg-canvas: #EAECE8;
+  --xq-bg-surface: #F7F8F6;
+  --xq-bg-elevated: #FFFFFF;
+  --xq-bg-hover: #E1E4DE;
+  --xq-bg-active: #D5D9D2;
+  --xq-bg-backdrop: rgba(28, 27, 25, 0.4);
 
-  --xq-text-primary: #18181B;
-  --xq-text-secondary: #475569;
-  --xq-text-muted: #64748B;
-  --xq-text-inverse: #FFFFFF;
+  --xq-text-primary: #1C1B19;
+  --xq-text-secondary: #4A453E;
+  --xq-text-muted: #6E675E;
+  --xq-text-inverse: #F7F8F6;
 
-  --xq-border-subtle: rgba(15, 23, 42, 0.1);
-  --xq-border-strong: rgba(15, 23, 42, 0.2);
+  --xq-border-subtle: rgba(28, 27, 25, 0.1);
+  --xq-border-strong: rgba(28, 27, 25, 0.2);
 
-  --xq-accent-primary: #B47814;
-  --xq-accent-primary-hover: #9A650E;
-  --xq-accent-gold: #9A6708;
-  --xq-accent-jade: #059669;
+  --xq-accent-primary: #8C5E12;
+  --xq-accent-primary-hover: #744E0E;
+  --xq-accent-gold: #8C5E12;
+  --xq-accent-jade: #1F7A56;
+  --xq-accent-azure: #2C6CB3;
+  --xq-accent-crimson: #B4332C;
+  --xq-accent-amber: #A86A18;
 
-  /* 统一按钮语义变量 (Light) */
-  --xq-btn-primary-bg: #B47814;
-  --xq-btn-primary-hover: #9A650E;
-  --xq-btn-primary-text: #FFFFFF;
-  --xq-btn-primary-border: #9A650E;
+  --xq-btn-primary-bg: #8C5E12;
+  --xq-btn-primary-hover: #744E0E;
+  --xq-btn-primary-text: #F7F4EC;
+  --xq-btn-primary-border: #744E0E;
 
-  --xq-btn-secondary-bg: #FFFFFF;
-  --xq-btn-secondary-hover: #F1F5F9;
-  --xq-btn-secondary-text: #1E293B;
-  --xq-btn-secondary-border: rgba(15, 23, 42, 0.16);
+  --xq-btn-secondary-bg: #F7F8F6;
+  --xq-btn-secondary-hover: #E1E4DE;
+  --xq-btn-secondary-text: #1C1B19;
+  --xq-btn-secondary-border: rgba(28, 27, 25, 0.16);
 
-  --xq-btn-option-bg: #F8FAFC;
-  --xq-btn-option-hover: #EEF2F6;
-  --xq-btn-option-text: #475569;
-  --xq-btn-option-border: rgba(15, 23, 42, 0.12);
+  --xq-btn-option-bg: #F7F8F6;
+  --xq-btn-option-hover: #E1E4DE;
+  --xq-btn-option-text: #4A453E;
+  --xq-btn-option-border: rgba(28, 27, 25, 0.12);
 
-  --xq-btn-option-active-bg: rgba(180, 120, 20, 0.13);
-  --xq-btn-option-active-text: #855506;
-  --xq-btn-option-active-border: #B47814;
+  --xq-btn-option-active-bg: rgba(140, 94, 18, 0.14);
+  --xq-btn-option-active-text: #6E480C;
+  --xq-btn-option-active-border: #8C5E12;
 
-  --xq-mode-explore: #9A6708;
-  --xq-mode-play: #059669;
-  --xq-mode-setup: #D97706;
-  --xq-mode-connect: #2563EB;
+  --xq-eval-red: #B4332C;
+  --xq-eval-black: #2A2622;
+  --xq-frame-shadow: 0 16px 28px -14px rgba(40, 32, 20, 0.35);
 
-  --xq-eval-red: #B82925;
-  --xq-eval-black: #27272A;
+  --xq-badge-best: #1F7A56;
+  --xq-badge-good: #2E8B62;
+  --xq-badge-inaccuracy: #A86A18;
+  --xq-badge-mistake: #B56A22;
+  --xq-badge-blunder: #B4332C;
+
+  --xq-engraved-red: #9C2E28;
+  --xq-engraved-gold: #8A6420;
+  --xq-piece-boxwood-2: #E6D2A4;
+  --xq-piece-ebony-2: #2C241E;
+}
+
+html[data-theme="eyecare"] {
+  --xq-bg-canvas: #E5DEC9;
+  --xq-bg-surface: #EFE6D2;
+  --xq-bg-elevated: #F6F0E0;
+  --xq-bg-hover: #E4D8BE;
+  --xq-bg-active: #D9CBAE;
+  --xq-bg-backdrop: rgba(58, 50, 38, 0.4);
+
+  --xq-text-primary: #3A3226;
+  --xq-text-secondary: #5C5142;
+  --xq-text-muted: #7A6E5C;
+  --xq-text-inverse: #F6F0E0;
+
+  --xq-border-subtle: rgba(58, 50, 38, 0.12);
+  --xq-border-strong: rgba(58, 50, 38, 0.22);
+
+  --xq-accent-primary: #8A5A16;
+  --xq-accent-primary-hover: #734A10;
+  --xq-accent-gold: #8A5A16;
+  --xq-accent-jade: #3E6B45;
+  --xq-accent-azure: #3D6488;
+  --xq-accent-crimson: #9A4036;
+  --xq-accent-amber: #9A6A28;
+
+  --xq-btn-primary-bg: #8A5A16;
+  --xq-btn-primary-hover: #734A10;
+  --xq-btn-primary-text: #F6F0E0;
+  --xq-btn-primary-border: #734A10;
+
+  --xq-btn-secondary-bg: #F6F0E0;
+  --xq-btn-secondary-hover: #E4D8BE;
+  --xq-btn-secondary-text: #3A3226;
+  --xq-btn-secondary-border: rgba(58, 50, 38, 0.16);
+
+  --xq-btn-option-bg: #F6F0E0;
+  --xq-btn-option-hover: #E4D8BE;
+  --xq-btn-option-text: #5C5142;
+  --xq-btn-option-border: rgba(58, 50, 38, 0.12);
+
+  --xq-btn-option-active-bg: rgba(138, 90, 22, 0.16);
+  --xq-btn-option-active-text: #6A4410;
+  --xq-btn-option-active-border: #8A5A16;
+
+  --xq-eval-red: #9A4036;
+  --xq-eval-black: #3A3226;
+  --xq-frame-shadow: 0 16px 28px -14px rgba(70, 52, 28, 0.35);
+
+  --xq-badge-best: #3E6B45;
+  --xq-badge-good: #4E7C56;
+  --xq-badge-inaccuracy: #9A6A28;
+  --xq-badge-mistake: #A86A30;
+  --xq-badge-blunder: #9A4036;
+
+  --xq-engraved-red: #8C342C;
+  --xq-engraved-gold: #7A5A18;
+  --xq-piece-boxwood-2: #E4D0A2;
+  --xq-piece-ebony-2: #3A3026;
 }
 
 html[data-font-scale="standard"] {
-  --xq-font-scale: 1;
   font-size: 16px;
 }
 
 html[data-font-scale="large"] {
-  --xq-font-scale: 1.0625;
-  font-size: 17px;
+  font-size: 18px;
 }
 
 html[data-font-scale="xlarge"] {
-  --xq-font-scale: 1.125;
-  font-size: 18px;
+  font-size: 20px;
 }
 
 @layer base {
@@ -142,7 +205,6 @@ html[data-font-scale="xlarge"] {
   }
 }
 
-/* 字体工具类 */
 .font-calligraphy {
   font-family: "Ma Shan Zheng", "Kaiti SC", "STKaiti", serif;
 }
@@ -156,11 +218,18 @@ html[data-font-scale="xlarge"] {
 }
 
 .font-mono-tabular {
-  font-family: "JetBrains Mono", monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* 语义化壳层工具类 (xq-*) */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .xq-canvas {
   background-color: var(--xq-bg-canvas);
   color: var(--xq-text-primary);
@@ -198,13 +267,11 @@ html[data-font-scale="xlarge"] {
   color: var(--xq-text-muted);
 }
 
-/* ==================== 全局统一按钮规范体系 (适配 Dark / Light 双主题) ==================== */
 .xq-btn-primary {
   background-color: var(--xq-btn-primary-bg);
   color: var(--xq-btn-primary-text);
   border: 1px solid var(--xq-btn-primary-border);
   font-weight: 600;
-  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
 }
 
 .xq-btn-primary:hover:not(:disabled) {
@@ -216,7 +283,6 @@ html[data-font-scale="xlarge"] {
   color: var(--xq-btn-secondary-text);
   border: 1px solid var(--xq-btn-secondary-border);
   font-weight: 500;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .xq-btn-secondary:hover:not(:disabled) {
@@ -228,7 +294,6 @@ html[data-font-scale="xlarge"] {
   color: var(--xq-btn-option-text);
   border: 1px solid var(--xq-btn-option-border);
   font-weight: 500;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .xq-btn-option:hover:not(:disabled) {
@@ -241,191 +306,165 @@ html[data-font-scale="xlarge"] {
   color: var(--xq-btn-option-active-text);
   border: 1px solid var(--xq-btn-option-active-border);
   font-weight: 600;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .xq-btn-engine-on {
-  background-color: #059669;
-  color: #FFFFFF;
-  border: 1px solid #047857;
+  background-color: var(--xq-accent-jade);
+  color: #F4EFE2;
+  border: 1px solid var(--xq-accent-jade);
   font-weight: 600;
-  transition: background-color 150ms ease;
-}
-
-.xq-btn-engine-on:hover:not(:disabled) {
-  background-color: #047857;
 }
 
 .xq-btn-danger {
-  background-color: rgba(239, 68, 68, 0.12);
-  color: #EF4444;
-  border: 1px solid rgba(239, 68, 68, 0.4);
+  background-color: color-mix(in srgb, var(--xq-accent-crimson) 14%, transparent);
+  color: var(--xq-accent-crimson);
+  border: 1px solid color-mix(in srgb, var(--xq-accent-crimson) 40%, transparent);
   font-weight: 500;
-  transition: background-color 150ms ease;
 }
 
-.xq-btn-danger:hover:not(:disabled) {
-  background-color: rgba(239, 68, 68, 0.22);
-}
-
-/* ==================== 《象棋考工》棋子立体木雕旋纹与阴刻内阴影 ==================== */
 .piece-token-red {
-  background: radial-gradient(
-    circle at 32% 28%,
-    #F3DFC1 0%,
-    #DFC196 42%,
-    #C5A06E 78%,
-    #9C784C 100%
-  );
+  background: radial-gradient(circle at 32% 28%, #F3DFC1 0%, #DFC196 42%, #C5A06E 78%, #9C784C 100%);
   box-shadow:
     0 6px 12px -2px rgba(15, 8, 4, 0.72),
-    0 2px 4px rgba(15, 8, 4, 0.55),
     inset 0 2px 3px rgba(255, 248, 231, 0.75),
     inset 0 -3px 6px rgba(92, 60, 28, 0.65);
 }
 
 .piece-token-black {
-  background: radial-gradient(
-    circle at 32% 28%,
-    #3D3530 0%,
-    #26201D 45%,
-    #181412 80%,
-    #0E0B0A 100%
-  );
+  background: radial-gradient(circle at 32% 28%, #3D3530 0%, #26201D 45%, #181412 80%, #0E0B0A 100%);
   box-shadow:
     0 6px 12px -2px rgba(10, 6, 3, 0.8),
-    0 2px 4px rgba(10, 6, 3, 0.6),
     inset 0 2px 3px rgba(255, 255, 255, 0.18),
     inset 0 -3px 6px rgba(0, 0, 0, 0.85);
 }
 
 .piece-ebony-red {
-  background: radial-gradient(
-    circle at 32% 28%,
-    #4E1E1B 0%,
-    #361210 48%,
-    #240A09 82%,
-    #160504 100%
-  );
+  background: radial-gradient(circle at 32% 28%, #4E1E1B 0%, #361210 48%, #240A09 82%, #160504 100%);
   box-shadow:
     0 6px 12px -2px rgba(10, 6, 3, 0.8),
-    0 2px 4px rgba(10, 6, 3, 0.6),
     inset 0 2px 3px rgba(255, 200, 180, 0.22),
     inset 0 -3px 6px rgba(0, 0, 0, 0.85);
 }
 
 .piece-jade-red,
 .piece-jade-black {
-  background: radial-gradient(
-    circle at 32% 28%,
-    #FAF6EE 0%,
-    #ECE4D4 48%,
-    #D6CBB8 84%,
-    #B8AA93 100%
-  );
+  background: radial-gradient(circle at 32% 28%, #FAF6EE 0%, #ECE4D4 48%, #D6CBB8 84%, #B8AA93 100%);
   box-shadow:
     0 6px 12px -2px rgba(20, 14, 8, 0.65),
-    0 2px 4px rgba(20, 14, 8, 0.45),
     inset 0 2px 4px rgba(255, 255, 255, 0.9),
     inset 0 -3px 6px rgba(130, 115, 95, 0.5);
 }
 
 .engraved-red-char {
   color: #A62222;
-  text-shadow:
-    0 1px 0 rgba(255, 245, 225, 0.7),
-    0 -1px 1px rgba(70, 10, 10, 0.65);
+  text-shadow: 0 1px 0 rgba(255, 245, 225, 0.7), 0 -1px 1px rgba(70, 10, 10, 0.65);
 }
 
 .engraved-gold-char {
   color: #DFB654;
-  text-shadow:
-    0 1px 1px rgba(0, 0, 0, 0.85),
-    0 0 6px rgba(212, 175, 55, 0.25);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
 }
 
 .engraved-crimson-gold-char {
   color: #E85D4A;
-  text-shadow:
-    0 1px 1px rgba(0, 0, 0, 0.9),
-    0 0 6px rgba(232, 93, 74, 0.3);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.9);
 }
 
 .engraved-ink-char {
   color: #1C1917;
-  text-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.75),
-    0 -1px 1px rgba(0, 0, 0, 0.5);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.75), 0 -1px 1px rgba(0, 0, 0, 0.5);
 }
 
 .zitan-board-frame {
   background: linear-gradient(145deg, #362219 0%, #241610 50%, #1B100C 100%);
   box-shadow:
-    0 18px 36px -10px rgba(0, 0, 0, 0.68),
-    0 6px 16px -4px rgba(0, 0, 0, 0.5),
+    var(--xq-frame-shadow),
     inset 0 1px 2px rgba(212, 175, 55, 0.28),
     inset 0 -2px 4px rgba(0, 0, 0, 0.8);
 }
 
-/* ==================== 落子物理碰撞：朱砂粉尘与木屑散落特效 ==================== */
 @keyframes xiangqi-dust-scatter {
-  0% {
-    opacity: 0.95;
-    transform: translate3d(0, 0, 0) scale(0.45) rotate(0deg);
-  }
+  0% { opacity: 0.95; transform: translate3d(0, 0, 0) scale(0.45) rotate(0deg); }
   28% {
     opacity: 0.92;
-    transform: translate3d(calc(var(--tx) * 0.68), calc(var(--ty) * 0.68), 0)
-      scale(var(--scale, 1)) rotate(calc(var(--rot) * 0.6));
+    transform: translate3d(calc(var(--tx) * 0.68), calc(var(--ty) * 0.68), 0) scale(var(--scale, 1)) rotate(calc(var(--rot) * 0.6));
   }
-  100% {
-    opacity: 0;
-    transform: translate3d(var(--tx), var(--ty), 0) scale(0.15) rotate(var(--rot));
-  }
+  100% { opacity: 0; transform: translate3d(var(--tx), var(--ty), 0) scale(0.15) rotate(var(--rot)); }
 }
 
 @keyframes xiangqi-impact-ring {
-  0% {
-    opacity: 0.82;
-    transform: scale(0.65);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
+  0% { opacity: 0.82; transform: scale(0.65); }
+  100% { opacity: 0; transform: scale(1.65); }
 }
 
 @keyframes xiangqi-piece-land {
-  0% {
-    transform: translate3d(0, -7px, 0) scale(1.14);
-  }
-  55% {
-    transform: translate3d(0, 1px, 0) scale(0.97);
-  }
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+  0% { transform: translate3d(0, -7px, 0) scale(1.14); }
+  55% { transform: translate3d(0, 1px, 0) scale(0.97); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes xiangqi-check-seal {
+  0% { opacity: 0; transform: scale(0.86) rotate(-6deg); }
+  16% { opacity: 1; transform: scale(1.05) rotate(1deg); }
+  72% { opacity: 1; transform: scale(1) rotate(0deg); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes xiangqi-check-ray {
+  0% { stroke-dashoffset: 0; opacity: 0.4; }
+  50% { opacity: 1; }
+  100% { stroke-dashoffset: -36; opacity: 0.4; }
+}
+
+@keyframes xiangqi-illegal-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  40% { transform: translateX(3px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(2px); }
+}
+
+@keyframes xiangqi-endgame-seal {
+  0% { opacity: 0; transform: scale(0.92); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 .animate-dust-particle {
   animation: xiangqi-dust-scatter var(--dur, 560ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-impact-ring {
   animation: xiangqi-impact-ring 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-piece-land {
   animation: xiangqi-piece-land 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform;
+}
+
+.animate-check-seal {
+  animation: xiangqi-check-seal 1.3s ease-out forwards;
+}
+
+.animate-check-ray {
+  animation: xiangqi-check-ray 1.1s linear infinite;
+}
+
+.animate-illegal-shake {
+  animation: xiangqi-illegal-shake 0.42s ease-in-out;
+}
+
+.animate-endgame-seal {
+  animation: xiangqi-endgame-seal 0.28s ease-out forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-dust-particle,
   .animate-impact-ring,
-  .animate-piece-land {
+  .animate-piece-land,
+  .animate-check-seal,
+  .animate-check-ray,
+  .animate-illegal-shake,
+  .animate-endgame-seal {
     animation: none !important;
   }
 }

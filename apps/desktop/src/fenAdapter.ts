@@ -141,7 +141,7 @@ export function analysisLinesToMultiPv(
       multipv: line.multipv,
       depth: line.depth,
       scoreCp: Number(redScore.toFixed(2)),
-      nps: Math.round((line.nodes ?? 0) / 1000),
+      nps: 0,
       hashfull: line.hashfull ?? 0,
       pvMoves: pvMoves.length ? pvMoves : [notation],
       firstMove: {

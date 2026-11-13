@@ -24,6 +24,7 @@ type Props = {
   onUpdateConnectState: (next: ExternalConnectState) => void;
   onConnectedEnterStudy: () => void;
   onStatus?: (msg: string) => void;
+  onPullOnce?: () => Promise<string>;
 };
 
 function mapPlatformId(id: string): ExternalPlatformId {
@@ -38,6 +39,7 @@ export function ConnectWizard({
   onUpdateConnectState,
   onConnectedEnterStudy,
   onStatus,
+  onPullOnce,
 }: Props) {
   const [platforms, setPlatforms] = useState<ConnectPlatformDto[]>([]);
   const [platformId, setPlatformId] = useState("tiantian_pc");
@@ -228,6 +230,21 @@ export function ConnectWizard({
           <span className="text-xs xq-text-muted">当前状态：未连接</span>
         )}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (!onPullOnce) return;
+              setBusy(true);
+              void onPullOnce()
+                .then((msg) => onStatus?.(msg))
+                .catch((err) => onStatus?.(String(err)))
+                .finally(() => setBusy(false));
+            }}
+            className="px-3.5 py-1.5 rounded-md xq-btn-secondary cursor-pointer"
+          >
+            拉取一手
+          </button>
           <button
             type="button"
             onClick={onClose}

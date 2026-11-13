@@ -30,6 +30,12 @@ function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+function requireTauri(action: string): void {
+  if (!inTauri()) {
+    throw new Error(`浏览器预览无法${action}，请使用桌面客户端`);
+  }
+}
+
 export async function probeEngine(): Promise<string | null> {
   if (!inTauri()) return null;
   try {
@@ -275,30 +281,20 @@ export async function stopEngine(): Promise<void> {
 }
 
 export async function legalMoves(fen: string): Promise<string[]> {
-  if (inTauri()) {
-    try {
-      return await invoke<string[]>("rules_legal_moves", { fen });
-    } catch {
-      /* fall through to local rules */
-    }
-  }
-  const { localLegalMoves } = await import("./rules");
-  return localLegalMoves(fen);
+  requireTauri("查询着法");
+  return invoke<string[]>("rules_legal_moves", { fen });
 }
 
 export async function applyMoveFen(
   fen: string,
   uci: string,
 ): Promise<string | null> {
-  if (inTauri()) {
-    try {
-      return await invoke<string>("rules_apply_move", { fen, uci });
-    } catch {
-      /* fall through to local rules */
-    }
+  requireTauri("校验着法");
+  try {
+    return await invoke<string>("rules_apply_move", { fen, uci });
+  } catch {
+    return null;
   }
-  const { localApplyMove } = await import("./rules");
-  return localApplyMove(fen, uci);
 }
 
 export async function replayToPly(
@@ -306,19 +302,16 @@ export async function replayToPly(
   moves: string[],
   ply: number,
 ): Promise<string | null> {
-  if (inTauri()) {
-    try {
-      return await invoke<string>("rules_replay", {
-        startFen,
-        moves,
-        ply,
-      });
-    } catch {
-      /* fall through */
-    }
+  requireTauri("重放棋谱");
+  try {
+    return await invoke<string>("rules_replay", {
+      startFen,
+      moves,
+      ply,
+    });
+  } catch {
+    return null;
   }
-  const { localReplay } = await import("./rules");
-  return localReplay(startFen, moves, ply);
 }
 
 export async function parsePgn(text: string): Promise<{
@@ -514,7 +507,7 @@ export async function gamesSavePgnText(
 
 export async function cloudQuery(fen: string): Promise<{
   status: string;
-  moves: Array<{ uci: string }>;
+  moves: Array<{ uci: string; raw?: string; score?: number | null; winrate?: string | null }>;
   raw: string;
 } | null> {
   if (!inTauri()) return null;
@@ -523,6 +516,71 @@ export async function cloudQuery(fen: string): Promise<{
   } catch {
     return null;
   }
+}
+
+export async function setSecondaryEngineProgram(path: string): Promise<string> {
+  requireTauri("配置第二引擎");
+  return invoke<string>("engine_set_secondary_program", { path });
+}
+
+export async function startSecondaryEngine(): Promise<string> {
+  requireTauri("启动第二引擎");
+  return invoke<string>("engine_secondary_start");
+}
+
+export async function analyzeSecondaryFenStream(opts: {
+  fen: string;
+  multipv?: number;
+  ponder?: boolean;
+  thinktype?: number;
+  thinkdepth?: number;
+}): Promise<void> {
+  requireTauri("启动第二引擎分析");
+  await invoke("engine_secondary_analyze_stream", {
+    opts: {
+      fen: opts.fen,
+      multipv: opts.multipv ?? 1,
+      ponder: opts.ponder ?? false,
+      thinktype: opts.thinktype ?? 2,
+      thinkdepth: opts.thinkdepth ?? 24,
+    },
+  });
+}
+
+export async function onSecondaryEngineInfo(
+  cb: (payload: { lines: AnalysisLine[]; hashfull?: number | null }) => void,
+): Promise<UnlistenFn> {
+  requireTauri("监听第二引擎");
+  return listen<{
+    lines: Array<{
+      multipv: number;
+      depth: number;
+      score_cp: number;
+      nodes: number;
+      hashfull: number | null;
+      pv: string;
+      bestmove: string;
+    }>;
+    hashfull: number | null;
+  }>("engine://secondary-info", (ev) => {
+    cb({
+      hashfull: ev.payload.hashfull,
+      lines: ev.payload.lines.map((l) => ({
+        multipv: l.multipv,
+        depth: l.depth,
+        scoreCp: l.score_cp,
+        nodes: l.nodes,
+        hashfull: l.hashfull ?? undefined,
+        pv: l.pv,
+        bestmove: l.bestmove,
+      })),
+    });
+  });
+}
+
+export async function stopSecondaryEngine(): Promise<void> {
+  if (!inTauri()) return;
+  await invoke("engine_secondary_stop");
 }
 
 export type ConnectEventDto = {

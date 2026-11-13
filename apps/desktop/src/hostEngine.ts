@@ -4,14 +4,17 @@
 import {
   analyzeFen,
   analyzeFenStream,
+  analyzeSecondaryFenStream,
   getEngineInstallStatus,
   installRecommendedEngine,
   isTauriRuntime,
   onEngineInfo,
   onEngineInstallProgress,
+  onSecondaryEngineInfo,
   openPikafishReleasePage,
   probeEngine,
   stopEngine,
+  stopSecondaryEngine,
 } from "./engineBridge";
 import { analysisLinesToMultiPv, boardFen } from "./fenAdapter";
 import type { Camp, EngineInstallStatus, MultiPVArrow, MultiPVLine, Piece } from "./types/xiangqi";
@@ -72,8 +75,7 @@ export async function startLiveAnalysis(opts: {
 }): Promise<() => void> {
   const fen = boardFen(opts.pieces, opts.turn);
   if (!isTauriRuntime()) {
-    opts.onUpdate({ lines: [], arrows: [] });
-    return () => undefined;
+    throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
   }
 
   let active = true;
@@ -112,6 +114,44 @@ export async function startLiveAnalysis(opts: {
 
 export async function stopLiveAnalysis(): Promise<void> {
   await stopEngine();
+}
+
+export async function startSecondaryLiveAnalysis(opts: {
+  pieces: Piece[];
+  turn: Camp;
+  onUpdate: (data: LiveAnalysis) => void;
+}): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
+  }
+  const fen = boardFen(opts.pieces, opts.turn);
+  let active = true;
+  const unInfo = await onSecondaryEngineInfo((payload) => {
+    if (!active) return;
+    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, payload.lines));
+  });
+  try {
+    await stopSecondaryEngine();
+    await analyzeSecondaryFenStream({
+      fen,
+      multipv: 1,
+      ponder: false,
+      thinktype: 2,
+    });
+  } catch (err) {
+    active = false;
+    unInfo();
+    throw err;
+  }
+  return () => {
+    active = false;
+    unInfo();
+    void stopSecondaryEngine();
+  };
+}
+
+export async function stopSecondaryLiveAnalysis(): Promise<void> {
+  await stopSecondaryEngine();
 }
 
 /** One-shot engine move for play-vs-engine / hint. */

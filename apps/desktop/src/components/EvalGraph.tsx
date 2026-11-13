@@ -134,7 +134,7 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
             const cx = toX(pt.ply);
             const cy = toY(pt.score);
             const isCurrent = pt.ply === currentPly;
-            const isMistake = pt.quality === '差' || pt.quality === '错';
+            const isMistake = pt.quality === '缓' || pt.quality === '败';
 
             return (
               <g
@@ -150,12 +150,12 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
                   fill={
                     isCurrent
                       ? '#D4AF37'
-                      : pt.quality === '错'
-                        ? '#C8372D'
-                        : pt.quality === '差'
-                          ? '#D06228'
-                          : pt.quality === '优'
-                            ? '#2E7D5B'
+                      : pt.quality === '败'
+                        ? 'var(--xq-badge-blunder)'
+                        : pt.quality === '缓'
+                          ? 'var(--xq-badge-mistake)'
+                          : pt.quality === '妙' || pt.quality === '优'
+                            ? 'var(--xq-badge-best)'
                             : '#EFE6D8'
                   }
                   stroke="#18120E"
