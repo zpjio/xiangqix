@@ -61,9 +61,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
         }}
         className="font-serif-sc font-bold text-base tracking-wide xq-text-primary whitespace-nowrap shrink-0 flex items-center gap-2.5"
       >
-        <span className="w-6 h-6 rounded-md bg-[var(--xq-eval-red)] inline-flex items-center justify-center text-[#F6F1E7] text-xs font-bold shadow-xs">
-          象
-        </span>
+        <img src="/xq-logo.svg" alt="象棋X" className="w-6 h-6 shrink-0" draggable={false} />
         <span>象棋X</span>
       </a>
 

@@ -109,16 +109,21 @@ import {
   gamesSetPinned,
   gamesUpsert,
   getEngineConfig,
+  friendlyEngineName,
   parsePgn,
   gamesExportPgn,
   pickEngineBinary,
   setEngineConfig,
   setEngineOption,
+  setSecondaryEngineOption,
   setSecondaryEngineProgram,
+  stopSecondaryEngine,
   type GameRecord,
 } from './engineBridge';
 import {
   cancelEngineQuietly,
+  lossForMove,
+  qualityFromLoss,
   runGameReview,
   scoreWithEngine,
   type GameReviewProfile,
@@ -256,13 +261,34 @@ export default function App() {
   }>({ red: null, black: null });
   const reviewGenRef = useRef(0);
   const reviewCancelRef = useRef(false);
+  /** 实时分析待定性：记录最新一手走前引擎评分与首选，走后评估到达时定性。 */
+  const pendingQualityRef = useRef<{
+    fen: string;
+    ply: number;
+    mover: Camp;
+    beforeRedCp: number;
+    playedUci: string;
+    bestUci: string;
+  } | null>(null);
+  /**
+   * 最新实时分析快照的 ref 镜像：executeMoveOnBoard 读它而不是把
+   * analysisFen/multiPvData 写进依赖——否则引擎每条 info tick 都会重建
+   * 该回调，连带 memo 化的子组件与级联 effect 高频重渲染/重订阅。
+   */
+  const liveAnalysisRef = useRef<{ fen: string; lines: MultiPVLine[] }>({
+    fen: '',
+    lines: [],
+  });
 
   // 引擎安装状态与战术图层状态（首次进入默认展示未安装引导，支持一键下载安装）
   const [engineStatus, setEngineStatus] = useState<EngineInstallStatus>('missing');
   const [installProgress, setInstallProgress] = useState<number>(0);
   const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
   const [engineLabel, setEngineLabel] = useState<string>('本地 UCI 引擎');
+  /** 引擎完整名（id name / 文件名），用于 tooltip。 */
+  const [engineFullName, setEngineFullName] = useState<string>('');
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
+  const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [sessionStoreId, setSessionStoreId] = useState<number | null>(
     () => bootStudy?.activeLibraryGameId ?? null
   );
@@ -284,14 +310,24 @@ export default function App() {
   const refreshEngineLabel = useCallback(async () => {
     try {
       const cfg = await getEngineConfig();
+      // 优先展示引擎握手自报的 id name（如 Pikafish 2024-09-06），
+      // 未启动过时退化为二进制文件名；显示统一压缩为短别名。
+      const reported = cfg?.engineName?.trim();
+      if (reported) {
+        setEngineFullName(reported);
+        setEngineLabel(friendlyEngineName(reported));
+        return;
+      }
       if (cfg?.path) {
         const base = cfg.path.split(/[/\\]/).pop() || cfg.path;
-        setEngineLabel(base);
+        setEngineFullName(base);
+        setEngineLabel(friendlyEngineName(base));
         return;
       }
     } catch {
       /* keep */
     }
+    setEngineFullName('');
     setEngineLabel('本地 UCI 引擎');
   }, []);
 
@@ -399,6 +435,8 @@ export default function App() {
       useTraditionalChar,
       multipv: multiPvCount,
       engineDepthPreset: engineDepth,
+      threads: engineThreads,
+      hashMb: engineHashMb,
       secondaryEnginePath,
       threatRadar: threatRadarEnabled,
       flipped,
@@ -415,6 +453,8 @@ export default function App() {
     useTraditionalChar,
     multiPvCount,
     engineDepth,
+    engineThreads,
+    engineHashMb,
     secondaryEnginePath,
     threatRadarEnabled,
     flipped,
@@ -436,6 +476,17 @@ export default function App() {
       return;
     }
     const fen = boardFen(deferredPieces, deferredTurn);
+    // 引擎 info 事件频率高（每深度 × 每 MultiPV 行），直接逐条 setState
+    // 会让 App 每秒重渲染数十次。对齐参考 UI 的节拍：最新快照先落缓冲，
+    // 按 ~80ms 合并刷新一次 state（显示无感，渲染次数降一个数量级）。
+    let pendingData: { lines: MultiPVLine[]; arrows: MultiPVArrow[] } | null = null;
+    const flushTimer = window.setInterval(() => {
+      if (cancelled || !pendingData) return;
+      const data = pendingData;
+      pendingData = null;
+      setAnalysisFen(fen);
+      setMultiPvData(data);
+    }, 80);
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
@@ -446,11 +497,11 @@ export default function App() {
             thinkdepth: engineDepth,
             onUpdate: (data) => {
               if (cancelled) return;
-              setAnalysisFen(fen);
-              setMultiPvData(data);
-              setPrimaryStarted(true);
+              pendingData = data;
             },
           });
+          // 握手完成后引擎 id name 才可用，刷新一次显示名
+          void refreshEngineLabel();
         } catch (e) {
           if (!cancelled) {
             setMultiPvData({ lines: [], arrows: [] });
@@ -463,10 +514,11 @@ export default function App() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearInterval(flushTimer);
       stop?.();
       void stopLiveAnalysis();
     };
-  }, [engineStatus, isAnalyzing, workspace, deferredPieces, deferredTurn, multiPvCount, engineDepth]);
+  }, [engineStatus, isAnalyzing, workspace, deferredPieces, deferredTurn, multiPvCount, engineDepth, refreshEngineLabel]);
 
   // 外部平台连线状态（复用复盘分析）
   const [connectState, setConnectState] = useState<ExternalConnectState>({
@@ -521,10 +573,13 @@ export default function App() {
       }
   );
   const [libraryGames, setLibraryGames] = useState<LibraryGameItem[]>([]);
-  const [primaryStarted, setPrimaryStarted] = useState(false);
+  const [secondaryLines, setSecondaryLines] = useState<MultiPVLine[]>([]);
   const [secondaryStarted, setSecondaryStarted] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
-  const [secondaryLines, setSecondaryLines] = useState<MultiPVLine[]>([]);
+  // Opening compare only needs both engines running and a chosen path;
+  // consensus / divergence still require real info from both sides.
+  const bothEnginesReady =
+    engineStatus === 'ready' && secondaryStarted && secondaryEnginePath.length > 0;
   const [analysisFen, setAnalysisFen] = useState('');
   const [checkAttackLines, setCheckAttackLines] = useState<CheckAttackLine[]>([]);
   const [checkSealEffect, setCheckSealEffect] = useState<CheckSealEffect | null>(null);
@@ -542,12 +597,48 @@ export default function App() {
     setSessionStartPieces(startPieces.map((p) => ({ ...p })));
     setSessionStartTurn(startTurn);
   }, []);
+
+  // 镜像最新实时分析快照到 ref（供 executeMoveOnBoard 稳定回调读取）
+  useEffect(() => {
+    liveAnalysisRef.current = { fen: analysisFen, lines: multiPvData.lines };
+  }, [analysisFen, multiPvData]);
+
+  // 实时定性：走后局面的 top1 评估到达时，对挂起着法按真实引擎分数定性。
+  useEffect(() => {
+    const pending = pendingQualityRef.current;
+    if (!pending || analysisFen !== pending.fen) return;
+    const top =
+      multiPvData.lines.find((l) => l.multipv === 1) ?? multiPvData.lines[0];
+    if (!top) return;
+    pendingQualityRef.current = null;
+    const isBest = pending.playedUci === pending.bestUci;
+    const lossCp = lossForMove({
+      mover: pending.mover,
+      beforeRed: pending.beforeRedCp,
+      afterRed: Math.round(top.scoreCp * 100),
+      played: pending.playedUci,
+      bestmove: pending.bestUci,
+    });
+    const quality = qualityFromLoss(lossCp, isBest);
+    const evalScore = top.scoreCp;
+    // 精确命中实际走出的那条记录：推演支线与主线可能同 ply，
+    // 仅凭 ply 会把支线着法的定性误写到主线记录上。
+    const patch = (list: MoveRecord[]) =>
+      list.map((m) =>
+        m.ply === pending.ply && moveToUci(m.from, m.to) === pending.playedUci
+          ? { ...m, quality, evalScore }
+          : m
+      );
+    setMainMoves((prev) => patch(prev));
+    setVariationMoves((prev) => (prev ? patch(prev) : prev));
+  }, [analysisFen, multiPvData]);
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
 
   const handleOpenModal = useCallback(
-    (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image' }) => {
+    (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' }) => {
       if (id === 'fen-pgn') {
         setImportTab(opts?.importMode ?? 'fen-pgn');
+        setExportTab(opts?.ioTab ?? 'import');
       }
       setActiveModal(id);
     },
@@ -960,9 +1051,11 @@ export default function App() {
     if (!isTauriRuntime()) return;
     if (engineThreads.trim()) {
       void setEngineOption('Threads', engineThreads.trim()).catch(() => undefined);
+      void setSecondaryEngineOption('Threads', engineThreads.trim()).catch(() => undefined);
     }
     if (engineHashMb.trim()) {
       void setEngineOption('Hash', engineHashMb.trim()).catch(() => undefined);
+      void setSecondaryEngineOption('Hash', engineHashMb.trim()).catch(() => undefined);
     }
   }, [engineThreads, engineHashMb]);
 
@@ -975,6 +1068,13 @@ export default function App() {
     void (async () => {
       try {
         await setSecondaryEngineProgram(secondaryEnginePath);
+        // Re-apply Threads / Hash to the freshly started secondary process.
+        if (engineThreads.trim()) {
+          await setSecondaryEngineOption('Threads', engineThreads.trim());
+        }
+        if (engineHashMb.trim()) {
+          await setSecondaryEngineOption('Hash', engineHashMb.trim());
+        }
         const { startSecondaryEngine } = await import('./engineBridge');
         await startSecondaryEngine();
         if (!cancelled) setSecondaryStarted(true);
@@ -988,6 +1088,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+    // 依赖仅含 secondaryEnginePath：Threads/Hash 变化由上一 effect
+    // 经 setSecondaryEngineOption 在线应用（ensure host 按需启动），
+    // 无需为此整进程重启。
   }, [secondaryEnginePath]);
 
   useEffect(() => {
@@ -998,14 +1101,24 @@ export default function App() {
     }
     let stop: (() => void) | undefined;
     let cancelled = false;
+    // 与主流一致：副引擎 info 高频事件按 ~80ms 合并刷新，避免双倍渲染压力。
+    let pendingLines: MultiPVLine[] | null = null;
+    const flushTimer = window.setInterval(() => {
+      if (cancelled || !pendingLines) return;
+      const lines = pendingLines;
+      pendingLines = null;
+      setSecondaryLines(lines);
+    }, 80);
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
           stop = await startSecondaryLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
+            multipv: multiPvCount,
+            thinkdepth: engineDepth,
             onUpdate: (data) => {
-              if (!cancelled) setSecondaryLines(data.lines);
+              if (!cancelled) pendingLines = data.lines;
             },
           });
         } catch (e) {
@@ -1020,9 +1133,10 @@ export default function App() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearInterval(flushTimer);
       stop?.();
     };
-  }, [compareMode, workspace, secondaryStarted, deferredPieces, deferredTurn]);
+  }, [compareMode, workspace, secondaryStarted, deferredPieces, deferredTurn, multiPvCount, engineDepth]);
 
   // ==================== 4. 切换工作空间与载入古谱/让子对局 ====================
   const handleSwitchWorkspace = useCallback(
@@ -1246,6 +1360,9 @@ export default function App() {
                 to: parsed.to,
                 captured: botCap ? { ...botCap } : undefined,
                 notation: botNotation,
+                // 应手来自引擎 bestmove，与复盘分类器语义一致记为「妙」；
+                // 此处没有引擎分数，不伪造评估值。
+                quality: '妙',
                 piecesSnapshot: afterBot,
               };
               playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
@@ -1317,6 +1434,29 @@ export default function App() {
         notation,
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
+
+      // 真实引擎定性：仅当走前的实时分析对该局面仍新鲜时挂起待定性，
+      // 等走后局面的 top1 评估到达后用 lossForMove/qualityFromLoss 判定；
+      // 引擎未在分析则不留徽标，不做静态子力分假定性。
+      // 读 ref 镜像而非 state，保持本回调身份稳定（见 liveAnalysisRef 注释）。
+      {
+        const { fen: liveFen, lines: liveLines } = liveAnalysisRef.current;
+        const preFen = boardFen(pieces, turn);
+        const top =
+          liveFen === preFen
+            ? liveLines.find((l) => l.multipv === 1) ?? liveLines[0]
+            : undefined;
+        pendingQualityRef.current = top
+          ? {
+              fen: boardFen(nextPieces, moving.camp === 'red' ? 'black' : 'red'),
+              ply: nextPly,
+              mover: moving.camp,
+              beforeRedCp: Math.round(top.scoreCp * 100),
+              playedUci: moveToUci(from, to),
+              bestUci: moveToUci(top.firstMove.from, top.firstMove.to),
+            }
+          : null;
+      }
 
       playWoodClackSound(!!captured, to.row, to.col, soundEnabled);
       setImpactEffect({
@@ -1614,8 +1754,10 @@ export default function App() {
           setAppTheme('eyecare');
         } else if (key === 'c') {
           e.preventDefault();
-          if (engineStatus === 'ready' && primaryStarted && secondaryStarted && secondaryEnginePath) {
-            setCompareMode((prev) => !prev);
+          if (compareMode) {
+            setCompareMode(false);
+          } else if (bothEnginesReady) {
+            setCompareMode(true);
           } else {
             setStatusMessage('双引擎对照需要主引擎与已启动的第二引擎');
           }
@@ -1663,9 +1805,8 @@ export default function App() {
     analysisFresh,
     handleSwitchWorkspace,
     handleTriggerHint,
-    engineStatus,
-    primaryStarted,
-    secondaryStarted,
+    compareMode,
+    bothEnginesReady,
     secondaryEnginePath,
   ]);
 
@@ -2291,19 +2432,15 @@ export default function App() {
   }, [workspace, handicap, skillTier, currentChallenge.id, rememberSessionStart]);
 
   const secondaryEngineName = secondaryEnginePath
-    ? secondaryEnginePath.split(/[/\\]/).pop() || '第二引擎'
+    ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
     : '';
-  const bothEnginesLive =
-    engineStatus === 'ready' && primaryStarted && secondaryStarted && secondaryEnginePath.length > 0;
   const compareReason = !secondaryEnginePath
     ? '未指定第二引擎可执行文件'
     : engineStatus !== 'ready'
       ? '主引擎未就绪'
-      : !primaryStarted
-        ? '主引擎尚未启动'
-        : !secondaryStarted
-          ? '第二引擎尚未启动'
-          : null;
+      : !secondaryStarted
+        ? '第二引擎尚未启动'
+        : null;
   const primaryArrow = analysisFresh ? multiPvData.arrows[0] : undefined;
   const secondaryFirst = secondaryLines[0]?.firstMove;
   const movesAgree =
@@ -2330,11 +2467,6 @@ export default function App() {
       : null;
   const threadCount = Number(engineThreads);
   const hashCount = Number(engineHashMb);
-  const showEmptyStudy =
-    workspace === 'study' &&
-    mainMoves.length === 0 &&
-    currentPly === 0 &&
-    isPristineStandardStart(pieces, 0, turn);
   const hintEnabled =
     (workspace === 'challenge' && currentPly === 0) ||
     (engineStatus === 'ready' && (workspace === 'study' || workspace === 'play' || workspace === 'challenge'));
@@ -2551,6 +2683,7 @@ export default function App() {
               lines={analysisFresh ? multiPvData.lines : []}
               installProgressMessage={installProgressMessage}
               engineLabel={engineLabel}
+              engineFullName={engineFullName}
               workspace={workspace}
               compareMode={compareMode}
               compareDisabledReason={compareReason}
@@ -2568,11 +2701,15 @@ export default function App() {
                 setIsAnalyzing((prev) => !prev);
               }}
               onToggleCompare={() => {
-                if (!bothEnginesLive) {
+                if (compareMode) {
+                  setCompareMode(false);
+                  return;
+                }
+                if (!bothEnginesReady) {
                   setStatusMessage(compareReason || '双引擎尚未同时就绪');
                   return;
                 }
-                setCompareMode((prev) => !prev);
+                setCompareMode(true);
               }}
               onToggleThreatRadar={() => setThreatRadarEnabled((prev) => !prev)}
               onSelectMultiPVMove={(from, to) => {
@@ -2836,15 +2973,6 @@ export default function App() {
                     onEnterOpening={() => handleSwitchWorkspace('opening')}
                   />
                 ) : rightTab === 'moves' ? (
-                  <>
-                  {showEmptyStudy && (
-                    <div className="px-4 py-3 border-b xq-border flex flex-wrap gap-2 text-xs">
-                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-primary cursor-pointer" onClick={handleLoadSample}>载入示例对局</button>
-                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => handleSwitchWorkspace('opening')}>开局研习</button>
-                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => handleOpenModal('fen-pgn', { importMode: 'fen-pgn' })}>导入</button>
-                      <button type="button" className="px-2.5 py-1 rounded-md xq-btn-secondary cursor-pointer" onClick={() => setActiveModal('library')}>棋谱库</button>
-                    </div>
-                  )}
                   <MoveList
                     mainMoves={mainMoves}
                     variationMoves={variationMoves}
@@ -2868,11 +2996,22 @@ export default function App() {
                     }}
                     onOpenGameInfo={() => setActiveModal('game-info')}
                     onToggleFavorite={handleToggleCurrentFavorite}
-                    onSaveGame={handleSaveCurrentGame}
+                    onSaveToLibrary={handleSaveCurrentGame}
+                    canSaveToLibrary={mainMoves.length > 0}
+                    isExistingUserSave={sessionStoreId != null}
+                    isLibraryLinked={sessionStoreId != null}
+                    onOpenOpeningTab={() => setRightTab('opening')}
+                    onLoadSampleGame={handleLoadSample}
+                    onOpenImportModal={() =>
+                      handleOpenModal('fen-pgn', { importMode: 'fen-pgn' })
+                    }
+                    onOpenExportModal={() =>
+                      handleOpenModal('fen-pgn', { ioTab: 'export' })
+                    }
+                    onOpenLibraryModal={() => setActiveModal('library')}
                     onSyncNextExternalMove={handleSyncNextExternalMove}
                     onDisconnectExternal={handleDisconnectExternal}
                   />
-                  </>
                 ) : (
                   <GameReviewPanel
                     moves={mainMoves}
@@ -2948,8 +3087,8 @@ export default function App() {
       <StatusBar
         workspace={workspace}
         isAnalyzing={workspace === 'study' && engineStatus === 'ready' && isAnalyzing}
-        compareMode={compareMode && bothEnginesLive}
-        primaryEngineName={engineLabel || '皮卡鱼'}
+        compareMode={compareMode && bothEnginesReady}
+        primaryEngineName={engineLabel || '主引擎'}
         secondaryEngineName={compareMode ? secondaryEngineName : ''}
         engineThreads={threadCount > 0 ? threadCount : undefined}
         engineHashMb={hashCount > 0 ? hashCount : undefined}
@@ -2968,6 +3107,7 @@ export default function App() {
       <DialogsModalSuite
         activeModal={activeModal}
         importTab={importTab}
+        ioTab={exportTab}
         appTheme={appTheme}
         fontScale={fontScale}
         soundEnabled={soundEnabled}
@@ -2994,9 +3134,23 @@ export default function App() {
         moves={mainMoves}
         baseFen={startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn)}
         onSaveCurrentGame={handleSaveCurrentGame}
+        canSaveCurrentGame={mainMoves.length > 0}
+        isExistingUserSave={sessionStoreId != null}
         threads={engineThreads}
         hashMb={engineHashMb}
         secondaryEnginePath={secondaryEnginePath}
+        secondaryEngineName={secondaryEngineName}
+        engineFullName={engineFullName}
+        compareMode={compareMode}
+        onToggleCompareMode={() => {
+          if (compareMode) {
+            setCompareMode(false);
+          } else if (bothEnginesReady) {
+            setCompareMode(true);
+          } else {
+            setStatusMessage('双引擎对照需要主引擎与已启动的第二引擎');
+          }
+        }}
         onChangeThreads={setEngineThreads}
         onChangeHashMb={setEngineHashMb}
         onPickSecondaryEngine={() => {
@@ -3010,6 +3164,12 @@ export default function App() {
             setSecondaryEnginePath(path);
             setSecondaryStarted(false);
           })();
+        }}
+        onClearSecondaryEngine={() => {
+          setCompareMode(false);
+          setSecondaryStarted(false);
+          setSecondaryEnginePath('');
+          void stopSecondaryEngine().catch(() => {});
         }}
         onDownloadLibraryPgn={(id) => {
           const n = Number(id);

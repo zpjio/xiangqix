@@ -11,7 +11,7 @@ interface EvalGraphProps {
   hasReviewScores?: boolean;
 }
 
-export const EvalGraph: React.FC<EvalGraphProps> = ({
+export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
   moves,
   currentPly,
   onSelectPly,
@@ -168,4 +168,4 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
       </div>
     </div>
   );
-};
+});

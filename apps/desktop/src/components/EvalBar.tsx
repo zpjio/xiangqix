@@ -11,7 +11,7 @@ interface EvalBarProps {
   hasEngineScore?: boolean;
 }
 
-export const EvalBar: React.FC<EvalBarProps> = ({
+export const EvalBar: React.FC<EvalBarProps> = React.memo(({
   scoreCp,
   mateIn,
   flipped = false,
@@ -121,4 +121,4 @@ export const EvalBar: React.FC<EvalBarProps> = ({
       </div>
     </div>
   );
-};
+});

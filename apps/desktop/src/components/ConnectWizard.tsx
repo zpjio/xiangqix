@@ -1,7 +1,7 @@
 /**
  * Connect wizard using new xiangqix-ui visual classes; calls real Tauri connect_* APIs.
  */
-import { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Link2, RefreshCw, X } from "lucide-react";
 import {
   connectArmPickWindow,
@@ -17,6 +17,7 @@ import {
   type ConnectWindowDto,
 } from "../engineBridge";
 import type { ExternalConnectState, ExternalPlatformId } from "../types/xiangqi";
+import { ThemeSelect } from "./ThemeSelect";
 
 type Props = {
   connectState: ExternalConnectState;
@@ -33,7 +34,7 @@ function mapPlatformId(id: string): ExternalPlatformId {
   return "tiantian";
 }
 
-export function ConnectWizard({
+export const ConnectWizard = React.memo(function ConnectWizard({
   connectState,
   onClose,
   onUpdateConnectState,
@@ -163,37 +164,32 @@ export function ConnectWizard({
             刷新
           </button>
         </div>
-        <select
-          className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+        <ThemeSelect
           value={platformId}
-          onChange={(e) => setPlatformId(e.target.value)}
-        >
-          {(platforms.length ? platforms : [{ id: "tiantian_pc", displayName: "天天象棋" }]).map(
-            (p) => (
-              <option key={p.id} value={p.id}>
-                {p.displayName || p.id}
-              </option>
-            ),
+          onChange={setPlatformId}
+          ariaLabel="选择连线平台"
+          options={(platforms.length ? platforms : [{ id: "tiantian_pc", displayName: "天天象棋" }]).map(
+            (p) => ({ value: p.id, label: p.displayName || p.id }),
           )}
-        </select>
+          triggerClassName="px-2.5 py-1.5"
+        />
       </div>
 
       <div className="space-y-2">
         <span className="font-semibold xq-text-secondary">窗口</span>
-        <select
-          className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-          value={hwnd ?? ""}
-          onChange={(e) =>
-            setHwnd(e.target.value === "" ? null : Number(e.target.value))
-          }
-        >
-          <option value="">（自动检测 / 点选窗口）</option>
-          {windows.map((w) => (
-            <option key={w.hwnd} value={w.hwnd}>
-              {w.title || `HWND ${w.hwnd}`}
-            </option>
-          ))}
-        </select>
+        <ThemeSelect
+          value={hwnd === null ? '' : String(hwnd)}
+          onChange={(v) => setHwnd(v === '' ? null : Number(v))}
+          ariaLabel="选择目标窗口"
+          options={[
+            { value: '', label: '（自动检测 / 点选窗口）' },
+            ...windows.map((w) => ({
+              value: String(w.hwnd),
+              label: w.title || `HWND ${w.hwnd}`,
+            })),
+          ]}
+          triggerClassName="px-2.5 py-1.5"
+        />
         {previewNote ? (
           <p className="text-xs xq-text-muted">{previewNote}</p>
         ) : null}
@@ -266,4 +262,4 @@ export function ConnectWizard({
       </div>
     </div>
   );
-}
+});

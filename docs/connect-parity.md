@@ -25,6 +25,10 @@
 
 - 入口：桌面顶栏 **编辑 → 从图片识别**
 - 复用方案包模板 + `classify_board`；无模板时明确报错
+- **置信度（confidence 0–100）**：`classify_board_with_sad` 对每个命中格记录最优模板 SAD
+  `s`（`0 <= s <= max_sad`）。单格质量 `q = 1 - s / max_sad`；汇总取**最差命中格**
+  `confidence = round(100 * min(q))`（一格很差则整体拉低，不做平均掩盖）。无任何命中棋子或
+  `max_sad = 0` 时字段缺省（`Option<u8>`），前端不显示百分比，也不编造数值。
 
 ## 平台注册
 

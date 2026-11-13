@@ -308,6 +308,8 @@ pub struct ClassifyImageDto {
     pub fen: String,
     pub piece_count: u32,
     pub empty_count: u32,
+    /// 0–100 when derivable from template SAD; absent → UI shows no percent.
+    pub confidence: Option<u8>,
     pub origin_x: u32,
     pub origin_y: u32,
     pub cell_w: u32,
@@ -320,6 +322,7 @@ impl From<ClassifyImageResult> for ClassifyImageDto {
             fen: r.fen,
             piece_count: r.piece_count,
             empty_count: r.empty_count,
+            confidence: r.confidence,
             origin_x: r.origin_x,
             origin_y: r.origin_y,
             cell_w: r.cell_w,

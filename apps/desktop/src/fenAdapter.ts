@@ -104,6 +104,7 @@ export function analysisLinesToMultiPv(
     depth: number;
     scoreCp: number;
     nodes?: number;
+    nps?: number | null;
     hashfull?: number;
     pv: string;
     bestmove?: string;
@@ -124,11 +125,33 @@ export function analysisLinesToMultiPv(
     // Engine scores are side-to-move relative; convert to red-centric for UI.
     const redScore = turn === "red" ? scorePawns : -scorePawns;
     const scoreText = `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
-    const pvMoves = line.pv
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 8)
-      .map((m, i) => (i === 0 ? notation : m));
+    // Walk the PV on a working board copy so every following move also
+    // renders in Chinese notation instead of raw UCI coordinates (e2e5…).
+    const pvTokens = line.pv.split(/\s+/).filter(Boolean).slice(0, 8);
+    const workBoard = pieces.map((p) => ({ ...p }));
+    const pvMoves: string[] = [];
+    for (let i = 0; i < pvTokens.length; i += 1) {
+      const step = parseUciMove(pvTokens[i]);
+      if (!step) break;
+      const movingPiece = getPieceAt(workBoard, step.from.row, step.from.col);
+      if (!movingPiece) break;
+      pvMoves.push(
+        i === 0
+          ? notation
+          : formatChineseMoveNotation(movingPiece, step.from, step.to)
+      );
+      const capIdx = workBoard.findIndex(
+        (p) => p.row === step.to.row && p.col === step.to.col
+      );
+      if (capIdx >= 0) {
+        if (workBoard[capIdx].camp === movingPiece.camp) break;
+        workBoard.splice(capIdx, 1);
+      }
+      const mover = workBoard.find((p) => p.id === movingPiece.id);
+      if (!mover) break;
+      mover.row = step.to.row;
+      mover.col = step.to.col;
+    }
 
     const summaryText =
       redScore > 1.2
@@ -141,7 +164,8 @@ export function analysisLinesToMultiPv(
       multipv: line.multipv,
       depth: line.depth,
       scoreCp: Number(redScore.toFixed(2)),
-      nps: 0,
+      // Host-reported UCI nps converted to kN/s; 0 when the engine sent none.
+      nps: line.nps && line.nps > 0 ? Math.round(line.nps / 1000) : 0,
       hashfull: line.hashfull ?? 0,
       pvMoves: pvMoves.length ? pvMoves : [notation],
       firstMove: {

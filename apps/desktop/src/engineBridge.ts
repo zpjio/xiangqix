@@ -6,6 +6,8 @@ export type AnalysisLine = {
   depth: number;
   scoreCp: number;
   nodes: number;
+  /** Raw UCI nps from the engine; absent means the engine did not send it. */
+  nps?: number | null;
   pv: string;
   hashfull?: number;
   bestmove?: string;
@@ -55,7 +57,37 @@ export type EngineConfigDto = {
   evalFile?: string | null;
   resolved?: string | null;
   available: boolean;
+  /** UCI `id name` captured after the host handshake; null before first analysis. */
+  engineName?: string | null;
 };
+
+/** 常见引擎的中文/规范别名（界面紧凑显示用）。 */
+const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
+  [/pikafish/i, '皮卡鱼'],
+  [/天机|tianji/i, '天机'],
+  [/旋风|cyclone/i, '象棋旋风'],
+  [/佳佳|jiajia/i, '佳佳象棋'],
+  [/名手|mingshou/i, '象棋名手'],
+  [/fairy[- ]?stockfish/i, 'Fairy-Stockfish'],
+  [/stockfish/i, 'Stockfish'],
+  [/elephant/i, 'ElephantFish'],
+];
+
+/**
+ * 将 UCI `id name` 或二进制文件名压缩为短显示名：
+ * 命中别名表返回别名；否则取首个词（去掉版本/日期/架构尾巴）。
+ */
+export function friendlyEngineName(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '本地引擎';
+  for (const [re, alias] of ENGINE_NAME_ALIASES) {
+    if (re.test(s)) return alias;
+  }
+  const base = s.split(/[/\\]/).pop() || s;
+  const stem = base.replace(/\.(exe|app|bin)$/i, '');
+  const first = stem.split(/[\s_.-]+/).find(Boolean);
+  return first || '本地引擎';
+}
 
 export async function getEngineConfig(): Promise<EngineConfigDto | null> {
   if (!inTauri()) return null;
@@ -183,6 +215,7 @@ export async function analyzeFen(opts: {
       depth: number;
       score_cp: number;
       nodes: number;
+      nps?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -208,6 +241,7 @@ export async function analyzeFen(opts: {
       depth: l.depth,
       scoreCp: l.score_cp,
       nodes: l.nodes,
+      nps: l.nps ?? null,
       hashfull: l.hashfull ?? undefined,
       pv: l.pv,
       bestmove: l.bestmove,
@@ -244,6 +278,7 @@ export async function onEngineInfo(
       depth: number;
       score_cp: number;
       nodes: number;
+      nps?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -257,6 +292,7 @@ export async function onEngineInfo(
         depth: l.depth,
         scoreCp: l.score_cp,
         nodes: l.nodes,
+        nps: l.nps ?? null,
         hashfull: l.hashfull ?? undefined,
         pv: l.pv,
         bestmove: l.bestmove,
@@ -523,6 +559,14 @@ export async function setSecondaryEngineProgram(path: string): Promise<string> {
   return invoke<string>("engine_set_secondary_program", { path });
 }
 
+export async function setSecondaryEngineOption(
+  name: string,
+  value: string,
+): Promise<void> {
+  requireTauri("配置第二引擎选项");
+  await invoke("engine_secondary_set_option", { args: { name, value } });
+}
+
 export async function startSecondaryEngine(): Promise<string> {
   requireTauri("启动第二引擎");
   return invoke<string>("engine_secondary_start");
@@ -557,6 +601,7 @@ export async function onSecondaryEngineInfo(
       depth: number;
       score_cp: number;
       nodes: number;
+      nps?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -570,6 +615,7 @@ export async function onSecondaryEngineInfo(
         depth: l.depth,
         scoreCp: l.score_cp,
         nodes: l.nodes,
+        nps: l.nps ?? null,
         hashfull: l.hashfull ?? undefined,
         pv: l.pv,
         bestmove: l.bestmove,
@@ -1068,6 +1114,8 @@ export type ClassifyImageDto = {
   fen: string;
   pieceCount: number;
   emptyCount: number;
+  /** 0–100 when the host could derive it from template SAD; absent → no percent shown. */
+  confidence?: number | null;
   originX: number;
   originY: number;
   cellW: number;

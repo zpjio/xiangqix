@@ -15,7 +15,13 @@ import {
   Piece,
   Position,
 } from '../types/xiangqi';
-import { getPositionKeyFromPieces, piecesToFen } from '../utils/xiangqiRules';
+import {
+  formatChineseMoveNotation,
+  getPositionKeyFromPieces,
+  getPieceAt,
+  piecesToFen,
+} from '../utils/xiangqiRules';
+import { parseUciMove } from '../fenAdapter';
 
 const DRILL_KEY = 'xiangqix_opening_drills_v1';
 
@@ -337,24 +343,65 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
             <div className="text-xs font-semibold xq-text-secondary">云库</div>
             {cloudMoves.map((move) => {
               const squares = uciToSquares(move.uci);
-              const score =
-                typeof move.score === 'number' ? `分 ${move.score}` : '';
-              const win = move.winrate ? `胜率 ${move.winrate}` : '';
+              // UCI → board move → Chinese notation on the current position.
+              const parsed = parseUciMove(move.uci);
+              const piece = parsed ? getPieceAt(pieces, parsed.from.row, parsed.from.col) : null;
+              const notation =
+                parsed && piece
+                  ? formatChineseMoveNotation(piece, parsed.from, parsed.to)
+                  : move.uci;
+              // chessdb winrate is a single percentage for the side to play;
+              // split it into the red/black bar shares, no invented draw value.
+              const wr = move.winrate ? Number.parseFloat(move.winrate) : NaN;
+              const hasWinrate = Number.isFinite(wr) && wr >= 0 && wr <= 100;
+              const redShare = hasWinrate
+                ? turn === 'red'
+                  ? wr
+                  : 100 - wr
+                : 0;
               return (
                 <button
-                  key={`cloud-${move.uci}-${score}-${win}`}
+                  key={`cloud-${move.uci}`}
                   type="button"
                   disabled={!squares || (drilling && !mistake)}
+                  onMouseEnter={() =>
+                    squares && onPreviewMove(squares.from, squares.to)
+                  }
+                  onMouseLeave={() => onPreviewMove(null, null)}
                   onClick={() => {
                     if (!squares) return;
+                    onPreviewMove(null, null);
                     onPlayMove(squares.from, squares.to);
                   }}
-                  className="w-full px-2.5 py-2 rounded-md xq-btn-option text-left flex items-center justify-between gap-2 cursor-pointer disabled:opacity-40"
+                  className="w-full px-2.5 py-2 rounded-md xq-btn-option text-left space-y-1.5 cursor-pointer disabled:opacity-40"
                 >
-                  <span className="font-mono-tabular">{move.uci}</span>
-                  <span className="text-xs xq-text-muted">
-                    云库{score ? ` · ${score}` : ''}{win ? ` · ${win}` : ''}
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-serif-sc font-semibold">{notation}</span>
+                    <span className="text-xs xq-text-muted shrink-0">
+                      云库
+                      {typeof move.score === 'number' && Number.isFinite(move.score)
+                        ? ` · 分 ${move.score}`
+                        : ''}
+                      {hasWinrate ? ` · 胜率 ${move.winrate}%` : ''}
+                    </span>
+                  </div>
+                  {hasWinrate && (
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-[6rem] h-1.5 rounded-full overflow-hidden flex bg-[var(--xq-bg-canvas)] border border-[var(--xq-border-subtle)]">
+                        <div
+                          style={{ width: `${redShare}%` }}
+                          className="h-full bg-[var(--xq-eval-red)]"
+                        />
+                        <div
+                          style={{ width: `${100 - redShare}%` }}
+                          className="h-full bg-[var(--xq-eval-black)]"
+                        />
+                      </div>
+                      <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
+                        红{Math.round(redShare)}% · 黑{Math.round(100 - redShare)}%
+                      </span>
+                    </div>
+                  )}
                 </button>
               );
             })}

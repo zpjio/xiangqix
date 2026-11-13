@@ -74,6 +74,8 @@ pub struct EngineHost {
     reader: Option<JoinHandle<()>>,
     /// Options advertised during the last `uci` handshake.
     pub options: Vec<EngineOption>,
+    /// `id name` reported during the last handshake (e.g. "Pikafish 2024-09-06").
+    engine_name: Option<String>,
 }
 
 impl EngineHost {
@@ -85,10 +87,16 @@ impl EngineHost {
             rx: None,
             reader: None,
             options: Vec::new(),
+            engine_name: None,
         };
         host.spawn()?;
         host.handshake(Duration::from_secs(10))?;
         Ok(host)
+    }
+
+    /// Engine display name captured from the UCI `id name` handshake line.
+    pub fn engine_name(&self) -> Option<&str> {
+        self.engine_name.as_deref()
     }
 
     fn spawn(&mut self) -> Result<(), HostError> {
@@ -197,6 +205,11 @@ impl EngineHost {
             let line = self.recv_until(deadline, |_| true)?;
             match line {
                 EngineLine::Option(opt) => self.options.push(opt),
+                EngineLine::Id { key, value } => {
+                    if key == "name" {
+                        self.engine_name = Some(value);
+                    }
+                }
                 EngineLine::UciOk => break,
                 _ => {}
             }
@@ -299,6 +312,13 @@ impl EngineHost {
                 _ => {}
             }
         }
+    }
+
+    /// Start depth-capped search without collecting; caller drains with
+    /// [`poll_line`] so `info` lines can be streamed as they arrive.
+    pub fn go_depth(&mut self, depth: u32) -> Result<(), HostError> {
+        self.ensure_alive()?;
+        self.write_line(&format!("go depth {depth}"))
     }
 
     /// Start infinite search; caller drains with [`poll_line`] / [`stop`].

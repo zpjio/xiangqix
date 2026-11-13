@@ -303,6 +303,7 @@ fn apply_config(
     }
     let explicit = configured_program(state);
     let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
+    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
     Ok(EngineConfigDto {
         path: Some(path.display().to_string()),
         working_dir: state
@@ -314,6 +315,7 @@ fn apply_config(
         eval_file: state.eval_file.lock().map_err(|e| e.to_string())?.clone(),
         available: resolved.is_some(),
         resolved,
+        engine_name,
     })
 }
 

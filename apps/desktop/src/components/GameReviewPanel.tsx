@@ -35,7 +35,7 @@ function formatPhaseScore(v: number | null): string {
   return String(v);
 }
 
-export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
+export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   moves,
   currentPly,
   retryMistakePly,
@@ -248,7 +248,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         </div>
       )}
 
-      {/* 4. 差/错着诊断列表（支持一键「在此手重练」） */}
+      {/* 4. 缓 / 败着诊断列表（支持一键「在此手重练」） */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
@@ -344,4 +344,4 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   Copy,
@@ -30,7 +33,7 @@ import {
   PieceCraftStyle,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { INITIAL_FEN, downloadTextFile, formatGameToPgn, formatGameToWechatText } from '../utils/xiangqiRules';
+import { INITIAL_FEN, downloadTextFile, formatGameToPgn, formatGameToWechatText, parsePgnTextToSession, sanitizeExportFilename } from '../utils/xiangqiRules';
 import {
   bytesToBase64,
   connectClassifyImage,
@@ -41,11 +44,14 @@ import {
 } from '../engineBridge';
 import { checkAppUpdate, getAppVersion } from '../appBridge';
 import { ConnectWizard } from './ConnectWizard';
+import { ThemeSelect } from './ThemeSelect';
 
 interface DialogsModalSuiteProps {
   activeModal: ActiveModalId;
   /** When opening fen-pgn modal, which tab to show. */
   importTab?: 'fen-pgn' | 'image';
+  /** When opening fen-pgn modal, import vs export page. */
+  ioTab?: 'import' | 'export';
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -98,12 +104,23 @@ interface DialogsModalSuiteProps {
   baseFen?: string;
   onSaveCurrentGame?: () => void;
   onDownloadLibraryPgn?: (id: string) => void;
+  /** 当前局面是否可入库（有走子/已导入）。 */
+  canSaveCurrentGame?: boolean;
+  /** 当前对局是否已存在棋谱库记录（原地更新）。 */
+  isExistingUserSave?: boolean;
   threads?: string;
   hashMb?: string;
   secondaryEnginePath?: string;
+  /** 副引擎别名（friendlyEngineName 已压缩）。 */
+  secondaryEngineName?: string;
+  /** 主引擎完整名（id name / 文件名），tooltip 用。 */
+  engineFullName?: string;
+  compareMode?: boolean;
+  onToggleCompareMode?: () => void;
   onChangeThreads?: (value: string) => void;
   onChangeHashMb?: (value: string) => void;
   onPickSecondaryEngine?: () => void;
+  onClearSecondaryEngine?: () => void;
   onPullConnectMove?: () => Promise<string>;
 }
 
@@ -130,6 +147,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   onOpenModal,
   onApplyFen,
   onApplyPgn,
+  ioTab = 'import',
   onSaveMetadata,
   onLoadLibraryGame,
   onToggleLibraryFavorite,
@@ -159,12 +177,19 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   baseFen = currentFen,
   onSaveCurrentGame,
   onDownloadLibraryPgn,
+  canSaveCurrentGame = false,
+  isExistingUserSave = false,
   threads = '',
   hashMb = '',
   secondaryEnginePath = '',
+  secondaryEngineName = '',
+  engineFullName = '',
+  compareMode = false,
+  onToggleCompareMode,
   onChangeThreads,
   onChangeHashMb,
   onPickSecondaryEngine,
+  onClearSecondaryEngine,
   onPullConnectMove,
 }) => {
   const [cmdQuery, setCmdQuery] = useState('');
@@ -173,7 +198,6 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   const [pgnInput, setPgnInput] = useState(currentPgn);
   const [fenError, setFenError] = useState<string | null>(null);
   const [copiedFen, setCopiedFen] = useState(false);
-  const [copiedPgn, setCopiedPgn] = useState(false);
 
   // 图片识别状态
   const [imgTurn, setImgTurn] = useState<Camp>('red');
@@ -191,8 +215,11 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   const [libCategory, setLibCategory] = useState<'all' | 'favorite' | 'master' | 'ancient' | 'user'>('all');
   const [libSearch, setLibSearch] = useState('');
   const [libResult, setLibResult] = useState<'all' | string>('all');
-  const [libSort, setLibSort] = useState<'date' | 'event'>('date');
+  const [libSort, setLibSort] = useState<'default' | 'date-desc' | 'plies-desc' | 'accuracy-desc'>('default');
+  const [libSaveToast, setLibSaveToast] = useState(false);
   const [ioPage, setIoPage] = useState<'import' | 'export'>('import');
+  const [exportFormat, setExportFormat] = useState<'pgn' | 'wechat'>('pgn');
+  const [copiedExportText, setCopiedExportText] = useState(false);
   const [annotateExport, setAnnotateExport] = useState(false);
   const [classifyNote, setClassifyNote] = useState('');
 
@@ -212,8 +239,9 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   useEffect(() => {
     if (activeModal === 'fen-pgn') {
       setImportMode(importTab);
+      setIoPage(ioTab);
     }
-  }, [activeModal, importTab]);
+  }, [activeModal, importTab, ioTab]);
 
   useEffect(() => {
     if (activeModal === 'fen-pgn' || activeModal === 'settings') {
@@ -342,10 +370,42 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
       );
     }
     return true;
-  }).slice().sort((a, b) =>
-    libSort === 'event' ? a.event.localeCompare(b.event) : b.date.localeCompare(a.date)
+  }).slice().sort((a, b) => {
+    if (libSort === 'date-desc') return b.date.localeCompare(a.date);
+    if (libSort === 'plies-desc') return b.pliesCount - a.pliesCount;
+    if (libSort === 'accuracy-desc') {
+      return (b.accuracyRed + b.accuracyBlack) - (a.accuracyRed + a.accuracyBlack);
+    }
+    return 0;
+  });
+  // 当前筛选下的胜负分布（汇总条用）
+  const filteredOutcomeCounts = filteredLibrary.reduce(
+    (acc, g) => {
+      if (g.result === '红胜') acc.red += 1;
+      else if (g.result === '黑胜') acc.black += 1;
+      else if (g.result === '和棋') acc.draw += 1;
+      return acc;
+    },
+    { red: 0, black: 0, draw: 0 }
   );
   const hasAnnotations = moves.some((m) => typeof m.evalScore === 'number' || !!m.quality);
+  // 导出预览文本（随格式与批注开关联动）
+  const effectiveAnnotate = hasAnnotations && annotateExport;
+  const exportPreviewText =
+    exportFormat === 'wechat'
+      ? formatGameToWechatText(metadata, moves, baseFen)
+      : formatGameToPgn(metadata, moves, baseFen, effectiveAnnotate);
+  // 导入区 PGN 同步预检（识别到手数时给出绿色提示）。
+  // 注意：位于 if (!activeModal) return null 之后，不能使用任何 Hook。
+  let parsedPgnCount = 0;
+  if (/\b1\.\s/.test(pgnInput) || /\[FEN\s+"/i.test(pgnInput)) {
+    try {
+      parsedPgnCount =
+        parsePgnTextToSession(pgnInput, fenInput || undefined)?.moves.length ?? 0;
+    } catch {
+      parsedPgnCount = 0;
+    }
+  }
 
   return (
     <div
@@ -405,98 +465,180 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
 
         {/* ==================== 2. 棋谱库（含我的收藏闭环） ==================== */}
         {activeModal === 'library' && (
-          <div className="p-5 space-y-4">
-            <div className="flex items-center justify-between border-b xq-border pb-3">
-              <div className="flex items-center gap-3">
-                <h3 className="text-[15px] font-semibold">棋谱库</h3>
-                <div className="flex items-center gap-1.5 text-xs">
-                  {(
-                    [
-                      { id: 'all', label: `全部 (${libraryGames.length})` },
-                      {
-                        id: 'favorite',
-                        label: `收藏 (${libraryGames.filter((g) => g.isFavorite).length})`,
-                      },
-                      { id: 'master', label: `现代 (${libraryGames.filter((g) => g.category === 'master').length})` },
-                      { id: 'ancient', label: `古谱 (${libraryGames.filter((g) => g.category === 'ancient').length})` },
-                      { id: 'user', label: `自存 (${libraryGames.filter((g) => g.category === 'user' || g.category === 'recent').length})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setLibCategory(tab.id)}
-                      className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
-                        libCategory === tab.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
+          <div className="p-5 space-y-3.5">
+            <div className="flex items-center justify-between border-b xq-border pb-3 gap-3">
+              <h3 className="text-base font-semibold whitespace-nowrap">
+                棋谱库
+                <span className="ml-1.5 text-xs font-mono-tabular font-normal xq-text-muted">
+                  共 {libraryGames.length} 局
+                </span>
+              </h3>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {onSaveCurrentGame && (
+                  <button
+                    type="button"
+                    disabled={!canSaveCurrentGame}
+                    onClick={() => {
+                      onSaveCurrentGame();
+                      setLibSaveToast(true);
+                      window.setTimeout(() => setLibSaveToast(false), 1800);
+                    }}
+                    title={
+                      !canSaveCurrentGame
+                        ? '走子或导入局面后即可存入棋谱库'
+                        : isExistingUserSave
+                          ? '原地更新棋谱库中的当前对局'
+                          : '将当前对局保存至「自存对局」'
+                    }
+                    className={`px-3 py-1 rounded-md text-[0.8125rem] flex items-center gap-1.5 whitespace-nowrap ${
+                      canSaveCurrentGame
+                        ? 'xq-btn-primary cursor-pointer'
+                        : 'xq-btn-secondary opacity-45 cursor-not-allowed'
+                    }`}
+                  >
+                    {libSaveToast ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {libSaveToast
+                        ? '已保存到棋谱库'
+                        : isExistingUserSave
+                          ? '更新当前存局'
+                          : '保存当前对局入库'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+            </div>
+
+            {/* 双库分工提示条 + 跳转开局研习 */}
+            <div className="px-3 py-1.5 rounded-md bg-[var(--xq-bg-canvas)] border xq-border flex items-center justify-between flex-wrap gap-2 text-xs xq-text-muted">
+              <span className="min-w-0 truncate">
+                棋谱库收录整局名局与自存复盘 · 按盘面查定式胜率或练布局请前往「开局研习」
+              </span>
               <button
                 type="button"
-                onClick={onClose}
-                className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                onClick={() => {
+                  onSwitchWorkspace('opening');
+                  onClose();
+                }}
+                className="text-[var(--xq-accent-gold)] font-medium hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
-                <X className="w-4 h-4" />
+                打开开局研习 →
               </button>
             </div>
 
-            <button
-              type="button"
-              className="w-full text-left text-xs px-3 py-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-              onClick={() => {
-                onSwitchWorkspace('opening');
-                onClose();
-              }}
-            >
-              开局定式在「开局研习」。这里只列出已保存的真实棋谱，当前 {libraryGames.length} 局。
-            </button>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <select
-                value={libResult}
-                onChange={(e) => setLibResult(e.target.value)}
-                className="px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-              >
-                <option value="all">全部结果</option>
-                <option value="红胜">红胜</option>
-                <option value="黑胜">黑胜</option>
-                <option value="和棋">和棋</option>
-                <option value="进行中">进行中</option>
-              </select>
-              <select
-                value={libSort}
-                onChange={(e) => setLibSort(e.target.value as 'date' | 'event')}
-                className="px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-              >
-                <option value="date">按日期</option>
-                <option value="event">按赛事</option>
-              </select>
-              <button
-                type="button"
-                className="px-2.5 py-1 rounded-md xq-btn-primary cursor-pointer"
-                onClick={() => onSaveCurrentGame?.()}
-              >
-                保存当前对局
-              </button>
-            </div>
-            <div className="relative text-xs">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 xq-text-muted" />
-              <input
-                type="text"
-                value={libSearch}
-                onChange={(e) => setLibSearch(e.target.value)}
-                placeholder="搜索棋手、赛事、开局体系…"
-                className="w-full pl-8 pr-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-              />
+            {/* 分类计数 Tabs */}
+            <div className="flex items-center gap-1.5 text-[0.8125rem] overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: `全部 (${libraryGames.length})` },
+                  {
+                    id: 'favorite',
+                    label: `★ 我的收藏 (${libraryGames.filter((g) => g.isFavorite).length})`,
+                  },
+                  { id: 'master', label: `现代名局 (${libraryGames.filter((g) => g.category === 'master').length})` },
+                  { id: 'ancient', label: `古谱名局 (${libraryGames.filter((g) => g.category === 'ancient').length})` },
+                  { id: 'user', label: `自存对局 (${libraryGames.filter((g) => g.category === 'user' || g.category === 'recent').length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setLibCategory(tab.id)}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap font-mono-tabular ${
+                    libCategory === tab.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
-            <div className="space-y-2 max-h-68 overflow-y-auto">
+            {/* 搜索 + 赛果筛选 + 排序 */}
+            <div className="flex items-center flex-wrap gap-2 text-[0.8125rem]">
+              <div className="relative flex-1 min-w-[12rem]">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 xq-text-muted" />
+                <input
+                  type="text"
+                  value={libSearch}
+                  onChange={(e) => setLibSearch(e.target.value)}
+                  placeholder="搜索棋手、赛事、开局体系…"
+                  className="w-full pl-8 pr-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
+                />
+              </div>
+
+              <div className="w-[7.5rem] shrink-0">
+                <ThemeSelect
+                  ariaLabel="按赛果筛选"
+                  value={libResult}
+                  onChange={setLibResult}
+                  triggerClassName="px-2.5 py-1.5"
+                  menuMinWidthClass="min-w-[8rem]"
+                  options={[
+                    { value: 'all', label: '全部赛果' },
+                    { value: '红胜', label: '红胜' },
+                    { value: '黑胜', label: '黑胜' },
+                    { value: '和棋', label: '和棋' },
+                    { value: '进行中', label: '进行中' },
+                  ]}
+                />
+              </div>
+
+              <div className="w-[8rem] shrink-0">
+                <ThemeSelect
+                  ariaLabel="排序方式"
+                  value={libSort}
+                  onChange={setLibSort}
+                  menuAlign="right"
+                  triggerClassName="px-2.5 py-1.5"
+                  menuMinWidthClass="min-w-[8.5rem]"
+                  options={[
+                    { value: 'default', label: '默认排序' },
+                    { value: 'date-desc', label: '最新日期' },
+                    { value: 'plies-desc', label: '手数最多' },
+                    { value: 'accuracy-desc', label: '精准度最高' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            {/* 当前筛选数量与胜负分布汇总条 */}
+            <div className="flex items-center justify-between text-xs xq-text-muted px-0.5 font-mono-tabular">
+              <span>
+                命中 {filteredLibrary.length} 局 · 红胜 {filteredOutcomeCounts.red} · 黑胜{' '}
+                {filteredOutcomeCounts.black} · 和棋 {filteredOutcomeCounts.draw}
+              </span>
+              {(libSearch || libCategory !== 'all' || libResult !== 'all' || libSort !== 'default') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLibSearch('');
+                    setLibCategory('all');
+                    setLibResult('all');
+                    setLibSort('default');
+                  }}
+                  className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                >
+                  重置筛选
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto no-scrollbar">
               {filteredLibrary.length === 0 ? (
-                <div className="py-8 text-center text-xs xq-text-muted">
-                  暂无匹配棋谱（可在右侧棋谱栏点击「★ 收藏」将当前对局加入收藏夹）
+                <div className="py-8 text-center text-[0.8125rem] xq-text-muted">
+                  暂无匹配棋谱（可点击右上角「保存当前对局入库」或在棋谱栏点击「存局」）
                 </div>
               ) : (
                 filteredLibrary.map((game) => (
@@ -505,15 +647,22 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                     className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] hover:bg-[var(--xq-bg-hover)] flex items-center justify-between gap-3 transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-semibold text-[#C8372D]">{game.redPlayer}</span>
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[0.8125rem]">
+                        <span className="font-semibold text-[var(--xq-accent-crimson)] truncate">
+                          {game.redPlayer}
+                        </span>
                         <span className="xq-text-muted">vs</span>
-                        <span className="font-semibold">{game.blackPlayer}</span>
+                        <span className="font-semibold truncate">{game.blackPlayer}</span>
                         <span className="xq-text-muted">·</span>
-                        <span className="text-xs xq-text-secondary">{game.result}</span>
+                        <span className="text-xs xq-text-secondary whitespace-nowrap">
+                          {game.result}
+                        </span>
                         <span className="xq-text-muted">·</span>
-                        <span className="font-mono-tabular text-xs text-[#10B981]">
-                          精准度{' '}
+                        <span className="font-mono-tabular text-xs xq-text-secondary whitespace-nowrap">
+                          {game.pliesCount}手
+                        </span>
+                        <span className="xq-text-muted">·</span>
+                        <span className="font-mono-tabular text-xs text-[var(--xq-accent-jade)] whitespace-nowrap">
                           {game.accuracyRed > 0 ? `${game.accuracyRed}%` : '—'} /{' '}
                           {game.accuracyBlack > 0 ? `${game.accuracyBlack}%` : '—'}
                         </span>
@@ -538,22 +687,25 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                           }`}
                         />
                       </button>
+                      {onDownloadLibraryPgn && (
+                        <button
+                          type="button"
+                          onClick={() => onDownloadLibraryPgn(game.id)}
+                          title="下载标准 .pgn 棋谱文件"
+                          className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
+                        >
+                          <ArrowUpFromLine className="w-3.5 h-3.5 opacity-85" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
                           onLoadLibraryGame(game);
                           onClose();
                         }}
-                        className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+                        className="px-3 py-1 rounded-md xq-btn-primary text-[0.8125rem] cursor-pointer whitespace-nowrap"
                       >
                         载入棋谱
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDownloadLibraryPgn?.(game.id)}
-                        className="px-2 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
-                      >
-                        .pgn
                       </button>
                       <button
                         type="button"
@@ -573,23 +725,241 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
         {/* ==================== 3. 导入 / 棋谱（FEN + PGN + 图片识别二合一弹窗） ==================== */}
         {activeModal === 'fen-pgn' && (
           <div className="p-5 space-y-4">
-            <div className="flex items-center justify-between border-b xq-border pb-3">
-              <div className="flex items-center gap-3">
-                <h3 className="text-[15px] font-semibold">导入与导出</h3>
-                <div className="flex items-center gap-1.5 text-xs">
+            <div className="flex items-center justify-between border-b xq-border pb-3 gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h3 className="text-base font-semibold whitespace-nowrap">导入与导出</h3>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border text-[0.8125rem]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIoPage('import');
+                        setFenError(null);
+                      }}
+                      className={`px-3 py-1 rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                        ioPage === 'import'
+                          ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
+                          : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                      }`}
+                    >
+                      <ArrowDownToLine className="w-3.5 h-3.5" />
+                      <span>导入至复盘</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIoPage('export');
+                        setFenError(null);
+                      }}
+                      className={`px-3 py-1 rounded-md flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                        ioPage === 'export'
+                          ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
+                          : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                      }`}
+                    >
+                      <ArrowUpFromLine className="w-3.5 h-3.5" />
+                      <span>导出当前对局</span>
+                    </button>
+                  </div>
+                </div>
+                <p className="text-xs xq-text-muted">
+                  {ioPage === 'import'
+                    ? '支持粘贴 FEN、中文纵线 PGN 棋谱或截图识盘，确认后自动载入「复盘分析」'
+                    : `提取当前工作台局面与 ${moves.length} 手着法，支持标准 .pgn / .fen 下载及微信转发`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer self-start shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {ioPage === 'export' ? (
+              /* -------------------- 导出当前对局页签 -------------------- */
+              <div className="space-y-3.5 text-[0.8125rem]">
+                {/* 1. 当前局面 FEN 快照 */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
+                    <span className="font-semibold xq-text-secondary">
+                      1. 当前停顿盘面 FEN 编码
+                    </span>
+                    <span className="text-xs xq-text-muted font-mono-tabular">
+                      可用于分享单步残局或校验当前阵型
+                    </span>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={currentFen}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="flex-1 min-w-[14rem] px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(currentFen).catch(() => {});
+                        setCopiedFen(true);
+                        setTimeout(() => setCopiedFen(false), 1600);
+                      }}
+                      className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedFen ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedFen ? '已复制' : '复制 FEN'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const baseName = sanitizeExportFilename(
+                          `${metadata.opening || 'position'}_${metadata.date || ''}`
+                        );
+                        downloadTextFile(`${baseName}.fen`, `${currentFen}\n`);
+                      }}
+                      className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <ArrowUpFromLine className="w-3.5 h-3.5 opacity-85" />
+                      <span>下载 .fen</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. 完整棋谱导出（标准 PGN / 微信纯中文文本 + 可选评分批注） */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setExportFormat('pgn')}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                          exportFormat === 'pgn' ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        标准 PGN 格式
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExportFormat('wechat')}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                          exportFormat === 'wechat' ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        微信纯中文棋谱
+                      </button>
+                    </div>
+
+                    <label
+                      className={`flex items-center gap-1.5 select-none xq-text-secondary ${
+                        hasAnnotations ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                      }`}
+                      title={hasAnnotations ? undefined : '当前对局尚无评分或着法质量，不能写入批注'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={effectiveAnnotate}
+                        disabled={!hasAnnotations}
+                        onChange={(e) => setAnnotateExport(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
+                      />
+                      <span>附带引擎评分与战术批注</span>
+                    </label>
+                  </div>
+
+                  <textarea
+                    rows={7}
+                    readOnly
+                    value={exportPreviewText}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
+                  />
+
+                  <div className="text-xs xq-text-muted font-mono-tabular">
+                    {moves.length > 0
+                      ? `已包含起始基准 [FEN] 与全盘 ${moves.length} 手着法 · 可无损重导`
+                      : '当前尚无实走着法，导出仅含对局信息与起始 [FEN]；走子或载入名局后可导出完整着法'}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t xq-border">
                   <button
                     type="button"
-                    onClick={() => setImportMode('fen-pgn')}
+                    onClick={() => setIoPage('import')}
+                    className="text-[0.8125rem] xq-text-secondary hover:text-[var(--xq-accent-gold)] cursor-pointer"
+                  >
+                    ← 切换到「导入至复盘」
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(exportPreviewText).catch(() => {});
+                        setCopiedExportText(true);
+                        setTimeout(() => setCopiedExportText(false), 1600);
+                      }}
+                      className="px-3.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedExportText ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedExportText
+                          ? '已复制内容'
+                          : exportFormat === 'pgn'
+                            ? '复制 PGN'
+                            : '复制微信文本'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fileName = sanitizeExportFilename(
+                          `${metadata.redPlayer}_vs_${metadata.blackPlayer}_${metadata.opening || 'xiangqi'}`
+                        );
+                        if (exportFormat === 'wechat') {
+                          downloadTextFile(`${fileName}.txt`, exportPreviewText);
+                        } else {
+                          downloadTextFile(`${fileName}.pgn`, exportPreviewText);
+                        }
+                      }}
+                      className="px-4 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <ArrowUpFromLine className="w-3.5 h-3.5" />
+                      <span>{exportFormat === 'wechat' ? '下载 .txt 文本' : '下载 .pgn 文件'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* -------------------- 导入至复盘页签 -------------------- */
+              <div className="space-y-3.5 text-[0.8125rem]">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportMode('fen-pgn');
+                      setFenError(null);
+                    }}
                     className={`px-3 py-1 rounded-md flex items-center gap-1.5 cursor-pointer ${
                       importMode === 'fen-pgn' ? 'xq-btn-option-active' : 'xq-btn-option'
                     }`}
                   >
                     <FileCode2 className="w-3.5 h-3.5" />
-                    <span>FEN / PGN 棋谱</span>
+                    <span>FEN / PGN 文本</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setImportMode('image')}
+                    onClick={() => {
+                      setImportMode('image');
+                      setFenError(null);
+                    }}
                     className={`px-3 py-1 rounded-md flex items-center gap-1.5 cursor-pointer ${
                       importMode === 'image' ? 'xq-btn-option-active' : 'xq-btn-option'
                     }`}
@@ -598,56 +968,15 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                     <span>图片识别局面</span>
                   </button>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            {importMode === 'fen-pgn' ? (
-              <div className="space-y-3.5 text-xs">
-                <div className="flex gap-2">
-                  <button type="button" className={`px-3 py-1 rounded-md cursor-pointer ${ioPage === 'import' ? 'xq-btn-option-active' : 'xq-btn-option'}`} onClick={() => setIoPage('import')}>导入</button>
-                  <button type="button" className={`px-3 py-1 rounded-md cursor-pointer ${ioPage === 'export' ? 'xq-btn-option-active' : 'xq-btn-option'}`} onClick={() => setIoPage('export')}>导出</button>
-                </div>
-                {ioPage === 'export' ? (
-                  <div className="space-y-2">
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={hasAnnotations && annotateExport}
-                        disabled={!hasAnnotations}
-                        onChange={(e) => setAnnotateExport(e.target.checked)}
-                      />
-                      <span>{hasAnnotations ? '导出时写入已有评分与着法质量' : '当前没有评分或质量，不能写入批注'}</span>
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => {
-                        const text = formatGameToPgn(metadata, moves, baseFen, hasAnnotations && annotateExport);
-                        navigator.clipboard?.writeText(text);
-                        downloadTextFile('xiangqi.pgn', text);
-                      }}>下载 .pgn</button>
-                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => {
-                        navigator.clipboard?.writeText(currentFen);
-                        downloadTextFile('xiangqi.fen', currentFen);
-                      }}>下载 .fen</button>
-                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(formatGameToPgn(metadata, moves, baseFen, hasAnnotations && annotateExport))}>复制 PGN</button>
-                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(currentFen)}>复制 FEN</button>
-                      <button type="button" className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer" onClick={() => navigator.clipboard?.writeText(formatGameToWechatText(metadata, moves, baseFen))}>微信文本</button>
-                    </div>
-                    <p className="xq-text-muted break-all">[FEN] 使用局面起始编码，见导出文本。</p>
-                  </div>
-                ) : null}
-                {ioPage === 'import' ? (
-                <>
-                {/* FEN 区 */}
+                {importMode === 'fen-pgn' ? (
+                <div className="space-y-3.5">
+                {/* FEN 粘贴区 */}
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold xq-text-secondary">1. FEN 局面编码</span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-semibold xq-text-secondary">
+                      1. 粘贴 FEN 局面编码（单局面导入）
+                    </span>
                     <div className="flex items-center gap-2 text-xs xq-text-secondary">
                       <button
                         type="button"
@@ -657,7 +986,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                         }}
                         className="hover:underline cursor-pointer"
                       >
-                        标准开局 FEN
+                        标准开局
                       </button>
                       <span>·</span>
                       <button
@@ -670,11 +999,22 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                         }}
                         className="hover:underline cursor-pointer text-[var(--xq-accent-gold)] font-medium"
                       >
-                        《七星聚会》FEN
+                        《七星聚会》
+                      </button>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFenInput(currentFen);
+                          setFenError(null);
+                        }}
+                        className="hover:underline cursor-pointer"
+                      >
+                        填入当前盘面
                       </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center flex-wrap gap-2">
                     <input
                       type="text"
                       value={fenInput}
@@ -682,48 +1022,40 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                         setFenInput(e.target.value);
                         setFenError(null);
                       }}
-                      className="flex-1 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs"
+                      placeholder="粘贴 FEN 编码串（例如 rnbakabnr/9/... w - - 0 1）"
+                      className="flex-1 min-w-[14rem] px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs"
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(fenInput).catch(() => {});
-                        setCopiedFen(true);
-                        setTimeout(() => setCopiedFen(false), 1600);
-                      }}
-                      className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      {copiedFen ? (
-                        <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedFen ? '已复制' : '复制 FEN'}</span>
-                    </button>
+                    {(fenInput || pgnInput) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFenInput('');
+                          setPgnInput('');
+                          setFenError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-md xq-btn-secondary cursor-pointer whitespace-nowrap"
+                      >
+                        清空
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {/* PGN 完整棋谱区 */}
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <span className="font-semibold xq-text-secondary">
-                      2. PGN 完整棋谱文本（支持复制导出或粘贴含 [FEN] 棋谱）
+                      2. 或粘贴完整 PGN 文本（支持中文纵线着法与 [FEN] 残局头）
                     </span>
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(pgnInput).catch(() => {});
-                        setCopiedPgn(true);
-                        setTimeout(() => setCopiedPgn(false), 1600);
+                        setPgnInput(currentPgn);
+                        setFenError(null);
                       }}
-                      className="text-xs text-[var(--xq-accent-gold)] font-medium hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
                     >
-                      {copiedPgn ? (
-                        <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedPgn ? '已复制完整 PGN' : '复制 PGN 棋谱'}</span>
+                      载入当前文本模板
                     </button>
                   </div>
                   <textarea
@@ -731,13 +1063,20 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                     value={pgnInput}
                     onChange={(e) => {
                       setPgnInput(e.target.value);
+                      setFenError(null);
                       const fenMatch = e.target.value.match(/\[FEN\s+"([^"]+)"\]/i);
                       if (fenMatch?.[1]) {
                         setFenInput(fenMatch[1]);
                       }
                     }}
+                    placeholder="粘贴完整 PGN 文本（含中文纵线着法如 1. 炮二平五 马8进7 2. 马二进三 车9平8）"
                     className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
                   />
+                  {parsedPgnCount > 0 && (
+                    <div className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular">
+                      已识别 PGN 棋谱：共 {parsedPgnCount} 手合法着法，将完整还原并导入至「复盘分析」
+                    </div>
+                  )}
                 </div>
 
                 {fenError && (
@@ -746,48 +1085,59 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                   </div>
                 )}
 
-                <div className="flex justify-end gap-2 pt-2 border-t xq-border">
+                <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t xq-border">
                   <button
                     type="button"
-                    onClick={onClose}
-                    className="px-3.5 py-1.5 rounded-md xq-btn-secondary cursor-pointer"
+                    onClick={() => setIoPage('export')}
+                    className="text-[0.8125rem] xq-text-secondary hover:text-[var(--xq-accent-gold)] cursor-pointer"
                   >
-                    取消
+                    需要保存或分享？前往「导出当前对局」→
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void (async () => {
-                        const pgnLooksLikeGame =
-                          /\[Game\b/i.test(pgnInput) ||
-                          /\b1\.\s/.test(pgnInput) ||
-                          /\[FEN\s+"/i.test(pgnInput);
-                        if (pgnLooksLikeGame && pgnInput.trim().length > 20) {
-                          const ok = await onApplyPgn(pgnInput);
-                          if (!ok) {
-                            setFenError('PGN 解析失败：请检查着法或改用 FEN 载入');
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-3.5 py-1.5 rounded-md xq-btn-secondary cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (async () => {
+                          const pgnLooksLikeGame =
+                            /\[Game\b/i.test(pgnInput) ||
+                            /\b1\.\s/.test(pgnInput) ||
+                            /\[FEN\s+"/i.test(pgnInput);
+                          if (pgnLooksLikeGame && pgnInput.trim().length > 20) {
+                            const ok = await onApplyPgn(pgnInput);
+                            if (!ok) {
+                              setFenError('PGN 解析失败：请检查着法或改用 FEN 载入');
+                              return;
+                            }
+                            onClose();
                             return;
                           }
-                          onClose();
-                          return;
-                        }
-                        const ok = onApplyFen(fenInput);
-                        if (!ok) {
-                          setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
-                        } else {
-                          onClose();
-                        }
-                      })();
-                    }}
-                    className="px-4 py-1.5 rounded-md xq-btn-primary cursor-pointer"
-                  >
-                    载入到棋盘
-                  </button>
+                          if (!fenInput.trim()) {
+                            setFenError('请先粘贴有效的 FEN 局面或 PGN 棋谱文本');
+                            return;
+                          }
+                          const ok = onApplyFen(fenInput);
+                          if (!ok) {
+                            setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
+                          } else {
+                            onClose();
+                          }
+                        })();
+                      }}
+                      className="px-4 py-1.5 rounded-md xq-btn-primary cursor-pointer"
+                    >
+                      导入至复盘分析
+                    </button>
+                  </div>
                 </div>
-                </>
-                ) : null}
-              </div>
-            ) : (
+                </div>
+                ) : (
               /* 图片识别局面（极简一键识图：拖入/粘贴/选图 + 红黑先行 + 载入） */
               <div
                 className="space-y-3.5 text-xs"
@@ -812,24 +1162,21 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
               >
                 <p className="xq-text-muted">
                   仅支持客户端截图（本地模板匹配）。
-                  {!isTauriRuntime() ? ' 浏览器预览可用示例局面，真实识图请用桌面壳。' : ''}
                 </p>
                 <div className="flex items-center gap-2">
-                  <label className="font-medium xq-text-secondary">平台方案</label>
-                  <select
-                    className="flex-1 px-2 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-                    value={ocrPlatformId}
-                    onChange={(e) => setOcrPlatformId(e.target.value)}
-                  >
-                    {(ocrPlatforms.length
-                      ? ocrPlatforms
-                      : [{ id: 'tiantian_pc', displayName: '天天象棋 (PC)' }]
-                    ).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.displayName}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="font-medium xq-text-secondary shrink-0">平台方案</label>
+                  <div className="flex-1 min-w-0">
+                    <ThemeSelect
+                      value={ocrPlatformId}
+                      onChange={setOcrPlatformId}
+                      ariaLabel="选择识盘平台方案"
+                      options={(ocrPlatforms.length
+                        ? ocrPlatforms
+                        : [{ id: 'tiantian_pc', displayName: '天天象棋 (PC)' }]
+                      ).map((p) => ({ value: p.id, label: p.displayName }))}
+                      triggerClassName="px-2 py-1.5"
+                    />
+                  </div>
                 </div>
                 <label className="p-6 rounded-xl border-2 border-dashed xq-border bg-[var(--xq-bg-canvas)] hover:border-[var(--xq-accent-gold)]/60 transition-colors flex flex-col items-center justify-center gap-2 text-center cursor-pointer">
                   <Upload className="w-6 h-6 text-[var(--xq-accent-gold)]" />
@@ -926,12 +1273,16 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                               side: imgTurn === 'red' ? 'w' : 'b',
                             });
                             onApplyFen(result.fen);
-                            setClassifyNote(
-                              `fen ${result.fen} · 棋子 ${result.pieceCount} · 空位 ${result.emptyCount}`
-                            );
-                            onStatus?.(
-                              `fen ${result.fen} · 棋子 ${result.pieceCount} · 空位 ${result.emptyCount}`
-                            );
+                            const stats = `fen ${result.fen} · 棋子 ${result.pieceCount} · 空位 ${result.emptyCount}`;
+                            // Percent shown only when the host could derive it
+                            // from template SAD; never invented.
+                            const note =
+                              typeof result.confidence === 'number' &&
+                              Number.isFinite(result.confidence)
+                                ? `${stats} · 置信度 ${result.confidence}%`
+                                : stats;
+                            setClassifyNote(note);
+                            onStatus?.(note);
                             onSwitchWorkspace('study');
                             onClose();
                           } catch (err) {
@@ -949,6 +1300,8 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                     </button>
                   </div>
                 </div>
+              </div>
+                )}
               </div>
             )}
           </div>
@@ -1058,65 +1411,144 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
               </button>
             </div>
 
-            {/* 顶部专享：本地 UCI 引擎状态、一键下载安装与手动配置说明 */}
+            {/* 顶部专享：多引擎库管理（主/副双槽 · 对齐 xiangqix-ui 库列表样式） */}
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {engineStatus === 'ready' ? (
-                    <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-                  )}
-                  <span className="font-semibold text-xs">
-                    本地引擎状态：
-                    {engineStatus === 'ready'
-                      ? `${engineLabel} 已就绪`
-                      : engineStatus === 'installing'
-                      ? installProgressMessage ||
-                        `正在安装官方引擎组件 (${installProgress}%)…`
-                      : '未检测到本地象棋引擎（首次使用请安装）'}
-                  </span>
-                </div>
-
-                {engineStatus === 'ready' ? (
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="font-semibold text-[0.8125rem] xq-text-primary">
+                  多引擎库管理（标准 UCI 协议 · 支持双擎并行对比）
+                </span>
+                {onToggleCompareMode && (
                   <button
                     type="button"
-                    onClick={onResetEngineMissing}
-                    className="px-2.5 py-1 rounded text-xs xq-btn-secondary cursor-pointer whitespace-nowrap"
+                    onClick={onToggleCompareMode}
+                    className={`px-2 py-0.5 rounded text-xs cursor-pointer ${
+                      compareMode ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
                   >
-                    标记为未安装（调试）
+                    {compareMode ? '✓ 双擎对比已开启' : '开启双擎对比'}
                   </button>
-                ) : (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={engineStatus === 'installing'}
-                      onClick={onInstallEngine}
-                      className="px-3 py-1 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>
-                        {engineStatus === 'installing'
-                          ? `安装中 ${installProgress}%`
-                          : '一键下载安装'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={engineStatus === 'installing'}
-                      onClick={onPickLocalEngine}
-                      className="px-2.5 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                      <span>选择本地引擎</span>
-                    </button>
-                  </div>
                 )}
               </div>
 
+              <div className="space-y-1.5">
+                {/* 主引擎 */}
+                <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {engineStatus === 'ready' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                    )}
+                    <span className="font-semibold truncate" title={engineFullName || engineLabel}>
+                      {engineStatus === 'ready'
+                        ? engineLabel
+                        : engineStatus === 'installing'
+                          ? installProgressMessage || `正在安装引擎组件 (${installProgress}%)…`
+                          : '未检测到本地引擎'}
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0">
+                      UCI
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
+                      主擎
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {engineStatus === 'ready' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onPickLocalEngine}
+                          className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>更换…</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onResetEngineMissing}
+                          title="不删除本机文件，仅将状态标记为未安装（调试用）"
+                          className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                        >
+                          标记未安装
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={engineStatus === 'installing'}
+                          onClick={onInstallEngine}
+                          className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>
+                            {engineStatus === 'installing'
+                              ? `安装中 ${installProgress}%`
+                              : '一键下载 Pikafish'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={engineStatus === 'installing'}
+                          onClick={onPickLocalEngine}
+                          className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>选择本地引擎</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 副引擎（双擎对比用） */}
+                <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {secondaryEnginePath ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                    )}
+                    <span
+                      className="font-semibold truncate"
+                      title={secondaryEnginePath || '未指定可执行文件'}
+                    >
+                      {secondaryEnginePath ? secondaryEngineName || '第二引擎' : '未指定（可选）'}
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0">
+                      UCI
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-azure)] text-[#F4EFE2] shrink-0">
+                      副擎
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onPickSecondaryEngine?.()}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>{secondaryEnginePath ? '更换…' : '选择…'}</span>
+                    </button>
+                    {secondaryEnginePath && (
+                      <button
+                        type="button"
+                        onClick={() => onClearSecondaryEngine?.()}
+                        className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="text-xs xq-text-muted leading-relaxed">
-                说明：本软件支持标准 UCI 协议象棋引擎。自动安装将自动配置{' '}
+                说明：本软件支持标准 UCI 协议象棋引擎。自动安装将配置{' '}
                 <code className="px-1 py-0.2 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
                   engines/pikafish
                 </code>{' '}
@@ -1124,7 +1556,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                 <code className="px-1 py-0.2 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
                   engines/pikafish.nnue
                 </code>
-                ；若手动指定，请确保权重文件与引擎处于同一文件夹下。
+                ；手动指定时请确保权重文件与引擎在同一文件夹下。副引擎仅用于「双擎对比」，可指定任意 UCI 引擎。
               </div>
             </div>
 
@@ -1317,35 +1749,67 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                 />
               </label>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="xq-text-secondary">线程 Threads</span>
-                <input
-                  value={threads}
-                  onChange={(e) => onChangeThreads?.(e.target.value)}
-                  className="w-full px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-                  placeholder="留空则不改引擎选项"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="xq-text-secondary">哈希 Hash MB</span>
-                <input
-                  value={hashMb}
-                  onChange={(e) => onChangeHashMb?.(e.target.value)}
-                  className="w-full px-2 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)]"
-                  placeholder="留空则不改引擎选项"
-                />
-              </label>
-              <div className="col-span-2 flex items-center gap-2">
-                <span className="xq-text-secondary shrink-0">第二引擎</span>
-                <span className="truncate flex-1">{secondaryEnginePath || '未指定可执行文件'}</span>
-                <button
-                  type="button"
-                  className="px-2 py-1 rounded-md xq-btn-secondary cursor-pointer"
-                  onClick={() => onPickSecondaryEngine?.()}
-                >
-                  选择
-                </button>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold text-xs xq-text-secondary">引擎线程 Threads</div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { value: '', label: '自动' },
+                      { value: '4', label: '4' },
+                      { value: '8', label: '8' },
+                      { value: '16', label: '16' },
+                    ] as Array<{ value: string; label: string }>
+                  )
+                    .concat(
+                      threads && !['', '4', '8', '16'].includes(threads)
+                        ? [{ value: threads, label: threads }]
+                        : []
+                    )
+                    .map((opt) => (
+                      <button
+                        key={`threads-${opt.value || 'auto'}`}
+                        type="button"
+                        onClick={() => onChangeThreads?.(opt.value)}
+                        className={`py-1.5 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                          threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold text-xs xq-text-secondary">引擎哈希 Hash (MB)</div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { value: '', label: '自动' },
+                      { value: '256', label: '256' },
+                      { value: '512', label: '512' },
+                      { value: '1024', label: '1024' },
+                    ] as Array<{ value: string; label: string }>
+                  )
+                    .concat(
+                      hashMb && !['', '256', '512', '1024'].includes(hashMb)
+                        ? [{ value: hashMb, label: hashMb }]
+                        : []
+                    )
+                    .map((opt) => (
+                      <button
+                        key={`hash-${opt.value || 'auto'}`}
+                        type="button"
+                        onClick={() => onChangeHashMb?.(opt.value)}
+                        className={`py-1.5 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                          hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                </div>
               </div>
             </div>
 

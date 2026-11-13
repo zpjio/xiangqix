@@ -24,6 +24,8 @@ pub struct EngineState {
     pub secondary_host: Mutex<Option<EngineHost>>,
     pub secondary_program: Mutex<Option<PathBuf>>,
     pub secondary_stream_gen: AtomicU64,
+    /// `id name` captured after the primary host's handshake.
+    pub engine_name: Mutex<Option<String>>,
 }
 
 impl Default for EngineState {
@@ -37,6 +39,7 @@ impl Default for EngineState {
             secondary_host: Mutex::new(None),
             secondary_program: Mutex::new(None),
             secondary_stream_gen: AtomicU64::new(0),
+            engine_name: Mutex::new(None),
         }
     }
 }
@@ -47,6 +50,9 @@ pub struct AnalysisLineDto {
     pub depth: u32,
     pub score_cp: i32,
     pub nodes: u64,
+    /// Raw UCI `nps` from the engine; `None`/0 means the engine did not send it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nps: Option<u64>,
     pub hashfull: Option<u32>,
     pub pv: String,
     pub bestmove: String,
@@ -106,6 +112,8 @@ pub struct EngineConfigDto {
     pub eval_file: Option<String>,
     pub resolved: Option<String>,
     pub available: bool,
+    /// UCI `id name` captured after the host started; None before first analysis.
+    pub engine_name: Option<String>,
 }
 
 pub(crate) fn configured_program(state: &EngineState) -> Option<PathBuf> {
@@ -148,7 +156,9 @@ fn start_host(state: &EngineState) -> Result<String, String> {
             let _ = host.set_option("EvalFile", &ef);
         }
     }
+    let engine_name = host.engine_name().map(str::to_string);
     *guard = Some(host);
+    *state.engine_name.lock().map_err(|e| e.to_string())? = engine_name;
     Ok(format!("started {}", program.display()))
 }
 
@@ -204,6 +214,7 @@ fn fold_infos(
                 depth: info.depth.unwrap_or(0),
                 score_cp: score_to_cp(info.score),
                 nodes: info.nodes.unwrap_or(0),
+                nps: info.nps,
                 hashfull: info.hashfull,
                 pv: info.pv.join(" "),
                 bestmove: info.pv.first().cloned().unwrap_or_default(),
@@ -240,12 +251,14 @@ pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineCon
     let explicit = configured_program(&state);
     let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
     let available = resolved.is_some();
+    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
     Ok(EngineConfigDto {
         path,
         working_dir,
         eval_file,
         resolved,
         available,
+        engine_name,
     })
 }
 
@@ -278,8 +291,11 @@ pub fn engine_set_config(
             let _ = old.quit();
         }
     }
+    // Cached `id name` belongs to the previous binary; refresh on next start.
+    *state.engine_name.lock().map_err(|e| e.to_string())? = None;
     let explicit = configured_program(&state);
     let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
+    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
     Ok(EngineConfigDto {
         path: Some(path.display().to_string()),
         working_dir: state
@@ -291,6 +307,7 @@ pub fn engine_set_config(
         eval_file: state.eval_file.lock().map_err(|e| e.to_string())?.clone(),
         available: resolved.is_some(),
         resolved,
+        engine_name,
     })
 }
 
@@ -380,6 +397,7 @@ pub fn engine_analyze(
             depth: 0,
             score_cp: 0,
             nodes: 0,
+            nps: None,
             hashfull: None,
             pv: bm.mv.clone(),
             bestmove: bm.mv.clone(),
@@ -429,9 +447,9 @@ pub fn engine_analyze_stream(
         let thinktype = opts.thinktype.unwrap_or(2);
         let thinkdepth = opts.thinkdepth.unwrap_or(24);
         if thinktype == 1 {
-            // Depth-capped stream: infos then bestmove (UI depth presets 18/24/30).
-            let timeout = Duration::from_secs(120);
-            host.go_thinktype(1, 0, thinkdepth, timeout)
+            // Depth-capped stream: write `go depth N` without collecting so the
+            // poller thread can stream `info` lines until `bestmove`.
+            host.go_depth(thinkdepth)
                 .map_err(|e| e.to_string())?;
         } else {
             host.go_infinite().map_err(|e| e.to_string())?;
@@ -643,6 +661,20 @@ pub fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<Stri
     start_secondary_host(&state)
 }
 
+/// Set a UCI option on the secondary engine (Threads / Hash …). Starts the
+/// host on demand so prefs can be applied right after the path is configured.
+#[tauri::command]
+pub fn engine_secondary_set_option(
+    state: State<'_, Arc<EngineState>>,
+    args: SetOptionArgs,
+) -> Result<(), String> {
+    ensure_secondary_host(&state)?;
+    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
+    let host = guard.as_mut().ok_or("secondary engine not started")?;
+    host.set_option(&args.name, &args.value)
+        .map_err(|e| e.to_string())
+}
+
 /// Second analyze stream on the user-supplied binary. Emits `engine://secondary-info`.
 #[tauri::command]
 pub fn engine_secondary_analyze_stream(
@@ -674,9 +706,7 @@ pub fn engine_secondary_analyze_stream(
         let thinktype = opts.thinktype.unwrap_or(2);
         let thinkdepth = opts.thinkdepth.unwrap_or(24);
         if thinktype == 1 {
-            let timeout = Duration::from_secs(120);
-            host.go_thinktype(1, 0, thinkdepth, timeout)
-                .map_err(|e| e.to_string())?;
+            host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
         } else {
             host.go_infinite().map_err(|e| e.to_string())?;
         }

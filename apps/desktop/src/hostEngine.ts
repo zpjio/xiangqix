@@ -13,6 +13,7 @@ import {
   onSecondaryEngineInfo,
   openPikafishReleasePage,
   probeEngine,
+  setEngineConfig,
   stopEngine,
   stopSecondaryEngine,
 } from "./engineBridge";
@@ -25,7 +26,16 @@ export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus>
   }
   try {
     const st = await getEngineInstallStatus();
-    if (st?.installed) return "ready";
+    if (st?.installed && st.path) {
+      // Apply the installed binary + NNUE so the host spawns this exact
+      // engine regardless of process CWD (CWD-relative fallback is dev-only).
+      try {
+        await setEngineConfig({ path: st.path, evalFile: st.evalFile ?? undefined });
+      } catch {
+        /* fall through to probe */
+      }
+      return "ready";
+    }
     const path = await probeEngine();
     if (path) return "ready";
   } catch {
@@ -119,6 +129,10 @@ export async function stopLiveAnalysis(): Promise<void> {
 export async function startSecondaryLiveAnalysis(opts: {
   pieces: Piece[];
   turn: Camp;
+  /** Same MultiPV count as the primary engine. */
+  multipv?: number;
+  /** Same depth cap as the primary engine; > 0 → depth-capped stream. */
+  thinkdepth?: number;
   onUpdate: (data: LiveAnalysis) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) {
@@ -132,11 +146,14 @@ export async function startSecondaryLiveAnalysis(opts: {
   });
   try {
     await stopSecondaryEngine();
+    const useDepth =
+      typeof opts.thinkdepth === "number" && opts.thinkdepth > 0;
     await analyzeSecondaryFenStream({
       fen,
-      multipv: 1,
+      multipv: opts.multipv ?? 1,
       ponder: false,
-      thinktype: 2,
+      thinktype: useDepth ? 1 : 2,
+      thinkdepth: opts.thinkdepth ?? 24,
     });
   } catch (err) {
     active = false;

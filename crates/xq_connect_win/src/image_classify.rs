@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::platform::platform_by_id;
 use crate::scheme::load_scheme_pack;
-use crate::{classify_board, grid_to_fen, BoardGeometry, GrayImage, Template};
+use crate::{classify_board_with_sad, grid_to_fen, BoardGeometry, GrayImage, Template};
 
 /// Result of classifying a single screenshot.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -14,10 +14,37 @@ pub struct ClassifyImageResult {
     pub fen: String,
     pub piece_count: u32,
     pub empty_count: u32,
+    /// Match confidence 0–100, or `None` when it cannot be derived reliably
+    /// (e.g. no piece matched under `max_sad`). UI must not invent a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<u8>,
     pub origin_x: u32,
     pub origin_y: u32,
     pub cell_w: u32,
     pub cell_h: u32,
+}
+
+/// SAD → confidence mapping (documented here and in docs/connect-parity.md):
+/// every matched cell has a best-template SAD `s` with `0 <= s <= max_sad`.
+/// Per-cell quality `q = 1 - s / max_sad ∈ (0, 1]`; the aggregate keeps the
+/// *worst* matched cell, i.e. `confidence = round(100 * min(q))`, so a single
+/// bad cell pulls the number down instead of being averaged away. With no
+/// matched piece there is nothing to measure and the field stays `None`.
+fn confidence_from_sads(grid: &[[char; 9]; 10], sads: &[[u64; 9]; 10], max_sad: u64) -> Option<u8> {
+    if max_sad == 0 {
+        return None;
+    }
+    let mut worst: Option<u64> = None;
+    for (grid_row, sad_row) in grid.iter().zip(sads.iter()) {
+        for (&piece, &sad) in grid_row.iter().zip(sad_row.iter()) {
+            if piece != '.' && worst.map(|w| sad > w).unwrap_or(true) {
+                worst = Some(sad);
+            }
+        }
+    }
+    let worst = worst?;
+    let q = 1.0 - (worst as f64) / (max_sad as f64);
+    Some((q * 100.0).round().clamp(0.0, 100.0) as u8)
 }
 
 /// Luma matching Win32 capture: `(r*30 + g*59 + b*11) / 100`.
@@ -151,18 +178,20 @@ pub fn classify_gray_frame(
             need_w, need_h, frame.width, frame.height
         ));
     }
-    let grid = classify_board(frame, geo, templates, max_sad);
+    let (grid, sads) = classify_board_with_sad(frame, geo, templates, max_sad);
     let (piece_count, empty_count) = count_pieces(&grid);
     if piece_count < min_pieces {
         return Err(format!(
             "识别到的棋子过少（{piece_count}）。请确认是天天/JJ 等客户端截图、已采样对应平台模板，并检查原点/格宽。实体棋盘照片暂不支持。"
         ));
     }
+    let confidence = confidence_from_sads(&grid, &sads, max_sad);
     let fen = grid_to_fen(&grid, side);
     Ok(ClassifyImageResult {
         fen,
         piece_count,
         empty_count,
+        confidence,
         origin_x: geo.origin_x,
         origin_y: geo.origin_y,
         cell_w: geo.cell_w,
@@ -212,7 +241,6 @@ mod tests {
     use super::*;
     use crate::Template;
     use image::{ImageBuffer, Rgb, RgbImage};
-
     fn encode_png_gray(w: u32, h: u32, level: u8) -> Vec<u8> {
         let img: RgbImage = ImageBuffer::from_fn(w, h, |_, _| Rgb([level, level, level]));
         let mut buf = Vec::new();
@@ -292,5 +320,42 @@ mod tests {
     fn luma_matches_win32_weights() {
         assert_eq!(rgba_to_luma(100, 100, 100), 100);
         assert_eq!(rgba_to_luma(255, 0, 0), 76);
+    }
+
+    #[test]
+    fn confidence_takes_worst_matched_cell() {
+        let mut grid = [['.'; 9]; 10];
+        let mut sads = [[0u64; 9]; 10];
+        grid[3][4] = 'R';
+        sads[3][4] = 20;
+        grid[7][2] = 'r';
+        sads[7][2] = 60;
+        // max_sad 80 → worst cell 60/80 → q = 0.25 → 25 (not averaged to ~88).
+        assert_eq!(confidence_from_sads(&grid, &sads, 80), Some(25));
+        // Perfect match on one cell; the other cell (SAD 20) is still the worst.
+        sads[7][2] = 0;
+        assert_eq!(confidence_from_sads(&grid, &sads, 80), Some(75));
+        assert_eq!(confidence_from_sads(&[['.'; 9]; 10], &sads, 80), None);
+        assert_eq!(confidence_from_sads(&grid, &sads, 0), None);
+    }
+
+    #[test]
+    fn classify_gray_frame_reports_sad_confidence() {
+        let geo = BoardGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            cell_w: 4,
+            cell_h: 4,
+        };
+        let mut frame = GrayImage::new(36, 40, 0);
+        let (cx, cy) = geo.cell_center(0, 0);
+        frame.stamp_rect(cx - 1, cy - 1, 3, 3, 200);
+        let tmpl = Template {
+            id: "R".into(),
+            piece: 'R',
+            image: GrayImage::new(3, 3, 200),
+        };
+        let res = classify_gray_frame(&frame, &[tmpl], &geo, 'w', 80, 1).unwrap();
+        assert_eq!(res.confidence, Some(100));
     }
 }

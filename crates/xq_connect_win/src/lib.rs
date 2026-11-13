@@ -489,7 +489,19 @@ pub fn classify_board(
     templates: &[Template],
     max_sad: u64,
 ) -> [[char; 9]; 10] {
+    classify_board_with_sad(frame, geo, templates, max_sad).0
+}
+
+/// Like `classify_board`, but also reports each matched cell's best SAD
+/// (0 for empty cells) so callers can derive a match-confidence number.
+pub fn classify_board_with_sad(
+    frame: &GrayImage,
+    geo: &BoardGeometry,
+    templates: &[Template],
+    max_sad: u64,
+) -> ([[char; 9]; 10], [[u64; 9]; 10]) {
     let mut grid = [['.'; 9]; 10];
+    let mut sads = [[0u64; 9]; 10];
     for rank in 0..10u8 {
         for file in 0..9u8 {
             let (cx, cy) = geo.cell_center(file, rank);
@@ -505,12 +517,13 @@ pub fn classify_board(
                     }
                 }
             }
-            if let Some((_, piece)) = best {
+            if let Some((sad, piece)) = best {
                 grid[rank as usize][file as usize] = piece;
+                sads[rank as usize][file as usize] = sad;
             }
         }
     }
-    grid
+    (grid, sads)
 }
 
 /// Build Xiangqi FEN board+side from a 10×9 piece grid (rank 9…0 top→bottom in FEN).

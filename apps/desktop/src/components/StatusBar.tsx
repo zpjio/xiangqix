@@ -24,7 +24,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   workspace,
   isAnalyzing,
   compareMode = false,
-  primaryEngineName = '皮卡鱼',
+  primaryEngineName = '主引擎',
   secondaryEngineName = '',
   engineThreads,
   engineHashMb,
