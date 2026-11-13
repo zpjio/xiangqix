@@ -1,6 +1,6 @@
 # 交互模式
 
-产品：象棋X / XiangqiX。原则见 [ui-principles.md](./ui-principles.md)。桌面 UI 合入自 `xiangqix-ui`。
+产品：象棋X / XiangqiX。原则见 [ui-principles.md](./ui-principles.md)。桌面界面 UI 以 [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 为准（已合入本仓库）。
 
 ## 桌面：工作空间
 

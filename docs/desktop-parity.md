@@ -2,6 +2,8 @@
 
 象棋X 桌面端作为**分析宿主**的能力边界与非目标。不复制第三方商业象棋软件的皮肤、商标或预置方案包。
 
+界面 UI 以 [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 为准（见 [ui-principles.md](ui-principles.md)）。
+
 ## 已具备
 
 - UCI + `position fen`（`xq_uci_host_desktop` + Tauri）

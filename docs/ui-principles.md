@@ -1,6 +1,6 @@
 # UI 原则
 
-产品：象棋X / XiangqiX。桌面正式前端为合入的 `xiangqix-ui` 工作台（React + Tailwind + `--xq-*` token）。
+产品：象棋X / XiangqiX。桌面界面 UI **以 [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 为准**（已合入 `apps/desktop`：React + Tailwind + `--xq-*` token）。后续桌面视觉 / IA 变更优先对齐该仓库，再合入本仓库。
 
 ## 桌面骨架
 
@@ -16,4 +16,4 @@
 
 ## 视觉主导权
 
-视觉气质以 `xiangqix-ui` / 桌面 `index.css` 为准；不并行维护旧 `App.css` 皮肤。
+视觉气质以 [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 与桌面 `apps/desktop/src/index.css` 为准；不并行发明第二套皮肤。

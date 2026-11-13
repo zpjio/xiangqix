@@ -12,6 +12,8 @@ Must follow:
 - [docs/interaction-patterns.md](docs/interaction-patterns.md)
 - [docs/mobile-scope.md](docs/mobile-scope.md)
 
+Desktop UI source of truth: [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) (merged into `apps/desktop`). Align visual/IA changes there first when practical.
+
 ## Hard requirements
 
 - Desktop: board/canvas first; collapsible sidebar; **Command Palette** (`Ctrl/Cmd+K`)

@@ -26,4 +26,4 @@
 ## 脚手架参考
 
 - **JieqiBox**：MIT，结构参考（非抄袭代码时仍尊重其许可）
-- 桌面前端合入自独立工作台仓库 `xiangqix-ui`（Apache-2.0 声明文件头）；不引入其 AI Studio 专用依赖（如 Gemini SDK）
+- 桌面界面 UI 以 [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 为准并合入本仓库（Apache-2.0 声明文件头）；不引入其 AI Studio 专用依赖（如 Gemini SDK）

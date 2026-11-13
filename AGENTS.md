@@ -42,7 +42,7 @@ fixtures/        # sample positions / PGN
 ./scripts/check.sh
 ```
 
-Desktop tokens: `apps/desktop/src/index.css` (`--xq-*` + Tailwind). Do not invent per-screen palettes.
+Desktop UI: [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) is the visual/IA reference (merged into `apps/desktop`). Tokens live in `apps/desktop/src/index.css` (`--xq-*` + Tailwind). Do not invent per-screen palettes.
 
 ## Skills
 
