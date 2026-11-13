@@ -1,0 +1,32 @@
+# 桌面对标（能力边界）
+
+象棋X 桌面端作为**分析宿主**的能力边界与非目标。不复制第三方商业象棋软件的皮肤、商标或预置方案包。
+
+## 已具备
+
+- UCI + `position fen`（`xq_uci_host_desktop` + Tauri）
+- MultiPV / 流式 `go infinite` / HashFull / ponder 选项
+- 棋盘编辑 / FEN · PGN 导入导出 / ply 复盘
+- thinktype：`0=movetime` / `1=depth` / `2=infinite`
+- 引擎选项面板、云库（chessdb.cn）、人机对弈、整局复盘
+- 连线 sidecar（见 [connect-parity.md](connect-parity.md)）
+
+正式版范围与发版验收见 [v1-release.md](v1-release.md)。移动端另见 [mobile-scope.md](mobile-scope.md)。
+
+## UCI 字段对照
+
+| 概念 | XiangqiX |
+|------|----------|
+| 按时长思考 | `AnalyzeOpts.thinktype=0` + `thinktime_sec` / `movetime_ms` |
+| 按深度思考 | `thinktype=1` + `thinkdepth` |
+| 无限分析 | `thinktype=2` → `go infinite` 流式 |
+| 后台思考 | `AnalyzeOpts.ponder` → `setoption name Ponder` |
+| Hash 占用 | 展示 `info hashfull` |
+| 局面命令 | `position fen …` |
+
+## 非目标
+
+- Enigma / HWID / 注册验证
+- VCL 界面克隆；第三方商业象棋软件的商标与预置方案包
+- 发行预置 `.skcc` / `Connect.dat` 图包（格式名可出现在「不支持导入」说明中）
+- `.xqb` 深度逆向

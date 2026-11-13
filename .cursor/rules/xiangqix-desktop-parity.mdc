@@ -1,28 +1,28 @@
 ---
-description: Desktop V2.5.3 capability parity and non-goals
+description: Desktop analysis-host capability boundaries and non-goals
 globs: apps/desktop/**,crates/xq_uci*/**
 alwaysApply: false
 ---
 
-# Desktop parity (V2.5.3)
+# Desktop parity
 
-Capability target: 鲨鱼象棋 / ChessShark analysis host **V2.5.3** — features only, not skin/UI clone.
+Capability boundaries for the XiangqiX desktop analysis host — features only, not skin/UI clone.
 
-Source of truth: [docs/v253-parity.md](docs/v253-parity.md).
+Source of truth: [docs/desktop-parity.md](docs/desktop-parity.md).
 
-## P0 focus
+## Focus
 
 - UCI + `position fen`
-- Single PV
-- Board edit / FEN import-export
-- Basic thinktype
+- MultiPV / streaming analysis
+- Board edit / FEN · PGN
+- thinktype (movetime / depth / infinite)
 
 ## Non-goals
 
 - Enigma
 - HWID / registration
 - VCL UI clone
-- Connect / 连线 (P3)
+- Third-party commercial Xiangqi trademarks and preset scheme packs
 - Deep `.xqb` reverse engineering
 
 When adding analysis UI, wire through UCI host crates; keep mock panels replaceable.

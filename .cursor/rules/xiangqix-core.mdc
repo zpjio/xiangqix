@@ -5,7 +5,7 @@ alwaysApply: true
 
 # XiangqiX core
 
-Product: **象棋X / XiangqiX**. Not affiliated with 鲨鱼象棋 / ChessShark. No registration gate.
+Product: **象棋X / XiangqiX**. Independent product. No registration gate.
 
 ## Layout
 
@@ -18,7 +18,7 @@ Product: **象棋X / XiangqiX**. Not affiliated with 鲨鱼象棋 / ChessShark. 
 Follow [docs/licensing.md](docs/licensing.md):
 
 - Do not vendor third-party engine source trees into the repo
-- No Shark / ChessShark binaries or NNUE in-repo
+- No third-party commercial Xiangqi binaries or NNUE in-repo
 - JieqiBox is MIT structural reference only — do not copy proprietary assets
 - Prefer MIT/Apache-compatible shell deps
 

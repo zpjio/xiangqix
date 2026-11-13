@@ -1,4 +1,4 @@
-//! Own scheme-pack format (not Shark `.skcc` / `Connect.dat`).
+//! Own scheme-pack format (not third-party `.skcc` / `Connect.dat`).
 
 use std::fs;
 use std::io::{Read, Write};

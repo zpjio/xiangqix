@@ -23,6 +23,10 @@ if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
     fi
     npx tsc --noEmit
   )
+  if [[ -f "$ROOT/apps/desktop/scripts/check-play-vs-engine.mjs" ]]; then
+    echo "==> play-vs-engine helpers"
+    node "$ROOT/apps/desktop/scripts/check-play-vs-engine.mjs"
+  fi
 fi
 
 if command -v flutter >/dev/null 2>&1 && [[ -f "$ROOT/apps/mobile/pubspec.yaml" ]]; then

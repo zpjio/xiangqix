@@ -1,5 +1,5 @@
 //! Win32 PrintWindow / BitBlt capture + window enumeration / pick (feature `win32-capture`).
-//! Clean-room: uses public Win32 APIs; no Shark code.
+//! Clean-room: uses public Win32 APIs only.
 
 #![allow(non_snake_case)]
 

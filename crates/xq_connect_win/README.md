@@ -8,4 +8,4 @@ Clean-room connect / 连线 sidecar for XiangqiX.
 - Feature `win32-capture`: PrintWindow/BitBlt, EnumWindows, WindowFromPoint pick, SendInput auto-move
 - Tests use `MockCapture` / `MockBoardInput`
 
-Does **not** ship Shark `.skcc` / `Connect.dat`. See `docs/connect-parity.md`.
+Does **not** ship third-party preset `.skcc` / `Connect.dat`. See `docs/connect-parity.md`.

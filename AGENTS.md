@@ -9,13 +9,15 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/ui-principles.md](docs/ui-principles.md) | IA slots, density, anti-patterns |
 | [docs/interaction-patterns.md](docs/interaction-patterns.md) | Core flows (move, FEN, palette, engine) |
 | [docs/mobile-scope.md](docs/mobile-scope.md) | Mobile do / don't |
-| [docs/v253-parity.md](docs/v253-parity.md) | Desktop P0/P1 and non-goals |
+| [docs/desktop-parity.md](docs/desktop-parity.md) | Desktop capability boundaries and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
-| [docs/agent-skills.md](docs/agent-skills.md) | When (not) to add Skills |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
 | [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
-| [docs/design-brief.md](docs/design-brief.md) | Desktop UI handoff (pages + design package) |
+| [docs/connect-parity.md](docs/connect-parity.md) | Connect / 连线 pipeline and acceptance |
+| [docs/v1-release.md](docs/v1-release.md) | v1.0 scope and release gates |
+| [docs/packaging.md](docs/packaging.md) | Packaging / CI artifacts |
+| [docs/user-guide.md](docs/user-guide.md) | End-user setup |
 
 ## Cursor rules
 
@@ -42,6 +44,7 @@ fixtures/        # sample positions / PGN
 
 Desktop tokens: `apps/desktop/src/index.css` (`--xq-*` + Tailwind). Do not invent per-screen palettes.
 
-## Skills policy
+## Skills
 
-Do **not** install generic aesthetic/UI skills. Domain Skills are deferred — see [docs/agent-skills.md](docs/agent-skills.md).
+Do **not** install generic aesthetic/UI skills or design packs that override project tokens.
+Domain Skills (Xiangqi/UCI) are deferred until a repeated workflow needs a `SKILL.md`; prefer docs + Cursor rules.

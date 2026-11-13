@@ -72,7 +72,7 @@ pub struct AnalyzeOpts {
     pub movetime_ms: Option<u64>,
     pub multipv: Option<u32>,
     pub ponder: Option<bool>,
-    /// 0=movetime (Shark thinktype), 1=depth, 2=infinite stream
+    /// 0=movetime, 1=depth, 2=infinite stream (AnalyzeOpts / UCI thinktype)
     pub thinktype: Option<u8>,
     pub thinktime_sec: Option<u64>,
     pub thinkdepth: Option<u32>,
@@ -579,8 +579,8 @@ pub fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult
     query_board_at(&base, &fen)
 }
 
-/// Shark Config.ini thinktype mapping note for L3 parity.
+/// UCI thinktype help for AnalyzeOpts parity.
 #[tauri::command]
 pub fn parity_thinktype_help() -> String {
-    "Shark engineset.thinktype: 0=movetime(thinktime sec), 1=depth(thinkdepth), ponder=engineset.ponder, showhashfull=1. XiangqiX maps via AnalyzeOpts.thinktype / ponder / MultiPV; thinktype=2 → go infinite stream.".into()
+    "AnalyzeOpts.thinktype: 0=movetime (thinktime_sec / movetime_ms), 1=depth (thinkdepth), ponder → setoption Ponder, hashfull from info; thinktype=2 → go infinite stream. MultiPV via AnalyzeOpts.multipv.".into()
 }

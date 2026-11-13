@@ -23,6 +23,5 @@
     }
   },
   "include": ["src"],
-  "exclude": ["src/_legacy_port"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

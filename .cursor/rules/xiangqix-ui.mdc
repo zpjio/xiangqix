@@ -17,13 +17,13 @@ Must follow:
 - Desktop: board/canvas first; collapsible sidebar; **Command Palette** (`Ctrl/Cmd+K`)
 - Analysis density over decoration; pane count capped (ChessBase-class IA, not unlimited)
 - Mobile: single-screen + system sheets; **never** reuse desktop dock / multi-pane shell
-- Visuals: reuse `:root` tokens in `apps/desktop/src/App.css` — no one-off palettes per screen
+- Visuals: reuse `:root` tokens in `apps/desktop/src/index.css` — no one-off palettes per screen
 
 ## Hard bans
 
 - Dashboard card walls, marketing hero layouts, pill clusters, stat strips stealing the board
 - Purple/AI-slop themes or generic aesthetic packs overriding project tokens
-- Cloning Shark / ChessShark / VCL skin or trademarks
+- Cloning third-party commercial Xiangqi skins or trademarks / preset scheme packs
 - Building decorative card systems unrelated to board / moves / engine / palette
 
 Borrow **interaction patterns**, not skins.

@@ -1,4 +1,4 @@
-//! chessdb.cn query client (read-only). Default base from Shark Config.ini.
+//! chessdb.cn query client (read-only). Default base: api.chessdb.cn.
 
 use serde::Serialize;
 

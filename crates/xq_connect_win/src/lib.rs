@@ -1,6 +1,6 @@
 //! Connect / 连线 sidecar (P3/P4) — clean-room.
 //!
-//! Target behavior (Shark V2.5.3): pick window → calibrate → capture →
+//! Target behavior: pick window → calibrate → capture →
 //! template match → board/move events over IPC; optional auto-move clicks.
 //! Real Win32 PrintWindow/BitBlt is feature-gated; tests use MockCapture.
 

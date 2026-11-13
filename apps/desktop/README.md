@@ -1,9 +1,8 @@
-# XiangqiX desktop (Tauri 2 + Vite + React)
+# XiangqiX Desktop
 
-CA4 WebUI mock for XiangqiX / 象棋X: board-first layout, move list, mock MultiPV engine panel, command palette (`Ctrl/Cmd+K`). Pure TS FEN board — no Shark binaries, no real Pikafish yet (L1 later).
+Tauri 2 + Vite + React 桌面分析壳。
 
-```bash
-npm install
-npm run build       # Vite web bundle
-npm run tauri dev   # needs Linux Tauri prerequisites (webkit2gtk, etc.)
-```
+- 开发：仓库根目录 `./scripts/dev-desktop.sh`（或本目录 `npm run tauri`）
+- 浏览器预览（无引擎）：`npm run dev`
+- 用户说明：[docs/user-guide.md](../../docs/user-guide.md)
+- 项目总览：[README.md](../../README.md)

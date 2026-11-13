@@ -1,6 +1,6 @@
 # 连线方案包（自建格式）
 
-象棋X **不发行** 鲨鱼 `.skcc` / `Connect.dat` 图包。本目录为自有 `manifest.json` + PGM 灰度模板**骨架**（通常无像素）。
+象棋X **不发行** 第三方预置 `.skcc` / `Connect.dat` 图包。本目录为自有 `manifest.json` + PGM 灰度模板**骨架**（通常无像素）。
 
 真正可用来识别的模板保存在用户目录 **`schemes-user/`**（环境变量 `XIANGQIX_SCHEMES_USER`；默认 XDG/`APPDATA`/xiangqix）。
 

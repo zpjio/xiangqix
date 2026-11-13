@@ -41,3 +41,6 @@ engines/
 # Secrets
 .env
 *.pem
+
+# Local scratch
+tmp/

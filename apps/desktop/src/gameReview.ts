@@ -419,26 +419,6 @@ export type ScorePositionFn = (fen: string) => Promise<{
   depth?: number;
 }>;
 
-/** Mock scorer for Vite preview (no UCI). */
-export function mockScorePosition(fen: string): {
-  scoreCp: number;
-  bestmove: string;
-  depth: number;
-} {
-  const { red, black } = majorMaterial(fen);
-  const mat = red - black;
-  // Crude STM-relative: if black to move, flip.
-  let side: Side = "red";
-  try {
-    side = parseFen(fen).side;
-  } catch {
-    /* keep red */
-  }
-  const redCp = Math.max(-800, Math.min(800, mat / 3));
-  const scoreCp = side === "red" ? redCp : -redCp;
-  return { scoreCp, bestmove: "a0a0", depth: 1 };
-}
-
 export async function scoreWithEngine(
   fen: string,
   profile: GameReviewProfile,

@@ -6,7 +6,7 @@
 - **Mobile**：Flutter **预览**（非 v1.0 发布物）
 - **Shared**：薄 Rust crates（规则 / FEN / PGN / UCI）
 
-不隶属鲨鱼象棋 / ChessShark。无注册门禁。
+独立产品。无注册门禁。
 
 ## 用户
 

@@ -248,7 +248,7 @@ impl EngineHost {
         self.write_line(&format!("setoption name {name} value {value}"))
     }
 
-    /// Shark-style thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
+    /// UCI thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
     pub fn go_thinktype(
         &mut self,
         thinktype: u8,
