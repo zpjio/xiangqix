@@ -2539,7 +2539,9 @@ export default function App() {
                     ? -materialStats.netAdvantageRed
                     : materialStats.netAdvantageRed
                 }
-                onEditGameInfo={() => setActiveModal('game-info')}
+                onEditGameInfo={
+                  workspace === 'study' ? () => setActiveModal('game-info') : undefined
+                }
               />
             )}
 
@@ -2616,7 +2618,9 @@ export default function App() {
                     ? materialStats.netAdvantageRed
                     : -materialStats.netAdvantageRed
                 }
-                onEditGameInfo={() => setActiveModal('game-info')}
+                onEditGameInfo={
+                  workspace === 'study' ? () => setActiveModal('game-info') : undefined
+                }
               />
             )}
 

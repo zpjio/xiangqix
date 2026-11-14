@@ -184,16 +184,21 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
             strokeOpacity="0.45"
           />
         )}
+        {/* 核心汉字阴刻层：置于棋子矢量坐标系内，随棋盘与棋子严格等比缩放，免疫浏览器最小字号截断 */}
+        <text
+          x="50"
+          y="50.5"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fill="currentColor"
+          fontSize={fontScheme === 'seal-script' ? 46 : 48}
+          className={`select-none pointer-events-none ${getFontClass(
+            fontScheme
+          )} ${getCharClass(piece.camp, craftStyle)}`}
+        >
+          {char}
+        </text>
       </svg>
-
-      {/* 核心汉字阴刻层 */}
-      <span
-        className={`relative z-10 leading-none tracking-tight select-none pointer-events-none ${getFontClass(
-          fontScheme
-        )} ${getCharClass(piece.camp, craftStyle)} text-[1.35rem] sm:text-[1.6rem] xl:text-[1.8rem]`}
-      >
-        {char}
-      </span>
     </button>
   );
 };

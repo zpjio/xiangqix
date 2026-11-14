@@ -326,6 +326,13 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
       },
     },
     {
+      id: 'cmd-game-info',
+      label: '编辑对局信息（红黑棋手 / 赛事 / 开局）',
+      action: () => {
+        onOpenModal('game-info');
+      },
+    },
+    {
       id: 'cmd-connect',
       label: '连线外部平台同步观棋分析（天天/JJ象棋）',
       action: () => {
