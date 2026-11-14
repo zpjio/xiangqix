@@ -19,7 +19,7 @@
 - [x] Tauri 正式运行：无引擎时**不可**静默模拟分析；须提示配置引擎
 - [x] 浏览器 Vite 预览可模拟，且硬标签「预览」
 - [x] 引擎路径 / EvalFile / Threads / Hash 可配置并持久化
-- [x] CI 产出 Linux / Windows bundle artifacts（`desktop-tauri` / `desktop-windows`）
+- [x] 本机构建产出安装包：Windows NSIS / Linux deb·AppImage / macOS dmg（`./scripts/build-desktop.sh`；仓库 Actions 已停用）
 - [x] 根 LICENSE + [user-guide.md](user-guide.md)
 - [x] 连线默认实验；移动标明非 v1.0
 - [ ] 冒烟：`./scripts/check.sh`；有引擎时 start → stream → stop → ply → PGN（发版机）

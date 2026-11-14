@@ -41,10 +41,12 @@ cd apps/desktop && npx tauri icon app-icon-src/xq-logo-1024.png -o src-tauri/ico
 | 二进制 | `target/release/` 下主程序 |
 
 CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri build`。
+（当前仓库 GitHub Actions 已停用，实际发版以本机 `./scripts/build-desktop.sh` 为准。）
 
 ## Windows
 
-- Runner / 本机：`npm run tauri build` → NSIS / MSI（`bundle.targets` 含 `nsis`、`msi`）
+- Runner / 本机：`npm run tauri build` → NSIS（`bundle.targets` 含 `nsis`；中文/英文可选向导，免 WiX）
+- `msi` 已移出默认 targets：非主渠道，且需要本机安装 WiX Toolset v3
 - 连线实验：`cargo build -p xq_connect_win --release --features win32-capture`（非正式 v1.0 功能）
 
 ## macOS

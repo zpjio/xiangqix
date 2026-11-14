@@ -16,15 +16,20 @@ if [[ ! -d node_modules ]]; then
 fi
 npm run build
 
-if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists webkit2gtk-4.1; then
-  echo "==> npm run tauri build"
-  npm run tauri build
-else
+HOST="$(uname -s)"
+
+if [[ "$HOST" == "Linux" ]] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists webkit2gtk-4.1; }; then
   echo "==> tauri build skipped (webkit2gtk-4.1 not found)"
   echo "    Install WebKitGTK/GTK dev packages, then re-run."
+else
+  echo "==> npm run tauri build ($HOST)"
+  npm run tauri build
+  if [[ "$HOST" == MINGW* || "$HOST" == MSYS* || "$HOST" == CYGWIN* ]]; then
+    echo "    Windows 正式安装包为 NSIS（不需要 WiX）。"
+    echo "    如需真窗连线：npm run tauri build -- --features win32-capture"
+  fi
 fi
 
-echo "OK — v1.0 bundles under apps/desktop/src-tauri/target/release/bundle/ when tauri build ran"
-echo "     Upload NSIS / deb / AppImage with docs/user-guide.md on GitHub Release."
-
-# Mark R1 complete and R2/R3, run checks
+echo "OK — v1.0 bundles under apps/desktop/src-tauri/target/release/bundle/"
+echo "     Windows: bundle/nsis/*.exe · macOS: bundle/dmg/*.dmg · Linux: bundle/deb, bundle/appimage"
+echo "     Upload installers with docs/user-guide.md on GitHub Release."
