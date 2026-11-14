@@ -10,6 +10,7 @@ import {
 import type {
   AppTheme,
   BoardTheme,
+  ChessClockPresetId,
   FontScale,
   PieceCraftStyle,
 } from "./types/xiangqi";
@@ -51,6 +52,8 @@ export type DesktopPrefs = {
   engineDepthPreset: 18 | 24 | 30;
   /** User-picked second UCI binary. Absent or empty means no second engine. */
   secondaryEnginePath: string;
+  clockPresetId: ChessClockPresetId;
+  showBoardCoordinates: boolean;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -82,6 +85,8 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   useTraditionalChar: false,
   engineDepthPreset: 24,
   secondaryEnginePath: "",
+  clockPresetId: "none",
+  showBoardCoordinates: true,
 };
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
@@ -121,6 +126,13 @@ function parseCraftStyle(v: unknown): PieceCraftStyle {
 function parseDepthPreset(v: unknown): 18 | 24 | 30 {
   if (v === 18 || v === 24 || v === 30) return v;
   return DEFAULT_PREFS.engineDepthPreset;
+}
+
+function parseClockPresetId(v: unknown): ChessClockPresetId {
+  if (v === "none" || v === "blitz-5-3" || v === "rapid-10-5" || v === "classical-20-10") {
+    return v;
+  }
+  return DEFAULT_PREFS.clockPresetId;
 }
 
 export function loadPrefs(): DesktopPrefs {
@@ -180,6 +192,11 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.secondaryEnginePath === "string"
           ? parsed.secondaryEnginePath
           : "",
+      clockPresetId: parseClockPresetId(parsed.clockPresetId),
+      showBoardCoordinates:
+        typeof parsed.showBoardCoordinates === "boolean"
+          ? parsed.showBoardCoordinates
+          : DEFAULT_PREFS.showBoardCoordinates,
     };
   } catch {
     return { ...DEFAULT_PREFS };

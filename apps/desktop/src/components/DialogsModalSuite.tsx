@@ -58,6 +58,7 @@ interface DialogsModalSuiteProps {
   boardTheme: BoardTheme;
   craftStyle: PieceCraftStyle;
   useTraditionalChar: boolean;
+  showBoardCoordinates: boolean;
   multiPvCount: 1 | 2 | 3;
   engineDepth: 18 | 24 | 30;
   engineStatus: EngineInstallStatus;
@@ -82,6 +83,7 @@ interface DialogsModalSuiteProps {
   onChangeBoardTheme: (theme: BoardTheme) => void;
   onChangeCraftStyle: (style: PieceCraftStyle) => void;
   onChangeUseTraditionalChar: (useTrad: boolean) => void;
+  onChangeShowBoardCoordinates: (show: boolean) => void;
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
   onInstallEngine: () => void;
@@ -133,6 +135,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   boardTheme,
   craftStyle,
   useTraditionalChar,
+  showBoardCoordinates,
   multiPvCount,
   engineDepth,
   engineStatus,
@@ -158,6 +161,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
   onChangeBoardTheme,
   onChangeCraftStyle,
   onChangeUseTraditionalChar,
+  onChangeShowBoardCoordinates,
   onChangeMultiPvCount,
   onChangeEngineDepth,
   onInstallEngine,
@@ -257,7 +261,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
 
   if (!activeModal) return null;
 
-  const commands = [
+  const commands: { id: string; label: string; shortcut?: string; action: () => void }[] = [
     {
       id: 'cmd-study',
       label: '切换至「复盘分析」',
@@ -352,6 +356,15 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
       label: '切换深浅外观主题',
       action: () => {
         onChangeAppTheme(appTheme === 'dark' ? 'light' : appTheme === 'light' ? 'eyecare' : 'dark');
+        onClose();
+      },
+    },
+    {
+      id: 'cmd-board-coords',
+      label: showBoardCoordinates ? '隐藏棋盘路数坐标 (九~一 / 1~9)' : '显示棋盘路数坐标 (九~一 / 1~9)',
+      shortcut: 'N',
+      action: () => {
+        onChangeShowBoardCoordinates(!showBoardCoordinates);
         onClose();
       },
     },
@@ -457,13 +470,18 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                   key={cmd.id}
                   type="button"
                   onClick={cmd.action}
-                  className={`w-full px-3 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer flex items-center gap-2 ${
                     idx === 0
                       ? 'bg-[var(--xq-bg-active)] font-medium'
                       : 'hover:bg-[var(--xq-bg-hover)]'
                   }`}
                 >
                   <span>{cmd.label}</span>
+                  {cmd.shortcut && (
+                    <kbd className="ml-auto px-1.5 py-0.5 rounded border xq-border text-[0.625rem] font-mono-tabular xq-text-muted">
+                      {cmd.shortcut}
+                    </kbd>
+                  )}
                 </button>
               ))}
             </div>
@@ -874,7 +892,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                         onChange={(e) => setAnnotateExport(e.target.checked)}
                         className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
                       />
-                      <span>附带引擎评分与战术批注</span>
+                      <span>附带引擎评分与评级（手写批注默认保留）</span>
                     </label>
                   </div>
 
@@ -1720,8 +1738,8 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
               </div>
             </div>
 
-            {/* 第三部分：字号与音效同行紧凑排列 */}
-            <div className="grid grid-cols-2 gap-3">
+            {/* 第三部分：字号、路数坐标与音效 */}
+            <div className="space-y-2.5">
               <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between">
                 <span className="font-semibold text-xs xq-text-secondary">界面字号</span>
                 <div className="flex items-center gap-1.5">
@@ -1746,15 +1764,29 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
                 </div>
               </div>
 
-              <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between cursor-pointer">
-                <span className="font-semibold text-xs xq-text-secondary">落子木纹音效</span>
-                <input
-                  type="checkbox"
-                  checked={soundEnabled}
-                  onChange={(e) => onChangeSoundEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-[var(--xq-accent-primary)]"
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between cursor-pointer">
+                  <span className="font-semibold text-xs xq-text-secondary">
+                    棋盘路数坐标 (九~一 / 1~9)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={showBoardCoordinates}
+                    onChange={(e) => onChangeShowBoardCoordinates(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--xq-accent-primary)]"
+                  />
+                </label>
+
+                <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between cursor-pointer">
+                  <span className="font-semibold text-xs xq-text-secondary">落子木纹音效</span>
+                  <input
+                    type="checkbox"
+                    checked={soundEnabled}
+                    onChange={(e) => onChangeSoundEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--xq-accent-primary)]"
+                  />
+                </label>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">

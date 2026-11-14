@@ -25,6 +25,8 @@ export interface Position {
 /** Engine game-review quality labels. Best move is 妙; loss bands follow docs/game-review.md. */
 export type MoveQuality = '妙' | '优' | '良' | '缓' | '败';
 
+export type MoveNag = '!!' | '!' | '!?' | '?!' | '?' | '??';
+
 export interface MoveRecord {
   ply: number;
   piece: Piece;
@@ -36,6 +38,7 @@ export interface MoveRecord {
   evalScore?: number;
   mateIn?: number; // 如 +3 表示红杀3
   quality?: MoveQuality;
+  nag?: MoveNag; // 棋评符号 (!!, !, !?, ?!, ?, ??)
   bestAlternative?: string;
   bestFrom?: Position;
   bestTo?: Position;
@@ -181,6 +184,8 @@ export interface CompactLibraryMove {
   to: Position;
   evalScore?: number;
   quality?: MoveQuality;
+  nag?: MoveNag;
+  comment?: string;
 }
 
 export type OpeningBookCategory =
@@ -252,8 +257,68 @@ export interface CheckAttackLine {
   to: Position;
 }
 
+export type GameTerminalKind =
+  | 'checkmate'
+  | 'stalemate'
+  | 'draw-60moves'
+  | 'draw-repetition'
+  | 'draw-agreement'
+  | 'draw-insufficient'
+  | 'perpetual-check'
+  | 'resign'
+  | 'timeout';
+
 export interface GameTerminalState {
-  kind: 'checkmate' | 'stalemate';
-  winner: Camp;
-  loser: Camp;
+  kind: GameTerminalKind;
+  winner?: Camp;
+  loser?: Camp;
+  reasonText?: string;
+}
+
+export interface DrawRuleStatus {
+  halfmoveNoCapture: number;
+  noCaptureRounds: number;
+  repetitionCount: number;
+  canClaim60MoveDraw: boolean;
+  canClaimRepetitionDraw: boolean;
+  perpetualCheckCamp: Camp | null;
+  canClaimInsufficientDraw: boolean;
+}
+
+export interface SetupValidationResult {
+  isValid: boolean;
+  reason: string | null;
+  hasBothGenerals: boolean;
+  generalsFacing: boolean;
+  inactiveCampInCheck: Camp | null;
+}
+
+export interface MaterialAdvantagePiece {
+  type: PieceType;
+  count: number;
+}
+
+export type BoardAnnotationColor = 'gold' | 'jade' | 'crimson' | 'azure';
+
+export interface BoardUserArrow {
+  id: string;
+  from: Position;
+  to: Position;
+  color: BoardAnnotationColor;
+}
+
+export interface BoardUserCircle {
+  id: string;
+  pos: Position;
+  color: BoardAnnotationColor;
+}
+
+export type ChessClockPresetId = 'none' | 'blitz-5-3' | 'rapid-10-5' | 'classical-20-10';
+
+export interface ChessClockPreset {
+  id: ChessClockPresetId;
+  label: string;
+  shortLabel: string;
+  initialMs: number;
+  incrementMs: number;
 }
