@@ -6,6 +6,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
+  ArrowRightCircle,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -39,9 +40,11 @@ import { CLASSICAL_CHALLENGES } from './data/catalogRegistry';
 import {
   ActiveModalId,
   AppTheme,
+  BoardAnnotationSnapshot,
   BoardTheme,
   Camp,
   EngineInstallStatus,
+  EngineSearchMode,
   EngineSkillTier,
   ExternalConnectState,
   FontScale,
@@ -63,9 +66,13 @@ import {
   Piece,
   PieceCraftStyle,
   PieceType,
+  PlayOpponentMode,
   Position,
+  ParsedImportSession,
   WorkspaceMode,
 } from './types/xiangqi';
+import { parseShareHashFromLocation } from './utils/shareExport';
+import { playClockWarningTickSound } from './utils/soundEffects';
 import {
   calculateMaterialAndCaptures,
   computeDrawRuleStatus,
@@ -73,6 +80,7 @@ import {
   createKingsOnlyPieces,
   createSampleSessionMoves,
   downloadTextFile,
+  evaluateBoardScore,
   formatChineseMoveNotation,
   formatGameToPgn,
   getCheckingAttackers,
@@ -148,7 +156,6 @@ import {
 } from './gameReview';
 import {
   PLAY_DIFFICULTIES,
-  takebackPlyCount,
   type PlayDifficultyId,
 } from './playVsEngine';
 import {
@@ -203,6 +210,15 @@ function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
   else if (resultRaw === '0-1' || resultRaw.includes('黑')) result = '黑胜';
   else if (resultRaw === '1/2-1/2' || resultRaw.includes('和')) result = '和棋';
   const opening = rec.headers?.Opening || rec.headers?.opening || '';
+  const movesData = (rec.movesUci || '')
+    .split(/\s+/)
+    .map((uci) => uci.trim())
+    .filter(Boolean)
+    .map((uci) => {
+      const parsed = parseUciMove(uci);
+      return parsed ? { from: parsed.from, to: parsed.to } : null;
+    })
+    .filter((m): m is { from: Position; to: Position } => m !== null);
   return {
     id: String(rec.id),
     redPlayer: rec.red || '红方',
@@ -217,12 +233,15 @@ function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
     isFavorite: Boolean(rec.pinned),
     category: rec.source === 'history' ? 'recent' : 'master',
     fen: rec.startFen || undefined,
+    baseFen: rec.startFen || undefined,
+    movesData: movesData.length ? movesData : undefined,
   };
 }
 
 
 export default function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
+  const initialShareParsed = useMemo(() => parseShareHashFromLocation(), []);
 
   // ==================== 1. 全局外观与主题状态 ====================
   const [appTheme, setAppTheme] = useState<AppTheme>(initialPrefs.uiTheme);
@@ -255,25 +274,41 @@ export default function App() {
   const [rightTab, setRightTab] = useState<'moves' | 'review' | 'opening'>('moves');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(!initialPrefs.sidebarOpen);
 
-  const [bootStudy] = useState(() => loadStudySnapshot());
-  const [mainMoves, setMainMoves] = useState<MoveRecord[]>(() => bootStudy?.mainMoves ?? []);
+  const [bootStudy] = useState(() =>
+    initialShareParsed.session ? null : loadStudySnapshot()
+  );
+  const [mainMoves, setMainMoves] = useState<MoveRecord[]>(
+    () => initialShareParsed.session?.moves ?? bootStudy?.mainMoves ?? []
+  );
   const [variationMoves, setVariationMoves] = useState<MoveRecord[] | null>(
-    () => bootStudy?.variationMoves ?? null
+    () => (initialShareParsed.session ? null : bootStudy?.variationMoves ?? null)
   );
   const [branchOriginPly, setBranchOriginPly] = useState<number | null>(
-    () => bootStudy?.branchOriginPly ?? null
+    () => (initialShareParsed.session ? null : bootStudy?.branchOriginPly ?? null)
   );
-  const [currentPly, setCurrentPly] = useState<number>(() => bootStudy?.ply ?? 0);
-  const [pieces, setPieces] = useState<Piece[]>(() => bootStudy?.pieces ?? createInitialPieces());
+  const [currentPly, setCurrentPly] = useState<number>(
+    () => initialShareParsed.session?.ply ?? bootStudy?.ply ?? 0
+  );
+  const [pieces, setPieces] = useState<Piece[]>(
+    () =>
+      initialShareParsed.session?.currentPieces ?? bootStudy?.pieces ?? createInitialPieces()
+  );
   const [sessionStartPieces, setSessionStartPieces] = useState<Piece[]>(
-    () => bootStudy?.basePieces ?? createInitialPieces()
+    () =>
+      initialShareParsed.session?.basePieces ?? bootStudy?.basePieces ?? createInitialPieces()
   );
-  const [sessionStartTurn, setSessionStartTurn] = useState<Camp>(() => bootStudy?.baseTurn ?? 'red');
-  const [turn, setTurn] = useState<Camp>(() => bootStudy?.turn ?? 'red');
+  const [sessionStartTurn, setSessionStartTurn] = useState<Camp>(
+    () => initialShareParsed.session?.baseTurn ?? bootStudy?.baseTurn ?? 'red'
+  );
+  const [turn, setTurn] = useState<Camp>(
+    () => initialShareParsed.session?.currentTurn ?? bootStudy?.turn ?? 'red'
+  );
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [legalTargets, setLegalTargets] = useState<Position[]>([]);
   const [impactEffect, setImpactEffect] = useState<ImpactEffect | null>(null);
-  const [flipped, setFlipped] = useState<boolean>(() => bootStudy?.flipped ?? initialPrefs.flipped);
+  const [flipped, setFlipped] = useState<boolean>(
+    () => initialShareParsed.session?.flipped ?? bootStudy?.flipped ?? initialPrefs.flipped
+  );
   // 棋钟赛制需在持久化 effect 之前声明（该 effect 依赖此值）
   const [clockPresetId, setClockPresetId] = useState<ChessClockPresetId>(
     () => initialPrefs.clockPresetId || 'none'
@@ -285,6 +320,14 @@ export default function App() {
   }>({ red: null, black: null });
   const reviewGenRef = useRef(0);
   const reviewCancelRef = useRef(false);
+
+  /** Cancel a running whole-game review without touching UI copy (workspace/new-game switches). */
+  const cancelActiveGameReview = useCallback(() => {
+    reviewCancelRef.current = true;
+    reviewGenRef.current += 1;
+    void cancelEngineQuietly();
+  }, []);
+
   /** 实时分析待定性：记录最新一手走前引擎评分与首选，走后评估到达时定性。 */
   const pendingQualityRef = useRef<{
     fen: string;
@@ -314,13 +357,27 @@ export default function App() {
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [sessionStoreId, setSessionStoreId] = useState<number | null>(
-    () => bootStudy?.activeLibraryGameId ?? null
+    () => (initialShareParsed.session ? null : bootStudy?.activeLibraryGameId ?? null)
   );
   const [exportedPgn, setExportedPgn] = useState<string>('');
   const pendingConnectRef = useRef<PendingConnectMove[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3);
   const [engineDepth, setEngineDepth] = useState<18 | 24 | 30>(initialPrefs.engineDepthPreset);
+  const [engineSearchMode, setEngineSearchMode] = useState<EngineSearchMode>(
+    initialPrefs.engineSearchMode
+  );
+  const [engineMoveTimeMs, setEngineMoveTimeMs] = useState<3000 | 5000>(
+    initialPrefs.engineMoveTimeMs
+  );
+  const [streamTelemetry, setStreamTelemetry] = useState({
+    depth: 0,
+    selDepth: 0,
+    nodes: 0,
+    nps: 0,
+    elapsedMs: 0,
+  });
+  const analysisStartedAtRef = useRef(0);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
   const [gameReviewProfile, setGameReviewProfile] = useState<GameReviewProfile>(
     initialPrefs.gameReviewProfile
@@ -460,6 +517,8 @@ export default function App() {
       showBoardCoordinates,
       multipv: multiPvCount,
       engineDepthPreset: engineDepth,
+      engineSearchMode,
+      engineMoveTimeMs,
       threads: engineThreads,
       hashMb: engineHashMb,
       secondaryEnginePath,
@@ -480,6 +539,8 @@ export default function App() {
     showBoardCoordinates,
     multiPvCount,
     engineDepth,
+    engineSearchMode,
+    engineMoveTimeMs,
     engineThreads,
     engineHashMb,
     secondaryEnginePath,
@@ -500,10 +561,13 @@ export default function App() {
     if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study') {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
+      setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
       void stopLiveAnalysis();
       return;
     }
     const fen = boardFen(deferredPieces, deferredTurn);
+    analysisStartedAtRef.current = Date.now();
+    setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
     // 引擎 info 事件频率高（每深度 × 每 MultiPV 行），直接逐条 setState
     // 会让 App 每秒重渲染数十次。对齐参考 UI 的节拍：最新快照先落缓冲，
     // 按 ~80ms 合并刷新一次 state（显示无感，渲染次数降一个数量级）。
@@ -514,6 +578,19 @@ export default function App() {
       pendingData = null;
       setAnalysisFen(fen);
       setMultiPvData(data);
+      const top = data.lines.reduce<MultiPVLine | null>(
+        (best, l) => (!best || l.depth >= best.depth ? l : best),
+        null
+      );
+      if (top) {
+        setStreamTelemetry({
+          depth: Math.max(...data.lines.map((l) => l.depth)),
+          selDepth: Math.max(...data.lines.map((l) => l.selDepth ?? l.depth)),
+          nodes: Math.max(...data.lines.map((l) => l.nodes ?? 0)),
+          nps: Math.max(...data.lines.map((l) => l.nps)),
+          elapsedMs: Date.now() - analysisStartedAtRef.current,
+        });
+      }
     }, 80);
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -522,7 +599,9 @@ export default function App() {
             pieces: deferredPieces,
             turn: deferredTurn,
             multipv: multiPvCount,
+            mode: engineSearchMode,
             thinkdepth: engineDepth,
+            moveTimeMs: engineMoveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
               pendingData = data;
@@ -546,7 +625,20 @@ export default function App() {
       stop?.();
       void stopLiveAnalysis();
     };
-  }, [engineStatus, isAnalyzing, workspace, deferredPieces, deferredTurn, multiPvCount, engineDepth, refreshEngineLabel]);
+  }, [engineStatus, isAnalyzing, workspace, deferredPieces, deferredTurn, multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, refreshEngineLabel]);
+
+  // 实时分析的耗时按 500ms 走表：info 事件只在加深时到达，
+  // 限时/无限搜索停下后仍要让遥测显示「完成」而不是继续脉冲。
+  useEffect(() => {
+    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study') return;
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - analysisStartedAtRef.current;
+      setStreamTelemetry((prev) =>
+        prev.elapsedMs === elapsed ? prev : { ...prev, elapsedMs: elapsed }
+      );
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isAnalyzing, engineStatus, workspace]);
 
   // 外部平台连线状态（复用复盘分析）
   const [connectState, setConnectState] = useState<ExternalConnectState>({
@@ -571,7 +663,9 @@ export default function App() {
   );
   const [challengeStatusBanner, setChallengeStatusBanner] = useState<string | null>(null);
 
-  // 人机对弈（含传统让子）、手工终局（认输/议和/判和/超时）与包干加秒棋钟状态
+  // 对弈实战（人机自选执红/执黑、本地双人、传统让子）、手工终局（认输/议和/判和/超时）与包干加秒棋钟状态
+  const [playOpponentMode, setPlayOpponentMode] = useState<PlayOpponentMode>('ai');
+  const [playHumanCamp, setPlayHumanCamp] = useState<Camp>('red');
   const [handicap, setHandicap] = useState<HandicapType>('even');
   const [skillTier, setSkillTier] = useState<EngineSkillTier>('grandmaster');
   const [isBotThinking, setIsBotThinking] = useState<boolean>(false);
@@ -583,7 +677,27 @@ export default function App() {
   const [dismissedDrawClaimKey, setDismissedDrawClaimKey] = useState<string | null>(null);
   const [playActionNotice, setPlayActionNotice] = useState<string | null>(null);
   const [hasBoardAnnotations, setHasBoardAnnotations] = useState<boolean>(false);
+  const [boardAnnotations, setBoardAnnotations] = useState<BoardAnnotationSnapshot>({
+    arrows: [],
+    circles: [],
+  });
   const [clearAnnotationsNonce, setClearAnnotationsNonce] = useState<number>(0);
+
+  const getPlaySetupConfig = useCallback(
+    (mode: PlayOpponentMode, humanCamp: Camp, targetHandicap: HandicapType) => {
+      const aiCamp: Camp | null =
+        mode === 'ai' ? (humanCamp === 'red' ? 'black' : 'red') : null;
+      const concededBy: Camp = mode === 'ai' && humanCamp === 'black' ? 'red' : 'black';
+      const baseTurn: Camp = targetHandicap === 'move-first' ? 'black' : 'red';
+      return {
+        aiCamp,
+        concededBy,
+        baseTurn,
+        createBasePieces: () => createInitialPieces(targetHandicap, concededBy),
+      };
+    },
+    []
+  );
 
   const activeClockPreset = useMemo(
     () => CHESS_CLOCK_PRESETS.find((p) => p.id === clockPresetId) || CHESS_CLOCK_PRESETS[0],
@@ -602,13 +716,27 @@ export default function App() {
     return preset.initialMs;
   });
   const [clockPaused, setClockPaused] = useState<boolean>(false);
+  const lastClockTickSecRef = useRef<{ camp: Camp; sec: number } | null>(null);
+  const clockRedMsRef = useRef<number>(clockRedMs);
+  const clockBlackMsRef = useRef<number>(clockBlackMs);
+
+  useEffect(() => {
+    clockRedMsRef.current = clockRedMs;
+  }, [clockRedMs]);
+
+  useEffect(() => {
+    clockBlackMsRef.current = clockBlackMs;
+  }, [clockBlackMs]);
 
   const resetClocksForPreset = useCallback(
     (targetId: ChessClockPresetId = clockPresetId) => {
       const preset = CHESS_CLOCK_PRESETS.find((p) => p.id === targetId) || CHESS_CLOCK_PRESETS[0];
+      clockRedMsRef.current = preset.initialMs;
+      clockBlackMsRef.current = preset.initialMs;
       setClockRedMs(preset.initialMs);
       setClockBlackMs(preset.initialMs);
       setClockPaused(false);
+      lastClockTickSecRef.current = null;
     },
     [clockPresetId]
   );
@@ -622,19 +750,22 @@ export default function App() {
   const [setupPlacementError, setSetupPlacementError] = useState<string | null>(null);
 
   // 对局名录与弹窗状态
-  const [metadata, setMetadata] = useState<GameMetadata>(
-    () =>
-      bootStudy?.metadata ?? {
-        redPlayer: '红方',
-        blackPlayer: '黑方',
-        event: '未命名对局',
-        date: new Date().toISOString().slice(0, 10),
-        result: '进行中',
-        site: '',
-        opening: '',
-        isFavorite: false,
-      }
-  );
+  const [metadata, setMetadata] = useState<GameMetadata>(() => {
+    const fallback: GameMetadata = {
+      redPlayer: '红方',
+      blackPlayer: '黑方',
+      event: '未命名对局',
+      date: new Date().toISOString().slice(0, 10),
+      result: '进行中',
+      site: '',
+      opening: '',
+      isFavorite: false,
+    };
+    if (initialShareParsed.session) {
+      return { ...fallback, ...initialShareParsed.session.metadata };
+    }
+    return bootStudy?.metadata ?? fallback;
+  });
   const [libraryGames, setLibraryGames] = useState<LibraryGameItem[]>([]);
   const [secondaryLines, setSecondaryLines] = useState<MultiPVLine[]>([]);
   const [secondaryStarted, setSecondaryStarted] = useState(false);
@@ -697,6 +828,19 @@ export default function App() {
   }, [analysisFen, multiPvData]);
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
 
+  // 分享链接冷启动：清理地址栏 hash；载荷损坏时温和提示并回落本地复盘工作台
+  useEffect(() => {
+    if (!initialShareParsed.hadShareParam) return;
+    if (!initialShareParsed.session) {
+      setIllegalMoveWarning('分享链接无效或已损坏，已恢复本地复盘工作台');
+    }
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // Ignore history restriction
+    }
+  }, [initialShareParsed]);
+
   const handleOpenModal = useCallback(
     (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' }) => {
       if (id === 'fen-pgn') {
@@ -708,6 +852,11 @@ export default function App() {
     []
   );
 
+  // 终局「分享战报」：打开导入/导出弹窗的导出页签（含战报 PNG 与分享链接）
+  const handleOpenExportModal = useCallback(() => {
+    handleOpenModal('fen-pgn', { ioTab: 'export' });
+  }, [handleOpenModal]);
+
   const refreshLibrary = useCallback(async () => {
     try {
       const rows = await gamesList({ limit: 200 });
@@ -718,6 +867,9 @@ export default function App() {
   }, []);
 
   const handleApplyPgn = useCallback(async (text: string): Promise<boolean> => {
+    cancelActiveGameReview();
+    setReviewRuntime(null);
+    setReviewAccuracy({ red: null, black: null });
     const local = parsePgnTextToSession(text);
     if (local && (local.moves.length > 0 || local.basePieces.length > 0)) {
       const endPieces = local.moves.length ? local.finalPieces : local.basePieces;
@@ -810,10 +962,126 @@ export default function App() {
     }));
     setStatusMessage(`已载入 PGN · ${rebuilt.moves.length} 手`);
     return true;
-  }, [rememberSessionStart]);
+  }, [rememberSessionStart, cancelActiveGameReview]);
+
+  /** Local file import (.pgn/.xqf/.fen) → 复盘分析, reusing the parsed session. */
+  const handleApplyParsedImportSession = useCallback(
+    (session: ParsedImportSession) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      const hasMoves = session.moves.length > 0;
+      setPieces(hasMoves ? session.finalPieces : session.basePieces);
+      setTurn(hasMoves ? session.finalTurn : session.baseTurn);
+      setMainMoves(session.moves);
+      setVariationMoves(null);
+      setBranchOriginPly(null);
+      setCurrentPly(session.moves.length);
+      setSessionStoreId(null);
+      rememberSessionStart(session.basePieces, session.baseTurn);
+      setWorkspace('study');
+      setIsAnalyzing(false);
+      setManualTerminalOutcome(null);
+      setDismissedDrawClaimKey(null);
+      setMetadata((prev) => ({
+        ...prev,
+        redPlayer: session.metadata.redPlayer || prev.redPlayer,
+        blackPlayer: session.metadata.blackPlayer || prev.blackPlayer,
+        event: session.metadata.event || prev.event,
+        date: session.metadata.date || prev.date,
+        opening: session.metadata.opening || prev.opening,
+        result: session.metadata.result || prev.result,
+        isFavorite: false,
+      }));
+      const label =
+        session.format === 'xqf' ? 'XQF' : session.format === 'fen' ? 'FEN' : 'PGN';
+      setStatusMessage(
+        hasMoves
+          ? `已从 ${label} 导入 · ${session.moves.length} 手`
+          : `已从 ${label} 导入局面`
+      );
+      if (session.warning) setStatusMessage(session.warning);
+    },
+    [rememberSessionStart, cancelActiveGameReview]
+  );
+
+  /** Restore a JSON library backup into Rust/SQLite (merge by id, or replace). */
+  const handleRestoreLibraryBackup = useCallback(
+    async (
+      incoming: LibraryGameItem[],
+      strategy: 'merge' | 'replace'
+    ): Promise<{ addedCount: number; updatedCount: number }> => {
+      const pgnResult = (r: LibraryGameItem['result']) =>
+        r === '红胜' ? '1-0' : r === '黑胜' ? '0-1' : r === '和棋' ? '1/2-1/2' : '*';
+      const toPayload = (item: LibraryGameItem, id: number | null) => ({
+        id,
+        source:
+          item.category === 'recent'
+            ? ('history' as const)
+            : ('library' as const),
+        origin: item.category,
+        pinned: item.isFavorite,
+        red: item.redPlayer,
+        black: item.blackPlayer,
+        event: item.event,
+        date: item.date,
+        result: pgnResult(item.result),
+        startFen: item.baseFen || item.fen || undefined,
+        movesUci: (item.movesData ?? []).map((m) => moveToUci(m.from, m.to)),
+        headers: item.opening ? { Opening: item.opening } : undefined,
+      });
+
+      let addedCount = 0;
+      let updatedCount = 0;
+      const current = await gamesList({});
+
+      if (strategy === 'replace') {
+        for (const rec of current) {
+          await gamesDelete(rec.id);
+        }
+        for (const item of incoming) {
+          const saved = await gamesUpsert(toPayload(item, null));
+          if (saved) addedCount++;
+        }
+      } else {
+        // Merge dedupe key: 棋手/赛事/日期/结果/手数。数值 id 只在同一安装内
+        // 稳定，跨机器直接按 id 合并会覆盖到无关对局，因此不用 id。
+        const keyOf = (g: {
+          red: string;
+          black: string;
+          date: string;
+          event: string;
+          result: string;
+          plyCount: number;
+        }) => `${g.red}|${g.black}|${g.date}|${g.event}|${g.result}|${g.plyCount}`;
+        const byKey = new Map(current.map((rec) => [keyOf(rec), rec]));
+        for (const item of incoming) {
+          const key = keyOf({
+            red: item.redPlayer,
+            black: item.blackPlayer,
+            date: item.date,
+            event: item.event,
+            result: pgnResult(item.result),
+            plyCount: item.movesData?.length ?? item.pliesCount,
+          });
+          const match = byKey.get(key);
+          const saved = await gamesUpsert(toPayload(item, match ? match.id : null));
+          if (!saved) continue;
+          if (match) updatedCount++;
+          else addedCount++;
+        }
+      }
+      await refreshLibrary();
+      return { addedCount, updatedCount };
+    },
+    [refreshLibrary]
+  );
 
   const handleLoadLibraryGame = useCallback(
     (game: LibraryGameItem) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
       void (async () => {
         setWorkspace('study');
         setVariationMoves(null);
@@ -886,7 +1154,7 @@ export default function App() {
         setStatusMessage('该条目无可用着法或 FEN，无法载入');
       })();
     },
-    [rememberSessionStart]
+    [rememberSessionStart, cancelActiveGameReview]
   );
 
   // ==================== 3. 派生计算：当前谱系、子力战利品、合法落点与威胁雷达 ====================
@@ -1033,29 +1301,34 @@ export default function App() {
   // 无吃子计数与重复局面检测（供可判和提示与状态栏展示）
   const drawRuleStatus = useMemo<DrawRuleStatus | null>(() => {
     if (workspace === 'setup') return null;
+    const playCfg =
+      workspace === 'play'
+        ? getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap)
+        : null;
     const basePiecesForDraw =
       workspace === 'challenge'
         ? currentChallenge.pieces()
-        : workspace === 'play'
-        ? createInitialPieces(handicap)
+        : playCfg
+        ? playCfg.createBasePieces()
         : workspace === 'opening'
         ? createInitialPieces('even')
         : sessionStartPieces;
     const baseTurnForDraw: Camp =
       workspace === 'challenge'
         ? currentChallenge.initialTurn
-        : workspace === 'play'
-        ? handicap === 'move-first'
-          ? 'black'
-          : 'red'
+        : playCfg
+        ? playCfg.baseTurn
         : workspace === 'opening'
         ? 'red'
         : sessionStartTurn;
     return computeDrawRuleStatus(basePiecesForDraw, baseTurnForDraw, activeMovesList, currentPly);
   }, [
     workspace,
-    currentChallenge,
+    getPlaySetupConfig,
+    playOpponentMode,
+    playHumanCamp,
     handicap,
+    currentChallenge,
     sessionStartPieces,
     sessionStartTurn,
     activeMovesList,
@@ -1185,6 +1458,7 @@ export default function App() {
       setBranchOriginPly(null);
       setCurrentPly(0);
       setSessionStoreId(null);
+      setFlipped(false);
       return;
     }
     setPieces(snap.pieces.map((p) => ({ ...p })));
@@ -1309,7 +1583,9 @@ export default function App() {
             pieces: deferredPieces,
             turn: deferredTurn,
             multipv: multiPvCount,
+            mode: engineSearchMode,
             thinkdepth: engineDepth,
+            moveTimeMs: engineMoveTimeMs,
             onUpdate: (data) => {
               if (!cancelled) pendingLines = data.lines;
             },
@@ -1329,12 +1605,13 @@ export default function App() {
       window.clearInterval(flushTimer);
       stop?.();
     };
-  }, [compareMode, workspace, secondaryStarted, deferredPieces, deferredTurn, multiPvCount, engineDepth]);
+  }, [compareMode, workspace, secondaryStarted, deferredPieces, deferredTurn, multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs]);
 
   // ==================== 4. 切换工作空间与载入古谱/让子对局 ====================
   const handleSwitchWorkspace = useCallback(
     (nextWs: WorkspaceMode) => {
       if (workspace === 'study' && nextWs !== 'study') {
+        cancelActiveGameReview();
         const snap = captureStudy();
         studySnapRef.current = snap;
         saveStudySnapshot(snap);
@@ -1354,6 +1631,7 @@ export default function App() {
       setManualTerminalOutcome(null);
       setDismissedDrawClaimKey(null);
       setPlayActionNotice(null);
+      setIllegalMoveWarning(null);
       resetClocksForPreset();
 
       if (nextWs === 'study') {
@@ -1386,30 +1664,45 @@ export default function App() {
         pendingEngineReplyRef.current = ch.initialTurn === 'black';
         rememberSessionStart(ch.pieces(), ch.initialTurn);
       } else if (nextWs === 'play') {
-        const initP = createInitialPieces(handicap);
-        const startTurn: Camp = handicap === 'move-first' ? 'black' : 'red';
+        const cfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+        const initP = cfg.createBasePieces();
         setPieces(initP);
         setMainMoves([]);
         setVariationMoves(null);
         setCurrentPly(0);
-        setTurn(startTurn);
-        rememberSessionStart(initP, startTurn);
+        setTurn(cfg.baseTurn);
+        setFlipped(playOpponentMode === 'ai' && playHumanCamp === 'black');
+        rememberSessionStart(initP, cfg.baseTurn);
         setIsAnalyzing(false);
         botSearchGenRef.current += 1;
         setIsBotThinking(false);
-        pendingEngineReplyRef.current = handicap === 'move-first';
+        pendingEngineReplyRef.current = !!cfg.aiCamp && cfg.baseTurn === cfg.aiCamp;
       } else if (nextWs === 'setup') {
         setSetupTurn(turn);
         setSetupPlacementError(null);
         setIsAnalyzing(false);
       }
     },
-    [handicap, rememberSessionStart, workspace, captureStudy, applyStudySnapshot, resetClocksForPreset]
+    [
+      cancelActiveGameReview,
+      handicap,
+      rememberSessionStart,
+      workspace,
+      captureStudy,
+      applyStudySnapshot,
+      resetClocksForPreset,
+      getPlaySetupConfig,
+      playOpponentMode,
+      playHumanCamp,
+    ]
   );
 
   const handleSelectChallenge = (chId: string) => {
     const ch = CLASSICAL_CHALLENGES.find((c) => c.id === chId);
     if (!ch) return;
+    cancelActiveGameReview();
+    setReviewRuntime(null);
+    setReviewAccuracy({ red: null, black: null });
     setSelectedChallengeId(ch.id);
     const start = ch.pieces();
     setPieces(start);
@@ -1430,31 +1723,45 @@ export default function App() {
     pendingEngineReplyRef.current = ch.initialTurn === 'black';
   };
 
-  const handleStartHandicapGame = (newHandicap: HandicapType, newTier: EngineSkillTier) => {
-    setHandicap(newHandicap);
-    setSkillTier(newTier);
-    const initP = createInitialPieces(newHandicap);
-    const startTurn: Camp = newHandicap === 'move-first' ? 'black' : 'red';
-    setPieces(initP);
-    setMainMoves([]);
-    setVariationMoves(null);
-    setCurrentPly(0);
-    setTurn(startTurn);
-    rememberSessionStart(initP, startTurn);
-    setHintArrow(null);
-    setCheckSealEffect(null);
-    setCheckAttackLines([]);
-    setIllegalMoveWarning(null);
-    botSearchGenRef.current += 1;
-    setIsBotThinking(false);
-    pendingEngineReplyRef.current = newHandicap === 'move-first';
-    setTerminalOutcome(null);
-    setTerminalDismissed(false);
-    setManualTerminalOutcome(null);
-    setDismissedDrawClaimKey(null);
-    setPlayActionNotice(null);
-    resetClocksForPreset();
-  };
+  const handleStartPlayGame = useCallback(
+    (
+      newMode: PlayOpponentMode,
+      newHumanCamp: Camp,
+      newHandicap: HandicapType,
+      newTier: EngineSkillTier
+    ) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setPlayOpponentMode(newMode);
+      setPlayHumanCamp(newHumanCamp);
+      setHandicap(newHandicap);
+      setSkillTier(newTier);
+      const cfg = getPlaySetupConfig(newMode, newHumanCamp, newHandicap);
+      const initP = cfg.createBasePieces();
+      setPieces(initP);
+      setMainMoves([]);
+      setVariationMoves(null);
+      setCurrentPly(0);
+      setTurn(cfg.baseTurn);
+      setFlipped(newMode === 'ai' && newHumanCamp === 'black');
+      rememberSessionStart(initP, cfg.baseTurn);
+      setHintArrow(null);
+      setCheckSealEffect(null);
+      setCheckAttackLines([]);
+      setIllegalMoveWarning(null);
+      botSearchGenRef.current += 1;
+      setIsBotThinking(false);
+      pendingEngineReplyRef.current = !!cfg.aiCamp && cfg.baseTurn === cfg.aiCamp;
+      setTerminalOutcome(null);
+      setTerminalDismissed(false);
+      setManualTerminalOutcome(null);
+      setDismissedDrawClaimKey(null);
+      setPlayActionNotice(null);
+      resetClocksForPreset();
+    },
+    [cancelActiveGameReview, getPlaySetupConfig, rememberSessionStart, resetClocksForPreset]
+  );
 
   // ==================== 5. 跳手、无感内联分支走子与人机/古谱自动应手 ====================
   const handleJumpPly = useCallback(
@@ -1485,8 +1792,9 @@ export default function App() {
           setPieces(currentChallenge.pieces());
           setTurn(currentChallenge.initialTurn);
         } else if (workspace === 'play') {
-          setPieces(createInitialPieces(handicap));
-          setTurn(handicap === 'move-first' ? 'black' : 'red');
+          const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+          setPieces(playCfg.createBasePieces());
+          setTurn(playCfg.baseTurn);
         } else {
           setPieces(sessionStartPieces.map((p) => ({ ...p })));
           setTurn(sessionStartTurn);
@@ -1505,6 +1813,9 @@ export default function App() {
       workspace,
       currentChallenge,
       handicap,
+      getPlaySetupConfig,
+      playOpponentMode,
+      playHumanCamp,
       sessionStartPieces,
       sessionStartTurn,
     ]
@@ -1532,9 +1843,9 @@ export default function App() {
   );
 
   const requestEngineReply = useCallback(
-    (boardPieces: Piece[], afterPly: number, recordsBeforeBot?: MoveRecord[]) => {
-      if (detectTerminal(boardPieces, 'black')) {
-        publishTone(boardPieces, 'black');
+    (boardPieces: Piece[], afterPly: number, recordsBeforeBot?: MoveRecord[], botCamp: Camp = 'black') => {
+      if (detectTerminal(boardPieces, botCamp)) {
+        publishTone(boardPieces, botCamp);
         return;
       }
       const gen = ++botSearchGenRef.current;
@@ -1544,7 +1855,7 @@ export default function App() {
           const diffId = skillTierToPlayDifficulty(skillTier);
           const diff =
             PLAY_DIFFICULTIES.find((d) => d.id === diffId) || PLAY_DIFFICULTIES[2];
-          const fen = boardFen(boardPieces, 'black');
+          const fen = boardFen(boardPieces, botCamp);
           const best = await engineBestMove({
             fen,
             multipv: 1,
@@ -1557,7 +1868,7 @@ export default function App() {
           const parsed = best ? parseUciMove(best) : null;
           if (parsed) {
             const botPiece = getPieceAt(boardPieces, parsed.from.row, parsed.from.col);
-            if (botPiece && botPiece.camp === 'black') {
+            if (botPiece && botPiece.camp === botCamp) {
               const botCap = getPieceAt(boardPieces, parsed.to.row, parsed.to.col);
               const afterBot = boardPieces
                 .filter((p) => !(p.row === parsed.to.row && p.col === parsed.to.col))
@@ -1569,6 +1880,7 @@ export default function App() {
                 parsed.from,
                 parsed.to
               );
+              const nextTurnAfterBot: Camp = botCamp === 'red' ? 'black' : 'red';
               const botRec: MoveRecord = {
                 ply: afterPly + 1,
                 piece: { ...botPiece },
@@ -1587,19 +1899,20 @@ export default function App() {
                 ...(recordsBeforeBot || []).slice(0, afterPly),
                 botRec,
               ];
-              const botTerminal = publishTone(afterBot, 'red');
+              const botTerminal = publishTone(afterBot, nextTurnAfterBot);
               let botPerpetualCamp: Camp | null = null;
               if (workspace === 'play' && !botTerminal) {
+                const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
                 botPerpetualCamp = computeDrawRuleStatus(
-                  createInitialPieces(handicap),
-                  handicap === 'move-first' ? 'black' : 'red',
+                  playCfg.createBasePieces(),
+                  playCfg.baseTurn,
                   recordsAfterBot,
                   recordsAfterBot.length
                 ).perpetualCheckCamp;
               }
               setMainMoves(recordsAfterBot);
               setCurrentPly(afterPly + 1);
-              setTurn('red');
+              setTurn(nextTurnAfterBot);
               if (botPerpetualCamp) {
                 const winner: Camp = botPerpetualCamp === 'red' ? 'black' : 'red';
                 playCheckmateGongSound(soundEnabled);
@@ -1608,14 +1921,18 @@ export default function App() {
                   kind: 'perpetual-check',
                   winner,
                   loser: botPerpetualCamp,
-                  reasonText: `${botPerpetualCamp === 'red' ? '玩家（红方）' : '电脑（黑方）'}三次重复单方连续长将，按棋规违例判负`,
+                  reasonText: `${botPerpetualCamp === 'red' ? '红方' : '黑方'}三次重复单方连续长将，按棋规违例判负`,
                 });
               } else if (
                 activeClockPreset.incrementMs > 0 &&
                 workspace === 'play' &&
                 !botTerminal
               ) {
-                setClockBlackMs((ms) => ms + activeClockPreset.incrementMs);
+                if (botCamp === 'red') {
+                  setClockRedMs((ms) => ms + activeClockPreset.incrementMs);
+                } else {
+                  setClockBlackMs((ms) => ms + activeClockPreset.incrementMs);
+                }
               }
             }
           } else if (!isTauriRuntime()) {
@@ -1630,21 +1947,41 @@ export default function App() {
         }
       })();
     },
-    [skillTier, soundEnabled, publishTone, workspace, handicap, activeClockPreset.incrementMs]
+    [skillTier, soundEnabled, publishTone, workspace, handicap, getPlaySetupConfig, playOpponentMode, playHumanCamp, activeClockPreset.incrementMs]
   );
 
   useEffect(() => {
     if (!pendingEngineReplyRef.current) return;
     if (workspace !== 'play' && workspace !== 'challenge') return;
-    if (turn !== 'black' || isBotThinking) return;
+    const botCampForWs: Camp | null =
+      workspace === 'play'
+        ? getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap).aiCamp
+        : 'black';
+    if (botCampForWs === null) {
+      // 本地双人对弈无引擎应手，直接消费挂起标记避免残留
+      pendingEngineReplyRef.current = false;
+      return;
+    }
+    if (turn !== botCampForWs || isBotThinking) return;
     if (detectTerminal(pieces, turn)) return;
     if (currentPly !== 0) {
       pendingEngineReplyRef.current = false;
       return;
     }
     pendingEngineReplyRef.current = false;
-    requestEngineReply(pieces, 0);
-  }, [turn, isBotThinking, currentPly, pieces, requestEngineReply, workspace]);
+    requestEngineReply(pieces, 0, undefined, botCampForWs);
+  }, [
+    turn,
+    isBotThinking,
+    currentPly,
+    pieces,
+    requestEngineReply,
+    workspace,
+    getPlaySetupConfig,
+    playOpponentMode,
+    playHumanCamp,
+    handicap,
+  ]);
 
   const executeMoveOnBoard = useCallback(
     (from: Position, to: Position) => {
@@ -1765,6 +2102,9 @@ export default function App() {
           setVariationMoves(nextVar);
           recordsAfterPlayerMove = nextVar;
         } else {
+          cancelActiveGameReview();
+          setReviewRuntime(null);
+          setReviewAccuracy({ red: null, black: null });
           const nextMain = [...mainMoves, newRecord];
           setMainMoves(nextMain);
           recordsAfterPlayerMove = nextMain;
@@ -1775,34 +2115,41 @@ export default function App() {
         recordsAfterPlayerMove = nextMain;
       }
 
-      // 人机对弈模式下：若玩家走后构成三次重复「单方长将」，直接按违例判负；未违例且未终局再加秒
-      if (workspace === 'play' && !terminal) {
-        const playStatusAfterPlayer = computeDrawRuleStatus(
-          createInitialPieces(handicap),
-          handicap === 'move-first' ? 'black' : 'red',
-          recordsAfterPlayerMove,
-          recordsAfterPlayerMove.length
-        );
-        if (playStatusAfterPlayer.perpetualCheckCamp) {
-          const violator = playStatusAfterPlayer.perpetualCheckCamp;
-          const winner: Camp = violator === 'red' ? 'black' : 'red';
-          playCheckmateGongSound(soundEnabled);
-          setTerminalDismissed(false);
-          setManualTerminalOutcome({
-            kind: 'perpetual-check',
-            winner,
-            loser: violator,
-            reasonText: `${violator === 'red' ? '玩家（红方）' : '电脑（黑方）'}三次重复单方连续长将，按棋规违例判负`,
-          });
-          return;
-        }
-        if (activeClockPreset.incrementMs > 0) {
-          if (moving.camp === 'red') {
-            setClockRedMs((ms) => ms + activeClockPreset.incrementMs);
-          } else {
-            setClockBlackMs((ms) => ms + activeClockPreset.incrementMs);
+      // 对弈实战模式下：若玩家走后构成三次重复「单方长将」，直接按违例判负；未违例且未终局再加秒并触发电脑应手
+      if (workspace === 'play') {
+        const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+        if (!terminal) {
+          const playStatusAfterPlayer = computeDrawRuleStatus(
+            playCfg.createBasePieces(),
+            playCfg.baseTurn,
+            recordsAfterPlayerMove,
+            recordsAfterPlayerMove.length
+          );
+          if (playStatusAfterPlayer.perpetualCheckCamp) {
+            const violator = playStatusAfterPlayer.perpetualCheckCamp;
+            const winner: Camp = violator === 'red' ? 'black' : 'red';
+            playCheckmateGongSound(soundEnabled);
+            setTerminalDismissed(false);
+            setManualTerminalOutcome({
+              kind: 'perpetual-check',
+              winner,
+              loser: violator,
+              reasonText: `${violator === 'red' ? '红方' : '黑方'}三次重复单方连续长将，按棋规违例判负`,
+            });
+            return;
+          }
+          if (activeClockPreset.incrementMs > 0) {
+            if (moving.camp === 'red') {
+              setClockRedMs((ms) => ms + activeClockPreset.incrementMs);
+            } else {
+              setClockBlackMs((ms) => ms + activeClockPreset.incrementMs);
+            }
+          }
+          if (playCfg.aiCamp && nextTurn === playCfg.aiCamp) {
+            requestEngineReply(nextPieces, nextPly, recordsAfterPlayerMove, playCfg.aiCamp);
           }
         }
+        return;
       }
 
       if (workspace === 'challenge' && nextPly === 1 && moving.camp === 'red') {
@@ -1845,12 +2192,8 @@ export default function App() {
         }
       }
 
-      if (
-        !terminal &&
-        (workspace === 'challenge' || workspace === 'play') &&
-        nextTurn === 'black'
-      ) {
-        requestEngineReply(nextPieces, nextPly, recordsAfterPlayerMove);
+      if (!terminal && workspace === 'challenge' && nextTurn === 'black') {
+        requestEngineReply(nextPieces, nextPly, recordsAfterPlayerMove, 'black');
       }
     },
     [
@@ -1866,10 +2209,14 @@ export default function App() {
       branchOriginPly,
       currentChallenge,
       handicap,
+      getPlaySetupConfig,
+      playOpponentMode,
+      playHumanCamp,
       requestEngineReply,
       publishTone,
       engineStatus,
       activeClockPreset.incrementMs,
+      cancelActiveGameReview,
     ]
   );
 
@@ -1955,7 +2302,7 @@ export default function App() {
     setDismissedDrawClaimKey(drawClaimPrompt.claimKey);
   }, [drawClaimPrompt]);
 
-  // 人机对弈：玩家（红方）认输
+  // 对弈实战：认输（本地双人时当前行棋方认输）
   const handlePlayResign = useCallback(() => {
     if (workspace !== 'play' || effectiveTerminal || isBotThinking) return;
     botSearchGenRef.current += 1;
@@ -1964,13 +2311,26 @@ export default function App() {
     setSelectedPieceId(null);
     setTerminalDismissed(false);
     setPlayActionNotice(null);
+    const loser: Camp = playOpponentMode === 'local-pvp' ? turn : playHumanCamp;
+    const winner: Camp = loser === 'red' ? 'black' : 'red';
     setManualTerminalOutcome({
       kind: 'resign',
-      winner: 'black',
-      loser: 'red',
-      reasonText: '玩家（红方）主动认输，黑方获胜',
+      winner,
+      loser,
+      reasonText:
+        playOpponentMode === 'local-pvp'
+          ? `${loser === 'red' ? '红方' : '黑方'}主动认输，${winner === 'red' ? '红方' : '黑方'}获胜`
+          : `玩家（${loser === 'red' ? '红方' : '黑方'}）主动认输，电脑获胜`,
     });
-  }, [workspace, effectiveTerminal, isBotThinking, soundEnabled]);
+  }, [
+    workspace,
+    effectiveTerminal,
+    isBotThinking,
+    soundEnabled,
+    playOpponentMode,
+    turn,
+    playHumanCamp,
+  ]);
 
   // 人机对弈：向电脑提和（长将违例拒绝；接近限着/重复/死和或局势平稳时受理）
   const handlePlayOfferDraw = useCallback(() => {
@@ -1981,6 +2341,21 @@ export default function App() {
       return;
     }
     const isInsufficient = !!drawRuleStatus?.canClaimInsufficientDraw;
+    if (playOpponentMode === 'local-pvp') {
+      botSearchGenRef.current += 1;
+      setIsBotThinking(false);
+      playCheckmateGongSound(soundEnabled);
+      setSelectedPieceId(null);
+      setTerminalDismissed(false);
+      setPlayActionNotice(null);
+      setManualTerminalOutcome({
+        kind: isInsufficient ? 'draw-insufficient' : 'draw-agreement',
+        reasonText: isInsufficient
+          ? '双方均无进攻子力，确认按死和结算'
+          : '双方面对面协商一致，握手言和',
+      });
+      return;
+    }
     const isNearDrawRule =
       !!drawRuleStatus &&
       (drawRuleStatus.canClaim60MoveDraw ||
@@ -1992,13 +2367,17 @@ export default function App() {
       setPlayActionNotice('开局尚不足 3 回合，电脑暂不受理提和');
       return;
     }
-    const redScore =
+    const aiCamp: Camp = playHumanCamp === 'red' ? 'black' : 'red';
+    const liveRedScore =
       currentEngineEval.hasEngineScore && typeof currentEngineEval.scoreCp === 'number'
         ? currentEngineEval.scoreCp
         : 0;
-    if (!isNearDrawRule && redScore < -1.2) {
+    const aiEvalAdvantage = aiCamp === 'red' ? liveRedScore : -liveRedScore;
+    if (!isNearDrawRule && aiEvalAdvantage > 1.2) {
       playInvalidWarningSound(soundEnabled);
-      setPlayActionNotice('电脑评估黑方优势较大，婉拒本次提和');
+      setPlayActionNotice(
+        `电脑评估${aiCamp === 'red' ? '红方' : '黑方'}优势较大，婉拒本次提和`
+      );
       return;
     }
     botSearchGenRef.current += 1;
@@ -2020,6 +2399,8 @@ export default function App() {
     effectiveTerminal,
     isBotThinking,
     drawRuleStatus,
+    playOpponentMode,
+    playHumanCamp,
     mainMoves.length,
     currentEngineEval,
     soundEnabled,
@@ -2067,9 +2448,10 @@ export default function App() {
     workspace === 'play' &&
     mainMoves.length > 0;
 
-  // 包干加秒棋钟：100ms 节流递减行棋方时钟，超时判负
+  // 包干加秒棋钟：100ms 节流递减行棋方时钟（副作用走 ref，不放进 setState updater），超时判负；末 10 秒逐秒提示音
   useEffect(() => {
     if (!isClockWorkspaceActive || clockPaused || effectiveTerminal || activeModal) {
+      lastClockTickSecRef.current = null;
       return;
     }
     let lastTick = performance.now();
@@ -2078,40 +2460,56 @@ export default function App() {
       const delta = Math.max(0, now - lastTick);
       lastTick = now;
 
+      const handleLowClockSound = (remainingMs: number) => {
+        if (remainingMs > 0 && remainingMs <= 10_000) {
+          const secNow = Math.ceil(remainingMs / 1000);
+          if (
+            !lastClockTickSecRef.current ||
+            lastClockTickSecRef.current.camp !== turn ||
+            lastClockTickSecRef.current.sec !== secNow
+          ) {
+            lastClockTickSecRef.current = { camp: turn, sec: secNow };
+            playClockWarningTickSound(secNow, soundEnabled);
+          }
+        }
+      };
+
       if (turn === 'red') {
-        setClockRedMs((prev) => {
-          const next = Math.max(0, prev - delta);
-          if (next === 0 && prev > 0) {
-            botSearchGenRef.current += 1;
-            setIsBotThinking(false);
-            playCheckmateGongSound(soundEnabled);
-            setTerminalDismissed(false);
-            setManualTerminalOutcome({
-              kind: 'timeout',
-              winner: 'black',
-              loser: 'red',
-              reasonText: '红方包干加秒用尽，按超时判负',
-            });
-          }
-          return next;
-        });
+        const prev = clockRedMsRef.current;
+        const next = Math.max(0, prev - delta);
+        clockRedMsRef.current = next;
+        setClockRedMs(next);
+        handleLowClockSound(next);
+        if (next === 0 && prev > 0) {
+          botSearchGenRef.current += 1;
+          setIsBotThinking(false);
+          playCheckmateGongSound(soundEnabled);
+          setTerminalDismissed(false);
+          setManualTerminalOutcome({
+            kind: 'timeout',
+            winner: 'black',
+            loser: 'red',
+            reasonText: '红方包干加秒用尽，按超时判负',
+          });
+        }
       } else {
-        setClockBlackMs((prev) => {
-          const next = Math.max(0, prev - delta);
-          if (next === 0 && prev > 0) {
-            botSearchGenRef.current += 1;
-            setIsBotThinking(false);
-            playCheckmateGongSound(soundEnabled);
-            setTerminalDismissed(false);
-            setManualTerminalOutcome({
-              kind: 'timeout',
-              winner: 'red',
-              loser: 'black',
-              reasonText: '黑方包干加秒用尽，按超时判负',
-            });
-          }
-          return next;
-        });
+        const prev = clockBlackMsRef.current;
+        const next = Math.max(0, prev - delta);
+        clockBlackMsRef.current = next;
+        setClockBlackMs(next);
+        handleLowClockSound(next);
+        if (next === 0 && prev > 0) {
+          botSearchGenRef.current += 1;
+          setIsBotThinking(false);
+          playCheckmateGongSound(soundEnabled);
+          setTerminalDismissed(false);
+          setManualTerminalOutcome({
+            kind: 'timeout',
+            winner: 'red',
+            loser: 'black',
+            reasonText: '黑方包干加秒用尽，按超时判负',
+          });
+        }
       }
     }, 100);
     return () => window.clearInterval(timer);
@@ -2348,14 +2746,18 @@ export default function App() {
           setActiveModal(null);
         } else if (key === 'e') {
           e.preventDefault();
+          setImportTab('fen-pgn');
+          setExportTab('export');
           setActiveModal('fen-pgn');
         } else if (key === 'f') {
           e.preventDefault();
           setImportTab('fen-pgn');
+          setExportTab('import');
           setActiveModal('fen-pgn');
         } else if (key === 'i') {
           e.preventDefault();
           setImportTab('image');
+          setExportTab('import');
           setActiveModal('fen-pgn');
         } else if (key === 'l') {
           e.preventDefault();
@@ -2387,24 +2789,32 @@ export default function App() {
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
       if (e.key === 'ArrowLeft') {
+        if (workspace === 'setup' || isBotThinking || openingDrillActive) return;
         e.preventDefault();
-        handleJumpPly(currentPly - 1);
+        handleJumpPly(currentPly - 1, !!variationMoves);
       } else if (e.key === 'ArrowRight') {
+        if (workspace === 'setup' || isBotThinking || openingDrillActive) return;
         e.preventDefault();
-        handleJumpPly(currentPly + 1);
+        handleJumpPly(currentPly + 1, !!variationMoves);
       } else if (e.key === 'Home') {
+        if (workspace === 'setup' || isBotThinking || openingDrillActive) return;
         e.preventDefault();
-        handleJumpPly(0);
+        handleJumpPly(0, !!variationMoves);
       } else if (e.key === 'End') {
+        if (workspace === 'setup' || isBotThinking || openingDrillActive) return;
         e.preventDefault();
-        handleJumpPly((variationMoves || mainMoves).length);
+        handleJumpPly((variationMoves || mainMoves).length, !!variationMoves);
       } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setShowBoardCoordinates((prev) => !prev);
       } else if (
         e.key === ' ' &&
         workspace === 'study' &&
-        !openingDrillActive
+        !openingDrillActive &&
+        !isBotThinking &&
+        !effectiveTerminal &&
+        engineStatus === 'ready' &&
+        hasAnyLegalMoves(pieces, turn)
       ) {
         e.preventDefault();
         const best = analysisFresh ? multiPvData.lines[0]?.firstMove : undefined;
@@ -2429,6 +2839,11 @@ export default function App() {
     compareMode,
     bothEnginesReady,
     secondaryEnginePath,
+    isBotThinking,
+    effectiveTerminal,
+    engineStatus,
+    pieces,
+    turn,
   ]);
 
   // 收藏当前棋局：写入库并 pin
@@ -2595,16 +3010,23 @@ export default function App() {
   }, []);
 
   const handleUndoMove = useCallback(() => {
-    const minPlayPly = workspace === 'play' && handicap === 'move-first' ? 1 : 0;
-    if (currentPly <= minPlayPly || isBotThinking) return;
-    const drop =
+    if (isBotThinking) return;
+    if (workspace === 'play' && manualTerminalOutcome?.kind === 'timeout') return;
+    const playCfg =
       workspace === 'play'
-        ? takebackPlyCount({
-            moveCount: currentPly,
-            sideToMove: turn === 'red' ? 'red' : 'black',
-            humanSide: 'red',
-          })
-        : 1;
+        ? getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap)
+        : null;
+    const minPlayPly =
+      playCfg && playCfg.aiCamp && playCfg.baseTurn === playCfg.aiCamp ? 1 : 0;
+    if (currentPly <= minPlayPly) return;
+    let drop = 1;
+    if (playCfg) {
+      if (playOpponentMode === 'local-pvp') {
+        drop = 1;
+      } else if (turn === playHumanCamp) {
+        drop = currentPly - minPlayPly >= 2 ? 2 : 1;
+      }
+    }
     const target = Math.max(minPlayPly, currentPly - drop);
     botSearchGenRef.current += 1;
     setIsBotThinking(false);
@@ -2621,8 +3043,9 @@ export default function App() {
           setPieces(currentChallenge.pieces());
           setTurn(currentChallenge.initialTurn);
         } else if (workspace === 'play') {
-          setPieces(createInitialPieces(handicap));
-          setTurn(handicap === 'move-first' ? 'black' : 'red');
+          const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+          setPieces(playCfg.createBasePieces());
+          setTurn(playCfg.baseTurn);
         } else {
           setPieces(sessionStartPieces.map((p) => ({ ...p })));
           setTurn(sessionStartTurn);
@@ -2658,11 +3081,15 @@ export default function App() {
     isBotThinking,
     workspace,
     turn,
+    manualTerminalOutcome,
+    playOpponentMode,
+    playHumanCamp,
+    handicap,
+    getPlaySetupConfig,
     variationMoves,
     branchOriginPly,
     mainMoves,
     currentChallenge,
-    handicap,
     sessionStartPieces,
     sessionStartTurn,
   ]);
@@ -2702,7 +3129,11 @@ export default function App() {
       }
       if (!cancelled) {
         setExportedPgn(
-          formatGameToPgn(metadata, activeMovesList, piecesToFen(pieces, turn))
+          formatGameToPgn(
+            metadata,
+            activeMovesList,
+            startFenFromSession(activeMovesList, sessionStartPieces, sessionStartTurn)
+          )
         );
       }
     })();
@@ -2712,9 +3143,7 @@ export default function App() {
   }, [activeMovesList, metadata, pieces, turn, sessionStartPieces, sessionStartTurn]);
 
   const handleCancelGameReview = useCallback(() => {
-    reviewCancelRef.current = true;
-    reviewGenRef.current += 1;
-    void cancelEngineQuietly();
+    cancelActiveGameReview();
     setReviewRuntime((prev) =>
       prev
         ? { ...prev, status: 'cancelled' }
@@ -2730,7 +3159,7 @@ export default function App() {
           }
     );
     setStatusMessage('已取消棋谱分析');
-  }, [gameReviewProfile]);
+  }, [cancelActiveGameReview, gameReviewProfile]);
 
   const handleStartGameReview = useCallback(() => {
     if (mainMoves.length < 1) {
@@ -2784,6 +3213,10 @@ export default function App() {
     setStatusMessage('正在进行整局棋谱分析…');
 
     void (async () => {
+      // A previous cancel may still be draining the UCI host; let it finish so
+      // the first scoring call is not stopped by that pending cancellation.
+      await cancelEngineQuietly();
+      if (gen !== reviewGenRef.current) return;
       const fens: string[] = [startFen];
       let fen = startFen;
       for (const uci of uciMoves) {
@@ -2801,6 +3234,7 @@ export default function App() {
         fen = next;
       }
 
+      const reviewStartedAt = Date.now();
       const result = await runGameReview({
         startFen,
         moves: uciMoves,
@@ -2811,6 +3245,17 @@ export default function App() {
         scorePosition: (posFen) => scoreWithEngine(posFen, profile),
         onProgress: (partial) => {
           if (gen !== reviewGenRef.current) return;
+          const elapsed = Date.now() - reviewStartedAt;
+          const etaMs =
+            partial.donePlies > 0
+              ? Math.max(
+                  0,
+                  Math.round(
+                    (elapsed / partial.donePlies) *
+                      Math.max(0, partial.totalPlies - partial.donePlies),
+                  ),
+                )
+              : null;
           setReviewRuntime((prev) =>
             prev && prev.gen === gen
               ? {
@@ -2818,6 +3263,7 @@ export default function App() {
                   status: 'running',
                   donePlies: partial.donePlies,
                   totalPlies: partial.totalPlies,
+                  etaMs,
                   evals: partial.evals,
                 }
               : prev
@@ -2910,6 +3356,9 @@ export default function App() {
     setReviewAccuracy({ red: null, black: null });
     setWorkspace('study');
     setRightTab('review');
+    setTerminalOutcome(null);
+    setManualTerminalOutcome(null);
+    setTerminalDismissed(false);
     // Explicit start — do not rely on the tab-entry effect alone.
     handleStartGameReview();
   }, [handleStartGameReview]);
@@ -2939,7 +3388,67 @@ export default function App() {
     handleStartGameReview();
   }, [rightTab, workspace]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
 
+  const handleDemoBestAlternative = useCallback(
+    (mistakeMove: MoveRecord) => {
+      if (!mistakeMove.bestFrom || !mistakeMove.bestTo) return;
+      const bestFrom = mistakeMove.bestFrom;
+      const bestTo = mistakeMove.bestTo;
+      const originPly = Math.max(0, mistakeMove.ply - 1);
+      const prevRec = originPly > 0 ? mainMoves[originPly - 1] : null;
+      const baseSnap = prevRec ? prevRec.piecesSnapshot : sessionStartPieces;
+      const moving = getPieceAt(baseSnap, bestFrom.row, bestFrom.col);
+      if (!moving) return;
+      const legal = getSafeLegalMovesForPiece(moving, baseSnap);
+      if (!legal.some((m) => m.row === bestTo.row && m.col === bestTo.col)) return;
+
+      const captured = getPieceAt(baseSnap, bestTo.row, bestTo.col);
+      const notation = formatChineseMoveNotation(moving, bestFrom, bestTo);
+      const nextPieces = baseSnap
+        .filter((p) => !(p.row === bestTo.row && p.col === bestTo.col))
+        .map((p) => (p.id === moving.id ? { ...p, row: bestTo.row, col: bestTo.col } : p));
+      const nextTurn: Camp = moving.camp === 'red' ? 'black' : 'red';
+      const demoRecord: MoveRecord = {
+        ply: originPly + 1,
+        piece: { ...moving },
+        from: { ...bestFrom },
+        to: { ...bestTo },
+        captured: captured ? { ...captured } : undefined,
+        notation,
+        evalScore: evaluateBoardScore(nextPieces),
+        quality: '优',
+        piecesSnapshot: nextPieces.map((p) => ({ ...p })),
+      };
+
+      botSearchGenRef.current += 1;
+      setIsBotThinking(false);
+      pendingEngineReplyRef.current = false;
+      playWoodClackSound(!!captured, bestTo.row, bestTo.col, soundEnabled);
+      setImpactEffect({
+        id: Date.now(),
+        row: bestTo.row,
+        col: bestTo.col,
+        camp: moving.camp,
+        isCapture: !!captured,
+      });
+      setSelectedPieceId(null);
+      setLegalTargets([]);
+      setHintArrow(null);
+      setRetryMistakePly(null);
+      setRetryTargetMove(null);
+      setRetryFeedback(
+        `已在棋盘演示第 ${mistakeMove.ply} 手推荐正着「${notation}」（已建立推演支线，可点击「升为主线」或「回主谱」）`
+      );
+      setBranchOriginPly(originPly);
+      setVariationMoves([...mainMoves.slice(0, originPly), demoRecord]);
+      setPieces(nextPieces);
+      setTurn(nextTurn);
+      setCurrentPly(originPly + 1);
+    },
+    [mainMoves, sessionStartPieces, soundEnabled]
+  );
+
   const handleLoadSample = useCallback(() => {
+    cancelActiveGameReview();
     const sample = createSampleSessionMoves();
     const last = sample.moves[sample.moves.length - 1];
     setMainMoves(sample.moves);
@@ -2957,21 +3466,26 @@ export default function App() {
     setManualTerminalOutcome(null);
     setDismissedDrawClaimKey(null);
     setStatusMessage('已载入示例对局，尚未开始分析');
-  }, [rememberSessionStart]);
+  }, [rememberSessionStart, cancelActiveGameReview]);
 
   const commitStudySession = useCallback(
     (snap: StudySnapshot, message: string) => {
+      cancelActiveGameReview();
       applyStudySnapshot(snap);
       studySnapRef.current = snap;
       saveStudySnapshot(snap);
       setWorkspace('study');
+      setRightTab('moves');
+      setTerminalOutcome(null);
+      setManualTerminalOutcome(null);
+      setTerminalDismissed(false);
       setIsAnalyzing(false);
       setReviewRuntime(null);
       setVariationMoves(null);
       setBranchOriginPly(null);
       setStatusMessage(message);
     },
-    [applyStudySnapshot]
+    [applyStudySnapshot, cancelActiveGameReview]
   );
 
   const handleTransferLineToStudy = useCallback(() => {
@@ -3054,8 +3568,9 @@ export default function App() {
   }, [setupValidation, soundEnabled, pieces, setupTurn, metadata, flipped, commitStudySession]);
 
   const handleNewGame = useCallback(() => {
+    cancelActiveGameReview();
     if (workspace === 'play') {
-      handleStartHandicapGame(handicap, skillTier);
+      handleStartPlayGame(playOpponentMode, playHumanCamp, handicap, skillTier);
       return;
     }
     if (workspace === 'challenge') {
@@ -3086,7 +3601,205 @@ export default function App() {
     setDismissedDrawClaimKey(null);
     setPlayActionNotice(null);
     resetClocksForPreset();
-  }, [workspace, handicap, skillTier, currentChallenge.id, rememberSessionStart, resetClocksForPreset]);
+  }, [
+    cancelActiveGameReview,
+    workspace,
+    handleStartPlayGame,
+    playOpponentMode,
+    playHumanCamp,
+    handicap,
+    skillTier,
+    currentChallenge.id,
+    rememberSessionStart,
+    resetClocksForPreset,
+  ]);
+
+  // 对弈实战 → 复盘分析：按对局形态与执方命名双方，携带实战主线与终局结果
+  const handleTransferPlayToStudy = useCallback(() => {
+    const cfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+    const handicapLabel =
+      handicap === 'even'
+        ? '分先'
+        : handicap === 'move-first'
+        ? '让先'
+        : handicap === 'left-horse'
+        ? '让左马'
+        : '让双马';
+    const tierLabel =
+      skillTier === 'scholar'
+        ? '初级'
+        : skillTier === 'strategist'
+        ? '中级'
+        : skillTier === 'grandmaster'
+        ? '高级'
+        : '大师';
+    const isLocalPvp = playOpponentMode === 'local-pvp';
+    const redPlayerName = isLocalPvp
+      ? '红方棋手'
+      : playHumanCamp === 'red'
+      ? '玩家（红方）'
+      : `电脑引擎（${tierLabel}）`;
+    const blackPlayerName = isLocalPvp
+      ? '黑方棋手'
+      : playHumanCamp === 'black'
+      ? '玩家（黑方）'
+      : `电脑引擎（${tierLabel}）`;
+    commitStudySession(
+      {
+        pieces: pieces.map((p) => ({ ...p })),
+        basePieces: cfg.createBasePieces(),
+        baseTurn: cfg.baseTurn,
+        turn,
+        mainMoves,
+        variationMoves: null,
+        branchOriginPly: null,
+        ply: currentPly,
+        metadata: {
+          ...metadata,
+          redPlayer: redPlayerName,
+          blackPlayer: blackPlayerName,
+          event: isLocalPvp ? `本地双人对弈 · ${handicapLabel}` : `人机对弈 · ${handicapLabel}`,
+          opening: isLocalPvp ? `本地双人实战 (${handicapLabel})` : `人机实战 (${handicapLabel})`,
+          result: effectiveTerminal
+            ? effectiveTerminal.winner === 'red'
+              ? '红胜'
+              : effectiveTerminal.winner === 'black'
+              ? '黑胜'
+              : '和棋'
+            : metadata.result,
+          isFavorite: false,
+        },
+        activeLibraryGameId: null,
+        flipped,
+      },
+      mainMoves.length > 0
+        ? `已携带 ${mainMoves.length} 手实战对局转入复盘分析`
+        : '已转入复盘分析'
+    );
+  }, [
+    getPlaySetupConfig,
+    playOpponentMode,
+    playHumanCamp,
+    handicap,
+    skillTier,
+    commitStudySession,
+    pieces,
+    turn,
+    mainMoves,
+    currentPly,
+    metadata,
+    effectiveTerminal,
+    flipped,
+  ]);
+
+  // 导出元数据：按工作区命名（研习沿用会话 metadata，其余工作区动态生成带 [Fen] 的对局信息）
+  const exportMetadata = useMemo<GameMetadata>(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const terminalResult: GameMetadata['result'] = effectiveTerminal
+      ? effectiveTerminal.winner === 'red'
+        ? '红胜'
+        : effectiveTerminal.winner === 'black'
+        ? '黑胜'
+        : '和棋'
+      : '进行中';
+
+    if (workspace === 'play') {
+      const handicapLabel =
+        handicap === 'even'
+          ? '分先'
+          : handicap === 'move-first'
+          ? '让先'
+          : handicap === 'left-horse'
+          ? '让左马'
+          : '让双马';
+      const tierLabel =
+        skillTier === 'scholar'
+          ? '初级'
+          : skillTier === 'strategist'
+          ? '中级'
+          : skillTier === 'grandmaster'
+          ? '高级'
+          : '大师';
+      const isLocalPvp = playOpponentMode === 'local-pvp';
+      const redPlayer = isLocalPvp
+        ? '红方棋手'
+        : playHumanCamp === 'red'
+        ? '玩家（红方）'
+        : `电脑引擎（${tierLabel}）`;
+      const blackPlayer = isLocalPvp
+        ? '黑方棋手'
+        : playHumanCamp === 'black'
+        ? '玩家（黑方）'
+        : `电脑引擎（${tierLabel}）`;
+      return {
+        redPlayer,
+        blackPlayer,
+        event: isLocalPvp ? `本地双人对弈 · ${handicapLabel}` : `人机对弈 · ${handicapLabel}`,
+        date: todayStr,
+        result: terminalResult,
+        site: '象棋X 实战对弈',
+        opening: isLocalPvp ? `本地双人实战 (${handicapLabel})` : `人机实战 (${handicapLabel})`,
+        isFavorite: false,
+      };
+    }
+
+    if (workspace === 'challenge') {
+      return {
+        redPlayer: '挑战者（红方）',
+        blackPlayer: currentChallenge.sourceBook,
+        event: `古谱残局 · ${currentChallenge.difficulty}`,
+        date: todayStr,
+        result: terminalResult,
+        site: '象棋X 残局闯关',
+        opening: currentChallenge.title,
+        isFavorite: false,
+      };
+    }
+
+    if (workspace === 'opening') {
+      return {
+        redPlayer: '红方（定式研习）',
+        blackPlayer: '黑方（定式应对）',
+        event: '开局研习 · 开局研习',
+        date: todayStr,
+        result: terminalResult,
+        site: '象棋X 开局库',
+        opening: '标准开局（定式研习）',
+        isFavorite: false,
+      };
+    }
+
+    if (workspace === 'setup') {
+      return {
+        redPlayer: '红方',
+        blackPlayer: '黑方',
+        event: '摆子推演',
+        date: todayStr,
+        result: '进行中',
+        site: '象棋X 摆子工坊',
+        opening: '自定义摆子局面',
+        isFavorite: false,
+      };
+    }
+
+    return metadata;
+  }, [
+    workspace,
+    metadata,
+    effectiveTerminal,
+    handicap,
+    skillTier,
+    playOpponentMode,
+    playHumanCamp,
+    currentChallenge,
+  ]);
+
+  const handleBoardNavJumpPly = useCallback(
+    (targetPly: number) => {
+      handleJumpPly(targetPly, !!variationMoves);
+    },
+    [handleJumpPly, variationMoves]
+  );
 
   const secondaryEngineName = secondaryEnginePath
     ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
@@ -3124,7 +3837,15 @@ export default function App() {
       : null;
   const threadCount = Number(engineThreads);
   const hashCount = Number(engineHashMb);
-  const minPlayPly = workspace === 'play' && handicap === 'move-first' ? 1 : 0;
+  const playCfgForUndo =
+    workspace === 'play'
+      ? getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap)
+      : null;
+  const minPlayPly =
+    playCfgForUndo && playCfgForUndo.aiCamp && playCfgForUndo.baseTurn === playCfgForUndo.aiCamp
+      ? 1
+      : 0;
+  const clockTimeoutNow = workspace === 'play' && manualTerminalOutcome?.kind === 'timeout';
   const hintEnabled =
     !isBotThinking &&
     !effectiveTerminal &&
@@ -3143,9 +3864,14 @@ export default function App() {
             : engineStatus !== 'ready'
               ? '引擎未就绪'
               : undefined;
-  const canUndo = currentPly > minPlayPly && !isBotThinking;
-  const undoReason =
-    isBotThinking ? '引擎思考中' : currentPly <= minPlayPly ? '没有可悔的着法' : undefined;
+  const canUndo = currentPly > minPlayPly && !isBotThinking && !clockTimeoutNow;
+  const undoReason = isBotThinking
+    ? '电脑正在思考应手，请稍候'
+    : clockTimeoutNow
+    ? '棋钟已超时判负，请点击「重开」开始新局'
+    : currentPly <= minPlayPly
+    ? '当前处于起始步，暂无可悔着法'
+    : undefined;
 
   const topCamp: Camp = flipped ? 'red' : 'black';
   const bottomCamp: Camp = flipped ? 'black' : 'red';
@@ -3180,7 +3906,13 @@ export default function App() {
                   workspace === 'challenge'
                     ? currentChallenge.sourceBook
                     : workspace === 'play'
-                    ? '电脑引擎'
+                    ? playOpponentMode === 'local-pvp'
+                      ? topCamp === 'red'
+                        ? '红方棋手'
+                        : '黑方棋手'
+                      : topCamp === playHumanCamp
+                      ? `玩家（${topCamp === 'red' ? '红方' : '黑方'}）`
+                      : `电脑引擎（${topCamp === 'red' ? '红方' : '黑方'}）`
                     : topCamp === 'black'
                     ? metadata.blackPlayer
                     : metadata.redPlayer
@@ -3189,13 +3921,15 @@ export default function App() {
                   workspace === 'challenge'
                     ? currentChallenge.difficulty
                     : workspace === 'play'
-                    ? handicap === 'even'
-                      ? '分先'
-                      : handicap === 'left-horse'
-                      ? '让左马'
-                      : handicap === 'two-horses'
-                      ? '让双马'
-                      : '让先'
+                    ? `${
+                        handicap === 'even'
+                          ? '分先'
+                          : handicap === 'left-horse'
+                          ? '让左马'
+                          : handicap === 'two-horses'
+                          ? '让双马'
+                          : '让先'
+                      }${playOpponentMode === 'local-pvp' ? ' · 本地双人' : ''}`
                     : metadata.event
                 }
                 isTurn={turn === topCamp}
@@ -3261,12 +3995,29 @@ export default function App() {
                 onDismissTerminal={() => setTerminalDismissed(true)}
                 onRestoreTerminal={() => setTerminalDismissed(false)}
                 onTerminalPrimaryAction={
-                  workspace === 'play' || workspace === 'challenge' ? handleNewGame : undefined
+                  workspace === 'study'
+                    ? () => {
+                        setRightTab('review');
+                        setTerminalDismissed(true);
+                      }
+                    : workspace === 'opening' || workspace === 'challenge'
+                    ? handleTransferLineToStudy
+                    : workspace === 'play'
+                    ? handleTransferPlayToStudy
+                    : undefined
                 }
-                terminalPrimaryLabel={workspace === 'challenge' ? '重摆' : '重开'}
+                terminalPrimaryLabel={workspace === 'study' ? '复盘报告' : '转入复盘分析'}
+                onTerminalExtraAction={
+                  workspace === 'play' && mainMoves.length > 0
+                    ? handleAnalyzeThisGame
+                    : undefined
+                }
+                terminalExtraLabel={
+                  workspace === 'play' && mainMoves.length > 0 ? '转入复盘并扫描' : undefined
+                }
                 onTerminalRestartAction={handleNewGame}
                 terminalRestartLabel={
-                  workspace === 'setup' ? '重摆' : workspace === 'play' || workspace === 'challenge' ? '重开' : '新局'
+                  workspace === 'challenge' ? '重摆此关' : workspace === 'play' ? '再来一局' : '新开一局'
                 }
                 drawClaimPrompt={drawClaimPrompt}
                 onAcceptDrawClaim={handleAcceptDrawClaim}
@@ -3286,6 +4037,8 @@ export default function App() {
                 annotationResetKey={`${workspace}-${currentPly}-${activeMovesList.length}-${variationMoves ? 'v' : 'm'}`}
                 clearAnnotationsNonce={clearAnnotationsNonce}
                 onUserAnnotationsChange={setHasBoardAnnotations}
+                onAnnotationsSnapshotChange={setBoardAnnotations}
+                onTerminalShareAction={handleOpenExportModal}
                 onSelectIntersection={handleSelectIntersection}
                 onEnsureSelectedPiece={handleEnsureSelectedPiece}
                 onDropMove={handleDropMove}
@@ -3300,12 +4053,30 @@ export default function App() {
                   workspace === 'challenge'
                     ? '挑战者（红方）'
                     : workspace === 'play'
-                    ? '玩家（红方）'
+                    ? playOpponentMode === 'local-pvp'
+                      ? bottomCamp === 'red'
+                        ? '红方棋手'
+                        : '黑方棋手'
+                      : bottomCamp === playHumanCamp
+                      ? `玩家（${bottomCamp === 'red' ? '红方' : '黑方'}）`
+                      : `电脑引擎（${bottomCamp === 'red' ? '红方' : '黑方'}）`
                     : bottomCamp === 'red'
                     ? metadata.redPlayer
                     : metadata.blackPlayer
                 }
-                subtitle={workspace === 'challenge' ? currentChallenge.title : undefined}
+                subtitle={
+                  workspace === 'challenge'
+                    ? currentChallenge.title
+                    : workspace === 'play' && playOpponentMode === 'ai' && bottomCamp !== playHumanCamp
+                    ? handicap === 'even'
+                      ? '分先'
+                      : handicap === 'left-horse'
+                      ? '让左马'
+                      : handicap === 'two-horses'
+                      ? '让双马'
+                      : '让先'
+                    : undefined
+                }
                 isTurn={turn === bottomCamp}
                 isInCheck={inCheckCamp === bottomCamp}
                 materialDiff={
@@ -3351,7 +4122,7 @@ export default function App() {
               undoDisabledReason={undoReason}
               canHint={hintEnabled}
               hintDisabledReason={hintReason}
-              onJumpPly={handleJumpPly}
+              onJumpPly={handleBoardNavJumpPly}
               onToggleReplay={() => setIsReplaying((prev) => !prev)}
               onNewGame={handleNewGame}
               onFlipBoard={() => setFlipped((prev) => !prev)}
@@ -3398,6 +4169,10 @@ export default function App() {
               installProgress={installProgress}
               isAnalyzing={isAnalyzing}
               threatRadarEnabled={threatRadarEnabled}
+              searchMode={engineSearchMode}
+              targetDepth={engineDepth}
+              moveTimeMs={engineMoveTimeMs}
+              streamTelemetry={streamTelemetry}
               lines={analysisFresh ? multiPvData.lines : []}
               installProgressMessage={installProgressMessage}
               engineLabel={engineLabel}
@@ -3430,6 +4205,8 @@ export default function App() {
                 setCompareMode(true);
               }}
               onToggleThreatRadar={() => setThreatRadarEnabled((prev) => !prev)}
+              onChangeSearchMode={(mode) => setEngineSearchMode(mode)}
+              onChangeMoveTimeMs={(ms) => setEngineMoveTimeMs(ms)}
               onSelectMultiPVMove={(from, to) => {
                 executeMoveOnBoard(from, to);
               }}
@@ -3494,20 +4271,81 @@ export default function App() {
                 onTransferChallengeToStudy={handleTransferLineToStudy}
               />
             ) : workspace === 'play' ? (
-              /* 人机对弈工作台 */
+              /* 对弈实战工作台（人机自选执红/执黑 + 本地双人对弈） */
               <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[13px]">
                 <div className="flex items-center justify-between border-b xq-border pb-2.5">
                   <div className="flex items-center gap-2">
                     <Swords className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-                    <span className="font-semibold text-sm">人机对弈设置</span>
+                    <span className="font-semibold text-sm">对弈实战设置</span>
                   </div>
-                  <span className="text-xs xq-text-muted">支持悔棋与支招</span>
+                  <span className="text-xs xq-text-muted">
+                    {playOpponentMode === 'local-pvp' ? '本地双人面对面' : '支持开局随机与悔棋'}
+                  </span>
+                </div>
+
+                {/* 对战形态与执方 */}
+                <div className="space-y-1.5">
+                  <label className="block xq-text-secondary font-medium">
+                    1. 对战模式与执方（点击立即重开）
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStartPlayGame('ai', playHumanCamp, handicap, skillTier)
+                      }
+                      className={`p-2.5 rounded-lg text-left cursor-pointer ${
+                        playOpponentMode === 'ai' ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      <div className="font-semibold">人机对弈</div>
+                      <div className="text-xs xq-text-muted mt-0.5 font-normal">
+                        可选执红或执黑对战电脑
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStartPlayGame('local-pvp', playHumanCamp, handicap, skillTier)
+                      }
+                      className={`p-2.5 rounded-lg text-left cursor-pointer ${
+                        playOpponentMode === 'local-pvp' ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      <div className="font-semibold">本地双人对弈</div>
+                      <div className="text-xs xq-text-muted mt-0.5 font-normal">
+                        同屏轮流走子 · 棋钟仲裁
+                      </div>
+                    </button>
+                  </div>
+                  {playOpponentMode === 'ai' && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleStartPlayGame('ai', 'red', handicap, skillTier)}
+                        className={`py-2 px-2.5 rounded-md text-center text-xs font-medium cursor-pointer ${
+                          playHumanCamp === 'red' ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        我方执红（先手）
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStartPlayGame('ai', 'black', handicap, skillTier)}
+                        className={`py-2 px-2.5 rounded-md text-center text-xs font-medium cursor-pointer ${
+                          playHumanCamp === 'black' ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        我方执黑（后手）
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* 让子设置 */}
                 <div className="space-y-1.5">
                   <label className="block xq-text-secondary font-medium">
-                    1. 开局让子（点击立即重开）
+                    2. 开局让子（点击立即重开）
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {(
@@ -3517,19 +4355,27 @@ export default function App() {
                         {
                           id: 'left-horse',
                           title: '让左马',
-                          desc: '黑方撤去左马',
+                          desc:
+                            playOpponentMode === 'ai' && playHumanCamp === 'black'
+                              ? '红方撤去左马'
+                              : '黑方撤去左马',
                         },
                         {
                           id: 'two-horses',
                           title: '让双马',
-                          desc: '黑方撤去双马',
+                          desc:
+                            playOpponentMode === 'ai' && playHumanCamp === 'black'
+                              ? '红方撤去双马'
+                              : '黑方撤去双马',
                         },
                       ] as const
                     ).map((h) => (
                       <button
                         key={h.id}
                         type="button"
-                        onClick={() => handleStartHandicapGame(h.id, skillTier)}
+                        onClick={() =>
+                          handleStartPlayGame(playOpponentMode, playHumanCamp, h.id, skillTier)
+                        }
                         className={`p-2.5 rounded-lg text-left cursor-pointer ${
                           handicap === h.id ? 'xq-btn-option-active' : 'xq-btn-option'
                         }`}
@@ -3541,38 +4387,44 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 棋力档位选择 */}
-                <div className="space-y-1.5">
-                  <label className="block xq-text-secondary font-medium">2. 电脑棋力难度</label>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(
-                      [
-                        { id: 'scholar', label: '初级' },
-                        { id: 'strategist', label: '中级' },
-                        { id: 'grandmaster', label: '高级' },
-                        { id: 'deity', label: '大师' },
-                      ] as const
-                    ).map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setSkillTier(t.id)}
-                        className={`py-2 rounded-md text-center cursor-pointer ${
-                          skillTier === t.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
+                {/* 棋力档位选择（仅人机模式） */}
+                {playOpponentMode === 'ai' && (
+                  <div className="space-y-1.5">
+                    <label className="block xq-text-secondary font-medium">
+                      3. 电脑棋力难度（含开局随机变化）
+                    </label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          { id: 'scholar', label: '初级' },
+                          { id: 'strategist', label: '中级' },
+                          { id: 'grandmaster', label: '高级' },
+                          { id: 'deity', label: '大师' },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setSkillTier(t.id)}
+                          className={`py-2 rounded-md text-center cursor-pointer ${
+                            skillTier === t.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* 棋钟赛制与暂停/认输/提和操控 */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="xq-text-secondary font-medium flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                      <span>3. 棋钟赛制（包干加秒）</span>
+                      <span>
+                        {playOpponentMode === 'ai' ? '4.' : '3.'} 棋钟赛制（末10秒提示音）
+                      </span>
                     </label>
                     {clockPresetId !== 'none' && (
                       <button
@@ -3620,7 +4472,7 @@ export default function App() {
                     className="py-1.5 px-2.5 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
                   >
                     <Scale className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                    <span>向电脑提和</span>
+                    <span>{playOpponentMode === 'local-pvp' ? '双方议和' : '向电脑提和'}</span>
                   </button>
                   <button
                     type="button"
@@ -3629,7 +4481,11 @@ export default function App() {
                     className="py-1.5 px-2.5 rounded-lg border border-[var(--xq-accent-crimson)]/40 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/10 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
                   >
                     <Flag className="w-3.5 h-3.5" />
-                    <span>认输</span>
+                    <span>
+                      {playOpponentMode === 'local-pvp'
+                        ? `${turn === 'red' ? '红方' : '黑方'}认输`
+                        : '认输'}
+                    </span>
                   </button>
                 </div>
 
@@ -3639,7 +4495,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 当前人机实战着法记录 */}
+                {/* 当前实战着法记录 */}
                 <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
                   <div className="flex items-center justify-between text-xs xq-text-secondary">
                     <span>已走手数：{mainMoves.length} 手</span>
@@ -3652,7 +4508,7 @@ export default function App() {
                   <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
                     {mainMoves.length === 0 ? (
                       <span className="text-xs xq-text-muted">
-                        请在左侧棋盘点击或拖拽红方棋子走棋
+                        请在左侧棋盘点击或拖拽{turn === 'red' ? '红' : '黑'}方棋子走棋
                       </span>
                     ) : (
                       mainMoves.map((m) => (
@@ -3675,7 +4531,7 @@ export default function App() {
                     title={
                       mainMoves.length < 1
                         ? '至少需要一着棋'
-                        : '退出人机并对当前主线做棋谱分析'
+                        : '退出对弈并对当前主线做棋谱分析'
                     }
                     className="w-full py-2 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -3683,10 +4539,15 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleSwitchWorkspace('study')}
-                    className="w-full py-2 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                    onClick={handleTransferPlayToStudy}
+                    className="w-full py-2 rounded-md xq-btn-secondary text-xs cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    退出人机
+                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                    <span>
+                      {mainMoves.length > 0
+                        ? `携带 ${mainMoves.length} 手实战转入复盘分析`
+                        : '转入复盘分析'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -3772,6 +4633,9 @@ export default function App() {
                     onSelectPly={(ply, useVar) => handleJumpPly(ply, useVar)}
                     onPromoteVariationToMain={() => {
                       if (variationMoves) {
+                        cancelActiveGameReview();
+                        setReviewRuntime(null);
+                        setReviewAccuracy({ red: null, black: null });
                         setMainMoves(variationMoves);
                         setVariationMoves(null);
                         setBranchOriginPly(null);
@@ -3820,6 +4684,7 @@ export default function App() {
                         ? {
                             done: reviewRuntime.donePlies,
                             total: reviewRuntime.totalPlies,
+                            etaMs: reviewRuntime.etaMs ?? null,
                           }
                         : null
                     }
@@ -3857,9 +4722,7 @@ export default function App() {
                         );
                       }
                     }}
-                    onPlayBestAlternative={(from, to) => {
-                      void executeMoveOnBoard(from, to);
-                    }}
+                    onDemoBestAlternative={handleDemoBestAlternative}
                   />
                 )}
               </div>
@@ -3891,6 +4754,8 @@ export default function App() {
         isVariationActive={!!variationMoves}
         isOpeningDrillActive={openingDrillActive}
         advantageSummary={materialStats.advantageSummary}
+        playOpponentMode={playOpponentMode}
+        playHumanCamp={playHumanCamp}
       />
 
       {/* ==================== 5. 全局对话框套件 ==================== */}
@@ -3916,14 +4781,19 @@ export default function App() {
         currentPgn={
           exportedPgn ||
           formatGameToPgn(
-            metadata,
-            mainMoves,
-            startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn),
+            exportMetadata,
+            activeMovesList,
+            startFenFromSession(activeMovesList, sessionStartPieces, sessionStartTurn),
             false
           )
         }
-        moves={mainMoves}
-        baseFen={startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn)}
+        moves={activeMovesList}
+        baseFen={startFenFromSession(activeMovesList, sessionStartPieces, sessionStartTurn)}
+        exportCurrentPieces={pieces}
+        exportCurrentTurn={turn}
+        exportCurrentPly={currentPly}
+        exportFlipped={flipped}
+        exportAnnotations={boardAnnotations}
         onSaveCurrentGame={handleSaveCurrentGame}
         canSaveCurrentGame={mainMoves.length > 0}
         isExistingUserSave={sessionStoreId != null}
@@ -3981,7 +4851,7 @@ export default function App() {
           });
           return ok ? '已拉入一手' : '等待新着';
         }}
-        metadata={metadata}
+        metadata={activeModal === 'game-info' ? metadata : exportMetadata}
         libraryGames={libraryGames}
         onClose={() => setActiveModal(null)}
         onSwitchWorkspace={handleSwitchWorkspace}
@@ -4000,6 +4870,8 @@ export default function App() {
           return true;
         }}
         onApplyPgn={handleApplyPgn}
+        onApplyParsedImportSession={handleApplyParsedImportSession}
+        onRestoreLibraryBackup={handleRestoreLibraryBackup}
         onSaveMetadata={setMetadata}
         onLoadLibraryGame={handleLoadLibraryGame}
         onToggleLibraryFavorite={(id) => {

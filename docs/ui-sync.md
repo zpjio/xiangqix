@@ -1,6 +1,8 @@
 # 桌面 UI 同步
 
-对照 `apps/desktop/UI_REF` 所记的 xiangqix-ui 提交（`3246688`）。交互与功能以参考仓库的 `docs/PRODUCT_INTERACTION_SPEC.md` 为准。移动端不在这次范围内。
+对照 `apps/desktop/UI_REF` 所记的 xiangqix-ui 提交（`7b4d3fa` = 引擎流式 + XQF/JSON 导入 + 移动端布局）。交互与功能以参考仓库的 `docs/PRODUCT_INTERACTION_SPEC.md` 为准。移动端不在这次范围内。
+
+参考仓库 `7b4d3fa` 的桌面范围已全部对齐（引擎搜索模式条、XQF/JSON 导入备份均已落地）；移动端布局与前端模拟流不迁入，见文末。
 
 ## 已对齐
 
@@ -47,10 +49,63 @@
 - **让先悔棋止于首手**：`move-first` 让先局悔棋最低停在电脑首手之后，不回退到空盘导致黑方不再应手
 - **支招门控**：终局局面、电脑思考中、摆子编辑均禁用支招（按钮与命令面板共用同一门控）
 
+## 06499f8（分享与导出 + 对弈实战扩展）已对齐
+
+- **对弈实战工作空间**：`play` 由「人机对弈」扩为 **人机 / 本地双人**，新增 `PlayOpponentMode = 'ai' | 'local-pvp'` 与 `playHumanCamp`；面板按「1. 模式与执方 → 2. 让子 → 3. 棋力（仅人机）→ 4. 棋钟」编号，切换即重开
+- **人机自选执方**：`getPlaySetupConfig(mode, humanCamp, handicap)` 统一给 `aiCamp` / `concededBy` / `baseTurn` / `createBasePieces()`；我方执黑时棋盘自动翻转、电脑先走红方第 1 手，让子改由红方撤马（`createInitialPieces(handicap, concededBy)`）
+- **本地双人**：关闭 AI 应手，共用一套棋钟与棋规裁判；悔棋单步（`1` 步），提和文案改「双方议和」，认输按钮按当前行棋方显示「红方/黑方认输」，终局理由不再写成「玩家/电脑」
+- **棋钟末 10 秒提示**：`playClockWarningTickSound`（最后 3 秒升调双叩），受 `soundEnabled` / 暂停 / 弹窗遮罩门控；时钟读写走 `clockRedMsRef` / `clockBlackMsRef` + `lastClockTickSecRef`，副作用移出 `setState` 更新器
+- **超时与悔棋**：超时判负（`timeout`）后不允许悔棋；人机悔棋仍一次退 2 步回到玩家决策回合，执黑时最低停在电脑首手之后（`minPlayPly`）
+- **终局分享入口**：`Board` 终局牌新增「分享战报」，`onTerminalShareAction` 直达导出弹窗的「分享与导出」页
+- **高清战报图（`1080×1400`）**：`utils/shareExport.ts` 新增 `renderBattleReportCanvas` / `exportBattleReportPngDataUrl` / `downloadBattleReportPng` / `copyBattleReportPngToClipboard`——还原当前主题、棋具工艺、路数坐标、上着与受将高亮、净多子力、红黑对局信息，并叠加右键手绘箭矢/标圈（`BoardAnnotationSnapshot`，坐标越界丢弃）；`eyecare` 有独立护眼配色
+- **分享直链（`#share=`）**：Base64URL JSON 载荷（`bf` / `m` / `p` / `fl` / `r` / `b` / `e` / `o` / `res`），冷启动优先还原到对应手数与朝向的复盘工作台，`hadShareParam` 后 `history.replaceState` 清 hash；载荷无效时提示并回退本地会话
+- **分享与导出弹窗**：导入 / 导出分页 → 导出页改为双栏（左侧战报图预览 + 下载/复制，右侧 1. 直链 2. FEN 3. PGN / 微信纯中文 + 可选评分批注）；`MoveList` 顶栏按钮改为「分享」
+- **导出元数据按工作空间聚合**：`exportMetadata` 为对弈（含本地双人、让子、档位、赛果）/ 残局 / 开局 / 摆子分别生成真实选手名、赛事与开局名；`game-info` 弹窗仍用可编辑的会话 `metadata`
+- **导出内容跟随当前谱线**：分享弹窗的 `moves` / `baseFen` 改用 `activeMovesList`，支线（in-line variation）下战报图、直链与 PGN 文本与所见盘面一致；非 Tauri 回退 PGN 的 `[FEN]` 也改用会话起始局面，不再写当前局面
+- **视角与清理**：切回复盘时按存档恢复 `flipped`（无存档则回到红方在下）；`BoardNav` / `←→ Home End` 跳手在支线中不再误回主谱，摆子 / 电脑思考 / 精练防剧透时禁用
+- **分享链接宿主适配（本仓库差异）**：桌面 WebView（`tauri://localhost`、`http://tauri.localhost`）没有公网地址，`buildShareUrl` 只输出 `#share=…` 片段并在弹窗内说明；配置 `VITE_SHARE_BASE_URL`（网页版地址）后生成完整直链
+- **审查查漏补缺（对齐复核）**：命令面板新增「分享战报与导出（高清战报图 .png / 分享直链 / .pgn / .fen）」条目（快捷键 `E`，直达导出页签）；导出「附带引擎评分」勾选放开评分前置禁用（任何对局均可勾选，手写批注仍默认保留）；状态栏人机文案改「支持开局变例、低时提醒与认输提和」；悔棋禁用提示改「当前处于起始步，暂无可悔着法」；导入页签 PGN 预填改用 `exportMetadata`（与导出侧命名一致）；切换工作台时清空非法着警示
+
 ## 仍未完全同步
 
 - chessdb 原始记录没有 `winrate` 字段时不画胜率条（只有分）
 - 模板 SAD 无法映射置信度时（无命中棋子 / `max_sad = 0`）不显示百分比
+- 参考 `06499f8` 的 `utils/playBotEngine.ts`（前端模拟选招、开局热度随机）**不迁入**：应手仍走真实引擎 `engineBestMove`；因此「AI 开局随机变化」不生效
+- 参考 `handleGoToOpeningWorkspace` 的「标准开局起步携带主线进精练」未迁入；本仓库「去精练」仍走 `handleSwitchWorkspace('opening')`
+- 参考导出元数据的 `matchedOpeningNode` / `lastMatchedOpeningInfo` 开局名回填不适用（本仓库无该开局匹配状态）
+
+## 7b4d3fa（引擎流式 + XQF/JSON 导入 + 移动端布局）桌面评估
+
+`UI_REF` 已更新为 `7b4d3fa`。**结论：桌面范围内的功能已全部对齐；移动端布局与前端模拟流不迁入。**
+
+| 领域 | 7b4d3fa 内容 | 桌面状态 |
+|------|--------------|----------|
+| 引擎流 | `startSimulatedEngineStream`（前端模拟 info/nps/缓存） | **已对齐（真实实现）**：Rust `engine_analyze_stream` → `engine://info` 流式推送，主/副擎都走宿主，不迁 `engineSimulation.ts` |
+| 引擎面板 | 限深 / 限时 / 无限模式条 + `d/seldepth/nodes/elapsed/cache` 遥测 | **已对齐**：`EnginePanel` 三档模式条（限深 18/24/30、限时 3/5 秒、无限）+ 实时 `d/selDepth/节点/耗时`；宿主新增 `go_movetime_start`，`engine_analyze_stream` 按 `thinktype` 选 `go depth` / `go movetime` / `go infinite`；`engineSearchMode` / `engineMoveTimeMs` 持久化，主副擎同步 |
+| MultiPV | 流式 MultiPV 条与双擎遥测 | **已对齐**：MultiPV 1–3、双擎对比、真实 nps/深度 |
+| 批量复盘 | 快析 12 层 / 精析 18 层、进度、预计剩余、停止扫描 | **行为已对齐（真实实现）**：`GameReviewProfile` 浅 8 层 / 标准 12 层、真实逐 ply 引擎评分、百分比 + ETA、可取消；档位层数按桌面引擎能力取值 |
+| 复盘生命周期 | 切工作台 / 新局 / 载入名局 / 转入复盘 / 主线变更时取消旧扫描 | **已对齐**：`cancelActiveGameReview()` 统一递增 `reviewGenRef` 并停引擎；覆盖切工作台、选关、新局、载入示例/库、导入 PGN、转入复盘、主线追加、支线升主 |
+| 终局入口 | 主按钮「转入复盘分析」/「复盘报告」+ 对弈额外「转入复盘并扫描」 | **已对齐**：`Board` 新增 `onTerminalExtraAction`；对弈主按钮走 `handleTransferPlayToStudy`，额外按钮走 `handleAnalyzeThisGame` 自动扫描；重开文案「再来一局 / 重摆此关 / 新开一局」 |
+| 正着演示 | 直接按失误前快照生成推演支线，去掉 `setTimeout` 竞态 | **已对齐**：`handleDemoBestAlternative` 用 `piecesSnapshot` 校验合法着并一次性落支线 |
+| 导入 / 备份 | `fileImportExport.ts`：XQF 解析、JSON 全库备份/恢复（合并/覆盖）、拖拽导入 | **已对齐**：`utils/fileImportExport.ts` 完整移植；导入页签支持拖拽/选择 `.pgn/.xqf/.fen/.txt/.json`，XQF 明文主变预览后「导入 XQF 至复盘分析」；棋谱库「导出备份 / 恢复备份」经 `gamesList` / `gamesUpsert` / `gamesDelete` 落 Rust/SQLite（合并按棋手/赛事/日期/结果/手数去重更新，覆盖重建库） |
+| 协议类型 | `EngineSearch*` / `BatchReview*` / `ParsedImportSession` / `LibraryBackupBundle` | **已对齐**：`EngineSearchMode`、`ParsedImportSession`、`LibraryBackupBundle`、`LibraryBackupImportStrategy` 已加入；批量复盘沿用桌面 `GameReviewProfile` / 进度事件 |
+| 移动端 | `index.css`、`Titlebar` 下拉、`Board` 舞台宽度、`BoardNav` 44px 热区、`EvalBar` / `MoveList` / `StatusBar` 响应式 | **不做**（按本轮范围，移动端不在桌面同步内） |
+
+### 桌面移植完成说明
+
+1. **引擎搜索模式条**：三档（限深 / 限时 / 无限）+ 流式遥测；宿主 `go_movetime_start` 与 `engine_analyze_stream` 的 `movetime` 分支已接，偏好重启后写回。
+2. **XQF / JSON 全库备份**：XQF 仅支持明文基础格式（加密/扩展格式给出错误并建议 PGN）；备份恢复走宿主棋谱库，不写前端数组。
+3. **库来源自动复盘**：不属于参考的独立待移植项——参考仅在对弈终局以 `autoReviewPreset` 触发，桌面已由 `handleAnalyzeThisGame`（转入复盘并扫描）覆盖。
+
+### 故意不迁
+
+- `utils/engineSimulation.ts` 前端模拟流、假 nps / 假缓存命中
+- `playBotEngine.ts` 前端模拟选招与开局热度随机；应手仍走真实引擎
+- 空库种子 `INITIAL_LIBRARY_GAMES`
+
+## 未同步参考提交
+
+- `7b4d3fa` 的桌面功能已全部同步；移动端布局（`index.css` 响应式、`Titlebar` 下拉、44px 热区等）与前端模拟流不迁入。`UI_REF` 已更新为 `7b4d3fa`。
 
 ## 故意不对齐
 

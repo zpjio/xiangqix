@@ -9,8 +9,9 @@
 - UCI + `position fen`（`xq_uci_host_desktop` + Tauri）
 - MultiPV / 流式 `go infinite` / HashFull / ponder 选项
 - 棋盘编辑 / FEN · PGN 导入导出 / ply 复盘
+- 分享与导出：`1080×1400` 战报图 PNG、`#share=` 直链还原、微信纯中文棋谱
 - thinktype：`0=movetime` / `1=depth` / `2=infinite`
-- 引擎选项面板、云库（chessdb.cn）、人机对弈、整局复盘
+- 引擎选项面板、云库（chessdb.cn）、对弈（人机自选执方 / 本地双人 / 棋钟与裁决）、整局复盘
 - 连线 sidecar（见 [connect-parity.md](connect-parity.md)）
 
 正式版范围与发版验收见 [v1-release.md](v1-release.md)。移动端另见 [mobile-scope.md](mobile-scope.md)。

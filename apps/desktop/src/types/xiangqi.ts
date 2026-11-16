@@ -75,9 +75,14 @@ export interface MultiPVArrow {
 export interface MultiPVLine {
   multipv: number;
   depth: number;
+  /** UCI seldepth for the same search, when the engine reports it. */
+  selDepth?: number;
   scoreCp: number;
   mate?: number;
   nps: number; // kN/s
+  nodes?: number;
+  /** UCI time (ms) attached to the info line, when reported. */
+  timeMs?: number;
   hashfull: number; // ‰
   pvMoves: string[];
   firstMove: {
@@ -88,6 +93,8 @@ export interface MultiPVLine {
   summaryText: string;
 }
 
+export type EngineSearchMode = 'depth' | 'movetime' | 'infinite';
+
 export type WorkspaceMode =
   | 'study'
   | 'opening'
@@ -96,6 +103,7 @@ export type WorkspaceMode =
   | 'setup';
 
 export type HandicapType = 'even' | 'move-first' | 'left-horse' | 'two-horses';
+export type PlayOpponentMode = 'ai' | 'local-pvp';
 export type EngineSkillTier = 'scholar' | 'strategist' | 'grandmaster' | 'deity';
 export type EngineInstallStatus = 'missing' | 'installing' | 'ready';
 export type EngineProtocol = 'UCI' | 'UCCI';
@@ -187,6 +195,30 @@ export interface CompactLibraryMove {
   nag?: MoveNag;
   comment?: string;
 }
+
+export type FileImportFormat = 'pgn' | 'fen' | 'xqf' | 'json-backup';
+
+/** Parse result from a local 棋谱 file (PGN / FEN / 明文 XQF). */
+export interface ParsedImportSession {
+  format: Exclude<FileImportFormat, 'json-backup'>;
+  fileName: string;
+  basePieces: Piece[];
+  baseTurn: Camp;
+  moves: MoveRecord[];
+  finalPieces: Piece[];
+  finalTurn: Camp;
+  metadata: Partial<GameMetadata>;
+  warning?: string;
+}
+
+export interface LibraryBackupBundle {
+  schemaVersion: 1;
+  app: 'xiangqix';
+  exportedAt: string;
+  games: LibraryGameItem[];
+}
+
+export type LibraryBackupImportStrategy = 'merge' | 'replace';
 
 export type OpeningBookCategory =
   | '初始布局'
@@ -311,6 +343,11 @@ export interface BoardUserCircle {
   id: string;
   pos: Position;
   color: BoardAnnotationColor;
+}
+
+export interface BoardAnnotationSnapshot {
+  arrows: BoardUserArrow[];
+  circles: BoardUserCircle[];
 }
 
 export type ChessClockPresetId = 'none' | 'blitz-5-3' | 'rapid-10-5' | 'classical-20-10';

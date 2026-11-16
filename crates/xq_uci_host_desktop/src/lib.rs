@@ -333,6 +333,13 @@ impl EngineHost {
         self.write_line("go infinite")
     }
 
+    /// Start time-capped search without collecting; caller drains with
+    /// [`poll_line`] so `info` lines can be streamed until `bestmove`.
+    pub fn go_movetime_start(&mut self, movetime_ms: u64) -> Result<(), HostError> {
+        self.ensure_alive()?;
+        self.write_line(&format!("go movetime {movetime_ms}"))
+    }
+
     /// Non-blocking poll of one engine line (timeout).
     pub fn poll_line(&mut self, timeout: Duration) -> Result<Option<EngineLine>, HostError> {
         let rx = self.rx.as_ref().ok_or(HostError::NotRunning)?;

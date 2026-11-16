@@ -1,7 +1,7 @@
 import React from 'react';
 import { RotateCcw, Sparkles, Target } from 'lucide-react';
 import type { GameReviewProfile, PhaseScore } from '../gameReview';
-import { MoveRecord, Position } from '../types/xiangqi';
+import { MoveRecord } from '../types/xiangqi';
 import { EvalGraph } from './EvalGraph';
 
 interface GameReviewPanelProps {
@@ -12,7 +12,7 @@ interface GameReviewPanelProps {
   accuracyRed: number | null;
   accuracyBlack: number | null;
   reviewStatus: 'idle' | 'running' | 'done' | 'cancelled' | 'unavailable';
-  reviewProgress: { done: number; total: number } | null;
+  reviewProgress: { done: number; total: number; etaMs?: number | null } | null;
   reviewProfile: GameReviewProfile;
   phases: PhaseScore[] | null;
   /** Red-advantage pawns at ply 0 from completed review. */
@@ -22,7 +22,7 @@ interface GameReviewPanelProps {
   onCancelReview: () => void;
   onJumpPly: (ply: number) => void;
   onStartRetryMistake: (mistakeMove: MoveRecord) => void;
-  onPlayBestAlternative: (from: Position, to: Position) => void;
+  onDemoBestAlternative: (mistakeMove: MoveRecord) => void;
 }
 
 function formatAccuracy(v: number | null): string {
@@ -52,7 +52,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   onCancelReview,
   onJumpPly,
   onStartRetryMistake,
-  onPlayBestAlternative,
+  onDemoBestAlternative,
 }) => {
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
@@ -135,7 +135,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
           <div className="flex justify-between xq-text-secondary">
             <span>分析进度</span>
             <span className="font-mono-tabular">
+              {reviewProgress.total > 0
+                ? `${Math.round((100 * reviewProgress.done) / reviewProgress.total)}% · `
+                : ''}
               {reviewProgress.done}/{reviewProgress.total}
+              {typeof reviewProgress.etaMs === 'number' &&
+              reviewProgress.done < reviewProgress.total
+                ? ` · 余 ${(reviewProgress.etaMs / 1000).toFixed(1)}s`
+                : ''}
             </span>
           </div>
           <div className="h-1.5 rounded-full bg-[var(--xq-bg-elevated)] overflow-hidden">
@@ -326,12 +333,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      onStartRetryMistake(m);
-                      setTimeout(() => {
-                        onPlayBestAlternative(m.bestFrom!, m.bestTo!);
-                      }, 60);
-                    }}
+                    onClick={() => onDemoBestAlternative(m)}
                     className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
                   >
                     盘面演示正着 →

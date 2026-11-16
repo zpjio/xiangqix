@@ -1,6 +1,6 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Download, FolderOpen, GitCompare, Play, Radar, Square, Zap } from 'lucide-react';
-import { EngineInstallStatus, MultiPVArrow, MultiPVLine, Position, WorkspaceMode } from '../types/xiangqi';
+import { AlertTriangle, CheckCircle2, Clock, Download, FolderOpen, GitCompare, Infinity as InfinityIcon, Layers, Play, Radar, Square, Zap } from 'lucide-react';
+import { EngineInstallStatus, EngineSearchMode, MultiPVArrow, MultiPVLine, Position, WorkspaceMode } from '../types/xiangqi';
 
 interface EnginePanelProps {
   engineStatus: EngineInstallStatus;
@@ -11,6 +11,16 @@ interface EnginePanelProps {
   engineFullName?: string;
   isAnalyzing: boolean;
   threatRadarEnabled: boolean;
+  searchMode: EngineSearchMode;
+  targetDepth: 18 | 24 | 30;
+  moveTimeMs: 3000 | 5000;
+  streamTelemetry: {
+    depth: number;
+    selDepth: number;
+    nodes: number;
+    nps: number;
+    elapsedMs: number;
+  };
   lines: MultiPVLine[];
   compareMode?: boolean;
   compareDisabledReason?: string | null;
@@ -24,6 +34,8 @@ interface EnginePanelProps {
   onOpenEngineSettings: () => void;
   onToggleAnalysis: () => void;
   onToggleThreatRadar: () => void;
+  onChangeSearchMode: (mode: EngineSearchMode) => void;
+  onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
   onSelectMultiPVMove: (from: Position, to: Position) => void;
   onHoverMultiPVMove: (arrow: MultiPVArrow | null) => void;
 }
@@ -36,6 +48,10 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   engineFullName = '',
   isAnalyzing,
   threatRadarEnabled,
+  searchMode,
+  targetDepth,
+  moveTimeMs,
+  streamTelemetry,
   lines,
   compareMode = false,
   compareDisabledReason = null,
@@ -48,6 +64,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onOpenEngineSettings,
   onToggleAnalysis,
   onToggleThreatRadar,
+  onChangeSearchMode,
+  onChangeMoveTimeMs,
   onSelectMultiPVMove,
   onHoverMultiPVMove,
 }) => {
@@ -56,6 +74,16 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
 
   const formatScore = (cp: number) => (cp >= 0 ? `+${cp.toFixed(2)}` : cp.toFixed(2));
+  const formatNodeCount = (nodes: number) => {
+    if (nodes >= 1_000_000) return `${(nodes / 1_000_000).toFixed(2)}M`;
+    if (nodes >= 1_000) return `${Math.round(nodes / 1_000)}k`;
+    return `${nodes}`;
+  };
+  const depthReached =
+    searchMode === 'depth' && streamTelemetry.depth >= targetDepth;
+  const timeReached =
+    searchMode === 'movetime' && streamTelemetry.elapsedMs >= moveTimeMs;
+  const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
   const secondaryTop = secondaryLines[0];
   const isConsensus =
     compareMode &&
@@ -168,6 +196,71 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           </>
         )}
       </div>
+
+      {/* 流式分析模式条：限深 / 限时 / 无限 + 实时流式深度与算力节点计数 */}
+      {engineStatus === 'ready' && (
+        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)]/55 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onChangeSearchMode('depth')}
+              title="限深分析：到达目标深度后自动停止"
+              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular ${
+                searchMode === 'depth' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              <span>限深 {targetDepth}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (searchMode === 'movetime') {
+                  onChangeMoveTimeMs(moveTimeMs === 3000 ? 5000 : 3000);
+                } else {
+                  onChangeSearchMode('movetime');
+                }
+              }}
+              title="点击切换限时分析（再点一次切换 3 秒 / 5 秒）"
+              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular ${
+                searchMode === 'movetime' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              <span>限时 {moveTimeMs / 1000}s</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeSearchMode('infinite')}
+              title="无限分析：持续下潜，直到手动停止"
+              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                searchMode === 'infinite' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
+              }`}
+            >
+              <InfinityIcon className="w-3 h-3" />
+              <span>无限</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 font-mono-tabular xq-text-muted shrink-0">
+            {isSearchingNow && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] animate-pulse"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              {!isAnalyzing
+                ? '已暂停'
+                : isSearchingNow
+                ? `d=${streamTelemetry.depth}/${streamTelemetry.selDepth || streamTelemetry.depth} · ${formatNodeCount(streamTelemetry.nodes)}节点 · ${(streamTelemetry.elapsedMs / 1000).toFixed(1)}s`
+                : `d=${streamTelemetry.depth} · 完成 (${(streamTelemetry.elapsedMs / 1000).toFixed(1)}s)`}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* 双擎对称配对栏：与 xiangqix-ui 对齐，主翠绿 / 副天青徽标 + 名称截断 */}
       {compareMode && (

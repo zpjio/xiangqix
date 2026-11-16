@@ -11,6 +11,7 @@ import type {
   AppTheme,
   BoardTheme,
   ChessClockPresetId,
+  EngineSearchMode,
   FontScale,
   PieceCraftStyle,
 } from "./types/xiangqi";
@@ -50,6 +51,8 @@ export type DesktopPrefs = {
   threatRadar: boolean;
   useTraditionalChar: boolean;
   engineDepthPreset: 18 | 24 | 30;
+  engineSearchMode: EngineSearchMode;
+  engineMoveTimeMs: 3000 | 5000;
   /** User-picked second UCI binary. Absent or empty means no second engine. */
   secondaryEnginePath: string;
   clockPresetId: ChessClockPresetId;
@@ -84,6 +87,8 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   threatRadar: false,
   useTraditionalChar: false,
   engineDepthPreset: 24,
+  engineSearchMode: "depth",
+  engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
   clockPresetId: "none",
   showBoardCoordinates: true,
@@ -188,6 +193,13 @@ export function loadPrefs(): DesktopPrefs {
       threatRadar: Boolean(parsed.threatRadar),
       useTraditionalChar: Boolean(parsed.useTraditionalChar),
       engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),
+      engineSearchMode:
+        parsed.engineSearchMode === "depth" ||
+        parsed.engineSearchMode === "movetime" ||
+        parsed.engineSearchMode === "infinite"
+          ? parsed.engineSearchMode
+          : DEFAULT_PREFS.engineSearchMode,
+      engineMoveTimeMs: parsed.engineMoveTimeMs === 5000 ? 5000 : 3000,
       secondaryEnginePath:
         typeof parsed.secondaryEnginePath === "string"
           ? parsed.secondaryEnginePath

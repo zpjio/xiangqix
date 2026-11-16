@@ -4,10 +4,13 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export type AnalysisLine = {
   multipv: number;
   depth: number;
+  selDepth?: number;
   scoreCp: number;
   nodes: number;
   /** Raw UCI nps from the engine; absent means the engine did not send it. */
   nps?: number | null;
+  /** Raw UCI time (ms) reported with this info line. */
+  timeMs?: number | null;
   pv: string;
   hashfull?: number;
   bestmove?: string;
@@ -213,9 +216,11 @@ export async function analyzeFen(opts: {
     lines: Array<{
       multipv: number;
       depth: number;
+      seldepth?: number;
       score_cp: number;
       nodes: number;
       nps?: number | null;
+      time_ms?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -239,9 +244,11 @@ export async function analyzeFen(opts: {
     lines: raw.lines.map((l) => ({
       multipv: l.multipv,
       depth: l.depth,
+      selDepth: l.seldepth ?? l.depth,
       scoreCp: l.score_cp,
       nodes: l.nodes,
       nps: l.nps ?? null,
+      timeMs: l.time_ms ?? null,
       hashfull: l.hashfull ?? undefined,
       pv: l.pv,
       bestmove: l.bestmove,
@@ -249,13 +256,14 @@ export async function analyzeFen(opts: {
   };
 }
 
-/** Continuous MultiPV; listen via onEngineInfo. thinktype 2=infinite, 1=depth. */
+/** Continuous MultiPV; listen via onEngineInfo. thinktype 2=infinite, 1=depth, 0=movetime. */
 export async function analyzeFenStream(opts: {
   fen: string;
   multipv?: number;
   ponder?: boolean;
   thinktype?: number;
   thinkdepth?: number;
+  movetimeMs?: number;
 }): Promise<void> {
   await invoke("engine_analyze_stream", {
     opts: {
@@ -264,6 +272,7 @@ export async function analyzeFenStream(opts: {
       ponder: opts.ponder ?? false,
       thinktype: opts.thinktype ?? 2,
       thinkdepth: opts.thinkdepth ?? 24,
+      movetime_ms: opts.movetimeMs ?? 3000,
     },
   });
 }
@@ -276,9 +285,11 @@ export async function onEngineInfo(
     lines: Array<{
       multipv: number;
       depth: number;
+      seldepth?: number;
       score_cp: number;
       nodes: number;
       nps?: number | null;
+      time_ms?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -290,9 +301,11 @@ export async function onEngineInfo(
       lines: ev.payload.lines.map((l) => ({
         multipv: l.multipv,
         depth: l.depth,
+        selDepth: l.seldepth ?? l.depth,
         scoreCp: l.score_cp,
         nodes: l.nodes,
         nps: l.nps ?? null,
+        timeMs: l.time_ms ?? null,
         hashfull: l.hashfull ?? undefined,
         pv: l.pv,
         bestmove: l.bestmove,
@@ -578,6 +591,7 @@ export async function analyzeSecondaryFenStream(opts: {
   ponder?: boolean;
   thinktype?: number;
   thinkdepth?: number;
+  movetimeMs?: number;
 }): Promise<void> {
   requireTauri("启动第二引擎分析");
   await invoke("engine_secondary_analyze_stream", {
@@ -587,6 +601,7 @@ export async function analyzeSecondaryFenStream(opts: {
       ponder: opts.ponder ?? false,
       thinktype: opts.thinktype ?? 2,
       thinkdepth: opts.thinkdepth ?? 24,
+      movetime_ms: opts.movetimeMs ?? 3000,
     },
   });
 }
@@ -599,9 +614,11 @@ export async function onSecondaryEngineInfo(
     lines: Array<{
       multipv: number;
       depth: number;
+      seldepth?: number;
       score_cp: number;
       nodes: number;
       nps?: number | null;
+      time_ms?: number | null;
       hashfull: number | null;
       pv: string;
       bestmove: string;
@@ -613,9 +630,11 @@ export async function onSecondaryEngineInfo(
       lines: ev.payload.lines.map((l) => ({
         multipv: l.multipv,
         depth: l.depth,
+        selDepth: l.seldepth ?? l.depth,
         scoreCp: l.score_cp,
         nodes: l.nodes,
         nps: l.nps ?? null,
+        timeMs: l.time_ms ?? null,
         hashfull: l.hashfull ?? undefined,
         pv: l.pv,
         bestmove: l.bestmove,

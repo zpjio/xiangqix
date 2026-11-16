@@ -79,8 +79,12 @@ export async function startLiveAnalysis(opts: {
   pieces: Piece[];
   turn: Camp;
   multipv: number;
-  /** When set, use depth-capped analysis instead of infinite stream. */
+  /** Search mode; defaults to depth-capped for backward compatibility. */
+  mode?: 'depth' | 'movetime' | 'infinite';
+  /** Depth cap for `depth` mode. */
   thinkdepth?: number;
+  /** Time cap (ms) for `movetime` mode. */
+  moveTimeMs?: number;
   onUpdate: (data: LiveAnalysis) => void;
 }): Promise<() => void> {
   const fen = boardFen(opts.pieces, opts.turn);
@@ -101,13 +105,15 @@ export async function startLiveAnalysis(opts: {
 
   try {
     await stopEngine();
-    const useDepth = typeof opts.thinkdepth === "number" && opts.thinkdepth > 0;
+    const mode = opts.mode ?? 'depth';
+    const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
     await analyzeFenStream({
       fen,
       multipv: opts.multipv,
       ponder: false,
-      thinktype: useDepth ? 1 : 2,
+      thinktype,
       thinkdepth: opts.thinkdepth ?? 24,
+      movetimeMs: opts.moveTimeMs ?? 3000,
     });
   } catch (err) {
     active = false;
@@ -131,8 +137,12 @@ export async function startSecondaryLiveAnalysis(opts: {
   turn: Camp;
   /** Same MultiPV count as the primary engine. */
   multipv?: number;
-  /** Same depth cap as the primary engine; > 0 → depth-capped stream. */
+  /** Same search mode as the primary engine. */
+  mode?: 'depth' | 'movetime' | 'infinite';
+  /** Same depth cap as the primary engine. */
   thinkdepth?: number;
+  /** Same time cap (ms) as the primary engine. */
+  moveTimeMs?: number;
   onUpdate: (data: LiveAnalysis) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) {
@@ -146,14 +156,15 @@ export async function startSecondaryLiveAnalysis(opts: {
   });
   try {
     await stopSecondaryEngine();
-    const useDepth =
-      typeof opts.thinkdepth === "number" && opts.thinkdepth > 0;
+    const mode = opts.mode ?? 'depth';
+    const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
     await analyzeSecondaryFenStream({
       fen,
       multipv: opts.multipv ?? 1,
       ponder: false,
-      thinktype: useDepth ? 1 : 2,
+      thinktype,
       thinkdepth: opts.thinkdepth ?? 24,
+      movetimeMs: opts.moveTimeMs ?? 3000,
     });
   } catch (err) {
     active = false;

@@ -102,9 +102,11 @@ export function analysisLinesToMultiPv(
   lines: Array<{
     multipv: number;
     depth: number;
+    selDepth?: number;
     scoreCp: number;
     nodes?: number;
     nps?: number | null;
+    timeMs?: number | null;
     hashfull?: number;
     pv: string;
     bestmove?: string;
@@ -163,9 +165,12 @@ export function analysisLinesToMultiPv(
     mapped.push({
       multipv: line.multipv,
       depth: line.depth,
+      selDepth: line.selDepth ?? line.depth,
       scoreCp: Number(redScore.toFixed(2)),
       // Host-reported UCI nps converted to kN/s; 0 when the engine sent none.
       nps: line.nps && line.nps > 0 ? Math.round(line.nps / 1000) : 0,
+      nodes: line.nodes ?? 0,
+      timeMs: line.timeMs ?? undefined,
       hashfull: line.hashfull ?? 0,
       pvMoves: pvMoves.length ? pvMoves : [notation],
       firstMove: {

@@ -48,11 +48,14 @@ impl Default for EngineState {
 pub struct AnalysisLineDto {
     pub multipv: u32,
     pub depth: u32,
+    pub seldepth: u32,
     pub score_cp: i32,
     pub nodes: u64,
     /// Raw UCI `nps` from the engine; `None`/0 means the engine did not send it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<u64>,
     pub hashfull: Option<u32>,
     pub pv: String,
     pub bestmove: String,
@@ -212,9 +215,11 @@ fn fold_infos(
             lines.push(AnalysisLineDto {
                 multipv: (i as u32) + 1,
                 depth: info.depth.unwrap_or(0),
+                seldepth: info.seldepth.unwrap_or(0),
                 score_cp: score_to_cp(info.score),
                 nodes: info.nodes.unwrap_or(0),
                 nps: info.nps,
+                time_ms: info.time_ms,
                 hashfull: info.hashfull,
                 pv: info.pv.join(" "),
                 bestmove: info.pv.first().cloned().unwrap_or_default(),
@@ -395,9 +400,11 @@ pub fn engine_analyze(
         lines.push(AnalysisLineDto {
             multipv: 1,
             depth: 0,
+            seldepth: 0,
             score_cp: 0,
             nodes: 0,
             nps: None,
+            time_ms: None,
             hashfull: None,
             pv: bm.mv.clone(),
             bestmove: bm.mv.clone(),
@@ -446,10 +453,14 @@ pub fn engine_analyze_stream(
             .map_err(|e| e.to_string())?;
         let thinktype = opts.thinktype.unwrap_or(2);
         let thinkdepth = opts.thinkdepth.unwrap_or(24);
+        let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
         if thinktype == 1 {
             // Depth-capped stream: write `go depth N` without collecting so the
             // poller thread can stream `info` lines until `bestmove`.
             host.go_depth(thinkdepth)
+                .map_err(|e| e.to_string())?;
+        } else if thinktype == 0 {
+            host.go_movetime_start(movetime)
                 .map_err(|e| e.to_string())?;
         } else {
             host.go_infinite().map_err(|e| e.to_string())?;
@@ -705,8 +716,12 @@ pub fn engine_secondary_analyze_stream(
             .map_err(|e| e.to_string())?;
         let thinktype = opts.thinktype.unwrap_or(2);
         let thinkdepth = opts.thinkdepth.unwrap_or(24);
+        let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
         if thinktype == 1 {
             host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
+        } else if thinktype == 0 {
+            host.go_movetime_start(movetime)
+                .map_err(|e| e.to_string())?;
         } else {
             host.go_infinite().map_err(|e| e.to_string())?;
         }

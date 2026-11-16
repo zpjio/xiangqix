@@ -63,6 +63,8 @@ export type GameReviewRuntime = {
   /** Progress: scored ply count toward totalPlies (includes ply 0). */
   donePlies: number;
   totalPlies: number;
+  /** Estimated remaining scan time from observed per-ply throughput. */
+  etaMs?: number | null;
   evals: (PlyEval | null)[];
   annotations: MoveAnnotation[];
   report: GameReviewReport | null;
