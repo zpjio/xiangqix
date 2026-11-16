@@ -76,7 +76,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
       <div className="px-3.5 py-2.5 border-b xq-border flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
           <Grid className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-          <span className="font-semibold text-[0.9375rem]">摆子编辑工坊</span>
+          <span className="font-semibold text-[0.9375rem]">自由摆子工坊</span>
         </div>
         <span className="text-xs xq-text-muted">点选子力落子 · 点盘面子移除（将帅除外）</span>
       </div>

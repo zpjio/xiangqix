@@ -461,7 +461,7 @@ export const DialogsModalSuite: React.FC<DialogsModalSuiteProps> = React.memo(({
     },
     {
       id: 'cmd-setup',
-      label: '打开「摆子编辑」自由摆设局面',
+      label: '打开「自由摆子」摆设自定义局面',
       action: () => {
         onSwitchWorkspace('setup');
         onClose();

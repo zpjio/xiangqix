@@ -91,7 +91,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       return `人机对弈（我方${playHumanCamp === 'red' ? '执红先手' : '执黑后手'}）· 支持开局变例、低时提醒与认输提和`;
     }
     if (workspace === 'setup') {
-      return '摆子编辑 · 点选右侧子力库布子，点击盘面已有棋子可移除（将帅不可移除）';
+      return '自由摆子 · 点选右侧子力库布子，点击盘面已有棋子可移除（将帅不可移除）';
     }
     if (isVariationActive) {
       return '分支推演中 · 可在右侧棋谱「升为主线」或返回主谱';

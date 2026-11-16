@@ -3858,7 +3858,7 @@ export default function App() {
       : workspace === 'opening'
         ? '开局研习的应手来自定式，不用引擎支招'
         : workspace === 'setup'
-          ? '摆子编辑没有支招'
+          ? '自由摆子没有支招'
           : effectiveTerminal
             ? '当前局面已终局，无可支着法'
             : engineStatus !== 'ready'

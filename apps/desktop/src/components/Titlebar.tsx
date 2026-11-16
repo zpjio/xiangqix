@@ -41,7 +41,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
     { id: 'opening', label: '开局研习' },
     { id: 'challenge', label: '残局题库' },
     { id: 'play', label: '人机对弈' },
-    { id: 'setup', label: '摆子编辑' },
+    { id: 'setup', label: '自由摆子' },
   ];
 
   const themeTooltip =
