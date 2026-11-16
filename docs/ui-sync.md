@@ -73,6 +73,13 @@
 - **已对齐（更名）**：用户可见文案全部改为「自由摆子」——顶栏导航、状态栏前缀、命令面板 `cmd-setup`（「打开『自由摆子』摆设自定义局面」）、工坊标题「自由摆子工坊」、支招禁用提示；`App.tsx` 内部状态与「摆子工坊」导出署名保持不变（参考同款保留）。相关文档（ui-principles / interaction-patterns / user-guide / ui-sync）同步更名
 - **不迁入：`AuthModal` / `AccountCenterModal` / `cloudAccountSync.ts` / `SealAvatar`**——参考自述为「零真实网络请求演示闭环」，规范标注【需后端实现】（微信 OAuth 扫码轮询、短信 OTP、四域增量同步/WebSocket）。桌面端坚持「界面不编造」原则：不提供假登录、假配额、假会员权益；棋谱库已由 Rust/SQLite 真实持久化，跨端同步待真实后端立项后再评估（含命令面板 `cmd-account` 入口）
 
+## b5acfff（SoloPay Pro 会员收银台）桌面评估
+
+`UI_REF` 已更新为 `b5acfff`。**结论：无可移植内容，全部改动属云端账号体系（已按上文不迁入）。**
+
+- SoloPay（¥12/年弈客 Pro）静态收款码收银台、付费门禁（`tier === 'pro'` 拦截云同步）、备注码/尾数金额模拟核销、`xiangqix_solopay_orders_v1` 订单持久化——均叠加在 `AccountCenterModal` / `cloudAccountSync.ts` / `App` 账号接线上，依赖不存在的支付与云后端；且含「扫码 UID 自动免密登录并强制开通 Pro」的演示逻辑，与桌面「不编造数据」原则冲突
+- 桌面端无对应付费/账号域，UI_REF 仅跟进指针；如未来立项真实支付与云同步，应基于真实网关（`VITE_SOLOPAY_API_BASE` 对接的服务端）与 Rust 宿主凭据存储重新设计
+
 ## 仍未完全同步
 
 - chessdb 原始记录没有 `winrate` 字段时不画胜率条（只有分）
