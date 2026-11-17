@@ -81,6 +81,12 @@
 - 桌面端无对应付费/账号域，UI_REF 仅跟进指针；如未来立项真实支付与云同步，应基于真实网关（`VITE_SOLOPAY_API_BASE` 对接的服务端）与 Rust 宿主凭据存储重新设计
 - **重审复核**：逐文件复查 `4b027fd..b5acfff` 全量 diff——`types/xiangqi.ts` 仅新增 SoloPay 协议类型与 `MembershipQuotaSpec.priceLabel`；`App.tsx` 全部为账号接线（tier 门禁同步状态、`#sync-uid` 自动登录云仓恢复，内含棋谱库合并与残局破关进度恢复，属四域云同步流程，非独立可移植逻辑）；`AccountCenterModal` / `cloudAccountSync.ts` 为收银台与订单核销；`.env.example` 为 SoloPay 网关配置。无账号/支付域之外的功能改动，不迁入结论维持成立
 
+## 305a74a（支付通道 SoloPay → DoloPay 迁移）桌面评估
+
+`UI_REF` 已更新为 `305a74ac325a0c2555a304991e284faaf5fbd9a0`。**结论：无可移植内容。** 纯改名提交（±179 行对称）：`SoloPay*` 类型/函数/环境变量（`VITE_SOLOPAY_*`）整体更名 `DoloPay*`（`VITE_DOLOPAY_*`），收银台与订单核销逻辑不变，仍全部位于已决定不迁入的云端账号/支付域；过滤账号与支付关键词后全量 diff 无任何其他改动。
+
+> 勘误：本文件此前记录的 `b5acfff` 完整哈希有误，正确值为 `b5acfffc4645378e4053eda7558f5c6cc9ed3fa2`（UI_REF 已随本次一并修正）。
+
 ## 仍未完全同步
 
 - chessdb 原始记录没有 `winrate` 字段时不画胜率条（只有分）
