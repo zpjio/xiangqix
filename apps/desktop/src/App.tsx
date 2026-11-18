@@ -921,6 +921,7 @@ export default function App() {
           void refreshEngineLabel();
         } catch (e) {
           if (!cancelled) {
+            setIsAnalyzing(false);
             setMultiPvData({ lines: [], arrows: [] });
             setAnalysisFen('');
             setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');

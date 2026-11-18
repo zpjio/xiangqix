@@ -258,6 +258,9 @@ fn probe_install(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, String> {
     let dir = install_dir(&app)?;
     let probed = probe_install(&dir);
+    if let Some((bin, _)) = &probed {
+        let _ = ensure_executable(bin);
+    }
     Ok(EngineInstallStatus {
         tag: PIKAFISH_TAG.to_string(),
         installed: probed.is_some(),
@@ -335,9 +338,168 @@ fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+/// Pikafish-2026-09-06 official macOS universal binary places `_i_*` ISA
+/// initializer pointer arrays in `__DATA_CONST` with section type
+/// `S_MOD_INIT_FUNC_POINTERS` (`0x9`). On Intel Macs without AVX-512, macOS `dyld4`
+/// executes `_i_avx512` before `main()` and crashes with `SIGILL`, which in turn
+/// makes `EngineHost` abort on failed startup. Meanwhile `main()` calls
+/// `getsectiondata(..., "__DATA", "_i_<isa>", ...)`, expecting them in `__DATA`
+/// as `S_REGULAR` (`0x0`). Patch the `x86_64` slice's `_i_*` sections only when
+/// needed; leave `arm64` untouched.
+fn patch_macho_x86_64_slice_bytes(buf: &mut [u8], offset: usize, size: usize) -> bool {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+    const LC_SEGMENT_64: u32 = 0x19;
+
+    let Some(end) = offset.checked_add(size) else {
+        return false;
+    };
+    if end > buf.len() || size < 32 {
+        return false;
+    }
+    if read_u32_le(buf, offset) != Some(MH_MAGIC_64)
+        || read_u32_le(buf, offset + 4) != Some(CPU_TYPE_X86_64)
+    {
+        return false;
+    }
+    let Some(ncmds) = read_u32_le(buf, offset + 16) else {
+        return false;
+    };
+    let Some(sizeofcmds) = read_u32_le(buf, offset + 20) else {
+        return false;
+    };
+    let cmds_start = offset + 32;
+    let Some(cmds_end) = cmds_start.checked_add(sizeofcmds as usize) else {
+        return false;
+    };
+    if cmds_end > end {
+        return false;
+    }
+
+    let mut changed = false;
+    let mut cmd_off = cmds_start;
+    for _ in 0..ncmds {
+        if cmd_off + 8 > cmds_end {
+            break;
+        }
+        let Some(cmd) = read_u32_le(buf, cmd_off) else {
+            break;
+        };
+        let Some(cmdsize) = read_u32_le(buf, cmd_off + 4).map(|v| v as usize) else {
+            break;
+        };
+        if cmdsize < 8 || cmd_off + cmdsize > cmds_end {
+            break;
+        }
+        if cmd == LC_SEGMENT_64 && cmdsize >= 72 {
+            let nsects = read_u32_le(buf, cmd_off + 64).unwrap_or(0) as usize;
+            let sects_bytes = nsects.saturating_mul(80);
+            if 72 + sects_bytes <= cmdsize {
+                let has_isa_init = (0..nsects).any(|s| {
+                    let sect_off = cmd_off + 72 + s * 80;
+                    buf.get(sect_off..sect_off + 3) == Some(b"_i_")
+                });
+                if has_isa_init {
+                    let seg_slice = &mut buf[cmd_off + 8..cmd_off + 24];
+                    if seg_slice.starts_with(b"__DATA_CONST\0") {
+                        seg_slice.fill(0);
+                        seg_slice[..6].copy_from_slice(b"__DATA");
+                        changed = true;
+                    }
+                    for s in 0..nsects {
+                        let sect_off = cmd_off + 72 + s * 80;
+                        if buf.get(sect_off..sect_off + 3) != Some(b"_i_") {
+                            continue;
+                        }
+                        let s_seg = &mut buf[sect_off + 16..sect_off + 32];
+                        if !s_seg.starts_with(b"__DATA\0") {
+                            s_seg.fill(0);
+                            s_seg[..6].copy_from_slice(b"__DATA");
+                            changed = true;
+                        }
+                        if let Some(flags) = read_u32_le(buf, sect_off + 64) {
+                            let new_flags = flags & !0xff;
+                            if new_flags != flags {
+                                buf[sect_off + 64..sect_off + 68]
+                                    .copy_from_slice(&new_flags.to_le_bytes());
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cmd_off += cmdsize;
+    }
+    changed
+}
+
+fn patch_macho_in_memory(buf: &mut [u8]) -> bool {
+    const FAT_MAGIC_BE: u32 = 0xcafe_babe;
+    const MH_MAGIC_64_LE: u32 = 0xfeed_facf;
+
+    if buf.len() < 8 {
+        return false;
+    }
+    let be_magic = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if be_magic == FAT_MAGIC_BE {
+        let nfat = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+        if nfat > 16 || 8 + nfat.saturating_mul(20) > buf.len() {
+            return false;
+        }
+        let mut changed = false;
+        for i in 0..nfat {
+            let entry = 8 + i * 20;
+            let offset = u32::from_be_bytes([
+                buf[entry + 8],
+                buf[entry + 9],
+                buf[entry + 10],
+                buf[entry + 11],
+            ]) as usize;
+            let size = u32::from_be_bytes([
+                buf[entry + 12],
+                buf[entry + 13],
+                buf[entry + 14],
+                buf[entry + 15],
+            ]) as usize;
+            if patch_macho_x86_64_slice_bytes(buf, offset, size) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    let le_magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if le_magic == MH_MAGIC_64_LE {
+        return patch_macho_x86_64_slice_bytes(buf, 0, buf.len());
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn patch_macos_x86_64_universal_macho(path: &Path) -> Result<(), String> {
+    let mut data = fs::read(path).map_err(|e| format!("读取引擎文件失败：{e}"))?;
+    if !patch_macho_in_memory(&mut data) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("patched.tmp");
+    fs::write(&tmp, &data).map_err(|e| format!("写入修补后引擎失败：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("替换修补后引擎失败：{e}")
+    })
+}
+
 #[cfg(unix)]
 fn ensure_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "macos")]
+    patch_macos_x86_64_universal_macho(path)?;
     let mut perms = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
     perms.set_mode(perms.mode() | 0o755);
     fs::set_permissions(path, perms).map_err(|e| e.to_string())
@@ -451,7 +613,58 @@ pub fn engine_open_pikafish_page(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::binary_platform_rank;
+    use super::{binary_platform_rank, patch_macho_in_memory};
+
+    #[test]
+    fn patches_synthetic_universal_x86_64_isa_sections() {
+        // Construct a minimal FAT binary with one x86_64 Mach-O slice holding one
+        // LC_SEGMENT_64("__DATA_CONST") and two sections (`__got` type 0x6 and
+        // `_i_avx512` type 0x9). Verify only `_i_avx512` & segment rename occur.
+        let slice_off = 32usize;
+        let cmdsize = 72 + 2 * 80;
+        let slice_size = 32 + cmdsize;
+        let mut buf = vec![0u8; slice_off + slice_size];
+
+        // Fat header: magic=0xcafebabe, nfat=1, arch[0]=(x86_64, 3, offset=32, size=slice_size, 12)
+        buf[0..4].copy_from_slice(&0xcafe_babeu32.to_be_bytes());
+        buf[4..8].copy_from_slice(&1u32.to_be_bytes());
+        buf[8..12].copy_from_slice(&0x0100_0007u32.to_be_bytes());
+        buf[16..20].copy_from_slice(&(slice_off as u32).to_be_bytes());
+        buf[20..24].copy_from_slice(&(slice_size as u32).to_be_bytes());
+
+        // Mach-O 64 header
+        buf[slice_off..slice_off + 4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        buf[slice_off + 4..slice_off + 8].copy_from_slice(&0x0100_0007u32.to_le_bytes());
+        buf[slice_off + 16..slice_off + 20].copy_from_slice(&1u32.to_le_bytes());
+        buf[slice_off + 20..slice_off + 24].copy_from_slice(&(cmdsize as u32).to_le_bytes());
+
+        // LC_SEGMENT_64
+        let cmd = slice_off + 32;
+        buf[cmd..cmd + 4].copy_from_slice(&0x19u32.to_le_bytes());
+        buf[cmd + 4..cmd + 8].copy_from_slice(&(cmdsize as u32).to_le_bytes());
+        buf[cmd + 8..cmd + 20].copy_from_slice(b"__DATA_CONST");
+        buf[cmd + 64..cmd + 68].copy_from_slice(&2u32.to_le_bytes());
+
+        // Section 0: __got, __DATA_CONST, flags=0x6
+        let s0 = cmd + 72;
+        buf[s0..s0 + 5].copy_from_slice(b"__got");
+        buf[s0 + 16..s0 + 28].copy_from_slice(b"__DATA_CONST");
+        buf[s0 + 64..s0 + 68].copy_from_slice(&0x6u32.to_le_bytes());
+
+        // Section 1: _i_avx512, __DATA_CONST, flags=0x9
+        let s1 = s0 + 80;
+        buf[s1..s1 + 9].copy_from_slice(b"_i_avx512");
+        buf[s1 + 16..s1 + 28].copy_from_slice(b"__DATA_CONST");
+        buf[s1 + 64..s1 + 68].copy_from_slice(&0x9u32.to_le_bytes());
+
+        assert!(patch_macho_in_memory(&mut buf));
+        assert_eq!(&buf[cmd + 8..cmd + 15], b"__DATA\0");
+        assert_eq!(&buf[s0 + 64..s0 + 68], &0x6u32.to_le_bytes());
+        assert_eq!(&buf[s1 + 16..s1 + 23], b"__DATA\0");
+        assert_eq!(&buf[s1 + 64..s1 + 68], &0x0u32.to_le_bytes());
+        // Idempotent second call
+        assert!(!patch_macho_in_memory(&mut buf));
+    }
 
     const OFFICIAL: [&str; 4] = [
         "Pikafish-Android-arm64-universal",

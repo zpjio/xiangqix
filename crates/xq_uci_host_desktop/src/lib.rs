@@ -169,6 +169,15 @@ impl EngineHost {
     fn recv_until(
         &mut self,
         deadline: Instant,
+        pred: impl FnMut(&EngineLine) -> bool,
+    ) -> Result<EngineLine, HostError> {
+        self.recv_until_inner(deadline, self.config.auto_restart, pred)
+    }
+
+    fn recv_until_inner(
+        &mut self,
+        deadline: Instant,
+        allow_restart: bool,
         mut pred: impl FnMut(&EngineLine) -> bool,
     ) -> Result<EngineLine, HostError> {
         loop {
@@ -186,8 +195,9 @@ impl EngineHost {
                 }
                 Ok(ReaderMsg::Exited(code)) => {
                     self.clear_process();
-                    if self.config.auto_restart {
+                    if allow_restart {
                         self.spawn()?;
+                        // Handshake uses allow_restart=false so a crashing binary cannot recurse.
                         self.handshake(Duration::from_secs(10))?;
                         return Err(HostError::Protocol(format!(
                             "engine exited ({code:?}); restarted"
@@ -208,7 +218,7 @@ impl EngineHost {
         self.write_line("uci")?;
         let deadline = Instant::now() + timeout;
         loop {
-            let line = self.recv_until(deadline, |_| true)?;
+            let line = self.recv_until_inner(deadline, false, |_| true)?;
             match line {
                 EngineLine::Option(opt) => self.options.push(opt),
                 EngineLine::Id { key, value } => {
@@ -221,7 +231,7 @@ impl EngineHost {
             }
         }
         self.write_line("isready")?;
-        self.recv_until(deadline, |l| matches!(l, EngineLine::ReadyOk))?;
+        self.recv_until_inner(deadline, false, |l| matches!(l, EngineLine::ReadyOk))?;
         Ok(())
     }
 
@@ -519,5 +529,15 @@ mod tests {
             .expect("go after restart");
         assert!(!bm.mv.is_empty());
         host.quit().ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn immediate_exit_does_not_recurse_on_start() {
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), "exit 1".to_string()];
+        cfg.auto_restart = true;
+        let res = EngineHost::start(cfg);
+        assert!(res.is_err(), "expected failing start without recursion");
     }
 }

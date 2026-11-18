@@ -140,11 +140,7 @@ fn start_host(state: &EngineState) -> Result<String, String> {
         .clone()
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| engine_dir(&program));
-    let eval = state
-        .eval_file
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
+    let eval = state.eval_file.lock().map_err(|e| e.to_string())?.clone();
 
     let mut cfg = EngineConfig::new(program.clone());
     cfg.working_dir = Some(work);
@@ -194,10 +190,7 @@ fn drain_pending(host: &mut EngineHost) {
     while let Ok(Some(_)) = host.poll_line(Duration::from_millis(5)) {}
 }
 
-fn fold_infos(
-    multipv: u32,
-    infos: &[xq_uci_wire::Info],
-) -> (Vec<AnalysisLineDto>, Option<u32>) {
+fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto>, Option<u32>) {
     let mut best_by_pv: Vec<Option<xq_uci_wire::Info>> = vec![None; multipv as usize];
     let mut hashfull = None;
     for info in infos {
@@ -334,114 +327,64 @@ pub fn engine_pick_eval_file() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn engine_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
-    start_host(&state)
+pub async fn engine_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || start_host(&state_arc))
+        .await
+        .map_err(|e| format!("启动引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_options(state: State<'_, Arc<EngineState>>) -> Result<Vec<EngineOption>, String> {
-    ensure_host(&state)?;
-    let guard = state.host.lock().map_err(|e| e.to_string())?;
-    let host = guard.as_ref().ok_or("engine not started")?;
-    Ok(host.listed_options().to_vec())
+pub async fn engine_options(
+    state: State<'_, Arc<EngineState>>,
+) -> Result<Vec<EngineOption>, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_host(&state_arc)?;
+        let guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        let host = guard.as_ref().ok_or("engine not started")?;
+        Ok(host.listed_options().to_vec())
+    })
+    .await
+    .map_err(|e| format!("读取引擎选项任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_set_option(
+pub async fn engine_set_option(
     state: State<'_, Arc<EngineState>>,
     args: SetOptionArgs,
 ) -> Result<(), String> {
-    ensure_host(&state)?;
-    let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-    let host = guard.as_mut().ok_or("engine not started")?;
-    host.set_option(&args.name, &args.value)
-        .map_err(|e| e.to_string())
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_host(&state_arc)?;
+        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        let host = guard.as_mut().ok_or("engine not started")?;
+        host.set_option(&args.name, &args.value)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("设置引擎选项任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_analyze(
+pub async fn engine_analyze(
     state: State<'_, Arc<EngineState>>,
     opts: AnalyzeOpts,
 ) -> Result<AnalysisResultDto, String> {
-    // Cancel any stream first
-    state.stream_gen.fetch_add(1, Ordering::SeqCst);
-    ensure_host(&state)?;
-    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
-    let thinktype = opts.thinktype.unwrap_or(0);
-    let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
-    let thinkdepth = opts.thinkdepth.unwrap_or(12);
-    let movetime = opts.movetime_ms.unwrap_or(thinktime.saturating_mul(1000));
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        // Cancel any stream first
+        state_arc.stream_gen.fetch_add(1, Ordering::SeqCst);
+        ensure_host(&state_arc)?;
+        let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+        let thinktype = opts.thinktype.unwrap_or(0);
+        let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
+        let thinkdepth = opts.thinkdepth.unwrap_or(12);
+        let movetime = opts.movetime_ms.unwrap_or(thinktime.saturating_mul(1000));
 
-    let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-    let host = guard.as_mut().ok_or("engine not started")?;
-    let _ = host.stop();
-    drain_pending(host);
-    host.set_option("MultiPV", &multipv.to_string())
-        .map_err(|e| e.to_string())?;
-    if let Some(p) = opts.ponder {
-        host.set_option("Ponder", if p { "true" } else { "false" })
-            .map_err(|e| e.to_string())?;
-    }
-    host.new_game().map_err(|e| e.to_string())?;
-    host.position_fen(&opts.fen, &[])
-        .map_err(|e| e.to_string())?;
-
-    let timeout = Duration::from_secs(30);
-    let (bm, infos) = if thinktype == 1 {
-        host.go_thinktype(1, thinktime, thinkdepth, timeout)
-            .map_err(|e| e.to_string())?
-    } else {
-        host.go_movetime_infos(movetime, timeout)
-            .map_err(|e| e.to_string())?
-    };
-
-    let (mut lines, _) = fold_infos(multipv, &infos);
-    if lines.is_empty() {
-        lines.push(AnalysisLineDto {
-            multipv: 1,
-            depth: 0,
-            seldepth: 0,
-            score_cp: 0,
-            nodes: 0,
-            nps: None,
-            time_ms: None,
-            hashfull: None,
-            pv: bm.mv.clone(),
-            bestmove: bm.mv.clone(),
-        });
-    }
-
-    Ok(AnalysisResultDto {
-        lines,
-        bestmove: bm.mv,
-        ponder: bm.ponder,
-    })
-}
-
-/// Start continuous MultiPV analysis; emits `engine://info` until stop / new stream.
-#[tauri::command]
-pub fn engine_analyze_stream(
-    app: AppHandle,
-    state: State<'_, Arc<EngineState>>,
-    opts: AnalyzeOpts,
-) -> Result<(), String> {
-    ensure_host(&state)?;
-    let multipv = opts.multipv.unwrap_or(3).clamp(1, 8);
-    let gen = state.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
-
-    {
-        let mut guard = state.host.lock().map_err(|e| e.to_string())?;
+        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("engine not started")?;
         let _ = host.stop();
-        // Brief wait for bestmove after stop
-        let deadline = std::time::Instant::now() + Duration::from_millis(400);
-        while std::time::Instant::now() < deadline {
-            match host.poll_line(Duration::from_millis(20)) {
-                Ok(Some(EngineLine::BestMove(_))) => break,
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
-            }
-        }
         drain_pending(host);
         host.set_option("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
@@ -449,91 +392,169 @@ pub fn engine_analyze_stream(
             host.set_option("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
+        host.new_game().map_err(|e| e.to_string())?;
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
-        let thinktype = opts.thinktype.unwrap_or(2);
-        let thinkdepth = opts.thinkdepth.unwrap_or(24);
-        let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
-        if thinktype == 1 {
-            // Depth-capped stream: write `go depth N` without collecting so the
-            // poller thread can stream `info` lines until `bestmove`.
-            host.go_depth(thinkdepth)
-                .map_err(|e| e.to_string())?;
-        } else if thinktype == 0 {
-            host.go_movetime_start(movetime)
-                .map_err(|e| e.to_string())?;
+
+        let timeout = Duration::from_secs(30);
+        let (bm, infos) = if thinktype == 1 {
+            host.go_thinktype(1, thinktime, thinkdepth, timeout)
+                .map_err(|e| e.to_string())?
         } else {
-            host.go_infinite().map_err(|e| e.to_string())?;
-        }
-    }
+            host.go_movetime_infos(movetime, timeout)
+                .map_err(|e| e.to_string())?
+        };
 
-    let state_arc = Arc::clone(&state);
-    thread::spawn(move || {
-        let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
-        loop {
-            if state_arc.stream_gen.load(Ordering::SeqCst) != gen {
-                break;
+        let (mut lines, _) = fold_infos(multipv, &infos);
+        if lines.is_empty() {
+            lines.push(AnalysisLineDto {
+                multipv: 1,
+                depth: 0,
+                seldepth: 0,
+                score_cp: 0,
+                nodes: 0,
+                nps: None,
+                time_ms: None,
+                hashfull: None,
+                pv: bm.mv.clone(),
+                bestmove: bm.mv.clone(),
+            });
+        }
+
+        Ok(AnalysisResultDto {
+            lines,
+            bestmove: bm.mv,
+            ponder: bm.ponder,
+        })
+    })
+    .await
+    .map_err(|e| format!("引擎分析任务失败：{e}"))?
+}
+
+/// Start continuous MultiPV analysis; emits `engine://info` until stop / new stream.
+#[tauri::command]
+pub async fn engine_analyze_stream(
+    app: AppHandle,
+    state: State<'_, Arc<EngineState>>,
+    opts: AnalyzeOpts,
+) -> Result<(), String> {
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_host(&state_arc)?;
+        let multipv = opts.multipv.unwrap_or(3).clamp(1, 8);
+        let gen = state_arc.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
+        {
+            let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+            let host = guard.as_mut().ok_or("engine not started")?;
+            let _ = host.stop();
+            // Brief wait for bestmove after stop
+            let deadline = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < deadline {
+                match host.poll_line(Duration::from_millis(20)) {
+                    Ok(Some(EngineLine::BestMove(_))) => break,
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
+                }
             }
-            let line = {
-                let Ok(mut guard) = state_arc.host.lock() else {
+            drain_pending(host);
+            host.set_option("MultiPV", &multipv.to_string())
+                .map_err(|e| e.to_string())?;
+            if let Some(p) = opts.ponder {
+                host.set_option("Ponder", if p { "true" } else { "false" })
+                    .map_err(|e| e.to_string())?;
+            }
+            host.position_fen(&opts.fen, &[])
+                .map_err(|e| e.to_string())?;
+            let thinktype = opts.thinktype.unwrap_or(2);
+            let thinkdepth = opts.thinkdepth.unwrap_or(24);
+            let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
+            if thinktype == 1 {
+                // Depth-capped stream: write `go depth N` without collecting so the
+                // poller thread can stream `info` lines until `bestmove`.
+                host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
+            } else if thinktype == 0 {
+                host.go_movetime_start(movetime)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                host.go_infinite().map_err(|e| e.to_string())?;
+            }
+        }
+
+        let state_bg = Arc::clone(&state_arc);
+        thread::spawn(move || {
+            let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
+            loop {
+                if state_bg.stream_gen.load(Ordering::SeqCst) != gen {
                     break;
+                }
+                let line = {
+                    let Ok(mut guard) = state_bg.host.lock() else {
+                        break;
+                    };
+                    let Some(host) = guard.as_mut() else {
+                        break;
+                    };
+                    host.poll_line(Duration::from_millis(80))
                 };
-                let Some(host) = guard.as_mut() else {
-                    break;
-                };
-                host.poll_line(Duration::from_millis(80))
-            };
-            match line {
-                Ok(Some(EngineLine::Info(info))) => {
-                    // Keep rolling window of latest per-multipv updates
-                    latest.push(info);
-                    if latest.len() > 64 {
-                        latest.drain(0..latest.len() - 48);
+                match line {
+                    Ok(Some(EngineLine::Info(info))) => {
+                        // Keep rolling window of latest per-multipv updates
+                        latest.push(info);
+                        if latest.len() > 64 {
+                            latest.drain(0..latest.len() - 48);
+                        }
+                        let (lines, hashfull) = fold_infos(multipv, &latest);
+                        if !lines.is_empty() {
+                            let _ = app_clone
+                                .emit("engine://info", StreamInfoEvent { lines, hashfull });
+                        }
                     }
-                    let (lines, hashfull) = fold_infos(multipv, &latest);
-                    if !lines.is_empty() {
-                        let _ = app.emit(
-                            "engine://info",
-                            StreamInfoEvent { lines, hashfull },
+                    Ok(Some(EngineLine::BestMove(bm))) => {
+                        let _ = app_clone.emit(
+                            "engine://bestmove",
+                            StreamBestmoveEvent {
+                                bestmove: bm.mv,
+                                ponder: bm.ponder,
+                            },
                         );
+                        break;
                     }
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
                 }
-                Ok(Some(EngineLine::BestMove(bm))) => {
-                    let _ = app.emit(
-                        "engine://bestmove",
-                        StreamBestmoveEvent {
-                            bestmove: bm.mv,
-                            ponder: bm.ponder,
-                        },
-                    );
-                    break;
-                }
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
             }
-        }
-    });
+        });
 
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("启动实时分析任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
-    state.stream_gen.fetch_add(1, Ordering::SeqCst);
-    let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-    if let Some(host) = guard.as_mut() {
-        host.stop().map_err(|e| e.to_string())?;
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
-        while std::time::Instant::now() < deadline {
-            match host.poll_line(Duration::from_millis(20)) {
-                Ok(Some(EngineLine::BestMove(_))) => break,
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
+pub async fn engine_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc.stream_gen.fetch_add(1, Ordering::SeqCst);
+        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        if let Some(host) = guard.as_mut() {
+            host.stop().map_err(|e| e.to_string())?;
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                match host.poll_line(Duration::from_millis(20)) {
+                    Ok(Some(EngineLine::BestMove(_))) => break,
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
+                }
             }
+            drain_pending(host);
         }
-        drain_pending(host);
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("停止引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -645,160 +666,195 @@ fn ensure_secondary_host(state: &EngineState) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn engine_set_secondary_program(
+pub async fn engine_set_secondary_program(
     state: State<'_, Arc<EngineState>>,
     path: String,
 ) -> Result<String, String> {
-    let program = PathBuf::from(path.trim());
-    if !program.exists() {
-        return Err(format!("第二引擎路径不存在：{}", program.display()));
-    }
-    *state
-        .secondary_program
-        .lock()
-        .map_err(|e| e.to_string())? = Some(program);
-    state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst);
-    {
-        let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = guard.take() {
-            let _ = old.quit();
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let program = PathBuf::from(path.trim());
+        if !program.exists() {
+            return Err(format!("第二引擎路径不存在：{}", program.display()));
         }
-    }
-    start_secondary_host(&state)
+        *state_arc
+            .secondary_program
+            .lock()
+            .map_err(|e| e.to_string())? = Some(program);
+        state_arc
+            .secondary_stream_gen
+            .fetch_add(1, Ordering::SeqCst);
+        {
+            let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
+            if let Some(old) = guard.take() {
+                let _ = old.quit();
+            }
+        }
+        start_secondary_host(&state_arc)
+    })
+    .await
+    .map_err(|e| format!("配置第二引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
-    start_secondary_host(&state)
+pub async fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || start_secondary_host(&state_arc))
+        .await
+        .map_err(|e| format!("启动第二引擎任务失败：{e}"))?
 }
 
 /// Set a UCI option on the secondary engine (Threads / Hash …). Starts the
 /// host on demand so prefs can be applied right after the path is configured.
 #[tauri::command]
-pub fn engine_secondary_set_option(
+pub async fn engine_secondary_set_option(
     state: State<'_, Arc<EngineState>>,
     args: SetOptionArgs,
 ) -> Result<(), String> {
-    ensure_secondary_host(&state)?;
-    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-    let host = guard.as_mut().ok_or("secondary engine not started")?;
-    host.set_option(&args.name, &args.value)
-        .map_err(|e| e.to_string())
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_secondary_host(&state_arc)?;
+        let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
+        let host = guard.as_mut().ok_or("secondary engine not started")?;
+        host.set_option(&args.name, &args.value)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("设置第二引擎选项任务失败：{e}"))?
 }
 
 /// Second analyze stream on the user-supplied binary. Emits `engine://secondary-info`.
 #[tauri::command]
-pub fn engine_secondary_analyze_stream(
+pub async fn engine_secondary_analyze_stream(
     app: AppHandle,
     state: State<'_, Arc<EngineState>>,
     opts: AnalyzeOpts,
 ) -> Result<(), String> {
-    ensure_secondary_host(&state)?;
-    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
-    let gen = state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_secondary_host(&state_arc)?;
+        let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+        let gen = state_arc
+            .secondary_stream_gen
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
 
-    {
-        let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-        let host = guard.as_mut().ok_or("secondary engine not started")?;
-        let _ = host.stop();
-        let deadline = std::time::Instant::now() + Duration::from_millis(400);
-        while std::time::Instant::now() < deadline {
-            match host.poll_line(Duration::from_millis(20)) {
-                Ok(Some(EngineLine::BestMove(_))) => break,
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
+        {
+            let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
+            let host = guard.as_mut().ok_or("secondary engine not started")?;
+            let _ = host.stop();
+            let deadline = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < deadline {
+                match host.poll_line(Duration::from_millis(20)) {
+                    Ok(Some(EngineLine::BestMove(_))) => break,
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
+                }
             }
-        }
-        drain_pending(host);
-        host.set_option("MultiPV", &multipv.to_string())
-            .map_err(|e| e.to_string())?;
-        host.position_fen(&opts.fen, &[])
-            .map_err(|e| e.to_string())?;
-        let thinktype = opts.thinktype.unwrap_or(2);
-        let thinkdepth = opts.thinkdepth.unwrap_or(24);
-        let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
-        if thinktype == 1 {
-            host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
-        } else if thinktype == 0 {
-            host.go_movetime_start(movetime)
+            drain_pending(host);
+            host.set_option("MultiPV", &multipv.to_string())
                 .map_err(|e| e.to_string())?;
-        } else {
-            host.go_infinite().map_err(|e| e.to_string())?;
-        }
-    }
-
-    let state_arc = Arc::clone(&state);
-    thread::spawn(move || {
-        let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
-        loop {
-            if state_arc.secondary_stream_gen.load(Ordering::SeqCst) != gen {
-                break;
+            host.position_fen(&opts.fen, &[])
+                .map_err(|e| e.to_string())?;
+            let thinktype = opts.thinktype.unwrap_or(2);
+            let thinkdepth = opts.thinkdepth.unwrap_or(24);
+            let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
+            if thinktype == 1 {
+                host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
+            } else if thinktype == 0 {
+                host.go_movetime_start(movetime)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                host.go_infinite().map_err(|e| e.to_string())?;
             }
-            let line = {
-                let Ok(mut guard) = state_arc.secondary_host.lock() else {
+        }
+
+        let state_bg = Arc::clone(&state_arc);
+        thread::spawn(move || {
+            let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
+            loop {
+                if state_bg.secondary_stream_gen.load(Ordering::SeqCst) != gen {
                     break;
+                }
+                let line = {
+                    let Ok(mut guard) = state_bg.secondary_host.lock() else {
+                        break;
+                    };
+                    let Some(host) = guard.as_mut() else {
+                        break;
+                    };
+                    host.poll_line(Duration::from_millis(80))
                 };
-                let Some(host) = guard.as_mut() else {
-                    break;
-                };
-                host.poll_line(Duration::from_millis(80))
-            };
-            match line {
-                Ok(Some(EngineLine::Info(info))) => {
-                    latest.push(info);
-                    if latest.len() > 64 {
-                        latest.drain(0..latest.len() - 48);
+                match line {
+                    Ok(Some(EngineLine::Info(info))) => {
+                        latest.push(info);
+                        if latest.len() > 64 {
+                            latest.drain(0..latest.len() - 48);
+                        }
+                        let (lines, hashfull) = fold_infos(multipv, &latest);
+                        if !lines.is_empty() {
+                            let _ = app_clone.emit(
+                                "engine://secondary-info",
+                                StreamInfoEvent { lines, hashfull },
+                            );
+                        }
                     }
-                    let (lines, hashfull) = fold_infos(multipv, &latest);
-                    if !lines.is_empty() {
-                        let _ = app.emit(
-                            "engine://secondary-info",
-                            StreamInfoEvent { lines, hashfull },
+                    Ok(Some(EngineLine::BestMove(bm))) => {
+                        let _ = app_clone.emit(
+                            "engine://secondary-bestmove",
+                            StreamBestmoveEvent {
+                                bestmove: bm.mv,
+                                ponder: bm.ponder,
+                            },
                         );
+                        break;
                     }
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
                 }
-                Ok(Some(EngineLine::BestMove(bm))) => {
-                    let _ = app.emit(
-                        "engine://secondary-bestmove",
-                        StreamBestmoveEvent {
-                            bestmove: bm.mv,
-                            ponder: bm.ponder,
-                        },
-                    );
-                    break;
-                }
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
             }
-        }
-    });
+        });
 
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("启动第二引擎分析任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn engine_secondary_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
-    state.secondary_stream_gen.fetch_add(1, Ordering::SeqCst);
-    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-    if let Some(host) = guard.as_mut() {
-        host.stop().map_err(|e| e.to_string())?;
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
-        while std::time::Instant::now() < deadline {
-            match host.poll_line(Duration::from_millis(20)) {
-                Ok(Some(EngineLine::BestMove(_))) => break,
-                Ok(Some(_)) | Ok(None) => {}
-                Err(_) => break,
+pub async fn engine_secondary_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc
+            .secondary_stream_gen
+            .fetch_add(1, Ordering::SeqCst);
+        let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
+        if let Some(host) = guard.as_mut() {
+            host.stop().map_err(|e| e.to_string())?;
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                match host.poll_line(Duration::from_millis(20)) {
+                    Ok(Some(EngineLine::BestMove(_))) => break,
+                    Ok(Some(_)) | Ok(None) => {}
+                    Err(_) => break,
+                }
             }
+            drain_pending(host);
         }
-        drain_pending(host);
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("停止第二引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult, String> {
-    let base = addr.unwrap_or_else(|| DEFAULT_CLOUD_ADDR.to_string());
-    query_board_at(&base, &fen)
+pub async fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = addr.unwrap_or_else(|| DEFAULT_CLOUD_ADDR.to_string());
+        query_board_at(&base, &fen)
+    })
+    .await
+    .map_err(|e| format!("云库查询任务失败：{e}"))?
 }
 
 /// UCI thinktype help for AnalyzeOpts parity.
