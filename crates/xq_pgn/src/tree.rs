@@ -454,6 +454,25 @@ impl MoveTree {
         Ok(tree)
     }
 
+    pub fn parse_multi(text: &str) -> Result<Vec<Self>, String> {
+        crate::split_pgn_chunks(text)
+            .into_iter()
+            .map(|chunk| Self::parse(&chunk))
+            .collect()
+    }
+
+    /// Return `true` when the tree carries metadata beyond plain mainline moves
+    /// (variations, comments, eval scores, NAGs, or board shapes).
+    pub fn has_rich_annotations(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            n.children.len() > 1
+                || n.comment.as_deref().is_some_and(|c| !c.trim().is_empty())
+                || n.eval_cp.is_some()
+                || !n.nags.is_empty()
+                || !n.shapes.is_empty()
+        })
+    }
+
     pub fn from_game(game: &Game) -> Result<Self, String> {
         let root_fen = game
             .headers

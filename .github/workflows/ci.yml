@@ -58,6 +58,10 @@ jobs:
       - name: npm install
         working-directory: apps/desktop
         run: npm install
+      - name: tauri rust clippy & test
+        run: |
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: tauri build
         working-directory: apps/desktop
         run: npm run tauri build

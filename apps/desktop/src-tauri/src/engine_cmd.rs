@@ -484,6 +484,9 @@ pub struct AnalyzeOpts {
     pub thinktype: Option<u8>,
     pub thinktime_sec: Option<u64>,
     pub thinkdepth: Option<u32>,
+    /// Explicitly reset hash table (`ucinewgame`/`uccinewgame`) before this search.
+    #[serde(default)]
+    pub new_game: bool,
 }
 
 #[derive(Deserialize)]
@@ -968,7 +971,9 @@ pub async fn engine_analyze(
             host.set_option("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
-        host.new_game().map_err(|e| e.to_string())?;
+        if opts.new_game {
+            host.new_game().map_err(|e| e.to_string())?;
+        }
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
 
@@ -1032,6 +1037,27 @@ pub async fn engine_stop(state: State<'_, Arc<EngineState>>) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn engine_new_game(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        for id in [SlotId::Primary, SlotId::Secondary] {
+            let slot = state_arc.slot(id);
+            slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+            stop_ctrl(&slot.ctrl);
+            let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
+            if let Some(host) = guard.as_mut() {
+                host.stop_and_drain(Duration::from_millis(800))
+                    .map_err(|e| e.to_string())?;
+                host.new_game().map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("重置引擎新局失败：{e}"))?
+}
+
+#[tauri::command]
 pub fn rules_start_fen() -> String {
     START_FEN.to_string()
 }
@@ -1048,6 +1074,24 @@ pub fn rules_apply_move(fen: String, uci: String) -> Result<String, String> {
     let mv = Move::from_uci(&uci).ok_or_else(|| format!("bad uci {uci}"))?;
     pos.apply(mv)?;
     Ok(pos.to_fen())
+}
+
+/// Replay all UCI moves in one IPC call and return `moves.len() + 1` FEN strings.
+#[tauri::command]
+pub fn rules_replay_all(
+    start_fen: Option<String>,
+    moves: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let fen = start_fen.unwrap_or_else(|| START_FEN.to_string());
+    let mut pos = Position::from_fen(&fen)?;
+    let mut fens = Vec::with_capacity(moves.len() + 1);
+    fens.push(pos.to_fen());
+    for uci in &moves {
+        let mv = Move::from_uci(uci).ok_or_else(|| format!("bad uci {uci}"))?;
+        pos.apply(mv)?;
+        fens.push(pos.to_fen());
+    }
+    Ok(fens)
 }
 
 /// Replay UCI plies from a start FEN (or default start) up to `ply` (0 = start).

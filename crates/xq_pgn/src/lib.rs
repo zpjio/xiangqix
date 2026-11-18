@@ -112,33 +112,10 @@ impl Game {
 
     /// Split a multi-game PGN by starting a new game when a tag block follows movetext.
     pub fn parse_multi(text: &str) -> Result<Vec<Self>, String> {
-        let mut games = Vec::new();
-        let mut buf = String::new();
-        let mut after_movetext = false;
-
-        for raw in text.lines() {
-            let line = raw.trim();
-            let is_tag = line.starts_with('[') && line.contains(']');
-            if is_tag && after_movetext {
-                let chunk = buf.trim();
-                if !chunk.is_empty() {
-                    games.push(Game::parse(chunk)?);
-                }
-                buf.clear();
-                after_movetext = false;
-            }
-            if !line.is_empty() && !is_tag {
-                after_movetext = true;
-            }
-            buf.push_str(raw);
-            buf.push('\n');
-        }
-
-        let chunk = buf.trim();
-        if !chunk.is_empty() {
-            games.push(Game::parse(chunk)?);
-        }
-        Ok(games)
+        split_pgn_chunks(text)
+            .into_iter()
+            .map(|chunk| Game::parse(&chunk))
+            .collect()
     }
 
     pub fn replay_from_start(&self) -> Result<Position, String> {
@@ -247,6 +224,36 @@ impl Game {
         g.evals_cp.resize(g.moves.len(), None);
         g
     }
+}
+
+pub(crate) fn split_pgn_chunks(text: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut buf = String::new();
+    let mut after_movetext = false;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        let is_tag = line.starts_with('[') && !line.starts_with("[%") && line.contains(']');
+        if is_tag && after_movetext {
+            let chunk = buf.trim();
+            if !chunk.is_empty() {
+                chunks.push(chunk.to_string());
+            }
+            buf.clear();
+            after_movetext = false;
+        }
+        if !line.is_empty() && !is_tag {
+            after_movetext = true;
+        }
+        buf.push_str(raw);
+        buf.push('\n');
+    }
+
+    let chunk = buf.trim();
+    if !chunk.is_empty() {
+        chunks.push(chunk.to_string());
+    }
+    chunks
 }
 
 pub(crate) fn normalize_move_token(tok: &str) -> String {
@@ -557,5 +564,28 @@ mod tests {
         assert_eq!(back_zh.nodes.len(), nested.nodes.len());
         assert_eq!(back_zh.result.as_deref(), Some("1-0"));
         assert_eq!(back_zh.to_game().moves, vec!["h2e2", "h9g7", "h0g2"]);
+    }
+
+    #[test]
+    fn parse_multi_move_tree_preserves_variations_and_detects_annotations() {
+        let multi = r#"
+[Event "Plain"]
+[Result "*"]
+
+1. h2e2 h9g7 *
+
+[Event "Annotated"]
+[Result "1-0"]
+
+1. h2e2 $1 {中炮} ( 1. g0e2 h9g7 ) 1... h9g7 1-0
+"#;
+        let trees = MoveTree::parse_multi(multi).unwrap();
+        assert_eq!(trees.len(), 2);
+        assert!(!trees[0].has_rich_annotations());
+        assert!(trees[1].has_rich_annotations());
+        assert_eq!(trees[1].nodes[trees[1].root_id].children.len(), 2);
+        let first_main = &trees[1].nodes[trees[1].nodes[trees[1].root_id].children[0]];
+        assert_eq!(first_main.nags, vec![1]);
+        assert!(first_main.comment.as_deref().unwrap().contains("中炮"));
     }
 }

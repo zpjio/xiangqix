@@ -7,6 +7,7 @@ import {
   setEngineConfig,
   setEngineResourceBudget,
   setSecondaryEngineConfig,
+  startSecondaryEngine,
   stopSecondaryEngine,
 } from '../engineBridge';
 import { boardFen, moveToUci } from '../fenAdapter';
@@ -360,7 +361,7 @@ export function useEngineController({
     turn: deferredTurn,
   });
 
-  // Resource budget allocation & dual-engine automatic half split
+  // Resource budget allocation & dual-engine automatic half split (only while both slots actively stream)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const parsedT = Number.parseInt(engineThreads.trim(), 10);
@@ -369,9 +370,17 @@ export function useEngineController({
       threads: Number.isFinite(parsedT) && parsedT > 0 ? parsedT : null,
       hashMb: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
       splitOnDual: splitDualResources,
-      dualActive: compareMode && bothEnginesReady,
+      dualActive: compareMode && isAnalyzing && workspace === 'study' && bothEnginesReady,
     });
-  }, [engineThreads, engineHashMb, splitDualResources, compareMode, bothEnginesReady]);
+  }, [
+    engineThreads,
+    engineHashMb,
+    splitDualResources,
+    compareMode,
+    isAnalyzing,
+    workspace,
+    bothEnginesReady,
+  ]);
 
   // Configure & warm-start secondary engine when path or protocol preference changes
   useEffect(() => {
@@ -386,7 +395,6 @@ export function useEngineController({
           path: secondaryEnginePath,
           protocol: secondaryEngineProtocol,
         });
-        const { startSecondaryEngine } = await import('../engineBridge');
         await startSecondaryEngine();
         if (cancelled) return;
         const secCfg = await getSecondaryEngineConfig();
@@ -498,7 +506,7 @@ export function useEngineController({
 
   // Secondary compare stream
   useEffect(() => {
-    if (!compareMode || workspace !== 'study' || !secondaryStarted) {
+    if (!compareMode || !isAnalyzing || workspace !== 'study' || !secondaryStarted) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
       void stopSecondaryLiveAnalysis();
@@ -550,9 +558,11 @@ export function useEngineController({
       cancelled = true;
       window.clearTimeout(timer);
       stop?.();
+      void stopSecondaryLiveAnalysis();
     };
   }, [
     compareMode,
+    isAnalyzing,
     workspace,
     secondaryStarted,
     deferredPieces,

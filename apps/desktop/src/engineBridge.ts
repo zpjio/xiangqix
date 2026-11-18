@@ -267,6 +267,7 @@ export async function analyzeFen(opts: {
   thinktype?: number;
   thinktimeSec?: number;
   thinkdepth?: number;
+  newGame?: boolean;
 }): Promise<AnalysisResult> {
   const raw = await invoke<{
     lines: Array<{
@@ -292,6 +293,7 @@ export async function analyzeFen(opts: {
       thinktype: opts.thinktype ?? 0,
       thinktime_sec: opts.thinktimeSec ?? 1,
       thinkdepth: opts.thinkdepth ?? 12,
+      new_game: opts.newGame ?? false,
     },
   });
   return {
@@ -423,6 +425,15 @@ export async function stopEngine(): Promise<void> {
   await invoke("engine_stop");
 }
 
+export async function engineNewGame(): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke("engine_new_game");
+  } catch {
+    /* ignore if engine not started yet */
+  }
+}
+
 export async function legalMoves(fen: string): Promise<string[]> {
   requireTauri("查询着法");
   return invoke<string[]>("rules_legal_moves", { fen });
@@ -451,6 +462,21 @@ export async function replayToPly(
       startFen,
       moves,
       ply,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function replayAllFens(
+  startFen: string,
+  moves: string[],
+): Promise<string[] | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string[]>("rules_replay_all", {
+      startFen,
+      moves,
     });
   } catch {
     return null;

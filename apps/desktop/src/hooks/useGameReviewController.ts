@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { accuracyFromQualities } from '../constants/xiangqiConstants';
-import { applyMoveFen } from '../engineBridge';
+import { engineNewGame, replayAllFens } from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
 import {
   cancelEngineQuietly,
@@ -190,22 +190,17 @@ export function useGameReviewController({
     void (async () => {
       await cancelEngineQuietly();
       if (gen !== reviewGenRef.current) return;
-      const fens: string[] = [startFen];
-      let fen = startFen;
-      for (const uci of uciMoves) {
-        const next = await applyMoveFen(fen, uci);
-        if (!next) {
-          if (gen === reviewGenRef.current) {
-            setStatusMessage(`复盘中断：第 ${fens.length} 手无法按宿主棋规重放`);
-            setReviewRuntime((prev) =>
-              prev && prev.gen === gen ? { ...prev, status: 'cancelled' } : prev,
-            );
-          }
-          return;
-        }
-        fens.push(next);
-        fen = next;
+      const fens = await replayAllFens(startFen, uciMoves);
+      if (gen !== reviewGenRef.current) return;
+      if (!fens || fens.length !== uciMoves.length + 1) {
+        setStatusMessage('复盘中断：无法按宿主棋规批量重放棋谱');
+        setReviewRuntime((prev) =>
+          prev && prev.gen === gen ? { ...prev, status: 'cancelled' } : prev,
+        );
+        return;
       }
+      await engineNewGame();
+      if (gen !== reviewGenRef.current) return;
 
       const reviewStartedAt = Date.now();
       const result = await runGameReview({

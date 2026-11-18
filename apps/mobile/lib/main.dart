@@ -345,6 +345,10 @@ class BoardScreen extends StatelessWidget {
                 label: Text(isBookmarked ? '已收藏' : '收藏局面'),
               ),
               OutlinedButton(
+                onPressed: fen == startFen ? null : () => onFen(startFen),
+                child: const Text('初始局面'),
+              ),
+              OutlinedButton(
                 onPressed: () async {
                   final controller = TextEditingController(text: fen);
                   final ok = await showModalBottomSheet<bool>(

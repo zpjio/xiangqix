@@ -5,12 +5,11 @@ import {
   CHESS_CLOCK_PRESETS,
   DEFAULT_STUDY_METADATA,
   INITIAL_FEN,
-  PIECE_QUOTA_BY_TYPE,
 } from '../constants/xiangqiConstants';
-import { gamesUpsert, isTauriRuntime } from '../engineBridge';
+import { engineNewGame } from '../engineBridge';
 import { boardFen, moveToUci, parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
-import { engineBestMove } from '../hostEngine';
+import { engineBestMove, isTauriRuntime, stopLiveAnalysis } from '../hostEngine';
 import { analyzeOptsForDifficulty, takebackPlyCount } from '../playVsEngine';
 import {
   capturePlayWorkspaceSnapshot,
@@ -25,7 +24,6 @@ import type {
   CheckAttackLine,
   CheckSealEffect,
   ChessClockPresetId,
-  CompactLibraryMove,
   DrawRuleStatus,
   EngineInstallStatus,
   EngineSkillTier,
@@ -33,7 +31,6 @@ import type {
   GameTerminalState,
   HandicapType,
   ImpactEffect,
-  LibraryGameItem,
   MistakeDrillState,
   MoveNag,
   MoveRecord,
@@ -41,17 +38,11 @@ import type {
   MultiPVArrow,
   MultiPVLine,
   Piece,
-  PieceType,
   PlayOpponentMode,
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
-import {
-  detectTerminal,
-  libraryItemToUpsertPayload,
-  skillTierToPlayDifficulty,
-} from '../utils/gameRecordMapper';
-import { computeMaterialSignature } from '../utils/libraryRepository';
+import { detectTerminal, skillTierToPlayDifficulty } from '../utils/gameRecordMapper';
 import {
   appendOrSelectMoveInTree,
   buildMoveTreeFromLinearMoves,
@@ -67,11 +58,9 @@ import {
   serializeMoveTreeToCompact,
   updateNodeMetadataInTree,
 } from '../utils/moveTree';
-import { playClockWarningTickSound } from '../utils/soundEffects';
 import {
   computeDrawRuleStatus,
   createInitialPieces,
-  createKingsOnlyPieces,
   formatChineseMoveNotation,
   getCheckingAttackers,
   getLegalMovesForPiece,
@@ -79,15 +68,14 @@ import {
   getSafeLegalMovesForPiece,
   hasAnyLegalMoves,
   isCampInCheck,
-  isSetupPiecePlacementAllowed,
-  parseFenToPieces,
   piecesToFen,
   playCheckChimeSound,
   playCheckmateGongSound,
   playInvalidWarningSound,
   playWoodClackSound,
-  validateSetupPosition,
 } from '../utils/xiangqiRules';
+import { usePlayClockAndArchive } from './usePlayClockAndArchive';
+import { useSetupController } from './useSetupController';
 
 export interface UseBoardGameplayParams {
   workspace: WorkspaceMode;
@@ -307,12 +295,61 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   const [illegalCheckCamp, setIllegalCheckCamp] = useState<Camp | null>(null);
   const [illegalMoveWarning, setIllegalMoveWarning] = useState<string | null>(null);
 
-  const [setupSelectedTemplate, setSetupSelectedTemplate] = useState<{
-    camp: Camp;
-    type: PieceType;
-  } | null>({ camp: 'red', type: 'chariot' });
-  const [setupTurn, setSetupTurn] = useState<Camp>('red');
-  const [setupPlacementError, setSetupPlacementError] = useState<string | null>(null);
+  const cancelBotThinking = useCallback(() => {
+    botSearchGenRef.current += 1;
+    pendingEngineReplyRef.current = false;
+    setIsBotThinking(false);
+    if (isTauriRuntime()) {
+      void stopLiveAnalysis();
+    }
+  }, [botSearchGenRef, pendingEngineReplyRef, setIsBotThinking]);
+
+  const setup = useSetupController({
+    workspace,
+    soundEnabled,
+    pieces,
+    setPieces,
+    metadata,
+    flipped,
+    playOpponentMode,
+    playHumanCamp,
+    sessionsRef,
+    updatePlayCustomPosition,
+    studySnapRef,
+    applyStudySnapshot,
+    cancelActiveGameReview,
+    setWorkspace,
+    setRightTab,
+    setIsReplaying,
+    setSelectedPieceId,
+    setLegalTargets,
+    setHintArrow,
+    setHoveredArrow,
+    setRetryMistakePly,
+    setRetryFeedback,
+    setCheckSealEffect,
+    setIllegalMoveWarning,
+    setTerminalOutcome,
+    setManualTerminalOutcome,
+    setTerminalDismissed,
+    setDismissedDrawClaimKey,
+    setPlayActionNotice,
+    setIsAnalyzing,
+    setReviewRuntime,
+    setReviewAccuracy,
+    setSessionStartPieces,
+    setSessionStartTurn,
+    setMainMoves,
+    setVariationMoves,
+    setBranchOriginPly,
+    setCurrentPly,
+    setTurn,
+    setFlipped,
+    resetClocksForPreset,
+    cancelBotThinking,
+    pendingEngineReplyRef,
+    setStatusMessage,
+  });
 
   useEffect(() => {
     if (!checkSealEffect) return;
@@ -451,20 +488,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     return null;
   }, [drawRuleStatus, effectiveTerminal, workspace, currentPly, dismissedDrawClaimKey]);
 
-  const setupValidation = useMemo(
-    () =>
-      workspace === 'setup'
-        ? validateSetupPosition(pieces, setupTurn)
-        : {
-            isValid: true,
-            reason: null,
-            hasBothGenerals: true,
-            generalsFacing: false,
-            inactiveCampInCheck: null,
-          },
-    [workspace, pieces, setupTurn],
-  );
-
   // Switch workspace while isolating & preserving study / play / setup snapshots
   const handleSwitchWorkspace = useCallback(
     (nextWs: WorkspaceMode) => {
@@ -476,9 +499,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         studySnapRef.current = snap;
         saveStudySnapshot(snap);
       } else if (workspace === 'play') {
-        botSearchGenRef.current += 1;
-        setIsBotThinking(false);
-        pendingEngineReplyRef.current = false;
+        cancelBotThinking();
         sessionsRef.current.play = capturePlayWorkspaceSnapshot({
           pieces,
           sessionStartPieces,
@@ -503,8 +524,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       } else if (workspace === 'setup') {
         sessionsRef.current.setup = captureSetupWorkspaceSnapshot({
           pieces,
-          setupTurn,
-          setupSelectedTemplate,
+          setupTurn: setup.setupTurn,
+          setupSelectedTemplate: setup.setupSelectedTemplate,
         });
       }
 
@@ -557,10 +578,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           const cfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
           const hasEnded = Boolean(savedPlay.manualTerminalOutcome || savedPlay.terminalOutcome);
           pendingEngineReplyRef.current =
-            !hasEnded &&
-            !!cfg.aiCamp &&
-            savedPlay.turn === cfg.aiCamp &&
-            savedPlay.currentPly === 0;
+            !hasEnded && !!cfg.aiCamp && savedPlay.turn === cfg.aiCamp;
           if (savedPlay.mainMoves.length > 0 && !hasEnded) {
             setStatusMessage('已恢复挂起的实战对局');
           }
@@ -578,8 +596,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           setTurn(cfg.baseTurn);
           setFlipped(playOpponentMode === 'ai' && playHumanCamp === 'black');
           setIsAnalyzing(false);
-          botSearchGenRef.current += 1;
-          setIsBotThinking(false);
+          cancelBotThinking();
           setTerminalOutcome(null);
           setManualTerminalOutcome(null);
           setTerminalDismissed(false);
@@ -592,12 +609,12 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         const savedSetup = sessionsRef.current.setup;
         if (savedSetup?.initialized) {
           setPieces(savedSetup.pieces.map((pc) => ({ ...pc })));
-          setSetupTurn(savedSetup.setupTurn);
-          setSetupSelectedTemplate(savedSetup.setupSelectedTemplate);
+          setup.setSetupTurn(savedSetup.setupTurn);
+          setup.setSetupSelectedTemplate(savedSetup.setupSelectedTemplate);
         } else {
-          setSetupTurn(turn);
+          setup.setSetupTurn(turn);
         }
-        setSetupPlacementError(null);
+        setup.setSetupPlacementError(null);
         setMainMoves([]);
         setVariationMoves(null);
         setCurrentPly(0);
@@ -613,8 +630,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       cancelActiveGameReview,
       captureStudy,
       studySnapRef,
-      botSearchGenRef,
-      setIsBotThinking,
+      cancelBotThinking,
       pendingEngineReplyRef,
       pieces,
       sessionStartPieces,
@@ -632,8 +648,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       playActionNotice,
       effectiveTerminal,
       setStatusMessage,
-      setupTurn,
-      setupSelectedTemplate,
+      setup,
       setWorkspace,
       setIsReplaying,
       setSelectedPieceId,
@@ -677,6 +692,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       clearCustom = false,
     ) => {
       cancelActiveGameReview();
+      cancelBotThinking();
+      void engineNewGame();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
       setPlayOpponentMode(newMode);
@@ -700,8 +717,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setCheckSealEffect(null);
       setCheckAttackLines([]);
       setIllegalMoveWarning(null);
-      botSearchGenRef.current += 1;
-      setIsBotThinking(false);
       savedPlayHistoryKeyRef.current = null;
       pendingEngineReplyRef.current = !!cfg.aiCamp && cfg.baseTurn === cfg.aiCamp;
       setTerminalOutcome(null);
@@ -713,6 +728,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     },
     [
       cancelActiveGameReview,
+      cancelBotThinking,
       setReviewRuntime,
       setReviewAccuracy,
       updatePlayCustomPosition,
@@ -726,8 +742,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setTurn,
       setFlipped,
       setHintArrow,
-      botSearchGenRef,
-      setIsBotThinking,
       pendingEngineReplyRef,
       setTerminalOutcome,
       setTerminalDismissed,
@@ -885,17 +899,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       return;
     }
     if (turn !== botCampForWs || isBotThinking) return;
-    if (detectTerminal(pieces, turn)) return;
-    if (currentPly !== 0) {
+    if (detectTerminal(pieces, turn)) {
       pendingEngineReplyRef.current = false;
       return;
     }
     pendingEngineReplyRef.current = false;
-    requestEngineReply(pieces, 0, undefined, botCampForWs);
+    requestEngineReply(pieces, currentPly, mainMoves, botCampForWs);
   }, [
     turn,
     isBotThinking,
     currentPly,
+    mainMoves,
     pieces,
     requestEngineReply,
     workspace,
@@ -1102,8 +1116,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       if (workspace === 'play' && !effectiveTerminal) return;
       const onVariation =
         useVariation === true ? true : useVariation === false ? false : !!variationMoves;
-      botSearchGenRef.current += 1;
-      setIsBotThinking(false);
+      cancelBotThinking();
       setSelectedPieceId(null);
       setHintArrow(null);
       setManualTerminalOutcome(null);
@@ -1186,8 +1199,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               humanSide: playHumanCamp,
             });
       const target = Math.max(minPlayPly, currentPly - drop);
-      botSearchGenRef.current += 1;
-      setIsBotThinking(false);
+      cancelBotThinking();
       setSelectedPieceId(null);
       setHintArrow(null);
       setTerminalDismissed(false);
@@ -1222,8 +1234,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handicap,
     currentPly,
     turn,
-    botSearchGenRef,
-    setIsBotThinking,
+    cancelBotThinking,
     setSelectedPieceId,
     setHintArrow,
     setTerminalDismissed,
@@ -1245,9 +1256,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     }
     if (workspace === 'setup') {
       setPieces(createInitialPieces());
-      setSetupTurn('red');
-      setSetupSelectedTemplate(null);
-      setSetupPlacementError(null);
+      setup.setSetupTurn('red');
+      setup.setSetupSelectedTemplate(null);
+      setup.setSetupPlacementError(null);
       setIllegalMoveWarning(null);
       return;
     }
@@ -1292,134 +1303,33 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     resetClocksForPreset,
   ]);
 
-  // Clock tick loop
-  const isClockWorkspaceActive =
-    clockPresetId !== 'none' && workspace === 'play' && mainMoves.length > 0;
-  useEffect(() => {
-    if (!isClockWorkspaceActive || clockPaused || effectiveTerminal || activeModal) {
-      lastClockTickSecRef.current = null;
-      return;
-    }
-    let lastTick = performance.now();
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      const delta = Math.max(0, now - lastTick);
-      lastTick = now;
-      const handleLow = (remainingMs: number) => {
-        if (remainingMs > 0 && remainingMs <= 10_000) {
-          const secNow = Math.ceil(remainingMs / 1000);
-          if (
-            !lastClockTickSecRef.current ||
-            lastClockTickSecRef.current.camp !== turn ||
-            lastClockTickSecRef.current.sec !== secNow
-          ) {
-            lastClockTickSecRef.current = { camp: turn, sec: secNow };
-            playClockWarningTickSound(secNow, soundEnabled);
-          }
-        }
-      };
-      const prev = clockStoreRef.current.getMs(turn);
-      const next = Math.max(0, prev - delta);
-      clockStoreRef.current.setCampMs(turn, next);
-      handleLow(next);
-      if (next === 0 && prev > 0) {
-        botSearchGenRef.current += 1;
-        setIsBotThinking(false);
-        playCheckmateGongSound(soundEnabled);
-        setTerminalDismissed(false);
-        setManualTerminalOutcome({
-          kind: 'timeout',
-          winner: turn === 'red' ? 'black' : 'red',
-          loser: turn,
-          reasonText: `${turn === 'red' ? '红方' : '黑方'}包干加秒用尽，按超时判负`,
-        });
-      }
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [
-    isClockWorkspaceActive,
-    clockPaused,
-    effectiveTerminal,
+  const playClockArchive = usePlayClockAndArchive({
+    workspace,
     activeModal,
-    turn,
-    soundEnabled,
+    clockPresetId,
+    setClockPresetId,
+    clockPaused,
+    setClockPaused,
     clockStoreRef,
     lastClockTickSecRef,
-    botSearchGenRef,
-    setIsBotThinking,
+    resetClocksForPreset,
+    mainMoves,
+    effectiveTerminal,
+    turn,
+    pieces,
+    soundEnabled,
+    cancelBotThinking,
     setTerminalDismissed,
     setManualTerminalOutcome,
-  ]);
-
-  // Auto-save finished play games to SQLite history
-  useEffect(() => {
-    if (workspace !== 'play' || !effectiveTerminal || mainMoves.length < 2 || !isTauriRuntime()) {
-      return;
-    }
-    const key = `${mainMoves.length}:${effectiveTerminal.kind}:${effectiveTerminal.winner ?? 'draw'}:${mainMoves[0]?.notation ?? ''}:${mainMoves[mainMoves.length - 1]?.notation ?? ''}`;
-    if (savedPlayHistoryKeyRef.current === key) return;
-    savedPlayHistoryKeyRef.current = key;
-
-    const resultStr: LibraryGameItem['result'] =
-      effectiveTerminal.winner === 'red'
-        ? '红胜'
-        : effectiveTerminal.winner === 'black'
-          ? '黑胜'
-          : '和棋';
-    const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
-    const basePieces = playCfg.createBasePieces();
-    const baseFenStr = piecesToFen(basePieces, playCfg.baseTurn);
-    const compactMoves: CompactLibraryMove[] = mainMoves.map((m) => ({
-      from: { ...m.from },
-      to: { ...m.to },
-      ...(m.quality ? { quality: m.quality } : {}),
-    }));
-    const item: LibraryGameItem = {
-      id: `hist-${Date.now()}`,
-      redPlayer:
-        playOpponentMode === 'local-pvp'
-          ? '红方棋手'
-          : playHumanCamp === 'red'
-            ? '玩家（红方）'
-            : `电脑（${engineLabel}）`,
-      blackPlayer:
-        playOpponentMode === 'local-pvp'
-          ? '黑方棋手'
-          : playHumanCamp === 'black'
-            ? '玩家（黑方）'
-            : `电脑（${engineLabel}）`,
-      event: effectiveTerminal.reasonText
-        ? `实战对弈 · ${effectiveTerminal.reasonText}`
-        : '实战对弈 · 自动归档',
-      date: new Date().toISOString().slice(0, 10),
-      result: resultStr,
-      opening: '实战对局',
-      pliesCount: mainMoves.length,
-      accuracyRed: 0,
-      accuracyBlack: 0,
-      isFavorite: false,
-      category: 'recent',
-      baseFen: baseFenStr,
-      fen: piecesToFen(pieces, turn),
-      movesData: compactMoves,
-      materialSignature: computeMaterialSignature(pieces),
-      updatedAt: new Date().toISOString(),
-      syncStatus: 'local-only',
-    };
-    void gamesUpsert(libraryItemToUpsertPayload(item, null)).then(() => refreshLibrary());
-  }, [
-    workspace,
-    effectiveTerminal,
-    mainMoves,
+    setPlayActionNotice,
     playOpponentMode,
     playHumanCamp,
     handicap,
-    getPlaySetupConfig,
     engineLabel,
-    pieces,
-    turn,
+    getPlaySetupConfig,
+    savedPlayHistoryKeyRef,
     refreshLibrary,
-  ]);
+  });
 
   // Auto replay timer
   useEffect(() => {
@@ -1440,8 +1350,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
   const handleSelectTreeNode = useCallback(
     (nodeId: string) => {
-      botSearchGenRef.current += 1;
-      setIsBotThinking(false);
+      cancelBotThinking();
       setIsReplaying(false);
       setSelectedPieceId(null);
       setHintArrow(null);
@@ -1662,86 +1571,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     (row: number, col: number) => {
       if (isBotThinking) return;
       if (workspace === 'setup') {
-        const existing = getPieceAt(pieces, row, col);
-        if (existing) {
-          if (existing.type === 'general') {
-            const alreadySelected =
-              setupSelectedTemplate?.type === 'general' &&
-              setupSelectedTemplate?.camp === existing.camp;
-            setSetupPlacementError(null);
-            setIllegalMoveWarning(null);
-            setSetupSelectedTemplate(
-              alreadySelected ? null : { camp: existing.camp, type: 'general' },
-            );
-            return;
-          }
-          setSetupPlacementError(null);
-          setIllegalMoveWarning(null);
-          setPieces((prev) => prev.filter((pc) => pc.id !== existing.id));
-        } else if (setupSelectedTemplate) {
-          const checkPlacement = isSetupPiecePlacementAllowed(
-            setupSelectedTemplate.camp,
-            setupSelectedTemplate.type,
-            row,
-            col,
-          );
-          if (!checkPlacement.allowed) {
-            playInvalidWarningSound(soundEnabled);
-            const msg = checkPlacement.reason || '该交叉点不符合该棋种摆子规范';
-            setSetupPlacementError(msg);
-            setIllegalMoveWarning(msg);
-            return;
-          }
-          if (setupSelectedTemplate.type === 'general') {
-            const existingGeneral = pieces.find(
-              (pc) => pc.camp === setupSelectedTemplate.camp && pc.type === 'general',
-            );
-            playWoodClackSound(false, row, col, soundEnabled);
-            setSetupPlacementError(null);
-            setIllegalMoveWarning(null);
-            if (existingGeneral) {
-              setPieces((prev) =>
-                prev.map((pc) => (pc.id === existingGeneral.id ? { ...pc, row, col } : pc)),
-              );
-            } else {
-              setPieces((prev) => [
-                ...prev,
-                {
-                  id: `${setupSelectedTemplate.camp[0]}-general`,
-                  camp: setupSelectedTemplate.camp,
-                  type: 'general',
-                  row,
-                  col,
-                },
-              ]);
-            }
-            return;
-          }
-          const currentCount = pieces.filter(
-            (pc) =>
-              pc.camp === setupSelectedTemplate.camp && pc.type === setupSelectedTemplate.type,
-          ).length;
-          const quotaMax = PIECE_QUOTA_BY_TYPE[setupSelectedTemplate.type];
-          if (currentCount >= quotaMax) {
-            playInvalidWarningSound(soundEnabled);
-            setSetupPlacementError('该棋种数量已达上限，请先移除盘面多余棋子');
-            return;
-          }
-          playWoodClackSound(false, row, col, soundEnabled);
-          setSetupPlacementError(null);
-          setIllegalMoveWarning(null);
-          setPieces((prev) => [
-            ...prev,
-            {
-              id: `setup-${setupSelectedTemplate.camp}-${setupSelectedTemplate.type}-${Date.now()}`,
-              camp: setupSelectedTemplate.camp,
-              type: setupSelectedTemplate.type,
-              row,
-              col,
-            },
-          ]);
-          if (currentCount + 1 >= quotaMax) setSetupSelectedTemplate(null);
-        }
+        setup.handleSetupIntersection(row, col);
         return;
       }
 
@@ -1767,10 +1597,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     [
       isBotThinking,
       workspace,
-      pieces,
-      setupSelectedTemplate,
-      soundEnabled,
-      setPieces,
+      setup,
       effectiveTerminal,
       playOpponentMode,
       turn,
@@ -1778,6 +1605,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       selectedPiece,
       legalTargets,
       executeMoveOnBoard,
+      pieces,
       selectedPieceId,
       setSelectedPieceId,
     ],
@@ -1785,8 +1613,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
   const handleAcceptDrawClaim = useCallback(() => {
     if (!drawClaimPrompt || drawClaimPrompt.isViolationAlert) return;
-    botSearchGenRef.current += 1;
-    setIsBotThinking(false);
+    cancelBotThinking();
     playCheckmateGongSound(soundEnabled);
     setTerminalDismissed(false);
     setSelectedPieceId(null);
@@ -1827,8 +1654,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
   const handlePlayResign = useCallback(() => {
     if (workspace !== 'play' || effectiveTerminal || isBotThinking) return;
-    botSearchGenRef.current += 1;
-    setIsBotThinking(false);
+    cancelBotThinking();
     playCheckmateGongSound(soundEnabled);
     setSelectedPieceId(null);
     setTerminalDismissed(false);
@@ -1868,8 +1694,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     }
     const isInsufficient = !!drawRuleStatus?.canClaimInsufficientDraw;
     if (playOpponentMode === 'local-pvp') {
-      botSearchGenRef.current += 1;
-      setIsBotThinking(false);
+      cancelBotThinking();
       playCheckmateGongSound(soundEnabled);
       setSelectedPieceId(null);
       setTerminalDismissed(false);
@@ -1902,8 +1727,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setPlayActionNotice(`电脑评估${aiCamp === 'red' ? '红方' : '黑方'}优势较大，婉拒本次提和`);
       return;
     }
-    botSearchGenRef.current += 1;
-    setIsBotThinking(false);
+    cancelBotThinking();
     playCheckmateGongSound(soundEnabled);
     setSelectedPieceId(null);
     setTerminalDismissed(false);
@@ -1933,21 +1757,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     analysisFresh,
     multiPvData.lines,
   ]);
-
-  const handleChangeClockPreset = useCallback(
-    (nextPresetId: ChessClockPresetId) => {
-      setClockPresetId(nextPresetId);
-      resetClocksForPreset(nextPresetId);
-      setPlayActionNotice(null);
-      setManualTerminalOutcome((prev) => (prev?.kind === 'timeout' ? null : prev));
-    },
-    [setClockPresetId, resetClocksForPreset, setManualTerminalOutcome],
-  );
-
-  const handleToggleClockPaused = useCallback(
-    () => setClockPaused((prev) => !prev),
-    [setClockPaused],
-  );
 
   const handleUpdateMoveAnnotation = useCallback(
     (
@@ -2015,7 +1824,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
     void (async () => {
       const live = multiPvData.lines[0]?.firstMove;
-      if (live && engineStatus === 'ready' && isAnalyzing) {
+      if (live && analysisFresh && engineStatus === 'ready' && isAnalyzing) {
         setHintArrow({
           rank: 1,
           from: live.from,
@@ -2029,6 +1838,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         setStatusMessage('引擎未就绪，无法支招');
         return;
       }
+      const wasStreamingStudy = workspace === 'study' && isAnalyzing;
       try {
         const best = await engineBestMove({
           fen: boardFen(pieces, turn),
@@ -2038,18 +1848,26 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           movetimeMs: 600,
         });
         const parsed = best ? parseUciMove(best) : null;
-        if (!parsed) return;
-        const piece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
-        const notation = piece
-          ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
-          : best || '';
-        setHintArrow({
-          rank: 1,
-          from: parsed.from,
-          to: parsed.to,
-          scoreText: `支招 ${notation}`,
-          notation,
-        });
+        if (parsed) {
+          const piece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
+          const notation = piece
+            ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
+            : best || '';
+          setHintArrow({
+            rank: 1,
+            from: parsed.from,
+            to: parsed.to,
+            scoreText: `支招 ${notation}`,
+            notation,
+          });
+        }
+        if (wasStreamingStudy) {
+          // Restore continuous stream after one-shot `engine_analyze` preempted it.
+          setIsAnalyzing(false);
+          queueMicrotask(() => {
+            if (workspaceRef.current === 'study') setIsAnalyzing(true);
+          });
+        }
       } catch (e) {
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '支招失败');
       }
@@ -2058,6 +1876,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     hintArrow,
     setHintArrow,
     workspace,
+    workspaceRef,
     isBotThinking,
     effectiveTerminal,
     lectureSpoilerMask,
@@ -2067,8 +1886,10 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     playHumanCamp,
     pieces,
     multiPvData.lines,
+    analysisFresh,
     engineStatus,
     isAnalyzing,
+    setIsAnalyzing,
     setStatusMessage,
   ]);
 
@@ -2174,192 +1995,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setReviewRuntime,
     setReviewAccuracy,
     setStatusMessage,
-  ]);
-
-  const handleSelectSetupTemplate = useCallback(
-    (template: { camp: Camp; type: PieceType } | null) => {
-      setSetupSelectedTemplate(template);
-      setSetupPlacementError(null);
-    },
-    [],
-  );
-  const handleChangeSetupTurn = useCallback((nextCamp: Camp) => {
-    setSetupTurn(nextCamp);
-    setSetupPlacementError(null);
-    setIllegalMoveWarning(null);
-  }, []);
-  const handleClearSetupToKings = useCallback(() => {
-    setSetupPlacementError(null);
-    setIllegalMoveWarning(null);
-    setPieces(createKingsOnlyPieces());
-  }, [setPieces]);
-  const handleResetSetupInitial = useCallback(() => {
-    setSetupPlacementError(null);
-    setIllegalMoveWarning(null);
-    setPieces(createInitialPieces());
-    setSetupTurn('red');
-  }, [setPieces]);
-  const handleMirrorSetup = useCallback(() => {
-    setSetupPlacementError(null);
-    setIllegalMoveWarning(null);
-    setPieces((prev) => prev.map((pc) => ({ ...pc, col: 8 - pc.col })));
-    playWoodClackSound(false, 4, 4, soundEnabled);
-  }, [setPieces, soundEnabled]);
-  const handleApplySetupFen = useCallback(
-    (fenText: string): boolean => {
-      const parsed = parseFenToPieces(fenText);
-      if (!parsed) return false;
-      setSetupPlacementError(null);
-      setIllegalMoveWarning(null);
-      setSetupSelectedTemplate(null);
-      setPieces(parsed.pieces);
-      setSetupTurn(parsed.turn);
-      return true;
-    },
-    [setPieces],
-  );
-  const handleFinishSetup = useCallback(() => {
-    if (!setupValidation.isValid) {
-      playInvalidWarningSound(soundEnabled);
-      setSetupPlacementError(setupValidation.reason || '当前局面存在不合法站位，请先修正');
-      return;
-    }
-    setSetupPlacementError(null);
-    const base = pieces.map((pc) => ({ ...pc }));
-    const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
-    const snap: StudySnapshot = {
-      pieces: base,
-      basePieces: base,
-      baseTurn: setupTurn,
-      turn: setupTurn,
-      mainMoves: [],
-      variationMoves: null,
-      branchOriginPly: null,
-      ply: 0,
-      metadata: {
-        ...metadata,
-        redPlayer: '红方',
-        blackPlayer: '黑方',
-        event: '局面编辑',
-        opening: '自定义编辑局面',
-        result: '进行中',
-        isFavorite: false,
-      },
-      activeLibraryGameId: null,
-      flipped,
-      moveTree: serializeMoveTreeToCompact(freshTree),
-    };
-    cancelActiveGameReview();
-    applyStudySnapshot(snap);
-    studySnapRef.current = snap;
-    saveStudySnapshot(snap);
-    setWorkspace('study');
-    setRightTab('moves');
-    setTerminalOutcome(null);
-    setManualTerminalOutcome(null);
-    setTerminalDismissed(false);
-    setIsAnalyzing(false);
-    setReviewRuntime(null);
-    setReviewAccuracy({ red: null, black: null });
-    setStatusMessage('摆子已转入拆棋复盘，分析尚未开始');
-  }, [
-    setupValidation,
-    soundEnabled,
-    pieces,
-    setupTurn,
-    metadata,
-    flipped,
-    cancelActiveGameReview,
-    applyStudySnapshot,
-    studySnapRef,
-    setWorkspace,
-    setRightTab,
-    setTerminalOutcome,
-    setManualTerminalOutcome,
-    setTerminalDismissed,
-    setIsAnalyzing,
-    setReviewRuntime,
-    setReviewAccuracy,
-    setStatusMessage,
-  ]);
-
-  const handleFinishSetupToPlay = useCallback(() => {
-    if (!setupValidation.isValid) {
-      playInvalidWarningSound(soundEnabled);
-      setSetupPlacementError(setupValidation.reason || '当前局面存在不合法站位，请先修正');
-      return;
-    }
-    cancelActiveGameReview();
-    const customPieces = pieces.map((pc) => ({ ...pc }));
-    const customTurn = setupTurn;
-    sessionsRef.current.play = null;
-    updatePlayCustomPosition({ pieces: customPieces, turn: customTurn });
-    setSetupPlacementError(null);
-    setWorkspace('play');
-    setIsReplaying(false);
-    setSelectedPieceId(null);
-    setLegalTargets([]);
-    setHintArrow(null);
-    setHoveredArrow(null);
-    setRetryMistakePly(null);
-    setRetryFeedback(null);
-    setCheckSealEffect(null);
-    setIllegalMoveWarning(null);
-    setTerminalOutcome(null);
-    setTerminalDismissed(false);
-    setManualTerminalOutcome(null);
-    setDismissedDrawClaimKey(null);
-    setPlayActionNotice(null);
-    setSessionStartPieces(customPieces.map((pc) => ({ ...pc })));
-    setSessionStartTurn(customTurn);
-    setPieces(customPieces);
-    setMainMoves([]);
-    setVariationMoves(null);
-    setBranchOriginPly(null);
-    setCurrentPly(0);
-    setTurn(customTurn);
-    setFlipped(playOpponentMode === 'ai' && playHumanCamp === 'black');
-    setIsAnalyzing(false);
-    resetClocksForPreset();
-    botSearchGenRef.current += 1;
-    setIsBotThinking(false);
-    const aiCamp: Camp | null =
-      playOpponentMode === 'ai' ? (playHumanCamp === 'red' ? 'black' : 'red') : null;
-    pendingEngineReplyRef.current = !!aiCamp && customTurn === aiCamp;
-  }, [
-    setupValidation,
-    soundEnabled,
-    cancelActiveGameReview,
-    pieces,
-    setupTurn,
-    updatePlayCustomPosition,
-    setWorkspace,
-    setIsReplaying,
-    setSelectedPieceId,
-    setLegalTargets,
-    setHintArrow,
-    setHoveredArrow,
-    setRetryMistakePly,
-    setRetryFeedback,
-    setTerminalOutcome,
-    setTerminalDismissed,
-    setManualTerminalOutcome,
-    setSessionStartPieces,
-    setSessionStartTurn,
-    setPieces,
-    setMainMoves,
-    setVariationMoves,
-    setBranchOriginPly,
-    setCurrentPly,
-    setTurn,
-    setFlipped,
-    playOpponentMode,
-    playHumanCamp,
-    setIsAnalyzing,
-    resetClocksForPreset,
-    botSearchGenRef,
-    setIsBotThinking,
-    pendingEngineReplyRef,
   ]);
 
   const navFlags = useMemo(() => {
@@ -2503,13 +2138,13 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     checkSealEffect,
     illegalCheckCamp,
     illegalMoveWarning,
-    setupSelectedTemplate,
-    setupTurn,
-    setupPlacementError,
-    setupValidation,
+    setupSelectedTemplate: setup.setupSelectedTemplate,
+    setupTurn: setup.setupTurn,
+    setupPlacementError: setup.setupPlacementError,
+    setupValidation: setup.setupValidation,
     effectiveTerminal,
     drawClaimPrompt,
-    isClockWorkspaceActive,
+    isClockWorkspaceActive: playClockArchive.isClockWorkspaceActive,
     navFlags,
     getPlaySetupConfig,
     handleSwitchWorkspace,
@@ -2531,21 +2166,21 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handleDismissDrawClaim,
     handlePlayResign,
     handlePlayOfferDraw,
-    handleChangeClockPreset,
-    handleToggleClockPaused,
+    handleChangeClockPreset: playClockArchive.handleChangeClockPreset,
+    handleToggleClockPaused: playClockArchive.handleToggleClockPaused,
     handleUpdateMoveAnnotation,
     handleUserEditedBoardAnnotations,
     handleUndoMove,
     handleNewGame,
     handleTriggerHint,
     handleTransferPlayToStudy,
-    handleSelectSetupTemplate,
-    handleChangeSetupTurn,
-    handleClearSetupToKings,
-    handleResetSetupInitial,
-    handleMirrorSetup,
-    handleApplySetupFen,
-    handleFinishSetup,
-    handleFinishSetupToPlay,
+    handleSelectSetupTemplate: setup.handleSelectSetupTemplate,
+    handleChangeSetupTurn: setup.handleChangeSetupTurn,
+    handleClearSetupToKings: setup.handleClearSetupToKings,
+    handleResetSetupInitial: setup.handleResetSetupInitial,
+    handleMirrorSetup: setup.handleMirrorSetup,
+    handleApplySetupFen: setup.handleApplySetupFen,
+    handleFinishSetup: setup.handleFinishSetup,
+    handleFinishSetupToPlay: setup.handleFinishSetupToPlay,
   };
 }

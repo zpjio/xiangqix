@@ -13,6 +13,32 @@ export default defineConfig(() => ({
       "@": path.resolve(import.meta.dirname, "."),
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-vendor",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "icons-vendor",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+            },
+            {
+              name: "tauri-vendor",
+              test: /[\\/]node_modules[\\/]@tauri-apps[\\/]/,
+            },
+            {
+              name: "xiangqi-data",
+              test: /[\\/]src[\\/]data[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

@@ -7,6 +7,7 @@ import { buildMoveTreeFromLinearMoves } from '../utils/moveTree';
 import { parseFenToPieces } from '../utils/xiangqiRules';
 
 export interface UseConnectControllerParams {
+  workspace: WorkspaceMode;
   workspaceRef: React.MutableRefObject<WorkspaceMode>;
   pieces: Piece[];
   turn: Camp;
@@ -21,6 +22,7 @@ export interface UseConnectControllerParams {
 }
 
 export function useConnectController({
+  workspace,
   workspaceRef,
   pieces,
   turn,
@@ -41,6 +43,10 @@ export function useConnectController({
   });
   const pendingConnectRef = useRef<PendingConnectMove[]>([]);
   const [unreadConnectCount, setUnreadConnectCount] = useState(0);
+  const [drainPaused, setDrainPaused] = useState(false);
+  const isDrainingRef = useRef(false);
+  const boardStateRef = useRef({ pieces, turn });
+  boardStateRef.current = { pieces, turn };
 
   const applyConnectEvent = useCallback(
     async (ev: PendingConnectMove): Promise<boolean> => {
@@ -53,6 +59,7 @@ export function useConnectController({
           const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
           rememberSessionStart(parsed.pieces, parsed.turn);
           setStudyResetNonce((n) => n + 1);
+          boardStateRef.current = { pieces: parsed.pieces, turn: parsed.turn };
           applyStudyMoveTree(freshTree, parsed.pieces, parsed.turn);
           setSelectedPieceId(null);
           return true;
@@ -61,9 +68,14 @@ export function useConnectController({
       if (ev.uci) {
         const parsed = parseUciMove(ev.uci);
         if (!parsed) return false;
-        const fen = boardFen(pieces, turn);
+        const cur = boardStateRef.current;
+        const fen = boardFen(cur.pieces, cur.turn);
         const next = await applyMoveFen(fen, moveToUci(parsed.from, parsed.to));
         if (!next) return false;
+        const nextParsed = parseFenToPieces(next);
+        if (nextParsed) {
+          boardStateRef.current = { pieces: nextParsed.pieces, turn: nextParsed.turn };
+        }
         executeMoveOnBoard(parsed.from, parsed.to);
         return true;
       }
@@ -72,8 +84,6 @@ export function useConnectController({
     [
       workspaceRef,
       executeMoveOnBoard,
-      pieces,
-      turn,
       rememberSessionStart,
       applyStudyMoveTree,
       setStudyResetNonce,
@@ -81,6 +91,7 @@ export function useConnectController({
     ],
   );
 
+  // Poll backend connect stream and enqueue moves without mutating board inside multi-event loop
   useEffect(() => {
     if (!connectState.connected || !isTauriRuntime()) return;
     let cancelled = false;
@@ -88,6 +99,7 @@ export function useConnectController({
       try {
         const events = await connectPoll();
         if (cancelled || !events?.length) return;
+        let enqueued = false;
         for (const ev of events) {
           const pending: PendingConnectMove = {
             uci: ev.uci ?? undefined,
@@ -95,24 +107,17 @@ export function useConnectController({
             message: ev.message ?? undefined,
           };
           if (ev.kind === 'move' || ev.uci || ev.fen) {
-            if (workspaceRef.current !== 'study') {
-              pendingConnectRef.current.push(pending);
-              setUnreadConnectCount(pendingConnectRef.current.length);
-              setStatusMessage('外部连线有新着，切回「拆棋复盘」可同步');
-              continue;
-            }
-            if (connectState.autoAnalyze) {
-              const applied = await applyConnectEvent(pending);
-              if (!applied) {
-                pendingConnectRef.current.push(pending);
-                setUnreadConnectCount(pendingConnectRef.current.length);
-              }
-            } else {
-              pendingConnectRef.current.push(pending);
-              setUnreadConnectCount(pendingConnectRef.current.length);
-            }
+            pendingConnectRef.current.push(pending);
+            enqueued = true;
           }
           if (ev.message) setStatusMessage(ev.message);
+        }
+        if (enqueued) {
+          setDrainPaused(false);
+          setUnreadConnectCount(pendingConnectRef.current.length);
+          if (workspaceRef.current !== 'study') {
+            setStatusMessage('外部连线有新着，切回「拆棋复盘」将自动同步');
+          }
         }
       } catch {
         /* ignore transient poll errors */
@@ -126,12 +131,45 @@ export function useConnectController({
       cancelled = true;
       window.clearInterval(id);
     };
+  }, [connectState.connected, workspaceRef, setStatusMessage]);
+
+  // Drain queued connect events one move per committed React render so board/tree closures stay exact
+  useEffect(() => {
+    if (
+      workspace !== 'study' ||
+      !connectState.connected ||
+      !connectState.autoAnalyze ||
+      unreadConnectCount === 0 ||
+      drainPaused ||
+      isDrainingRef.current
+    ) {
+      return;
+    }
+    const nextEv = pendingConnectRef.current[0];
+    if (!nextEv) return;
+    isDrainingRef.current = true;
+    void (async () => {
+      try {
+        const ok = await applyConnectEvent(nextEv);
+        if (ok) {
+          pendingConnectRef.current.shift();
+          setUnreadConnectCount(pendingConnectRef.current.length);
+        } else {
+          setDrainPaused(true);
+        }
+      } finally {
+        isDrainingRef.current = false;
+      }
+    })();
   }, [
+    workspace,
     connectState.connected,
     connectState.autoAnalyze,
+    unreadConnectCount,
+    drainPaused,
+    pieces,
+    turn,
     applyConnectEvent,
-    workspaceRef,
-    setStatusMessage,
   ]);
 
   const handleSyncNextExternalMove = useCallback(() => {
@@ -144,7 +182,9 @@ export function useConnectController({
     void (async () => {
       const ok = await applyConnectEvent(queued);
       setStatusMessage(ok ? '已同步外部下一手' : '同步事件无法应用到当前局面');
-      if (!ok) {
+      if (ok) {
+        setDrainPaused(false);
+      } else {
         pendingConnectRef.current.unshift(queued);
         setUnreadConnectCount(pendingConnectRef.current.length);
       }
@@ -159,6 +199,7 @@ export function useConnectController({
         /* ignore */
       }
       pendingConnectRef.current = [];
+      setDrainPaused(false);
       setUnreadConnectCount(0);
       setConnectState((prev) => ({ ...prev, connected: false }));
       setStatusMessage('已断开连线');
@@ -176,6 +217,7 @@ export function useConnectController({
     };
     if (workspaceRef.current !== 'study') {
       pendingConnectRef.current.push(pending);
+      setDrainPaused(false);
       setUnreadConnectCount(pendingConnectRef.current.length);
       return '已暂存待切回同步';
     }
@@ -187,6 +229,7 @@ export function useConnectController({
     (next: ExternalConnectState) => {
       setConnectState(next);
       if (next.connected) {
+        setDrainPaused(false);
         setWorkspace('study');
         if (next.autoAnalyze) {
           setIsAnalyzing(true);
@@ -194,6 +237,7 @@ export function useConnectController({
       }
       if (!next.connected) {
         pendingConnectRef.current = [];
+        setDrainPaused(false);
         setUnreadConnectCount(0);
       }
     },

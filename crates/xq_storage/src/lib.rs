@@ -727,58 +727,89 @@ impl StorageDb {
         self.get_game(id)
     }
 
+    fn with_savepoint<T, F>(&self, name: &str, f: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        self.conn
+            .execute_batch(&format!("SAVEPOINT {name};"))
+            .map_err(|e| e.to_string())?;
+        match f() {
+            Ok(val) => {
+                self.conn
+                    .execute_batch(&format!("RELEASE SAVEPOINT {name};"))
+                    .map_err(|e| e.to_string())?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+                ));
+                Err(err)
+            }
+        }
+    }
+
     pub fn import_pgn(&self, text: &str, source: Option<String>) -> Result<Vec<i64>, String> {
         let source = source.unwrap_or_else(|| "library".into());
         if source != "history" && source != "library" {
             return Err("source 须为 history 或 library".into());
         }
-        let games = Game::parse_multi(text)?;
-        if games.is_empty() {
+        let trees = MoveTree::parse_multi(text)?;
+        if trees.is_empty() {
             return Err("未解析到对局".into());
         }
-        let device_id = self.ensure_device_id()?;
-        let mut ids = Vec::new();
-        let mut skipped = 0usize;
-        for g in &games {
-            let cols = game_from_pgn(g);
-            if cols.ply_count == 0 {
-                skipped += 1;
-                continue;
+        self.with_savepoint("sp_import_pgn", || {
+            let device_id = self.ensure_device_id()?;
+            let mut ids = Vec::new();
+            let mut skipped = 0usize;
+            for tree in &trees {
+                let g = tree.to_game();
+                let cols = game_from_pgn(&g);
+                if cols.ply_count == 0 {
+                    skipped += 1;
+                    continue;
+                }
+                let tree_json_owned = if tree.has_rich_annotations() {
+                    Some(serde_json::to_string(tree).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let uuid = generate_uuid_v4(&self.conn)?;
+                let rev = self.next_revision()?;
+                let id = self.insert_game_row(&NewGameRow {
+                    uuid: &uuid,
+                    revision: rev,
+                    device_id: &device_id,
+                    source: &source,
+                    origin: "imported",
+                    pinned: false,
+                    red: &cols.red,
+                    black: &cols.black,
+                    event: &cols.event,
+                    date: &cols.date,
+                    result: &cols.result,
+                    start_fen: &cols.start_fen,
+                    moves_uci: &cols.moves_uci,
+                    ply_count: cols.ply_count,
+                    headers_json: &headers_to_json(&cols.headers),
+                    review_json: "",
+                    tree_json: tree_json_owned.as_deref(),
+                })?;
+                ids.push(id);
             }
-            let uuid = generate_uuid_v4(&self.conn)?;
-            let rev = self.next_revision()?;
-            let id = self.insert_game_row(&NewGameRow {
-                uuid: &uuid,
-                revision: rev,
-                device_id: &device_id,
-                source: &source,
-                origin: "imported",
-                pinned: false,
-                red: &cols.red,
-                black: &cols.black,
-                event: &cols.event,
-                date: &cols.date,
-                result: &cols.result,
-                start_fen: &cols.start_fen,
-                moves_uci: &cols.moves_uci,
-                ply_count: cols.ply_count,
-                headers_json: &headers_to_json(&cols.headers),
-                review_json: "",
-                tree_json: None,
-            })?;
-            ids.push(id);
-        }
-        if ids.is_empty() {
-            return Err(if skipped > 0 {
-                format!("未导入：{skipped} 局为空棋谱")
-            } else {
-                "未导入对局".into()
-            });
-        }
-        if source == "history" {
-            self.prune_history()?;
-        }
-        Ok(ids)
+            if ids.is_empty() {
+                return Err(if skipped > 0 {
+                    format!("未导入：{skipped} 局为空棋谱")
+                } else {
+                    "未导入对局".into()
+                });
+            }
+            if source == "history" {
+                self.prune_history()?;
+            }
+            Ok(ids)
+        })
     }
 
     pub fn export_pgn(&self, ids: &[i64]) -> Result<String, String> {
@@ -1013,16 +1044,17 @@ impl StorageDb {
     }
 
     pub fn apply_changeset(&self, cs: &SyncChangeset) -> Result<SyncApplySummary, String> {
-        let mut summary = SyncApplySummary {
-            inserted_games: 0,
-            updated_games: 0,
-            deleted_games: 0,
-            conflicts_preserved: 0,
-            upserted_bookmarks: 0,
-            deleted_bookmarks: 0,
-        };
+        self.with_savepoint("sp_apply_changeset", || {
+            let mut summary = SyncApplySummary {
+                inserted_games: 0,
+                updated_games: 0,
+                deleted_games: 0,
+                conflicts_preserved: 0,
+                upserted_bookmarks: 0,
+                deleted_bookmarks: 0,
+            };
 
-        for g in &cs.games {
+            for g in &cs.games {
             let existing: Option<(i64, SyncGameEntry)> = self
                 .conn
                 .query_row(
@@ -1164,14 +1196,15 @@ impl StorageDb {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
-            if bm.deleted_at.is_some() {
-                summary.deleted_bookmarks += 1;
-            } else {
-                summary.upserted_bookmarks += 1;
+                if bm.deleted_at.is_some() {
+                    summary.deleted_bookmarks += 1;
+                } else {
+                    summary.upserted_bookmarks += 1;
+                }
             }
-        }
 
-        Ok(summary)
+            Ok(summary)
+        })
     }
 
     fn insert_game_row(&self, row: &NewGameRow<'_>) -> Result<i64, String> {
@@ -1717,5 +1750,41 @@ mod tests {
         let merged_games = db_a.list_games(None).unwrap();
         assert_eq!(merged_games.len(), 2);
         assert!(merged_games.iter().any(|g| g.event.contains("冲突副本")));
+    }
+
+    #[test]
+    fn import_pgn_preserves_rich_move_tree_and_exports_rav() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let rich_pgn = r#"
+[Event "名手双变"]
+[Red "甲"]
+[Black "乙"]
+[Result "1-0"]
+
+1. h2e2 $1 {中炮 [%eval +0.35] [%cal Gh2e2]} ( 1. g0e2 ) 1... h9g7 1-0
+"#;
+        let ids = db.import_pgn(rich_pgn, Some("library".into())).unwrap();
+        assert_eq!(ids.len(), 1);
+        let rec = db.get_game(ids[0]).unwrap();
+        assert!(!rec.tree_json.trim().is_empty());
+        let parsed_tree: MoveTree = serde_json::from_str(&rec.tree_json).unwrap();
+        assert_eq!(parsed_tree.nodes[parsed_tree.root_id].children.len(), 2);
+
+        let exported = db.export_pgn(&ids).unwrap();
+        assert!(exported.contains("( 1. g0e2 )"), "{exported}");
+        assert!(exported.contains("中炮"), "{exported}");
+        assert!(exported.contains("[%eval +0.35]"), "{exported}");
+        assert!(exported.contains("[%cal Gh2e2]"), "{exported}");
+        assert!(exported.contains("$1"), "{exported}");
+
+        let plain_pgn = r#"
+[Event "Plain"]
+[Result "*"]
+
+1. h2e2 h9g7 *
+"#;
+        let plain_ids = db.import_pgn(plain_pgn, Some("library".into())).unwrap();
+        let plain_rec = db.get_game(plain_ids[0]).unwrap();
+        assert!(plain_rec.tree_json.trim().is_empty());
     }
 }

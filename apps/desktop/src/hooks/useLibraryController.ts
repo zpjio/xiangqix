@@ -18,6 +18,7 @@ import type {
   Camp,
   CompactLibraryMove,
   GameMetadata,
+  GameTerminalState,
   LibraryBackupImportStrategy,
   LibraryFolder,
   LibraryGameItem,
@@ -30,6 +31,7 @@ import type {
   PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
+import { parseImportedGameFile } from '../utils/fileImportExport';
 import {
   gameRecordToLibraryItem,
   isBuiltinGameId,
@@ -91,7 +93,7 @@ export interface UseLibraryControllerParams {
   setIsAnalyzing: React.Dispatch<React.SetStateAction<boolean>>;
   setFlipped: React.Dispatch<React.SetStateAction<boolean>>;
   setStudyResetNonce: React.Dispatch<React.SetStateAction<number>>;
-  setManualTerminalOutcome: React.Dispatch<React.SetStateAction<import('../types/xiangqi').GameTerminalState | null>>;
+  setManualTerminalOutcome: React.Dispatch<React.SetStateAction<GameTerminalState | null>>;
   setDismissedDrawClaimKey: React.Dispatch<React.SetStateAction<string | null>>;
   setMistakeDrillState: React.Dispatch<React.SetStateAction<MistakeDrillState | null>>;
   setLectureSpoilerMask: React.Dispatch<React.SetStateAction<boolean>>;
@@ -1262,7 +1264,6 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       e.preventDefault();
       dragDepthRef.current = 0;
       setIsRootFileDragging(false);
-      const { parseImportedGameFile } = await import('../utils/fileImportExport');
       const file = e.dataTransfer.files[0];
       const outcome = await parseImportedGameFile(file);
       if (outcome.kind === 'session') {

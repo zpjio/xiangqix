@@ -15,6 +15,7 @@ import type {
   Piece,
 } from '../types/xiangqi';
 import { computeMaterialSignature } from '../utils/libraryRepository';
+import { rustMoveTreeToCompact } from './moveTree';
 import {
   createInitialPieces,
   hasAnyLegalMoves,
@@ -67,9 +68,15 @@ function safeParseJson<T>(raw: string | undefined): T | undefined {
 function safeParseCompactMoveTree(raw: string | undefined): CompactMoveTree | undefined {
   const parsed = safeParseJson<Record<string, unknown>>(raw);
   if (!parsed || typeof parsed !== 'object') return undefined;
-  // CompactMoveTree uses an object map `nodes` without Rust `MoveTree`'s array `nodes` + `root_id`.
-  if ('root_id' in parsed || Array.isArray(parsed.nodes)) return undefined;
-  if ('nodes' in parsed && parsed.nodes && typeof parsed.nodes === 'object') {
+  if ('root_id' in parsed && Array.isArray(parsed.nodes)) {
+    return rustMoveTreeToCompact(parsed);
+  }
+  if (
+    'nodes' in parsed &&
+    parsed.nodes &&
+    typeof parsed.nodes === 'object' &&
+    !Array.isArray(parsed.nodes)
+  ) {
     return parsed as unknown as CompactMoveTree;
   }
   return undefined;

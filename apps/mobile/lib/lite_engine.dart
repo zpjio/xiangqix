@@ -73,7 +73,12 @@ List<List<String>> parseBoard(String fen) {
   return grid.take(10).toList();
 }
 
-String _encodeBoard(List<List<String>> grid, bool redToMove) {
+String _encodeBoard(
+  List<List<String>> grid,
+  bool redToMove, {
+  int halfmove = 0,
+  int fullmove = 1,
+}) {
   final ranks = <String>[];
   for (var r = 0; r < 10; r++) {
     var empty = 0;
@@ -93,7 +98,14 @@ String _encodeBoard(List<List<String>> grid, bool redToMove) {
     if (empty > 0) sb.write(empty);
     ranks.add(sb.toString());
   }
-  return '${ranks.join('/')} ${redToMove ? 'w' : 'b'} - - 0 1';
+  return '${ranks.join('/')} ${redToMove ? 'w' : 'b'} - - $halfmove $fullmove';
+}
+
+(int, int) _fenMoveCounters(String fen) {
+  final parts = fen.trim().split(RegExp(r'\s+'));
+  final halfmove = parts.length > 4 ? (int.tryParse(parts[4]) ?? 0) : 0;
+  final fullmove = parts.length > 5 ? (int.tryParse(parts[5]) ?? 1) : 1;
+  return (halfmove < 0 ? 0 : halfmove, fullmove < 1 ? 1 : fullmove);
 }
 
 bool _sideToMoveIsRed(String fen) {
@@ -429,9 +441,18 @@ String? applyMoveUci(String fen, String uci) {
     (m) => m.r1 == r1 && m.c1 == c1 && m.r2 == r2 && m.c2 == c2,
   );
   if (!matched) return null;
+  final isCapture = g[r2][c2] != '.';
+  final (halfmove, fullmove) = _fenMoveCounters(fen);
+  final nextHalfmove = isCapture ? 0 : halfmove + 1;
+  final nextFullmove = red ? fullmove : fullmove + 1;
   g[r2][c2] = g[r1][c1];
   g[r1][c1] = '.';
-  return _encodeBoard(g, !red);
+  return _encodeBoard(
+    g,
+    !red,
+    halfmove: nextHalfmove,
+    fullmove: nextFullmove,
+  );
 }
 
 int materialEvalCp(String fen) {

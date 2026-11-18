@@ -2015,3 +2015,168 @@ export function mirrorMoveTreeState(
     basePieces: mirroredBasePieces,
   };
 }
+
+interface RustMoveNodeJson {
+  id: number;
+  parent: number | null;
+  ply: number;
+  uci?: string | null;
+  wxf?: string | null;
+  comment?: string | null;
+  eval_cp?: number | null;
+  nags?: unknown[];
+  shapes?: Array<Record<string, unknown>>;
+  children?: unknown[];
+}
+
+function convertRustShapes(shapes: unknown): BoardAnnotationSnapshot | undefined {
+  if (!Array.isArray(shapes) || shapes.length === 0) return undefined;
+  const arrows: BoardAnnotationSnapshot['arrows'] = [];
+  const circles: BoardAnnotationSnapshot['circles'] = [];
+  shapes.forEach((rawShape, idx) => {
+    if (!rawShape || typeof rawShape !== 'object') return;
+    const shapeObj = rawShape as Record<string, unknown>;
+    if (shapeObj.Arrow && typeof shapeObj.Arrow === 'object') {
+      const a = shapeObj.Arrow as Record<string, unknown>;
+      const from = typeof a.from === 'string' ? decodeCoord(a.from) : null;
+      const to = typeof a.to === 'string' ? decodeCoord(a.to) : null;
+      if (from && to) {
+        const colorCode = typeof a.color === 'string' ? a.color.toUpperCase() : 'Y';
+        arrows.push({
+          id: `arr-${idx}-${from.row}${from.col}-${to.row}${to.col}`,
+          from,
+          to,
+          color: CODE_TO_COLOR[colorCode] || 'gold',
+        });
+      }
+    } else if (shapeObj.Circle && typeof shapeObj.Circle === 'object') {
+      const c = shapeObj.Circle as Record<string, unknown>;
+      const pos = typeof c.sq === 'string' ? decodeCoord(c.sq) : null;
+      if (pos) {
+        const colorCode = typeof c.color === 'string' ? c.color.toUpperCase() : 'Y';
+        circles.push({
+          id: `cir-${idx}-${pos.row}${pos.col}`,
+          pos,
+          color: CODE_TO_COLOR[colorCode] || 'gold',
+        });
+      }
+    }
+  });
+  return arrows.length > 0 || circles.length > 0 ? { arrows, circles } : undefined;
+}
+
+/**
+ * Translate serialized Rust `xq_pgn::MoveTree` JSON into desktop `CompactMoveTree`.
+ */
+export function rustMoveTreeToCompact(
+  raw: Record<string, unknown>
+): CompactMoveTree | undefined {
+  if (typeof raw.root_id !== 'number' || !Array.isArray(raw.nodes)) {
+    return undefined;
+  }
+  const rootIdNum = raw.root_id;
+  const byId = new Map<number, RustMoveNodeJson>();
+  for (const item of raw.nodes) {
+    if (!item || typeof item !== 'object') continue;
+    const node = item as RustMoveNodeJson;
+    if (typeof node.id !== 'number') continue;
+    byId.set(node.id, node);
+  }
+  const rootNode = byId.get(rootIdNum);
+  if (!rootNode) return undefined;
+
+  const compactNodes: Record<string, CompactMoveTreeNode> = {};
+  const toCompactId = (id: number) => (id === rootIdNum ? MOVE_TREE_ROOT_ID : `rn_${id}`);
+
+  for (const [id, node] of byId.entries()) {
+    if (id === rootIdNum) continue;
+    const uci = typeof node.uci === 'string' ? node.uci.trim() : '';
+    if (uci.length < 4) continue;
+    const from = decodeCoord(uci.slice(0, 2));
+    const to = decodeCoord(uci.slice(2, 4));
+    if (!from || !to) continue;
+
+    let evalScore: number | undefined;
+    if (typeof node.eval_cp === 'number' && Number.isFinite(node.eval_cp)) {
+      evalScore =
+        Math.abs(node.eval_cp) >= 90000
+          ? node.eval_cp > 0
+            ? 99
+            : -99
+          : Number((node.eval_cp / 100).toFixed(2));
+    }
+
+    let nag: MoveNag | undefined;
+    if (Array.isArray(node.nags)) {
+      for (const code of node.nags) {
+        if (typeof code === 'number') {
+          const mapped = PGN_DOLLAR_NAG[`$${code}`];
+          if (mapped) {
+            nag = mapped;
+            break;
+          }
+        }
+      }
+    }
+
+    const comment =
+      typeof node.comment === 'string' && node.comment.trim()
+        ? node.comment.trim()
+        : undefined;
+    const annotations = convertRustShapes(node.shapes);
+    const parentId =
+      node.parent === rootIdNum || node.parent == null
+        ? MOVE_TREE_ROOT_ID
+        : `rn_${node.parent}`;
+
+    compactNodes[toCompactId(id)] = {
+      id: toCompactId(id),
+      parentId,
+      ply: typeof node.ply === 'number' && node.ply > 0 ? node.ply : 1,
+      from,
+      to,
+      ...(typeof node.wxf === 'string' && node.wxf ? { notation: node.wxf } : {}),
+      ...(evalScore !== undefined ? { evalScore } : {}),
+      ...(nag ? { nag } : {}),
+      ...(comment ? { comment } : {}),
+      ...(annotations ? { annotations } : {}),
+      childrenIds: [],
+    };
+  }
+
+  for (const [id, node] of byId.entries()) {
+    if (id === rootIdNum) continue;
+    const target = compactNodes[toCompactId(id)];
+    if (!target || !Array.isArray(node.children)) continue;
+    target.childrenIds = node.children
+      .filter((cid): cid is number => typeof cid === 'number' && cid !== rootIdNum)
+      .map((cid) => `rn_${cid}`)
+      .filter((cidStr) => Boolean(compactNodes[cidStr]));
+  }
+
+  const rootChildrenIds = Array.isArray(rootNode.children)
+    ? rootNode.children
+        .filter((cid): cid is number => typeof cid === 'number' && cid !== rootIdNum)
+        .map((cid) => `rn_${cid}`)
+        .filter((cidStr) => Boolean(compactNodes[cidStr]))
+    : [];
+  const rootAnnotations = convertRustShapes(rootNode.shapes);
+  if (rootChildrenIds.length === 0 && !rootAnnotations) {
+    return undefined;
+  }
+
+  let activeNodeId = MOVE_TREE_ROOT_ID;
+  let cur = rootChildrenIds[0];
+  while (cur && compactNodes[cur]) {
+    activeNodeId = cur;
+    cur = compactNodes[cur].childrenIds[0];
+  }
+
+  return {
+    rootId: MOVE_TREE_ROOT_ID,
+    rootChildrenIds,
+    ...(rootAnnotations ? { rootAnnotations } : {}),
+    nodes: compactNodes,
+    activeNodeId,
+  };
+}

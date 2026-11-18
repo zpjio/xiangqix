@@ -361,6 +361,7 @@ export default function App() {
   });
 
   const connect = useConnectController({
+    workspace,
     workspaceRef,
     pieces: sess.pieces,
     turn: sess.turn,

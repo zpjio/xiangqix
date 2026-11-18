@@ -1,11 +1,30 @@
 import React from 'react';
 import type { ActiveModalId } from '../../types/xiangqi';
-import { CommandPaletteModal, type CommandPaletteModalProps } from './CommandPaletteModal';
-import { ConnectModal, type ConnectModalProps } from './ConnectModal';
-import { EngineSettingsModal, type EngineSettingsModalProps } from './EngineSettingsModal';
-import { GameLibraryModal, type GameLibraryModalProps } from './GameLibraryModal';
-import { GameMetadataModal, type GameMetadataModalProps } from './GameMetadataModal';
-import { ImportExportModal, type ImportExportModalProps } from './ImportExportModal';
+import type { CommandPaletteModalProps } from './CommandPaletteModal';
+import type { ConnectModalProps } from './ConnectModal';
+import type { EngineSettingsModalProps } from './EngineSettingsModal';
+import type { GameLibraryModalProps } from './GameLibraryModal';
+import type { GameMetadataModalProps } from './GameMetadataModal';
+import type { ImportExportModalProps } from './ImportExportModal';
+
+const CommandPaletteModal = React.lazy(() =>
+  import('./CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
+);
+const ConnectModal = React.lazy(() =>
+  import('./ConnectModal').then((m) => ({ default: m.ConnectModal })),
+);
+const EngineSettingsModal = React.lazy(() =>
+  import('./EngineSettingsModal').then((m) => ({ default: m.EngineSettingsModal })),
+);
+const GameLibraryModal = React.lazy(() =>
+  import('./GameLibraryModal').then((m) => ({ default: m.GameLibraryModal })),
+);
+const GameMetadataModal = React.lazy(() =>
+  import('./GameMetadataModal').then((m) => ({ default: m.GameMetadataModal })),
+);
+const ImportExportModal = React.lazy(() =>
+  import('./ImportExportModal').then((m) => ({ default: m.ImportExportModal })),
+);
 
 export type ModalHostProps = {
   activeModal: ActiveModalId;
@@ -40,12 +59,16 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
               : 'max-w-2xl'
         } max-h-[90vh] overflow-y-auto rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
       >
-        {activeModal === 'command-palette' && <CommandPaletteModal {...props} />}
-        {activeModal === 'library' && <GameLibraryModal {...props} />}
-        {activeModal === 'fen-pgn' && <ImportExportModal {...props} />}
-        {activeModal === 'connect' && <ConnectModal {...props} />}
-        {activeModal === 'game-info' && <GameMetadataModal {...props} />}
-        {activeModal === 'settings' && <EngineSettingsModal {...props} />}
+        <React.Suspense
+          fallback={<div className="p-8 text-center text-sm xq-text-muted">加载中…</div>}
+        >
+          {activeModal === 'command-palette' && <CommandPaletteModal {...props} />}
+          {activeModal === 'library' && <GameLibraryModal {...props} />}
+          {activeModal === 'fen-pgn' && <ImportExportModal {...props} />}
+          {activeModal === 'connect' && <ConnectModal {...props} />}
+          {activeModal === 'game-info' && <GameMetadataModal {...props} />}
+          {activeModal === 'settings' && <EngineSettingsModal {...props} />}
+        </React.Suspense>
       </div>
     </div>
   );

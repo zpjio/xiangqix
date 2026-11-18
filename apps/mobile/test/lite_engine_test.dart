@@ -44,4 +44,18 @@ void main() {
   test('history store cap matches 50 items', () {
     expect(maxHistoryItems, 50);
   });
+
+  test('applyMoveUci updates halfmove and fullmove counters and resets halfmove on capture', () {
+    final afterRed = applyMoveUci(start, 'h2e2');
+    expect(afterRed, isNotNull);
+    expect(afterRed!.endsWith(' b - - 1 1'), isTrue);
+
+    final afterBlack = applyMoveUci(afterRed, 'h9g7');
+    expect(afterBlack, isNotNull);
+    expect(afterBlack!.endsWith(' w - - 2 2'), isTrue);
+
+    final afterCapture = applyMoveUci(afterBlack, 'e2e6');
+    expect(afterCapture, isNotNull);
+    expect(afterCapture!.endsWith(' b - - 0 2'), isTrue);
+  });
 }

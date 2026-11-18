@@ -35,11 +35,24 @@ import type {
 } from '../types/xiangqi';
 import type { SetupValidationResult } from '../utils/xiangqiRules';
 import { EnginePanel } from './EnginePanel';
-import { GameReviewPanel } from './GameReviewPanel';
 import { MoveList } from './MoveList';
-import { OpeningBookPanel } from './OpeningBookPanel';
-import { PlayWorkbench } from './PlayWorkbench';
-import { SetupWorkbench } from './SetupWorkbench';
+
+const GameReviewPanel = React.lazy(() =>
+  import('./GameReviewPanel').then((m) => ({ default: m.GameReviewPanel })),
+);
+const OpeningBookPanel = React.lazy(() =>
+  import('./OpeningBookPanel').then((m) => ({ default: m.OpeningBookPanel })),
+);
+const PlayWorkbench = React.lazy(() =>
+  import('./PlayWorkbench').then((m) => ({ default: m.PlayWorkbench })),
+);
+const SetupWorkbench = React.lazy(() =>
+  import('./SetupWorkbench').then((m) => ({ default: m.SetupWorkbench })),
+);
+
+const PANEL_LOADING_FALLBACK = (
+  <div className="p-4 text-xs xq-text-muted">加载面板中…</div>
+);
 
 export interface WorkspaceRightSidebarProps {
   workspace: WorkspaceMode;
@@ -294,49 +307,53 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
       )}
 
       {workspace === 'play' ? (
-        <PlayWorkbench
-          playOpponentMode={props.playOpponentMode}
-          playHumanCamp={props.playHumanCamp}
-          handicap={props.handicap}
-          skillTier={props.skillTier}
-          playCustomPosition={props.playCustomPosition}
-          clockPresetId={props.clockPresetId}
-          clockPaused={props.clockPaused}
-          turn={props.turn}
-          mainMoves={props.mainMoves}
-          isBotThinking={props.isBotThinking}
-          effectiveTerminal={props.effectiveTerminal}
-          playActionNotice={props.playActionNotice}
-          onStartPlayGame={props.onStartPlayGame}
-          onChangeSkillTier={props.onChangeSkillTier}
-          onChangeClockPreset={props.onChangeClockPreset}
-          onToggleClockPaused={props.onToggleClockPaused}
-          onOfferDraw={props.onOfferDraw}
-          onResign={props.onResign}
-          onAnalyzeThisGame={props.onAnalyzeThisGame}
-          onTransferPlayToStudy={props.onTransferPlayToStudy}
-        />
+        <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+          <PlayWorkbench
+            playOpponentMode={props.playOpponentMode}
+            playHumanCamp={props.playHumanCamp}
+            handicap={props.handicap}
+            skillTier={props.skillTier}
+            playCustomPosition={props.playCustomPosition}
+            clockPresetId={props.clockPresetId}
+            clockPaused={props.clockPaused}
+            turn={props.turn}
+            mainMoves={props.mainMoves}
+            isBotThinking={props.isBotThinking}
+            effectiveTerminal={props.effectiveTerminal}
+            playActionNotice={props.playActionNotice}
+            onStartPlayGame={props.onStartPlayGame}
+            onChangeSkillTier={props.onChangeSkillTier}
+            onChangeClockPreset={props.onChangeClockPreset}
+            onToggleClockPaused={props.onToggleClockPaused}
+            onOfferDraw={props.onOfferDraw}
+            onResign={props.onResign}
+            onAnalyzeThisGame={props.onAnalyzeThisGame}
+            onTransferPlayToStudy={props.onTransferPlayToStudy}
+          />
+        </React.Suspense>
       ) : workspace === 'setup' ? (
-        <SetupWorkbench
-          pieces={props.pieces}
-          useTraditionalChar={props.useTraditionalChar}
-          flipped={props.flipped}
-          setupSelectedTemplate={props.setupSelectedTemplate}
-          setupTurn={props.setupTurn}
-          validation={props.setupValidation}
-          setupPlacementError={props.setupPlacementError}
-          hasBoardAnnotations={props.hasBoardAnnotations}
-          onSelectSetupTemplate={props.onSelectSetupTemplate}
-          onChangeSetupTurn={props.onChangeSetupTurn}
-          onClearSetupToKings={props.onClearSetupToKings}
-          onResetSetupInitial={props.onResetSetupInitial}
-          onMirrorSetup={props.onMirrorSetup}
-          onFlipBoard={props.onFlipBoard}
-          onClearBoardAnnotations={props.onClearBoardAnnotations}
-          onApplySetupFen={props.onApplySetupFen}
-          onFinishSetup={props.onFinishSetup}
-          onFinishSetupToPlay={props.onFinishSetupToPlay}
-        />
+        <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+          <SetupWorkbench
+            pieces={props.pieces}
+            useTraditionalChar={props.useTraditionalChar}
+            flipped={props.flipped}
+            setupSelectedTemplate={props.setupSelectedTemplate}
+            setupTurn={props.setupTurn}
+            validation={props.setupValidation}
+            setupPlacementError={props.setupPlacementError}
+            hasBoardAnnotations={props.hasBoardAnnotations}
+            onSelectSetupTemplate={props.onSelectSetupTemplate}
+            onChangeSetupTurn={props.onChangeSetupTurn}
+            onClearSetupToKings={props.onClearSetupToKings}
+            onResetSetupInitial={props.onResetSetupInitial}
+            onMirrorSetup={props.onMirrorSetup}
+            onFlipBoard={props.onFlipBoard}
+            onClearBoardAnnotations={props.onClearBoardAnnotations}
+            onApplySetupFen={props.onApplySetupFen}
+            onFinishSetup={props.onFinishSetup}
+            onFinishSetupToPlay={props.onFinishSetupToPlay}
+          />
+        </React.Suspense>
       ) : workspace === 'study' ? (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {props.mistakeDrillState?.active && props.activeDrillCard && (
@@ -430,48 +447,50 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           </div>
 
           {rightTab === 'opening' ? (
-            <OpeningBookPanel
-              turn={props.turn}
-              currentPly={props.currentPly}
-              activeMoves={props.activeMovesList}
-              matchedNode={props.matchedOpeningNode}
-              lastMatchedInfo={props.lastMatchedOpeningInfo}
-              matchedLibraryCount={props.matchedLibraryCount}
-              activeMatchKeyword={props.activeMatchKeyword}
-              isMirroredMatch={props.isMirroredOpeningMatch}
-              positionHitsCount={props.positionHitsCount}
-              sourceMode={props.openingSourceMode}
-              onChangeSourceMode={props.onChangeOpeningSourceMode}
-              privateTreeFolderId={props.privateTreeFolderId}
-              onChangePrivateTreeFolderId={props.onChangePrivateTreeFolderId}
-              libraryFolders={props.libraryFolders}
-              personalTreeStats={props.personalTreeStats}
-              personalMatchedNode={props.personalMatchedNode}
-              isPersonalMirrored={props.isPersonalMirrored}
-              externalBooks={props.externalBooks}
-              externalMatchedMoves={props.externalMatchedMoves}
-              isExternalMirrored={props.isExternalMirrored}
-              externalMatchedBookNames={props.externalMatchedBookNames}
-              onMountExternalBookFiles={props.onMountExternalBookFiles}
-              onRemoveExternalBook={props.onRemoveExternalBook}
-              cloudBookEnabled={props.cloudBookEnabled}
-              onEnableCloudBook={props.onEnableCloudBook}
-              cloudBookStatus={props.cloudBookStatus}
-              cloudBookMoves={props.cloudBookMoves}
-              cloudBookMessage={props.cloudBookMessage}
-              onRefreshCloudBook={props.onRefreshCloudBook}
-              onOpenSettingsModal={() => props.onOpenModal('settings')}
-              onSelectOpeningMove={props.onExecuteMoveOnBoard}
-              onHoverOpeningMove={props.onHoverArrow}
-              onJumpToPly={(ply) => props.onJumpPly(ply, false)}
-              onApplyOpeningPreset={props.onApplyOpeningPreset}
-              onOpenMatchingLibrary={props.onOpenMatchingLibrary}
-              onOpenPositionSearch={props.onOpenPositionSearch}
-              masked={props.isStudySpoilerMasked}
-              onRevealMasked={
-                props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
-              }
-            />
+            <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+              <OpeningBookPanel
+                turn={props.turn}
+                currentPly={props.currentPly}
+                activeMoves={props.activeMovesList}
+                matchedNode={props.matchedOpeningNode}
+                lastMatchedInfo={props.lastMatchedOpeningInfo}
+                matchedLibraryCount={props.matchedLibraryCount}
+                activeMatchKeyword={props.activeMatchKeyword}
+                isMirroredMatch={props.isMirroredOpeningMatch}
+                positionHitsCount={props.positionHitsCount}
+                sourceMode={props.openingSourceMode}
+                onChangeSourceMode={props.onChangeOpeningSourceMode}
+                privateTreeFolderId={props.privateTreeFolderId}
+                onChangePrivateTreeFolderId={props.onChangePrivateTreeFolderId}
+                libraryFolders={props.libraryFolders}
+                personalTreeStats={props.personalTreeStats}
+                personalMatchedNode={props.personalMatchedNode}
+                isPersonalMirrored={props.isPersonalMirrored}
+                externalBooks={props.externalBooks}
+                externalMatchedMoves={props.externalMatchedMoves}
+                isExternalMirrored={props.isExternalMirrored}
+                externalMatchedBookNames={props.externalMatchedBookNames}
+                onMountExternalBookFiles={props.onMountExternalBookFiles}
+                onRemoveExternalBook={props.onRemoveExternalBook}
+                cloudBookEnabled={props.cloudBookEnabled}
+                onEnableCloudBook={props.onEnableCloudBook}
+                cloudBookStatus={props.cloudBookStatus}
+                cloudBookMoves={props.cloudBookMoves}
+                cloudBookMessage={props.cloudBookMessage}
+                onRefreshCloudBook={props.onRefreshCloudBook}
+                onOpenSettingsModal={() => props.onOpenModal('settings')}
+                onSelectOpeningMove={props.onExecuteMoveOnBoard}
+                onHoverOpeningMove={props.onHoverArrow}
+                onJumpToPly={(ply) => props.onJumpPly(ply, false)}
+                onApplyOpeningPreset={props.onApplyOpeningPreset}
+                onOpenMatchingLibrary={props.onOpenMatchingLibrary}
+                onOpenPositionSearch={props.onOpenPositionSearch}
+                masked={props.isStudySpoilerMasked}
+                onRevealMasked={
+                  props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+                }
+              />
+            </React.Suspense>
           ) : rightTab === 'moves' ? (
             <MoveList
               mainMoves={props.mainMoves}
@@ -510,54 +529,56 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onDisconnectExternal={props.onDisconnectExternal}
             />
           ) : (
-            <GameReviewPanel
-              moves={props.mainMoves}
-              currentPly={props.currentPly}
-              retryMistakePly={props.retryMistakePly}
-              retryFeedback={props.retryFeedback}
-              accuracyRed={props.reviewAccuracy.red}
-              accuracyBlack={props.reviewAccuracy.black}
-              reviewStatus={
-                props.engineStatus !== 'ready' && props.reviewRuntime?.status !== 'done'
-                  ? 'unavailable'
-                  : (props.reviewRuntime?.status ?? 'idle')
-              }
-              reviewProgress={
-                props.reviewRuntime
-                  ? {
-                      done: props.reviewRuntime.donePlies,
-                      total: props.reviewRuntime.totalPlies,
-                      etaMs: props.reviewRuntime.etaMs ?? null,
-                    }
-                  : null
-              }
-              reviewProfile={props.gameReviewProfile}
-              phases={props.reviewRuntime?.report?.phases ?? null}
-              startEvalScore={
-                props.reviewRuntime?.status === 'done' &&
-                props.reviewRuntime.evals[0] &&
-                Number.isFinite(props.reviewRuntime.evals[0].redCp)
-                  ? Number((props.reviewRuntime.evals[0].redCp / 100).toFixed(2))
-                  : null
-              }
-              onChangeProfile={props.onChangeReviewProfile}
-              onStartReview={props.onStartGameReview}
-              onCancelReview={props.onCancelGameReview}
-              onJumpPly={(ply) => props.onJumpPly(ply, false)}
-              onStartRetryMistake={props.onStartRetryMistake}
-              onDemoBestAlternative={props.onDemoBestAlternative}
-              isMistakeSaved={props.isMistakeMoveSaved}
-              mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
-              onAddMistakeCard={props.onAddMistakeCard}
-              onAddAllMistakesToVault={props.onAddAllMistakesToVault}
-              onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
-              onLoadSampleGame={props.onLoadSampleGame}
-              onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
-              masked={props.isStudySpoilerMasked}
-              onRevealMasked={
-                props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
-              }
-            />
+            <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+              <GameReviewPanel
+                moves={props.mainMoves}
+                currentPly={props.currentPly}
+                retryMistakePly={props.retryMistakePly}
+                retryFeedback={props.retryFeedback}
+                accuracyRed={props.reviewAccuracy.red}
+                accuracyBlack={props.reviewAccuracy.black}
+                reviewStatus={
+                  props.engineStatus !== 'ready' && props.reviewRuntime?.status !== 'done'
+                    ? 'unavailable'
+                    : (props.reviewRuntime?.status ?? 'idle')
+                }
+                reviewProgress={
+                  props.reviewRuntime
+                    ? {
+                        done: props.reviewRuntime.donePlies,
+                        total: props.reviewRuntime.totalPlies,
+                        etaMs: props.reviewRuntime.etaMs ?? null,
+                      }
+                    : null
+                }
+                reviewProfile={props.gameReviewProfile}
+                phases={props.reviewRuntime?.report?.phases ?? null}
+                startEvalScore={
+                  props.reviewRuntime?.status === 'done' &&
+                  props.reviewRuntime.evals[0] &&
+                  Number.isFinite(props.reviewRuntime.evals[0].redCp)
+                    ? Number((props.reviewRuntime.evals[0].redCp / 100).toFixed(2))
+                    : null
+                }
+                onChangeProfile={props.onChangeReviewProfile}
+                onStartReview={props.onStartGameReview}
+                onCancelReview={props.onCancelGameReview}
+                onJumpPly={(ply) => props.onJumpPly(ply, false)}
+                onStartRetryMistake={props.onStartRetryMistake}
+                onDemoBestAlternative={props.onDemoBestAlternative}
+                isMistakeSaved={props.isMistakeMoveSaved}
+                mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
+                onAddMistakeCard={props.onAddMistakeCard}
+                onAddAllMistakesToVault={props.onAddAllMistakesToVault}
+                onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
+                onLoadSampleGame={props.onLoadSampleGame}
+                onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
+                masked={props.isStudySpoilerMasked}
+                onRevealMasked={
+                  props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+                }
+              />
+            </React.Suspense>
           )}
         </div>
       ) : null}
