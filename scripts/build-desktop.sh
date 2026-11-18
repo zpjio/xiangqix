@@ -9,6 +9,13 @@ cd "$ROOT"
 echo "==> cargo build -p xq_connect_win --release"
 cargo build -p xq_connect_win --release
 
+if command -v rustup >/dev/null 2>&1 && rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+  "$ROOT/scripts/build-wasm.sh"
+elif [[ ! -f "$ROOT/apps/desktop/public/xq_wasm.wasm" ]]; then
+  echo "ERROR: apps/desktop/public/xq_wasm.wasm missing and wasm32-unknown-unknown target not installed" >&2
+  exit 1
+fi
+
 echo "==> desktop npm build"
 cd "$ROOT/apps/desktop"
 if [[ ! -d node_modules ]]; then

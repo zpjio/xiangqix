@@ -23,7 +23,10 @@ import type {
   PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { isBuiltinGameId } from '../utils/gameRecordMapper';
+import {
+  isBuiltinGameId,
+  positionHitDtoToLibraryItem,
+} from '../utils/gameRecordMapper';
 import {
   computeMistakeDedupKey,
   createMistakeCardFromMove,
@@ -63,6 +66,7 @@ export interface UseOpeningAndMistakesParams {
   cloudBookEndpoint: string;
   reviewRuntime: GameReviewRuntime | null;
   soundEnabled: boolean;
+  positionSearchRequested?: boolean;
   commitStudySession: (snap: StudySnapshot, message: string) => void;
   setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
   setHintArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
@@ -72,7 +76,6 @@ export interface UseOpeningAndMistakesParams {
   setSelectedPieceId: React.Dispatch<React.SetStateAction<string | null>>;
   setLegalTargets: React.Dispatch<React.SetStateAction<Position[]>>;
   setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
-  positionSearchRequested?: boolean;
 }
 
 export function useOpeningAndMistakesController({
@@ -91,6 +94,7 @@ export function useOpeningAndMistakesController({
   cloudBookEndpoint,
   reviewRuntime,
   soundEnabled,
+  positionSearchRequested = false,
   commitStudySession,
   setRightTab,
   setHintArrow,
@@ -100,7 +104,6 @@ export function useOpeningAndMistakesController({
   setSelectedPieceId,
   setLegalTargets,
   setImportBannerMessage,
-  positionSearchRequested = false,
 }: UseOpeningAndMistakesParams) {
   const [openingSourceMode, setOpeningSourceMode] = useState<OpeningSourceMode>('builtin');
   const [privateTreeFolderId, setPrivateTreeFolderId] = useState<string>('all');
@@ -200,7 +203,7 @@ export function useOpeningAndMistakesController({
     () => new Map(libraryGames.map((g) => [g.id, g])),
     [libraryGames],
   );
-  const shouldSearchPositions = isOpeningContext || positionSearchRequested;
+  const shouldSearchPositions = isOpeningContext || Boolean(positionSearchRequested);
   const builtinPositionHits = useMemo(
     () => (shouldSearchPositions ? searchLibraryByPosition(pieces, turn, builtinLibraryGames) : []),
     [shouldSearchPositions, pieces, turn, builtinLibraryGames],
@@ -219,8 +222,7 @@ export function useOpeningAndMistakesController({
       if (cancelled || !rows) return;
       const mapped: PositionSearchHit[] = [];
       for (const row of rows) {
-        const game = libraryGameById.get(String(row.gameId));
-        if (!game) continue;
+        const game = libraryGameById.get(String(row.gameId)) ?? positionHitDtoToLibraryItem(row);
         const nextNotation = row.nextMoveNotation ?? undefined;
         const snippet =
           row.comment && row.comment.trim()

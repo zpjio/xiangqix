@@ -289,7 +289,12 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onPromoteVariationNode: a.gameplay.handlePromoteVariationNode,
     onReorderVariationNode: a.gameplay.handleReorderVariationNode,
     onDeleteVariationNode: a.gameplay.handleDeleteVariationNode,
-    onReturnToMainline: () => a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, a.sess.branchOriginPly ?? 0, true)),
+    onReturnToMainline: () => {
+      a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, a.sess.branchOriginPly ?? 0, true));
+      a.review.setRetryFeedback(null);
+      a.review.setRetryMistakePly(null);
+      a.review.setRetryTargetMove(null);
+    },
     onDiscardVariation: () => {
       const tl = getActiveBranchTimeline(a.sess.studyMoveTree);
       const targetId = tl.deepestVariationForkNodeId || tl.branchOriginNodeId;
@@ -314,6 +319,11 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
       }
     },
     onDemoBestAlternative: a.review.handleDemoBestAlternative,
+    onClearRetryFeedback: () => {
+      a.review.setRetryFeedback(null);
+      a.review.setRetryMistakePly(null);
+      a.review.setRetryTargetMove(null);
+    },
     isMistakeMoveSaved: a.opening.isMistakeMoveSaved,
     onAddMistakeCard: a.opening.handleAddMistakeCardFromReview,
     onAddAllMistakesToVault: a.opening.handleAddAllMistakesFromReview,

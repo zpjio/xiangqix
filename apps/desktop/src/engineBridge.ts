@@ -952,6 +952,17 @@ export type PositionSearchHitDto = {
   nextUci?: string | null;
   nextMoveNotation?: string | null;
   comment?: string | null;
+  source: string;
+  pinned: boolean;
+  red: string;
+  black: string;
+  event: string;
+  date: string;
+  result: string;
+  startFen: string;
+  plyCount: number;
+  headers?: Record<string, string>;
+  updatedAt: number;
 };
 
 export async function gamesSearchPosition(

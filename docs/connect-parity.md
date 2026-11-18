@@ -21,14 +21,12 @@
 - CRUD：列表 / 保存 / 删除 / 导出·导入自有 **zip**（非 `.skcc`）
 - **合格校验** `scheme_health`：硬失败（无模板/几何坏）禁止连线；软警告提示重采
 
-## 静态截图识局（非 HWND）
+## 静态截图识局与多尺度 ZNCC
 
 - 入口：桌面顶栏 **编辑 → 从图片识别**
-- 复用方案包模板 + `classify_board`；无模板时明确报错
-- **置信度（confidence 0–100）**：`classify_board_with_sad` 对每个命中格记录最优模板 SAD
-  `s`（`0 <= s <= max_sad`）。单格质量 `q = 1 - s / max_sad`；汇总取**最差命中格**
-  `confidence = round(100 * min(q))`（一格很差则整体拉低，不做平均掩盖）。无任何命中棋子或
-  `max_sad = 0` 时字段缺省（`Option<u8>`），前端不显示百分比，也不编造数值。
+- 宿主能力检测：`connect_get_capabilities`（`detect_host_capabilities`）按系统与会话返回 `full`（Windows + `win32-capture`）或 `vision_only`（macOS / Linux），非全能力环境自动引导至截图识局
+- 复用方案包模板 + `classify_board` / `classify_with_adaptive_fallback`（纯 Rust 双线性重采样 + 多尺度 ZNCC + 空白格平坦模板 SAD 混合匹配，支持 ±1px 亚像素偏移容错）；无模板时明确报错
+- **置信度（confidence 0–100）**：`classify_board_with_sad` 对每个命中格记录最优模板 SAD / 混合质量 `q`，汇总取**最差命中格** `confidence = round(100 * min(q))`（一格很差则整体拉低，不做平均掩盖）。无任何命中棋子或 `max_sad = 0` 时字段缺省（`Option<u8>`），前端不显示百分比，也不编造数值。
 
 ## 平台注册
 
