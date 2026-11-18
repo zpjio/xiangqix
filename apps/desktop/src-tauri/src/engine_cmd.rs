@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, State};
 use xq_cloudbook::{query_board_at, CloudQueryResult, DEFAULT_CLOUD_ADDR};
 use xq_pgn::Game;
 use xq_rules::{Move, Position, START_FEN};
@@ -466,6 +466,14 @@ pub struct EngineErrorEvent {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EngineChannelEvent {
+    Info(StreamInfoEvent),
+    Bestmove(StreamBestmoveEvent),
+    Error(EngineErrorEvent),
+}
+
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreatDto {
     pub from: String,
@@ -749,6 +757,7 @@ struct StreamLoopConfig {
     fen: String,
     multipv: u32,
     protocol: String,
+    channel: Option<Channel<EngineChannelEvent>>,
 }
 
 fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfig) {
@@ -758,6 +767,7 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
         fen,
         multipv,
         protocol,
+        channel,
     } = cfg;
     let slot = state.slot(slot_id);
     let slot_name = slot_id.as_str();
@@ -779,17 +789,19 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
             *last_emitted_depth = (*last_emitted_depth).max(max_d);
             *last_emit = Some(Instant::now());
             *dirty = false;
-            let _ = app.emit(
-                info_event,
-                StreamInfoEvent {
-                    slot: slot_name.to_string(),
-                    gen,
-                    fen: fen.clone(),
-                    protocol: protocol.clone(),
-                    lines,
-                    hashfull,
-                },
-            );
+            let payload = StreamInfoEvent {
+                slot: slot_name.to_string(),
+                gen,
+                fen: fen.clone(),
+                protocol: protocol.clone(),
+                lines,
+                hashfull,
+            };
+            if let Some(ch) = channel.as_ref() {
+                let _ = ch.send(EngineChannelEvent::Info(payload));
+            } else {
+                let _ = app.emit(info_event, payload);
+            }
         }
     };
 
@@ -835,16 +847,18 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
                 if dirty {
                     flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
                 }
-                let _ = app.emit(
-                    bestmove_event,
-                    StreamBestmoveEvent {
-                        slot: slot_name.to_string(),
-                        gen,
-                        fen: fen.clone(),
-                        bestmove: bm.mv,
-                        ponder: bm.ponder,
-                    },
-                );
+                let payload = StreamBestmoveEvent {
+                    slot: slot_name.to_string(),
+                    gen,
+                    fen: fen.clone(),
+                    bestmove: bm.mv,
+                    ponder: bm.ponder,
+                };
+                if let Some(ch) = channel.as_ref() {
+                    let _ = ch.send(EngineChannelEvent::Bestmove(payload));
+                } else {
+                    let _ = app.emit(bestmove_event, payload);
+                }
                 break;
             }
             Ok(Some(_)) | Ok(None) => {
@@ -854,15 +868,17 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
             }
             Err(err) => {
                 if slot.stream_gen.load(Ordering::SeqCst) == gen {
-                    let _ = app.emit(
-                        "engine://error",
-                        EngineErrorEvent {
-                            slot: slot_name.to_string(),
-                            gen,
-                            fen: fen.clone(),
-                            message: err.to_string(),
-                        },
-                    );
+                    let payload = EngineErrorEvent {
+                        slot: slot_name.to_string(),
+                        gen,
+                        fen: fen.clone(),
+                        message: err.to_string(),
+                    };
+                    if let Some(ch) = channel.as_ref() {
+                        let _ = ch.send(EngineChannelEvent::Error(payload));
+                    } else {
+                        let _ = app.emit("engine://error", payload);
+                    }
                 }
                 break;
             }
@@ -875,6 +891,7 @@ fn start_slot_stream(
     state_arc: Arc<EngineState>,
     id: SlotId,
     opts: AnalyzeOpts,
+    channel: Option<Channel<EngineChannelEvent>>,
 ) -> Result<u64, String> {
     ensure_slot(&state_arc, id)?;
     let slot = state_arc.slot(id);
@@ -925,6 +942,7 @@ fn start_slot_stream(
                 fen: fen_bg,
                 multipv,
                 protocol: protocol_str,
+                channel,
             },
         );
     });
@@ -1022,10 +1040,27 @@ pub async fn engine_analyze_stream(
     let state_arc = Arc::clone(state.inner());
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        start_slot_stream(app_clone, state_arc, SlotId::Primary, opts)
+        start_slot_stream(app_clone, state_arc, SlotId::Primary, opts, None)
     })
     .await
     .map_err(|e| format!("启动实时分析任务失败：{e}"))?
+}
+
+/// Start continuous MultiPV analysis over a dedicated Tauri v2 IPC Channel.
+#[tauri::command]
+pub async fn engine_analyze_channel(
+    app: AppHandle,
+    state: State<'_, Arc<EngineState>>,
+    opts: AnalyzeOpts,
+    on_event: Channel<EngineChannelEvent>,
+) -> Result<u64, String> {
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_slot_stream(app_clone, state_arc, SlotId::Primary, opts, Some(on_event))
+    })
+    .await
+    .map_err(|e| format!("启动流式分析通道失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1222,10 +1257,33 @@ pub async fn engine_secondary_analyze_stream(
     let state_arc = Arc::clone(state.inner());
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        start_slot_stream(app_clone, state_arc, SlotId::Secondary, opts)
+        start_slot_stream(app_clone, state_arc, SlotId::Secondary, opts, None)
     })
     .await
     .map_err(|e| format!("启动第二引擎分析任务失败：{e}"))?
+}
+
+/// Second analyze stream over a dedicated Tauri v2 IPC Channel.
+#[tauri::command]
+pub async fn engine_secondary_analyze_channel(
+    app: AppHandle,
+    state: State<'_, Arc<EngineState>>,
+    opts: AnalyzeOpts,
+    on_event: Channel<EngineChannelEvent>,
+) -> Result<u64, String> {
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_slot_stream(
+            app_clone,
+            state_arc,
+            SlotId::Secondary,
+            opts,
+            Some(on_event),
+        )
+    })
+    .await
+    .map_err(|e| format!("启动第二引擎分析通道失败：{e}"))?
 }
 
 #[tauri::command]

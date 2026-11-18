@@ -4,11 +4,14 @@
 //! template match → board/move events over IPC; optional auto-move clicks.
 //! Real Win32 PrintWindow/BitBlt is feature-gated; tests use MockCapture.
 
+mod capability;
 mod image_classify;
 mod input;
 mod platform;
 mod scheme;
+mod zncc;
 
+pub use capability::{detect_host_capabilities, ConnectCapabilityReport};
 pub use image_classify::{
     classify_gray_frame, classify_image_bytes, classify_image_gray_with_scheme,
     classify_image_path, decode_image_bytes, decode_image_path, geometry_full_bleed,
@@ -25,6 +28,7 @@ pub use scheme::{
     load_scheme_pack, save_manifest, save_pgm, save_template_pgm, LoadedScheme, MoveGesture,
     SchemeHealthLevel, SchemeHealthReport, SchemeManifest, SchemeTemplateEntry,
 };
+pub use zncc::{classify_board_adaptive, match_zncc, patch_stddev};
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -480,6 +484,31 @@ impl BoardGeometry {
         let h = (self.cell_h * 3 / 4).max(3) | 1;
         (w, h)
     }
+}
+
+/// Classify using fast SAD first, falling back to multi-scale ZNCC when DPI scales differ
+/// or raw SAD finds fewer than 2 pieces.
+pub fn classify_with_adaptive_fallback(
+    frame: &GrayImage,
+    geo: &BoardGeometry,
+    templates: &[Template],
+    max_sad: u64,
+) -> [[char; 9]; 10] {
+    let raw_grid = classify_board(frame, geo, templates, max_sad);
+    let raw_count = count_pieces(&raw_grid);
+    let (target_tw, target_th) = geo.sample_size();
+    let has_scaled_template = templates.iter().any(|t| {
+        t.image.width >= 7
+            && t.image.height >= 7
+            && (t.image.width != target_tw || t.image.height != target_th)
+    });
+    if raw_count < 2 || has_scaled_template {
+        let (adaptive_grid, _) = classify_board_adaptive(frame, geo, templates, max_sad, 0.68);
+        if count_pieces(&adaptive_grid) > raw_count {
+            return adaptive_grid;
+        }
+    }
+    raw_grid
 }
 
 /// Classify 90 cell centers against templates; empty if no match under max_sad.
@@ -1260,7 +1289,7 @@ impl<C: ScreenCapture> ConnectSession<C> {
             return Err("没有模板".into());
         }
         let frame = self.capture.capture()?;
-        let grid = classify_board(&frame, &geo, &self.templates, self.max_sad);
+        let grid = classify_with_adaptive_fallback(&frame, &geo, &self.templates, self.max_sad);
         Ok((grid, frame))
     }
 
@@ -1328,7 +1357,7 @@ impl<C: ScreenCapture> ConnectSession<C> {
             return ev;
         }
 
-        let grid = classify_board(&frame, &geo, &self.templates, self.max_sad);
+        let grid = classify_with_adaptive_fallback(&frame, &geo, &self.templates, self.max_sad);
 
         // Stable-frame gate: require `stable_frames` identical classifications.
         let same_as_pending = self.pending_grid.as_ref() == Some(&grid);

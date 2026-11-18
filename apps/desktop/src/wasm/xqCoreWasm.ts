@@ -1,0 +1,199 @@
+export interface WasmValidateSetupResult {
+  ok: boolean;
+  valid: boolean;
+  reason?: string;
+  hasBothGenerals: boolean;
+  generalsFacing: boolean;
+  inactiveCampInCheck?: 'red' | 'black';
+  redCheck: boolean;
+  blackCheck: boolean;
+}
+
+export interface WasmAdjudicateResult {
+  ok: boolean;
+  repetitionCount: number;
+  isThreefoldRepetition: boolean;
+  perpetualCheckViolator?: 'red' | 'black';
+  naturalHalfmoves: number;
+  isDrawBy60Moves: boolean;
+  insufficientMaterial: boolean;
+}
+
+export interface WasmPositionKeysResult {
+  ok: boolean;
+  exactHex: string;
+  mirrorHex: string;
+  isSymmetric: boolean;
+}
+
+export interface WasmLegalMovesResult {
+  ok: boolean;
+  moves: string[];
+  inCheck: boolean;
+  insufficientMaterial: boolean;
+}
+
+interface XqWasmExports {
+  memory: WebAssembly.Memory;
+  xq_wasm_alloc: (len: number) => number;
+  xq_wasm_dealloc: (ptr: number, len: number) => void;
+  xq_wasm_call: (
+    opPtr: number,
+    opLen: number,
+    reqPtr: number,
+    reqLen: number,
+  ) => bigint;
+}
+
+let instanceExports: XqWasmExports | null = null;
+let initPromise: Promise<boolean> | null = null;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function bindInstance(inst: WebAssembly.Instance): boolean {
+  const exp = inst.exports as unknown as Partial<XqWasmExports>;
+  if (
+    !(exp.memory instanceof WebAssembly.Memory) ||
+    typeof exp.xq_wasm_alloc !== 'function' ||
+    typeof exp.xq_wasm_dealloc !== 'function' ||
+    typeof exp.xq_wasm_call !== 'function'
+  ) {
+    return false;
+  }
+  instanceExports = exp as XqWasmExports;
+  return true;
+}
+
+export async function initXqWasmFromBytes(bytes: BufferSource): Promise<boolean> {
+  if (instanceExports) return true;
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  return bindInstance(instance);
+}
+
+export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
+  if (instanceExports) return true;
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    try {
+      if (typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
+        return false;
+      }
+      if (typeof WebAssembly.instantiateStreaming === 'function') {
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) return false;
+          const ct = resp.headers.get('content-type') || '';
+          if (ct.includes('application/wasm')) {
+            const { instance } = await WebAssembly.instantiateStreaming(resp, {});
+            return bindInstance(instance);
+          }
+          const buf = await resp.arrayBuffer();
+          return await initXqWasmFromBytes(buf);
+        } catch {
+          const resp = await fetch(url);
+          if (!resp.ok) return false;
+          const buf = await resp.arrayBuffer();
+          return await initXqWasmFromBytes(buf);
+        }
+      }
+      const resp = await fetch(url);
+      if (!resp.ok) return false;
+      const buf = await resp.arrayBuffer();
+      return await initXqWasmFromBytes(buf);
+    } catch {
+      return false;
+    }
+  })();
+  return initPromise;
+}
+
+export function isXqWasmReady(): boolean {
+  return instanceExports !== null;
+}
+
+export function invokeWasmRaw<T extends { ok?: boolean }>(
+  op: string,
+  payload: unknown,
+): T | null {
+  const exp = instanceExports;
+  if (!exp) return null;
+
+  const opBytes = encoder.encode(op);
+  const reqBytes = encoder.encode(JSON.stringify(payload));
+  const opPtr = exp.xq_wasm_alloc(opBytes.length);
+  const reqPtr = exp.xq_wasm_alloc(reqBytes.length);
+
+  try {
+    // Re-read memory.buffer after every allocation in case memory grew.
+    new Uint8Array(exp.memory.buffer, opPtr, opBytes.length).set(opBytes);
+    new Uint8Array(exp.memory.buffer, reqPtr, reqBytes.length).set(reqBytes);
+
+    const packed = exp.xq_wasm_call(
+      opPtr,
+      opBytes.length,
+      reqPtr,
+      reqBytes.length,
+    );
+    const outPtr = Number((packed >> 32n) & 0xffffffffn);
+    const outLen = Number(packed & 0xffffffffn);
+    try {
+      const jsonStr = decoder.decode(
+        new Uint8Array(exp.memory.buffer, outPtr, outLen),
+      );
+      const parsed = JSON.parse(jsonStr) as T;
+      if (!parsed || parsed.ok !== true) return null;
+      return parsed;
+    } finally {
+      exp.xq_wasm_dealloc(outPtr, outLen);
+    }
+  } catch {
+    return null;
+  } finally {
+    exp.xq_wasm_dealloc(opPtr, opBytes.length);
+    exp.xq_wasm_dealloc(reqPtr, reqBytes.length);
+  }
+}
+
+export function wasmValidateSetup(fen: string): WasmValidateSetupResult | null {
+  return invokeWasmRaw<WasmValidateSetupResult>('validate_setup', { fen });
+}
+
+export function wasmLegalMoves(fen: string): WasmLegalMovesResult | null {
+  return invokeWasmRaw<WasmLegalMovesResult>('legal_moves', { fen });
+}
+
+export function wasmHasInsufficientMaterial(fen: string): boolean | null {
+  const res = wasmLegalMoves(fen);
+  return res ? res.insufficientMaterial : null;
+}
+
+export function wasmAdjudicateHistory(
+  startFen: string,
+  movesUci: string[],
+): WasmAdjudicateResult | null {
+  return invokeWasmRaw<WasmAdjudicateResult>('adjudicate_history', {
+    startFen,
+    movesUci,
+  });
+}
+
+export function wasmFormatWxf(fen: string, uci: string): string | null {
+  const res = invokeWasmRaw<{ ok: boolean; wxf: string }>('format_wxf', {
+    fen,
+    uci,
+  });
+  return res ? res.wxf : null;
+}
+
+export function wasmParseWxf(fen: string, token: string): string | null {
+  const res = invokeWasmRaw<{ ok: boolean; uci: string }>('parse_wxf', {
+    fen,
+    token,
+  });
+  return res ? res.uci : null;
+}
+
+export function wasmPositionKeys(fen: string): WasmPositionKeysResult | null {
+  return invokeWasmRaw<WasmPositionKeysResult>('position_keys', { fen });
+}

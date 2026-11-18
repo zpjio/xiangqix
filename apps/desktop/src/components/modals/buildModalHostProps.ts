@@ -212,6 +212,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
     onUpdateConnectState: a.connect.handleUpdateConnectState,
     onPullConnectMove: a.connect.handlePullConnectMove,
+    onOpenImageImport: () => a.onOpenModal('fen-pgn', { importMode: 'image', ioTab: 'import' }),
     onTriggerHint: a.gameplay.handleTriggerHint,
     onStatus: a.onStatus,
     onToggleLiveAnalysis: a.onToggleLiveAnalysis,

@@ -203,14 +203,44 @@ pub fn classify_gray_frame(
             need_w, need_h, frame.width, frame.height
         ));
     }
-    let (grid, sads) = classify_board_with_sad(frame, geo, templates, max_sad);
-    let (piece_count, empty_count) = count_pieces(&grid);
+    let (raw_grid, sads) = classify_board_with_sad(frame, geo, templates, max_sad);
+    let (raw_piece_count, raw_empty_count) = count_pieces(&raw_grid);
+    let (target_tw, target_th) = geo.sample_size();
+    let has_scaled_template = templates.iter().any(|t| {
+        t.image.width >= 7
+            && t.image.height >= 7
+            && (t.image.width != target_tw || t.image.height != target_th)
+    });
+
+    let (grid, piece_count, empty_count, confidence) =
+        if raw_piece_count < min_pieces || has_scaled_template {
+            let (adaptive_grid, adaptive_conf) =
+                crate::classify_board_adaptive(frame, geo, templates, max_sad, 0.68);
+            let (adaptive_count, adaptive_empty) = count_pieces(&adaptive_grid);
+            if adaptive_count > raw_piece_count {
+                (adaptive_grid, adaptive_count, adaptive_empty, adaptive_conf)
+            } else {
+                (
+                    raw_grid,
+                    raw_piece_count,
+                    raw_empty_count,
+                    confidence_from_sads(&raw_grid, &sads, max_sad),
+                )
+            }
+        } else {
+            (
+                raw_grid,
+                raw_piece_count,
+                raw_empty_count,
+                confidence_from_sads(&raw_grid, &sads, max_sad),
+            )
+        };
+
     if piece_count < min_pieces {
         return Err(format!(
             "识别到的棋子过少（{piece_count}）。请确认是天天/JJ 等客户端截图、已采样对应平台模板，并检查原点/格宽。实体棋盘照片暂不支持。"
         ));
     }
-    let confidence = confidence_from_sads(&grid, &sads, max_sad);
     let fen = grid_to_fen(&grid, side);
     Ok(ClassifyImageResult {
         fen,

@@ -1,16 +1,16 @@
 //! Shared SQLite v2 persistence, soft-delete tombstones, multi-entity bookmarks,
 //! and conflict-preserving offline changeset sync (XiangqiX).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use xq_pgn::{Game, MoveTree, PgnDialect};
-use xq_rules::START_FEN;
+use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
 pub const HISTORY_CAP: usize = 200;
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +176,18 @@ pub struct SyncApplySummary {
     pub deleted_bookmarks: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionSearchHitDto {
+    pub game_id: i64,
+    pub matched_ply: i64,
+    pub matched_node_id: String,
+    pub is_mirrored: bool,
+    pub next_uci: Option<String>,
+    pub next_move_notation: Option<String>,
+    pub comment: Option<String>,
+}
+
 pub struct StorageDb {
     conn: Connection,
 }
@@ -216,7 +228,7 @@ impl StorageDb {
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
-            ver < SCHEMA_VERSION && has_games > 0
+            ver < 2 && has_games > 0
         };
         if needs_backup {
             let mut bak_os = path.as_os_str().to_os_string();
@@ -277,6 +289,17 @@ impl StorageDb {
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS game_positions (
+                    game_id INTEGER NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    ply INTEGER NOT NULL,
+                    node_id TEXT NOT NULL,
+                    zobrist_hash INTEGER NOT NULL,
+                    next_uci TEXT NOT NULL DEFAULT '',
+                    comment TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (game_id, ordinal),
+                    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+                );
                 "#,
             )
             .map_err(|e| e.to_string())?;
@@ -305,6 +328,8 @@ impl StorageDb {
                 CREATE INDEX IF NOT EXISTS idx_games_revision ON games(revision);
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_type ON bookmarks(entity_type, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_revision ON bookmarks(revision);
+                CREATE INDEX IF NOT EXISTS idx_game_positions_zobrist
+                    ON game_positions(zobrist_hash);
                 "#,
             )
             .map_err(|e| e.to_string())?;
@@ -333,6 +358,42 @@ impl StorageDb {
                     params![uid, device_id, rev, id],
                 )
                 .map_err(|e| e.to_string())?;
+        }
+
+        // Backfill Zobrist position index for active games missing from `game_positions`.
+        let unindexed: Vec<(i64, String, String, String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, start_fen, moves_uci, COALESCE(tree_json, ''), headers_json FROM games WHERE deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM game_positions gp WHERE gp.game_id = games.id)",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        if !unindexed.is_empty() {
+            self.with_savepoint("sp_backfill_positions", || {
+                for (gid, start_fen, moves_uci, tree_json, headers_json) in &unindexed {
+                    let tree_opt = if tree_json.trim().is_empty() {
+                        None
+                    } else {
+                        Some(tree_json.as_str())
+                    };
+                    self.reindex_game_positions(
+                        *gid,
+                        start_fen,
+                        moves_uci,
+                        tree_opt,
+                        headers_json,
+                    )?;
+                }
+                Ok(())
+            })?;
         }
 
         self.conn
@@ -655,6 +716,13 @@ impl StorageDb {
             if n == 0 {
                 return Err(format!("对局不存在：{existing}"));
             }
+            self.reindex_game_positions(
+                existing,
+                &start_fen,
+                &moves_uci,
+                tree_json.as_deref(),
+                &headers_json,
+            )?;
             existing
         } else {
             let uuid = match game.uuid.filter(|s| !s.trim().is_empty()) {
@@ -704,6 +772,7 @@ impl StorageDb {
         if n == 0 {
             return Err(format!("对局不存在：{id}"));
         }
+        self.remove_game_positions(id)?;
         Ok(())
     }
 
@@ -1110,6 +1179,7 @@ impl StorageDb {
                                     params![del_ts, g.updated_at, rev, g.device_id, local_id],
                                 )
                                 .map_err(|e| e.to_string())?;
+                            self.remove_game_positions(local_id)?;
                             summary.deleted_games += 1;
                         }
                     } else if local.deleted_at.is_none()
@@ -1241,7 +1311,15 @@ impl StorageDb {
                 ],
             )
             .map_err(|e| e.to_string())?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.reindex_game_positions(
+            id,
+            row.start_fen,
+            row.moves_uci,
+            row.tree_json,
+            row.headers_json,
+        )?;
+        Ok(id)
     }
 
     fn insert_sync_game(&self, g: &SyncGameEntry, rev: i64) -> Result<(), String> {
@@ -1283,6 +1361,10 @@ impl StorageDb {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        if g.deleted_at.is_none() {
+            let id = self.conn.last_insert_rowid();
+            self.reindex_game_positions(id, &g.start_fen, &g.moves_uci, tree_opt, &g.headers_json)?;
+        }
         Ok(())
     }
 
@@ -1324,6 +1406,13 @@ impl StorageDb {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        self.reindex_game_positions(
+            local_id,
+            &g.start_fen,
+            &g.moves_uci,
+            tree_opt,
+            &g.headers_json,
+        )?;
         Ok(())
     }
 
@@ -1349,10 +1438,436 @@ impl StorageDb {
                         params![ts, rev, id],
                     )
                     .map_err(|e| e.to_string())?;
+                self.remove_game_positions(id)?;
             }
         }
         Ok(())
     }
+
+    fn remove_game_positions(&self, game_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM game_positions WHERE game_id = ?1",
+                params![game_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn reindex_game_positions(
+        &self,
+        game_id: i64,
+        start_fen: &str,
+        moves_uci: &str,
+        tree_json: Option<&str>,
+        headers_json: &str,
+    ) -> Result<(), String> {
+        self.remove_game_positions(game_id)?;
+        let rows = extract_indexed_positions(start_fen, moves_uci, tree_json, headers_json);
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "INSERT INTO game_positions (game_id, ordinal, ply, node_id, zobrist_hash, next_uci, comment) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            stmt.execute(params![
+                game_id,
+                row.ordinal,
+                row.ply,
+                row.node_id,
+                row.zobrist_hash,
+                row.next_uci,
+                row.comment,
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Search stored games by Zobrist hash (including horizontal mirror symmetry).
+    pub fn search_by_position(
+        &self,
+        fen: &str,
+        source: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PositionSearchHitDto>, String> {
+        let pos = Position::from_fen(fen)?;
+        let (exact_u64, mirror_u64, _is_sym) = pos.canonical_zobrist();
+        let exact_i64 = exact_u64 as i64;
+        let mirror_i64 = mirror_u64 as i64;
+        let cap = limit.clamp(1, 500);
+
+        let mut sql = String::from(
+            r#"
+            SELECT gp.game_id, gp.ply, gp.node_id, gp.zobrist_hash, gp.next_uci, gp.comment
+            FROM game_positions gp
+            JOIN games g ON g.id = gp.game_id
+            WHERE g.deleted_at IS NULL
+              AND gp.zobrist_hash IN (?1, ?2)
+            "#,
+        );
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> =
+            vec![Box::new(exact_i64), Box::new(mirror_i64)];
+        if let Some(src) = source.filter(|s| !s.is_empty() && *s != "all") {
+            sql.push_str(" AND g.source = ?3");
+            args.push(Box::new(src.to_string()));
+        }
+        sql.push_str(
+            " ORDER BY gp.game_id ASC, CASE WHEN gp.zobrist_hash = ?1 THEN 0 ELSE 1 END ASC, gp.ordinal ASC",
+        );
+
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            args.iter().map(|a| a.as_ref()).collect();
+        let raw_rows = stmt
+            .query_map(params_ref.as_slice(), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut seen_games = HashSet::new();
+        let mut hits = Vec::new();
+        for (game_id, ply, node_id, hash, next_uci, comment) in raw_rows {
+            if !seen_games.insert(game_id) {
+                continue;
+            }
+            let is_mirrored = hash != exact_i64;
+            let raw_mv = if next_uci.trim().is_empty() {
+                None
+            } else {
+                Move::from_uci(next_uci.trim())
+            };
+            let effective_mv = raw_mv.map(|mv| {
+                if is_mirrored {
+                    mirror_move_horizontal(mv)
+                } else {
+                    mv
+                }
+            });
+            let next_move_notation = effective_mv.and_then(|mv| pos.format_wxf(mv).ok());
+            let out_next_uci = effective_mv.map(|mv| mv.to_uci());
+            let clean_comment = comment.trim().to_string();
+            hits.push(PositionSearchHitDto {
+                game_id,
+                matched_ply: ply,
+                matched_node_id: node_id,
+                is_mirrored,
+                next_uci: out_next_uci,
+                next_move_notation,
+                comment: if clean_comment.is_empty() {
+                    None
+                } else {
+                    Some(clean_comment)
+                },
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            a.is_mirrored
+                .cmp(&b.is_mirrored)
+                .then_with(|| {
+                    a.next_move_notation
+                        .is_none()
+                        .cmp(&b.next_move_notation.is_none())
+                })
+                .then_with(|| a.matched_ply.cmp(&b.matched_ply))
+                .then_with(|| a.game_id.cmp(&b.game_id))
+        });
+        hits.truncate(cap);
+        Ok(hits)
+    }
+}
+
+struct IndexedPosRow {
+    ordinal: i64,
+    ply: i64,
+    node_id: String,
+    zobrist_hash: i64,
+    next_uci: String,
+    comment: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactPosJson {
+    row: i64,
+    col: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactNodeJson {
+    from: CompactPosJson,
+    to: CompactPosJson,
+    #[serde(default)]
+    comment: Option<String>,
+    #[serde(default)]
+    children_ids: Vec<String>,
+}
+
+fn default_compact_root_id() -> String {
+    "root".to_string()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactMoveTreeJson {
+    #[serde(default = "default_compact_root_id")]
+    root_id: String,
+    #[serde(default)]
+    root_children_ids: Vec<String>,
+    #[serde(default)]
+    nodes: BTreeMap<String, CompactNodeJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactMoveItemJson {
+    from: CompactPosJson,
+    to: CompactPosJson,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+fn compact_coords_to_move(from: &CompactPosJson, to: &CompactPosJson) -> Option<Move> {
+    if !(0..=9).contains(&from.row)
+        || !(0..=8).contains(&from.col)
+        || !(0..=9).contains(&to.row)
+        || !(0..=8).contains(&to.col)
+    {
+        return None;
+    }
+    let f = Square::new(from.col as u8, (9 - from.row) as u8)?;
+    let t = Square::new(to.col as u8, (9 - to.row) as u8)?;
+    Some(Move { from: f, to: t })
+}
+
+fn mirror_move_horizontal(mv: Move) -> Move {
+    Move {
+        from: Square::new(FILES - 1 - mv.from.file, mv.from.rank).unwrap(),
+        to: Square::new(FILES - 1 - mv.to.file, mv.to.rank).unwrap(),
+    }
+}
+
+fn dfs_rust_tree(
+    by_id: &HashMap<usize, &xq_pgn::MoveNode>,
+    root_id: usize,
+    node_id: usize,
+    pos: Position,
+    visited: &mut HashSet<usize>,
+    out: &mut Vec<IndexedPosRow>,
+) {
+    if !visited.insert(node_id) {
+        return;
+    }
+    let Some(node) = by_id.get(&node_id).copied() else {
+        return;
+    };
+    let next_uci = node
+        .children
+        .first()
+        .and_then(|cid| by_id.get(cid))
+        .and_then(|c| c.uci.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let compact_node_id = if node_id == root_id {
+        "root".to_string()
+    } else {
+        format!("rn_{node_id}")
+    };
+    out.push(IndexedPosRow {
+        ordinal: out.len() as i64,
+        ply: node.ply as i64,
+        node_id: compact_node_id,
+        zobrist_hash: pos.zobrist_hash() as i64,
+        next_uci,
+        comment: node.comment.as_deref().unwrap_or("").trim().to_string(),
+    });
+    for &child_id in &node.children {
+        let Some(child) = by_id.get(&child_id).copied() else {
+            continue;
+        };
+        let Some(uci) = child.uci.as_deref().and_then(Move::from_uci) else {
+            continue;
+        };
+        let mut next_pos = pos.clone();
+        if next_pos.apply(uci).is_ok() {
+            dfs_rust_tree(by_id, root_id, child_id, next_pos, visited, out);
+        }
+    }
+}
+
+fn dfs_compact_tree(
+    tree: &CompactMoveTreeJson,
+    node_id: &str,
+    ply: i64,
+    pos: Position,
+    visited: &mut HashSet<String>,
+    out: &mut Vec<IndexedPosRow>,
+) {
+    if !visited.insert(node_id.to_string()) {
+        return;
+    }
+    let (children, comment) = if node_id == tree.root_id {
+        (tree.root_children_ids.as_slice(), String::new())
+    } else if let Some(n) = tree.nodes.get(node_id) {
+        (
+            n.children_ids.as_slice(),
+            n.comment.as_deref().unwrap_or("").trim().to_string(),
+        )
+    } else {
+        return;
+    };
+    let next_uci = children
+        .first()
+        .and_then(|cid| tree.nodes.get(cid))
+        .and_then(|c| compact_coords_to_move(&c.from, &c.to))
+        .map(|m| m.to_uci())
+        .unwrap_or_default();
+    let out_node_id = if node_id == tree.root_id {
+        "root".to_string()
+    } else {
+        node_id.to_string()
+    };
+    out.push(IndexedPosRow {
+        ordinal: out.len() as i64,
+        ply,
+        node_id: out_node_id,
+        zobrist_hash: pos.zobrist_hash() as i64,
+        next_uci,
+        comment,
+    });
+    for cid in children {
+        let Some(child) = tree.nodes.get(cid) else {
+            continue;
+        };
+        let Some(mv) = compact_coords_to_move(&child.from, &child.to) else {
+            continue;
+        };
+        let mut next_pos = pos.clone();
+        if next_pos.apply(mv).is_ok() {
+            dfs_compact_tree(tree, cid, ply + 1, next_pos, visited, out);
+        }
+    }
+}
+
+fn extract_indexed_positions(
+    start_fen: &str,
+    moves_uci: &str,
+    tree_json: Option<&str>,
+    headers_json: &str,
+) -> Vec<IndexedPosRow> {
+    let headers = parse_headers_json(headers_json);
+    let tree_raw = tree_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("X-XiangqiX-MoveTree")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    if let Some(raw) = tree_raw {
+        if let Ok(tree) = serde_json::from_str::<MoveTree>(raw) {
+            let base = Position::from_fen(&tree.root_fen)
+                .or_else(|_| Position::from_fen(start_fen))
+                .unwrap_or_else(|_| Position::start());
+            let mut by_id = HashMap::new();
+            for n in &tree.nodes {
+                by_id.insert(n.id, n);
+            }
+            let mut out = Vec::new();
+            let mut visited = HashSet::new();
+            dfs_rust_tree(
+                &by_id,
+                tree.root_id,
+                tree.root_id,
+                base,
+                &mut visited,
+                &mut out,
+            );
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        if let Ok(compact) = serde_json::from_str::<CompactMoveTreeJson>(raw) {
+            let base = Position::from_fen(start_fen).unwrap_or_else(|_| Position::start());
+            let mut out = Vec::new();
+            let mut visited = HashSet::new();
+            let root_id = compact.root_id.clone();
+            dfs_compact_tree(&compact, &root_id, 0, base, &mut visited, &mut out);
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+
+    let mut step_moves: Vec<(Move, String)> = Vec::new();
+    for tok in moves_uci.split_whitespace() {
+        if let Some(mv) = Move::from_uci(tok.trim()) {
+            step_moves.push((mv, String::new()));
+        }
+    }
+    if step_moves.is_empty() {
+        if let Some(raw_moves) = headers.get("X-XiangqiX-MovesData") {
+            if let Ok(items) = serde_json::from_str::<Vec<CompactMoveItemJson>>(raw_moves) {
+                for item in items {
+                    if let Some(mv) = compact_coords_to_move(&item.from, &item.to) {
+                        step_moves
+                            .push((mv, item.comment.as_deref().unwrap_or("").trim().to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pos = Position::from_fen(start_fen).unwrap_or_else(|_| Position::start());
+    let mut out = Vec::with_capacity(step_moves.len() + 1);
+    out.push(IndexedPosRow {
+        ordinal: 0,
+        ply: 0,
+        node_id: "root".to_string(),
+        zobrist_hash: pos.zobrist_hash() as i64,
+        next_uci: step_moves
+            .first()
+            .map(|(m, _)| m.to_uci())
+            .unwrap_or_default(),
+        comment: String::new(),
+    });
+    for (idx, (mv, comment)) in step_moves.iter().enumerate() {
+        if pos.apply(*mv).is_err() {
+            break;
+        }
+        let ply = (idx + 1) as i64;
+        out.push(IndexedPosRow {
+            ordinal: out.len() as i64,
+            ply,
+            node_id: format!("m_{ply}"),
+            zobrist_hash: pos.zobrist_hash() as i64,
+            next_uci: step_moves
+                .get(idx + 1)
+                .map(|(m, _)| m.to_uci())
+                .unwrap_or_default(),
+            comment: comment.clone(),
+        });
+    }
+    out
 }
 
 struct NewGameRow<'a> {
@@ -1786,5 +2301,123 @@ mod tests {
         let plain_ids = db.import_pgn(plain_pgn, Some("library".into())).unwrap();
         let plain_rec = db.get_game(plain_ids[0]).unwrap();
         assert!(plain_rec.tree_json.trim().is_empty());
+    }
+
+    #[test]
+    fn zobrist_position_search_matches_exact_mirrored_trees_and_migration() {
+        let path = unique_temp_path("zobrist_v3");
+        {
+            // Simulate a v2 DB that has rows without `game_positions`.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE games (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL CHECK(source IN ('history','library')),
+                    origin TEXT NOT NULL DEFAULT 'played',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    red TEXT NOT NULL DEFAULT '',
+                    black TEXT NOT NULL DEFAULT '',
+                    event TEXT NOT NULL DEFAULT '',
+                    date TEXT NOT NULL DEFAULT '',
+                    result TEXT NOT NULL DEFAULT '*',
+                    start_fen TEXT NOT NULL,
+                    moves_uci TEXT NOT NULL DEFAULT '',
+                    ply_count INTEGER NOT NULL DEFAULT 0,
+                    headers_json TEXT NOT NULL DEFAULT '{}',
+                    review_json TEXT NOT NULL DEFAULT '',
+                    uuid TEXT NOT NULL DEFAULT 'u-legacy-1',
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    deleted_at INTEGER,
+                    device_id TEXT NOT NULL DEFAULT 'dev-1',
+                    tree_json TEXT
+                );
+                INSERT INTO games (source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count)
+                VALUES ('library', 'user', 0, 1000, 1000, '王', '李', 'v2迁入局', '2026.01.01', '*', 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1', 'h2e2 h9g7', 2);
+                PRAGMA user_version = 2;
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = StorageDb::open(&path).unwrap();
+
+        // CompactMoveTree stored in tree_json (branch: 1. b2e2 ... and variation 1... b9c7).
+        let compact_tree = serde_json::json!({
+            "rootId": "root",
+            "rootChildrenIds": ["n1"],
+            "nodes": {
+                "n1": {
+                    "id": "n1",
+                    "parentId": "root",
+                    "ply": 1,
+                    "from": { "row": 7, "col": 1 },
+                    "to": { "row": 7, "col": 4 },
+                    "comment": "左中炮",
+                    "childrenIds": ["n2"]
+                },
+                "n2": {
+                    "id": "n2",
+                    "parentId": "n1",
+                    "ply": 2,
+                    "from": { "row": 0, "col": 1 },
+                    "to": { "row": 2, "col": 2 },
+                    "comment": "正马应对",
+                    "childrenIds": []
+                }
+            }
+        })
+        .to_string();
+        let tree_game = db
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(false),
+                red: Some("甲".into()),
+                black: Some("乙".into()),
+                event: Some("紧凑变例树".into()),
+                date: None,
+                result: Some("*".into()),
+                start_fen: None,
+                moves_uci: vec!["b2e2".into(), "b9c7".into()],
+                headers: None,
+                review_json: None,
+                tree_json: Some(compact_tree),
+            })
+            .unwrap();
+
+        // Query position after Red played 炮二平五 (h2e2).
+        // Should match legacy v2 game EXACTLY at ply 1 (next_move_notation = "马8进7")
+        // AND compact_tree game MIRRORED at ply 1 (next_move_notation = "马8进7" mirrored from "马2进3").
+        let mut pos_after_h2e2 = Position::start();
+        pos_after_h2e2
+            .apply(Move::from_uci("h2e2").unwrap())
+            .unwrap();
+        let hits = db
+            .search_by_position(&pos_after_h2e2.to_fen(), None, 50)
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(!hits[0].is_mirrored);
+        assert_eq!(hits[0].matched_ply, 1);
+        assert_eq!(hits[0].next_move_notation.as_deref(), Some("马8进7"));
+
+        assert!(hits[1].is_mirrored);
+        assert_eq!(hits[1].game_id, tree_game.id);
+        assert_eq!(hits[1].matched_node_id, "n1");
+        assert_eq!(hits[1].next_move_notation.as_deref(), Some("马8进7"));
+        assert_eq!(hits[1].comment.as_deref(), Some("左中炮"));
+
+        // Soft delete hides hits immediately.
+        db.delete_game(tree_game.id).unwrap();
+        let after_del = db
+            .search_by_position(&pos_after_h2e2.to_fen(), None, 50)
+            .unwrap();
+        assert_eq!(after_del.len(), 1);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

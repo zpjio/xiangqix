@@ -20,6 +20,14 @@ import {
   SetupValidationResult,
 } from '../types/xiangqi';
 import {
+  isXqWasmReady,
+  wasmAdjudicateHistory,
+  wasmFormatWxf,
+  wasmHasInsufficientMaterial,
+  wasmParseWxf,
+  wasmValidateSetup,
+} from '../wasm/xqCoreWasm';
+import {
   playCheckChimeSound,
   playCheckmateGongSound,
   playInvalidWarningSound,
@@ -644,6 +652,18 @@ export function hasAnyLegalMoves(
   return false;
 }
 
+function posToUciLocal(pos: Position): string {
+  return `${String.fromCharCode(97 + pos.col)}${9 - pos.row}`;
+}
+
+function uciToPosLocal(sq: string): Position | null {
+  if (sq.length < 2) return null;
+  const col = sq.charCodeAt(0) - 97;
+  const rank = Number.parseInt(sq.slice(1), 10);
+  if (col < 0 || col > 8 || Number.isNaN(rank) || rank < 0 || rank > 9) return null;
+  return { row: 9 - rank, col };
+}
+
 // 标准现代简体象棋记谱法（如：炮二平五、马8进7、前车进一）
 export function formatChineseMoveNotation(
   piece: Piece,
@@ -651,6 +671,13 @@ export function formatChineseMoveNotation(
   to: Position,
   boardPieces?: Piece[],
 ): string {
+  if (boardPieces && isXqWasmReady()) {
+    const wxf = wasmFormatWxf(
+      piecesToFen(boardPieces, piece.camp),
+      `${posToUciLocal(from)}${posToUciLocal(to)}`,
+    );
+    if (wxf) return wxf;
+  }
   const isRed = piece.camp === 'red';
   const char = PIECE_LABELS[piece.camp][piece.type].simplified;
   const fromRoad = isRed ? RED_ROAD_NUMERALS[from.col] : String(from.col + 1);
@@ -790,6 +817,10 @@ export function getPositionKeyFromPieces(pieces: Piece[], turn: Camp = 'red'): s
 }
 
 export function hasInsufficientAttackingMaterial(pieces: Piece[]): boolean {
+  if (isXqWasmReady()) {
+    const res = wasmHasInsufficientMaterial(piecesToFen(pieces, 'red'));
+    if (res !== null) return res;
+  }
   for (let i = 0; i < pieces.length; i++) {
     const t = pieces[i].type;
     if (t === 'chariot' || t === 'horse' || t === 'cannon' || t === 'soldier') {
@@ -877,6 +908,18 @@ export function validateSetupPosition(
   pieces: Piece[],
   setupTurn: Camp
 ): SetupValidationResult {
+  if (isXqWasmReady()) {
+    const res = wasmValidateSetup(piecesToFen(pieces, setupTurn));
+    if (res) {
+      return {
+        isValid: res.valid,
+        reason: res.reason ?? null,
+        hasBothGenerals: res.hasBothGenerals,
+        generalsFacing: res.generalsFacing,
+        inactiveCampInCheck: res.inactiveCampInCheck ?? null,
+      };
+    }
+  }
   const redGen = pieces.find((p) => p.camp === 'red' && p.type === 'general');
   const blackGen = pieces.find((p) => p.camp === 'black' && p.type === 'general');
   const hasBothGenerals = Boolean(redGen && blackGen);
@@ -947,6 +990,23 @@ export function computeDrawRuleStatus(
   currentPly: number
 ): DrawRuleStatus {
   const clampedPly = Math.max(0, Math.min(moves.length, currentPly));
+  if (isXqWasmReady()) {
+    const uciMoves = moves
+      .slice(0, clampedPly)
+      .map((m) => `${posToUciLocal(m.from)}${posToUciLocal(m.to)}`);
+    const res = wasmAdjudicateHistory(piecesToFen(basePieces, baseTurn), uciMoves);
+    if (res) {
+      return {
+        halfmoveNoCapture: res.naturalHalfmoves,
+        noCaptureRounds: Math.floor(res.naturalHalfmoves / 2),
+        repetitionCount: res.repetitionCount,
+        canClaim60MoveDraw: res.isDrawBy60Moves,
+        canClaimRepetitionDraw: res.isThreefoldRepetition,
+        perpetualCheckCamp: res.perpetualCheckViolator ?? null,
+        canClaimInsufficientDraw: res.insufficientMaterial,
+      };
+    }
+  }
   const currentPieces =
     clampedPly === 0 ? basePieces : moves[clampedPly - 1]?.piecesSnapshot || basePieces;
   const canClaimInsufficientDraw = hasInsufficientAttackingMaterial(currentPieces);
@@ -1472,6 +1532,19 @@ export function resolvePgnMoveToken(
   const norm = normalizePgnMoveToken(cleanWord);
   if (!/^[前中后一二三四五帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) {
     return null;
+  }
+  if (isXqWasmReady()) {
+    const uci = wasmParseWxf(piecesToFen(pieces, camp), cleanWord);
+    if (uci && uci.length >= 4) {
+      const from = uciToPosLocal(uci.slice(0, 2));
+      const to = uciToPosLocal(uci.slice(2, 4));
+      if (from && to) {
+        const moving = getPieceAt(pieces, from.row, from.col);
+        if (moving && moving.camp === camp) {
+          return { piece: moving, to };
+        }
+      }
+    }
   }
   return matchPieceCandidatesForChineseToken(norm, camp, pieces, grid);
 }

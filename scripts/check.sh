@@ -27,6 +27,13 @@ if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
     echo "==> play-vs-engine helpers"
     node "$ROOT/apps/desktop/scripts/check-play-vs-engine.mjs"
   fi
+  if [[ -f "$ROOT/apps/desktop/scripts/check-rules-parity.mjs" ]]; then
+    if [[ ! -f "$ROOT/apps/desktop/public/xq_wasm.wasm" ]] && [[ -x "$ROOT/scripts/build-wasm.sh" ]]; then
+      "$ROOT/scripts/build-wasm.sh"
+    fi
+    echo "==> rules WASM parity"
+    node "$ROOT/apps/desktop/scripts/check-rules-parity.mjs"
+  fi
 fi
 
 if command -v flutter >/dev/null 2>&1 && [[ -f "$ROOT/apps/mobile/pubspec.yaml" ]]; then

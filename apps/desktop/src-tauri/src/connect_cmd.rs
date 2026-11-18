@@ -2,21 +2,26 @@
 //! Windows + `win32-capture`: real HWND capture / click. Otherwise MockCapture.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{
+    ipc::{Channel, Response},
+    AppHandle, State,
+};
 use xq_connect_win::{
     allocate_user_scheme_dir, builtin_platforms, classify_gray_frame,
     classify_image_gray_with_scheme, count_pieces, decode_image_bytes, default_user_schemes_root,
-    delete_scheme_dir, detect_connect_targets, evaluate_scheme_health, export_scheme_zip,
-    filter_windows_for_platform, find_platform_windows, geometry_from_a0_i9, import_scheme_zip,
-    infer_opening_from_grid, list_scheme_dirs, list_top_windows, load_scheme_pack,
-    origin_from_a0_center, pick_lbutton_edge, platform_by_id, resolve_or_estimate_geometry,
-    save_manifest, screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ClassifyImageResult,
-    ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput,
-    MockCapture, MoveGesture, PickPoll, SchemeHealthLevel, SchemeHealthReport, SchemeManifest,
-    Template, Win32BoardInput, Win32Capture, WindowInfo,
+    delete_scheme_dir, detect_connect_targets, detect_host_capabilities, evaluate_scheme_health,
+    export_scheme_zip, filter_windows_for_platform, find_platform_windows, geometry_from_a0_i9,
+    import_scheme_zip, infer_opening_from_grid, list_scheme_dirs, list_top_windows,
+    load_scheme_pack, origin_from_a0_center, pick_lbutton_edge, platform_by_id,
+    resolve_or_estimate_geometry, save_manifest, screen_to_client_xy, window_info_for_hwnd,
+    BoardGeometry, ClassifyImageResult, ConnectCapabilityReport, ConnectEvent, ConnectSchemeMeta,
+    ConnectSession, DynCapture, GrayImage, MockBoardInput, MockCapture, MoveGesture, PickPoll,
+    SchemeHealthLevel, SchemeHealthReport, SchemeManifest, Template, Win32BoardInput, Win32Capture,
+    WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +49,7 @@ pub struct ConnectState {
     pub schemes_root: Arc<Mutex<PathBuf>>,
     pub user_schemes_root: Arc<Mutex<PathBuf>>,
     pub capture_mode: Arc<Mutex<String>>,
+    pub subscribe_gen: Arc<AtomicU64>,
     pick: Arc<Mutex<PickArmed>>,
 }
 
@@ -54,6 +60,7 @@ impl Default for ConnectState {
             schemes_root: Arc::new(Mutex::new(xq_connect_win::default_schemes_root())),
             user_schemes_root: Arc::new(Mutex::new(default_user_schemes_root())),
             capture_mode: Arc::new(Mutex::new("mock".into())),
+            subscribe_gen: Arc::new(AtomicU64::new(0)),
             pick: Arc::new(Mutex::new(PickArmed {
                 mode: PickMode::None,
                 wait_release: false,
@@ -403,6 +410,11 @@ fn attach_hwnd(state: &ConnectState, hwnd: usize) -> Result<String, String> {
         *mode = "mock".into();
         Ok(format!("已记录「{title}」({hwnd:#x}) · 当前为 MockCapture"))
     }
+}
+
+#[tauri::command]
+pub fn connect_get_capabilities() -> ConnectCapabilityReport {
+    detect_host_capabilities()
 }
 
 #[tauri::command]
@@ -948,11 +960,49 @@ pub fn connect_start(state: State<'_, ConnectState>) -> Result<String, String> {
 
 #[tauri::command]
 pub fn connect_stop(state: State<'_, ConnectState>) -> Result<(), String> {
+    state.subscribe_gen.fetch_add(1, Ordering::SeqCst);
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     if let Some(session) = guard.as_mut() {
         session.stop();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn connect_subscribe_events(
+    state: State<'_, ConnectState>,
+    on_event: Channel<Vec<ConnectEventDto>>,
+) -> Result<u64, String> {
+    ensure_session(&state)?;
+    let my_gen = state.subscribe_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let state_bg = state.inner().clone();
+    std::thread::spawn(move || loop {
+        if state_bg.subscribe_gen.load(Ordering::SeqCst) != my_gen {
+            break;
+        }
+        let (active, sleep_ms, batch): (bool, u64, Vec<ConnectEventDto>) = {
+            let Ok(mut guard) = state_bg.session.lock() else {
+                break;
+            };
+            let Some(session) = guard.as_mut() else {
+                break;
+            };
+            if !session.active {
+                (false, 200, Vec::new())
+            } else {
+                let events: Vec<ConnectEventDto> = session.poll().into_iter().map(to_dto).collect();
+                (true, session.mintime_ms, events)
+            }
+        };
+        if !active || state_bg.subscribe_gen.load(Ordering::SeqCst) != my_gen {
+            break;
+        }
+        if !batch.is_empty() && on_event.send(batch).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(sleep_ms.clamp(120, 500)));
+    });
+    Ok(my_gen)
 }
 
 #[tauri::command]
@@ -1653,6 +1703,27 @@ pub fn connect_preview_frame(state: State<'_, ConnectState>) -> Result<PreviewDt
         preview_data_url: Some(format!("data:image/png;base64,{b64}")),
         mean_luma: mean,
     })
+}
+
+/// Binary PNG preview over Tauri Response (zero base64 overhead).
+#[tauri::command]
+pub async fn connect_preview_frame_bytes(
+    state: State<'_, ConnectState>,
+    max_side: Option<u32>,
+) -> Result<Response, String> {
+    let state = state.inner().clone();
+    let png = tauri::async_runtime::spawn_blocking(move || {
+        ensure_session(&state)?;
+        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("no session")?;
+        let frame = session
+            .capture_frame()
+            .map_err(|e| format!("截屏失败: {e}"))?;
+        xq_connect_win::gray_to_png_bytes(&frame, max_side.unwrap_or(240).clamp(64, 1280))
+    })
+    .await
+    .map_err(|e| format!("预览捕获任务失败：{e}"))??;
+    Ok(Response::new(png))
 }
 
 #[tauri::command]

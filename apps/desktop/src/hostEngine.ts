@@ -3,15 +3,12 @@
  */
 import {
   analyzeFen,
-  analyzeFenStream,
-  analyzeSecondaryFenStream,
+  analyzeFenChannel,
+  analyzeSecondaryFenChannel,
   getEngineInstallStatus,
   installRecommendedEngine,
   isTauriRuntime,
-  onEngineError,
-  onEngineInfo,
   onEngineInstallProgress,
-  onSecondaryEngineInfo,
   openPikafishReleasePage,
   probeEngine,
   setEngineConfig,
@@ -102,9 +99,8 @@ async function startSlotLiveAnalysis(
   }
 
   const stopFn = slot === 'primary' ? stopEngine : stopSecondaryEngine;
-  const subscribeInfo = slot === 'primary' ? onEngineInfo : onSecondaryEngineInfo;
-  const startStreamFn =
-    slot === 'primary' ? analyzeFenStream : analyzeSecondaryFenStream;
+  const startChannelFn =
+    slot === 'primary' ? analyzeFenChannel : analyzeSecondaryFenChannel;
 
   let active = true;
   let streamGen: number | null = null;
@@ -131,49 +127,49 @@ async function startSlotLiveAnalysis(
   await stopFn();
 
   const flushTimer = window.setInterval(flush, 80);
-  const unInfo = await subscribeInfo((payload) => {
-    if (!active) return;
-    if (payload.fen && payload.fen !== fen) return;
-    if (
-      streamGen !== null &&
-      payload.gen !== undefined &&
-      payload.gen !== streamGen
-    ) {
-      return;
-    }
-    const lines = payload.lines.map((l, i) =>
-      i === 0 && (l.hashfull == null || l.hashfull === 0) && payload.hashfull
-        ? { ...l, hashfull: payload.hashfull ?? undefined }
-        : l,
-    );
-    pendingRaw = { gen: payload.gen, lines };
-    if (!hasFlushedFirst) {
-      flush();
-    }
-  });
-
-  let unError: (() => void) | undefined;
-  unError = await onEngineError((err) => {
-    if (!active || err.slot !== slot) return;
-    if (streamGen !== null && err.gen !== streamGen) return;
-    active = false;
-    window.clearInterval(flushTimer);
-    unInfo();
-    unError?.();
-    opts.onError?.(err.message || "引擎意外退出");
-  });
 
   try {
     const mode = opts.mode ?? 'depth';
     const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
-    streamGen = await startStreamFn({
-      fen,
-      multipv: opts.multipv ?? (slot === 'primary' ? 3 : 1),
-      ponder: false,
-      thinktype,
-      thinkdepth: opts.thinkdepth ?? 24,
-      movetimeMs: opts.moveTimeMs ?? 3000,
-    });
+    streamGen = await startChannelFn(
+      {
+        fen,
+        multipv: opts.multipv ?? (slot === 'primary' ? 3 : 1),
+        ponder: false,
+        thinktype,
+        thinkdepth: opts.thinkdepth ?? 24,
+        movetimeMs: opts.moveTimeMs ?? 3000,
+      },
+      {
+        onInfo: (payload) => {
+          if (!active) return;
+          if (payload.fen && payload.fen !== fen) return;
+          if (
+            streamGen !== null &&
+            payload.gen !== undefined &&
+            payload.gen !== streamGen
+          ) {
+            return;
+          }
+          const lines = payload.lines.map((l, i) =>
+            i === 0 && (l.hashfull == null || l.hashfull === 0) && payload.hashfull
+              ? { ...l, hashfull: payload.hashfull ?? undefined }
+              : l,
+          );
+          pendingRaw = { gen: payload.gen, lines };
+          if (!hasFlushedFirst) {
+            flush();
+          }
+        },
+        onError: (err) => {
+          if (!active || err.slot !== slot) return;
+          if (streamGen !== null && err.gen !== streamGen) return;
+          active = false;
+          window.clearInterval(flushTimer);
+          opts.onError?.(err.message || "引擎意外退出");
+        },
+      },
+    );
     // Flush any early valid frame that arrived right before invoke resolved.
     if (pendingRaw && !hasFlushedFirst) {
       flush();
@@ -181,16 +177,12 @@ async function startSlotLiveAnalysis(
   } catch (err) {
     active = false;
     window.clearInterval(flushTimer);
-    unInfo();
-    unError();
     throw err;
   }
 
   return () => {
     active = false;
     window.clearInterval(flushTimer);
-    unInfo();
-    unError();
     void stopFn();
   };
 }

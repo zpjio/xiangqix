@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 pub use xq_storage::{
-    BookmarkRecord, BookmarkUpsert, GameRecord, GameUpsert, GamesListFilter, StorageDb,
-    SyncApplySummary, SyncChangeset,
+    BookmarkRecord, BookmarkUpsert, GameRecord, GameUpsert, GamesListFilter, PositionSearchHitDto,
+    StorageDb, SyncApplySummary, SyncChangeset,
 };
 
 #[derive(Clone, Default)]
@@ -275,4 +275,22 @@ pub fn sync_import_changeset_file(
         serde_json::from_str(&text).map_err(|e| format!("同步变更包格式错误：{e}"))?;
     let summary = with_db(&app, &state, |db| db.apply_changeset(&cs))?;
     Ok(Some(summary))
+}
+
+#[tauri::command]
+pub async fn games_search_position(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    fen: String,
+    source: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<PositionSearchHitDto>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| {
+            db.search_by_position(&fen, source.as_deref(), limit.unwrap_or(200))
+        })
+    })
+    .await
+    .map_err(|e| format!("局面索引检索任务失败：{e}"))?
 }

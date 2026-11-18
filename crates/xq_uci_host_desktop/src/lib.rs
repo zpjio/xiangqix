@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod os_guard;
+
 pub use xq_uci_wire::EngineProtocol;
 use xq_uci_wire::{parse_line, BestMove, EngineLine, EngineOption, Info};
 
@@ -181,8 +183,10 @@ impl EngineHost {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        os_guard::configure_command_before_spawn(&mut cmd);
 
         let mut child = cmd.spawn()?;
+        os_guard::bind_child_after_spawn(&child);
         let stdout = child
             .stdout
             .take()
@@ -995,5 +999,30 @@ done
         assert!(content.contains("setoption threads 4"), "{content}");
         assert!(content.contains("uccinewgame"), "{content}");
         assert!(content.contains("go time 150 movestogo 1"), "{content}");
+    }
+
+    #[test]
+    fn os_guard_binds_child_lifecycle_without_error() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "sleep 2"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 3 127.0.0.1 >NUL"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        os_guard::configure_command_before_spawn(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn test child");
+        os_guard::bind_child_after_spawn(&child);
+        assert!(child.try_wait().expect("try_wait").is_none());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

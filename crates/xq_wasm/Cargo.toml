@@ -1,0 +1,15 @@
+[package]
+name = "xq_wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Zero-CLI WebAssembly bridge exposing xq_rules and xq_pgn as single source of truth"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xq_pgn = { path = "../xq_pgn" }
+xq_rules = { path = "../xq_rules" }

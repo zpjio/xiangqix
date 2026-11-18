@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { applyMoveFen, connectPoll, connectStop, isTauriRuntime } from '../engineBridge';
+import {
+  applyMoveFen,
+  connectPoll,
+  connectStop,
+  connectSubscribeEvents,
+  isTauriRuntime,
+} from '../engineBridge';
 import { boardFen, moveToUci, parseUciMove } from '../fenAdapter';
 import type { PendingConnectMove } from '../sessionLoad';
 import type { Camp, ExternalConnectState, MoveTreeState, Piece, Position, WorkspaceMode } from '../types/xiangqi';
@@ -91,45 +97,43 @@ export function useConnectController({
     ],
   );
 
-  // Poll backend connect stream and enqueue moves without mutating board inside multi-event loop
+  // Subscribe to backend connect channel push stream without periodic empty polling
   useEffect(() => {
     if (!connectState.connected || !isTauriRuntime()) return;
     let cancelled = false;
-    const tick = async () => {
+    let unsubscribe: (() => void) | undefined;
+    void (async () => {
       try {
-        const events = await connectPoll();
-        if (cancelled || !events?.length) return;
-        let enqueued = false;
-        for (const ev of events) {
-          const pending: PendingConnectMove = {
-            uci: ev.uci ?? undefined,
-            fen: ev.fen ?? undefined,
-            message: ev.message ?? undefined,
-          };
-          if (ev.kind === 'move' || ev.uci || ev.fen) {
-            pendingConnectRef.current.push(pending);
-            enqueued = true;
+        unsubscribe = await connectSubscribeEvents((events) => {
+          if (cancelled || !events.length) return;
+          let enqueued = false;
+          for (const ev of events) {
+            const pending: PendingConnectMove = {
+              uci: ev.uci ?? undefined,
+              fen: ev.fen ?? undefined,
+              message: ev.message ?? undefined,
+            };
+            if (ev.kind === 'move' || ev.uci || ev.fen) {
+              pendingConnectRef.current.push(pending);
+              enqueued = true;
+            }
+            if (ev.message) setStatusMessage(ev.message);
           }
-          if (ev.message) setStatusMessage(ev.message);
-        }
-        if (enqueued) {
-          setDrainPaused(false);
-          setUnreadConnectCount(pendingConnectRef.current.length);
-          if (workspaceRef.current !== 'study') {
-            setStatusMessage('外部连线有新着，切回「拆棋复盘」将自动同步');
+          if (enqueued) {
+            setDrainPaused(false);
+            setUnreadConnectCount(pendingConnectRef.current.length);
+            if (workspaceRef.current !== 'study') {
+              setStatusMessage('外部连线有新着，切回「拆棋复盘」将自动同步');
+            }
           }
-        }
+        });
       } catch {
-        /* ignore transient poll errors */
+        /* ignore transient subscription errors */
       }
-    };
-    const id = window.setInterval(() => {
-      void tick();
-    }, 500);
-    void tick();
+    })();
     return () => {
       cancelled = true;
-      window.clearInterval(id);
+      unsubscribe?.();
     };
   }, [connectState.connected, workspaceRef, setStatusMessage]);
 

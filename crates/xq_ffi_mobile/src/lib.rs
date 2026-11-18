@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xq_pgn::MoveTree;
-use xq_rules::{Color, Move, PieceKind, Position, Square, FILES, RANKS};
+use xq_rules::{adjudicate_history, Color, Move, PieceKind, Position, Square, FILES, RANKS};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +60,52 @@ struct ParsePgnOut {
     moves: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidateSetupOut {
+    ok: bool,
+    valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdjudicateReq {
+    start_fen: String,
+    moves_uci: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdjudicateOut {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repetition_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_threefold_repetition: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    perpetual_check_violator: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    natural_halfmoves: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_draw_by_60_moves: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    insufficient_material: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FormatWxfOut {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wxf: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -301,6 +347,141 @@ pub fn parse_pgn_json_str(pgn: &str) -> String {
     serde_json::to_string(&out).unwrap_or_default()
 }
 
+pub fn validate_setup_json_str(fen: &str) -> String {
+    let out = match Position::from_fen(fen) {
+        Ok(pos) => match pos.validate_setup() {
+            Ok(()) => ValidateSetupOut {
+                ok: true,
+                valid: true,
+                error: None,
+            },
+            Err(e) => ValidateSetupOut {
+                ok: true,
+                valid: false,
+                error: Some(e),
+            },
+        },
+        Err(e) => ValidateSetupOut {
+            ok: false,
+            valid: false,
+            error: Some(e),
+        },
+    };
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+pub fn adjudicate_history_json_str(req_json: &str) -> String {
+    let req: AdjudicateReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => {
+            return serde_json::to_string(&AdjudicateOut {
+                ok: false,
+                repetition_count: None,
+                is_threefold_repetition: None,
+                perpetual_check_violator: None,
+                natural_halfmoves: None,
+                is_draw_by_60_moves: None,
+                insufficient_material: None,
+                error: Some(format!("bad request: {e}")),
+            })
+            .unwrap_or_default()
+        }
+    };
+    let start = match Position::from_fen(&req.start_fen) {
+        Ok(p) => p,
+        Err(e) => {
+            return serde_json::to_string(&AdjudicateOut {
+                ok: false,
+                repetition_count: None,
+                is_threefold_repetition: None,
+                perpetual_check_violator: None,
+                natural_halfmoves: None,
+                is_draw_by_60_moves: None,
+                insufficient_material: None,
+                error: Some(e),
+            })
+            .unwrap_or_default()
+        }
+    };
+    let mut moves = Vec::with_capacity(req.moves_uci.len());
+    for u in &req.moves_uci {
+        let Some(mv) = Move::from_uci(u.trim()) else {
+            return serde_json::to_string(&AdjudicateOut {
+                ok: false,
+                repetition_count: None,
+                is_threefold_repetition: None,
+                perpetual_check_violator: None,
+                natural_halfmoves: None,
+                is_draw_by_60_moves: None,
+                insufficient_material: None,
+                error: Some(format!("invalid uci move: {u}")),
+            })
+            .unwrap_or_default();
+        };
+        moves.push(mv);
+    }
+    let out = match adjudicate_history(&start, &moves) {
+        Ok(st) => {
+            let mut end = start;
+            for mv in &moves {
+                let _ = end.apply(*mv);
+            }
+            AdjudicateOut {
+                ok: true,
+                repetition_count: Some(st.repetition_count),
+                is_threefold_repetition: Some(st.is_threefold_repetition),
+                perpetual_check_violator: st.perpetual_check_violator.map(|c| match c {
+                    Color::Red => "red",
+                    Color::Black => "black",
+                }),
+                natural_halfmoves: Some(st.natural_halfmoves),
+                is_draw_by_60_moves: Some(st.is_draw_by_60_moves),
+                insufficient_material: Some(end.has_insufficient_material()),
+                error: None,
+            }
+        }
+        Err(e) => AdjudicateOut {
+            ok: false,
+            repetition_count: None,
+            is_threefold_repetition: None,
+            perpetual_check_violator: None,
+            natural_halfmoves: None,
+            is_draw_by_60_moves: None,
+            insufficient_material: None,
+            error: Some(e),
+        },
+    };
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+pub fn format_wxf_json_str(fen: &str, uci: &str) -> String {
+    let out = match (Position::from_fen(fen), Move::from_uci(uci.trim())) {
+        (Ok(pos), Some(mv)) => match pos.format_wxf(mv) {
+            Ok(wxf) => FormatWxfOut {
+                ok: true,
+                wxf: Some(wxf),
+                error: None,
+            },
+            Err(e) => FormatWxfOut {
+                ok: false,
+                wxf: None,
+                error: Some(e),
+            },
+        },
+        (Err(e), _) => FormatWxfOut {
+            ok: false,
+            wxf: None,
+            error: Some(e),
+        },
+        (_, None) => FormatWxfOut {
+            ok: false,
+            wxf: None,
+            error: Some("invalid uci move".into()),
+        },
+    };
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
 /// # Safety
 /// `fen_ptr` must be a valid NUL-terminated UTF-8 C string or null.
 #[no_mangle]
@@ -380,11 +561,67 @@ pub unsafe extern "C" fn xq_mobile_parse_pgn_json(pgn_ptr: *const c_char) -> *mu
 }
 
 /// # Safety
-/// `ptr` must be either null or a pointer previously returned by `xq_mobile_*_json`.
+/// `ptr` must be either null or a pointer previously returned by `xq_mobile_*_json` / `xq_*_json`.
 #[no_mangle]
 pub unsafe extern "C" fn xq_mobile_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
+    }
+}
+
+/// # Safety
+/// `fen_ptr` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn xq_validate_setup_json(fen_ptr: *const c_char) -> *mut c_char {
+    match read_cstr(fen_ptr) {
+        Ok(fen) => CString::new(validate_setup_json_str(&fen))
+            .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"nul"}"#).unwrap())
+            .into_raw(),
+        Err(e) => to_cstring_ptr(&ValidateSetupOut {
+            ok: false,
+            valid: false,
+            error: Some(e),
+        }),
+    }
+}
+
+/// # Safety
+/// `req_json_ptr` must be a valid NUL-terminated UTF-8 JSON C string (`{startFen, movesUci}`).
+#[no_mangle]
+pub unsafe extern "C" fn xq_adjudicate_history_json(req_json_ptr: *const c_char) -> *mut c_char {
+    match read_cstr(req_json_ptr) {
+        Ok(req) => CString::new(adjudicate_history_json_str(&req))
+            .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"nul"}"#).unwrap())
+            .into_raw(),
+        Err(e) => to_cstring_ptr(&AdjudicateOut {
+            ok: false,
+            repetition_count: None,
+            is_threefold_repetition: None,
+            perpetual_check_violator: None,
+            natural_halfmoves: None,
+            is_draw_by_60_moves: None,
+            insufficient_material: None,
+            error: Some(e),
+        }),
+    }
+}
+
+/// # Safety
+/// `fen_ptr` and `uci_ptr` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn xq_format_wxf_json(
+    fen_ptr: *const c_char,
+    uci_ptr: *const c_char,
+) -> *mut c_char {
+    match (read_cstr(fen_ptr), read_cstr(uci_ptr)) {
+        (Ok(fen), Ok(uci)) => CString::new(format_wxf_json_str(&fen, &uci))
+            .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"nul"}"#).unwrap())
+            .into_raw(),
+        (Err(e), _) | (_, Err(e)) => to_cstring_ptr(&FormatWxfOut {
+            ok: false,
+            wxf: None,
+            error: Some(e),
+        }),
     }
 }
 
@@ -447,5 +684,40 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["moves"], serde_json::json!(["h2e2", "h9g7"]));
+    }
+
+    #[test]
+    fn extended_c_abi_setup_adjudicate_and_format_wxf() {
+        let facing = CString::new("4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1").unwrap();
+        let sp = unsafe { xq_validate_setup_json(facing.as_ptr()) };
+        let sv: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(sp) }.to_str().unwrap()).unwrap();
+        unsafe { xq_mobile_free_string(sp) };
+        assert_eq!(sv["ok"], true);
+        assert_eq!(sv["valid"], false);
+
+        let adj_req = CString::new(
+            serde_json::json!({
+                "startFen": "4ka3/R8/9/3R5/9/9/9/9/9/5K3 w - - 0 1",
+                "movesUci": ["d6e6", "e9d9", "e6d6", "d9e9", "d6e6", "e9d9", "e6d6", "d9e9"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ap = unsafe { xq_adjudicate_history_json(adj_req.as_ptr()) };
+        let av: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ap) }.to_str().unwrap()).unwrap();
+        unsafe { xq_mobile_free_string(ap) };
+        assert_eq!(av["ok"], true);
+        assert_eq!(av["perpetualCheckViolator"], "red");
+
+        let start = CString::new(START_FEN).unwrap();
+        let uci = CString::new("h2e2").unwrap();
+        let wp = unsafe { xq_format_wxf_json(start.as_ptr(), uci.as_ptr()) };
+        let wv: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(wp) }.to_str().unwrap()).unwrap();
+        unsafe { xq_mobile_free_string(wp) };
+        assert_eq!(wv["ok"], true);
+        assert_eq!(wv["wxf"], "炮二平五");
     }
 }

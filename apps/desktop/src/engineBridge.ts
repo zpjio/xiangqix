@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type AnalysisLine = {
@@ -332,6 +332,161 @@ export async function analyzeFenStream(opts: {
       thinkdepth: opts.thinkdepth ?? 24,
       movetime_ms: opts.movetimeMs ?? 3000,
     },
+  });
+}
+
+export type EngineChannelCallbacks = {
+  onInfo: (payload: {
+    slot?: string;
+    gen?: number;
+    fen?: string;
+    lines: AnalysisLine[];
+    hashfull?: number | null;
+  }) => void;
+  onBestmove?: (payload: {
+    slot: string;
+    gen: number;
+    fen: string;
+    bestmove: string;
+    ponder?: string | null;
+  }) => void;
+  onError?: (payload: {
+    slot: string;
+    gen: number;
+    fen: string;
+    message: string;
+  }) => void;
+};
+
+type RawStreamLine = {
+  multipv: number;
+  depth: number;
+  seldepth?: number;
+  score_cp: number;
+  nodes: number;
+  nps?: number | null;
+  time_ms?: number | null;
+  hashfull: number | null;
+  pv: string;
+  bestmove: string;
+};
+
+type RawEngineChannelEvent =
+  | {
+      kind: "info";
+      slot?: string;
+      gen?: number;
+      fen?: string;
+      lines: RawStreamLine[];
+      hashfull: number | null;
+    }
+  | {
+      kind: "bestmove";
+      slot: string;
+      gen: number;
+      fen: string;
+      bestmove: string;
+      ponder?: string | null;
+    }
+  | {
+      kind: "error";
+      slot: string;
+      gen: number;
+      fen: string;
+      message: string;
+    };
+
+function createEngineChannel(callbacks: EngineChannelCallbacks): Channel<RawEngineChannelEvent> {
+  const ch = new Channel<RawEngineChannelEvent>();
+  ch.onmessage = (ev) => {
+    if (ev.kind === "info") {
+      callbacks.onInfo({
+        slot: ev.slot,
+        gen: ev.gen,
+        fen: ev.fen,
+        hashfull: ev.hashfull,
+        lines: ev.lines.map((l) => ({
+          multipv: l.multipv,
+          depth: l.depth,
+          selDepth: l.seldepth ?? l.depth,
+          scoreCp: l.score_cp,
+          nodes: l.nodes,
+          nps: l.nps ?? null,
+          timeMs: l.time_ms ?? null,
+          hashfull: l.hashfull ?? undefined,
+          pv: l.pv,
+          bestmove: l.bestmove,
+        })),
+      });
+    } else if (ev.kind === "bestmove") {
+      callbacks.onBestmove?.({
+        slot: ev.slot,
+        gen: ev.gen,
+        fen: ev.fen,
+        bestmove: ev.bestmove,
+        ponder: ev.ponder ?? null,
+      });
+    } else if (ev.kind === "error") {
+      callbacks.onError?.({
+        slot: ev.slot,
+        gen: ev.gen,
+        fen: ev.fen,
+        message: ev.message,
+      });
+    }
+  };
+  return ch;
+}
+
+/** Point-to-point MultiPV streaming via Tauri v2 IPC Channel. */
+export async function analyzeFenChannel(
+  opts: {
+    fen: string;
+    multipv?: number;
+    ponder?: boolean;
+    thinktype?: number;
+    thinkdepth?: number;
+    movetimeMs?: number;
+  },
+  callbacks: EngineChannelCallbacks,
+): Promise<number> {
+  const onEvent = createEngineChannel(callbacks);
+  return invoke<number>("engine_analyze_channel", {
+    opts: {
+      fen: opts.fen,
+      multipv: opts.multipv ?? 3,
+      ponder: opts.ponder ?? false,
+      thinktype: opts.thinktype ?? 2,
+      thinkdepth: opts.thinkdepth ?? 24,
+      movetime_ms: opts.movetimeMs ?? 3000,
+    },
+    onEvent,
+  });
+}
+
+/** Secondary-slot MultiPV streaming via Tauri v2 IPC Channel. */
+export async function analyzeSecondaryFenChannel(
+  opts: {
+    fen: string;
+    multipv?: number;
+    ponder?: boolean;
+    thinktype?: number;
+    thinkdepth?: number;
+    movetimeMs?: number;
+  },
+  callbacks: EngineChannelCallbacks,
+): Promise<number> {
+  const onEvent = createEngineChannel(callbacks);
+  return invoke<number>("engine_secondary_analyze_channel", {
+    opts: {
+      fen: opts.fen,
+      multipv: opts.multipv ?? 1,
+      ponder: opts.ponder ?? false,
+      thinktype: opts.thinktype ?? 2,
+      thinkdepth: opts.thinkdepth ?? 24,
+      movetime_ms: opts.movetimeMs ?? 3000,
+    },
+    onEvent,
   });
 }
 
@@ -681,6 +836,32 @@ export async function gamesSavePgnText(
   }
 }
 
+export type PositionSearchHitDto = {
+  gameId: number;
+  matchedPly: number;
+  matchedNodeId: string;
+  isMirrored: boolean;
+  nextUci?: string | null;
+  nextMoveNotation?: string | null;
+  comment?: string | null;
+};
+
+export async function gamesSearchPosition(
+  fen: string,
+  opts?: { source?: string; limit?: number },
+): Promise<PositionSearchHitDto[] | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<PositionSearchHitDto[]>("games_search_position", {
+      fen,
+      source: opts?.source ?? null,
+      limit: opts?.limit ?? 200,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export type BookmarkEntityType = "game" | "position" | "opening" | "puzzle";
 
 export type BookmarkRecord = {
@@ -1018,6 +1199,27 @@ export type ConnectAutoSetupDto = {
   sideToMove: string;
 };
 
+export type ConnectCapabilityDto = {
+  os: string;
+  sessionType?: string | null;
+  tier: "full" | "vision_only" | string;
+  canPickWindow: boolean;
+  canCaptureLiveHwnd: boolean;
+  canAutoMove: boolean;
+  canClassifyScreenshot: boolean;
+  summary: string;
+  guidance: string;
+};
+
+export async function connectGetCapabilities(): Promise<ConnectCapabilityDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ConnectCapabilityDto>("connect_get_capabilities");
+  } catch {
+    return null;
+  }
+}
+
 export async function connectListPlatforms(): Promise<ConnectPlatformDto[]> {
   if (!inTauri()) {
     return [
@@ -1221,6 +1423,21 @@ export async function connectPreviewFrame(): Promise<ConnectPreviewDto | null> {
   }
 }
 
+/** Raw PNG bytes via Tauri Response (zero base64 serialization). */
+export async function connectPreviewFrameBytes(
+  maxSide = 240,
+): Promise<Uint8Array | null> {
+  if (!inTauri()) return null;
+  try {
+    const raw = await invoke<ArrayBuffer>("connect_preview_frame_bytes", {
+      maxSide,
+    });
+    return new Uint8Array(raw);
+  } catch {
+    return null;
+  }
+}
+
 export async function connectSetMintime(ms: number): Promise<void> {
   if (!inTauri()) return;
   try {
@@ -1375,6 +1592,23 @@ export async function connectPoll(): Promise<ConnectEventDto[]> {
   } catch {
     return [];
   }
+}
+
+export async function connectSubscribeEvents(
+  onBatch: (events: ConnectEventDto[]) => void,
+): Promise<() => void> {
+  if (!inTauri()) return () => undefined;
+  let active = true;
+  const onEvent = new Channel<ConnectEventDto[]>();
+  onEvent.onmessage = (batch) => {
+    if (active && Array.isArray(batch) && batch.length > 0) {
+      onBatch(batch);
+    }
+  };
+  await invoke<number>("connect_subscribe_events", { onEvent });
+  return () => {
+    active = false;
+  };
 }
 
 export async function connectPlayMove(uci: string): Promise<boolean> {

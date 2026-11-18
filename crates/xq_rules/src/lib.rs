@@ -784,7 +784,121 @@ pub fn adjudicate_history(start: &Position, moves: &[Move]) -> Result<DrawRuleSt
     })
 }
 
+const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+struct ZobristTable {
+    pieces: [[[u64; 90]; 7]; 2],
+    black_to_move: u64,
+}
+
+const fn build_zobrist_table() -> ZobristTable {
+    let mut seed: u64 = 0x5849_414E_4751_4958; // "XIANGQIX"
+    let mut pieces = [[[0u64; 90]; 7]; 2];
+    let mut c = 0;
+    while c < 2 {
+        let mut k = 0;
+        while k < 7 {
+            let mut sq = 0;
+            while sq < 90 {
+                seed = splitmix64(seed);
+                pieces[c][k][sq] = seed;
+                sq += 1;
+            }
+            k += 1;
+        }
+        c += 1;
+    }
+    seed = splitmix64(seed);
+    ZobristTable {
+        pieces,
+        black_to_move: seed,
+    }
+}
+
+const ZOBRIST: ZobristTable = build_zobrist_table();
+
+fn piece_kind_index(kind: PieceKind) -> usize {
+    match kind {
+        PieceKind::King => 0,
+        PieceKind::Advisor => 1,
+        PieceKind::Elephant => 2,
+        PieceKind::Knight => 3,
+        PieceKind::Rook => 4,
+        PieceKind::Cannon => 5,
+        PieceKind::Pawn => 6,
+    }
+}
+
 impl Position {
+    /// Deterministic 64-bit Zobrist hash of board occupancy and side to move.
+    pub fn zobrist_hash(&self) -> u64 {
+        let mut h: u64 = 0;
+        for (sq_idx, slot) in self.squares.iter().enumerate() {
+            if let Some(piece) = slot {
+                let c = match piece.color {
+                    Color::Red => 0,
+                    Color::Black => 1,
+                };
+                let k = piece_kind_index(piece.kind);
+                h ^= ZOBRIST.pieces[c][k][sq_idx];
+            }
+        }
+        if self.side_to_move == Color::Black {
+            h ^= ZOBRIST.black_to_move;
+        }
+        h
+    }
+
+    /// Return a horizontally mirrored copy of this position (`file -> 8 - file`).
+    pub fn mirror_horizontal(&self) -> Position {
+        let mut out = Position {
+            squares: [None; 90],
+            side_to_move: self.side_to_move,
+            halfmove_clock: self.halfmove_clock,
+            fullmove_number: self.fullmove_number,
+        };
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let src = Square::new(file, rank).unwrap();
+                let dst = Square::new(FILES - 1 - file, rank).unwrap();
+                out.set(dst, self.get(src));
+            }
+        }
+        out
+    }
+
+    /// Return `(exact_hash, mirror_hash, is_symmetric)` for fast symmetric position lookup.
+    pub fn canonical_zobrist(&self) -> (u64, u64, bool) {
+        let exact = self.zobrist_hash();
+        let mirror = self.mirror_horizontal().zobrist_hash();
+        (exact, mirror, exact == mirror)
+    }
+
+    /// True when neither side possesses any attacking piece (Rook/Knight/Cannon/Pawn)
+    /// and the side to move still has at least one legal move.
+    pub fn has_insufficient_material(&self) -> bool {
+        let mut has_red_king = false;
+        let mut has_black_king = false;
+        for p in self.squares.iter().flatten() {
+            match p.kind {
+                PieceKind::Rook | PieceKind::Knight | PieceKind::Cannon | PieceKind::Pawn => {
+                    return false;
+                }
+                PieceKind::King => match p.color {
+                    Color::Red => has_red_king = true,
+                    Color::Black => has_black_king = true,
+                },
+                PieceKind::Advisor | PieceKind::Elephant => {}
+            }
+        }
+        has_red_king && has_black_king && !self.legal_moves().is_empty()
+    }
+
     /// Validate setup legality: single king per palace, no facing kings, waiting side not in check,
     /// piece quotas, and geometric constraints for advisors/elephants/pawns.
     pub fn validate_setup(&self) -> Result<(), String> {
@@ -1413,5 +1527,29 @@ mod tests {
         let st_60 = adjudicate_history(&pos_draw, &simple_120).unwrap();
         assert_eq!(st_60.natural_halfmoves, 120);
         assert!(st_60.is_draw_by_60_moves);
+    }
+
+    #[test]
+    fn zobrist_mirror_and_insufficient_material() {
+        let start = Position::start();
+        assert_eq!(start.mirror_horizontal(), start);
+        let (exact_s, mirror_s, sym_s) = start.canonical_zobrist();
+        assert_eq!(exact_s, mirror_s);
+        assert!(sym_s);
+        assert!(!start.has_insufficient_material());
+
+        let mut p_right = start.clone();
+        p_right.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        let mut p_left = start.clone();
+        p_left.apply(Move::from_uci("b2e2").unwrap()).unwrap();
+        let (er, mr, sym_r) = p_right.canonical_zobrist();
+        assert!(!sym_r);
+        assert_ne!(er, mr);
+        assert_eq!(mr, p_left.zobrist_hash());
+
+        let insuff = Position::from_fen("2ba1k3/4a4/4b4/9/9/9/9/4B4/4A4/3AKAB2 w - - 0 1").unwrap();
+        assert!(insuff.has_insufficient_material());
+        let with_pawn = Position::from_fen("4k4/9/9/9/4P4/9/9/9/9/4K4 w - - 0 1").unwrap();
+        assert!(!with_pawn.has_insufficient_material());
     }
 }

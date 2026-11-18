@@ -21,12 +21,15 @@ HOST="$(uname -s)"
 if [[ "$HOST" == "Linux" ]] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists webkit2gtk-4.1; }; then
   echo "==> tauri build skipped (webkit2gtk-4.1 not found)"
   echo "    Install WebKitGTK/GTK dev packages, then re-run."
+elif [[ "$HOST" == MINGW* || "$HOST" == MSYS* || "$HOST" == CYGWIN* ]] && [[ "${XIANGQIX_NO_WIN32_CAPTURE:-0}" != "1" ]]; then
+  echo "==> npm run tauri build ($HOST, --features win32-capture)"
+  npm run tauri build -- --features win32-capture
+  echo "    Windows 正式安装包为 NSIS（免 WiX，已默认启用 win32-capture 真窗连线）。"
 else
   echo "==> npm run tauri build ($HOST)"
   npm run tauri build
   if [[ "$HOST" == MINGW* || "$HOST" == MSYS* || "$HOST" == CYGWIN* ]]; then
-    echo "    Windows 正式安装包为 NSIS（不需要 WiX）。"
-    echo "    如需真窗连线：npm run tauri build -- --features win32-capture"
+    echo "    Windows 正式安装包为 NSIS（已显式关闭 win32-capture）。"
   fi
 fi
 

@@ -15,6 +15,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
+import { useEngineTelemetry } from '../state/engineTelemetryStore';
 import {
   Camp,
   EngineInstallStatus,
@@ -115,15 +116,33 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onInsertMultiPVLine,
   onHoverMultiPVMove,
 }) => {
+  const liveTelemetry = useEngineTelemetry('primary');
+  const activeTelemetry =
+    liveTelemetry.depth > 0 || liveTelemetry.elapsedMs > 0 || liveTelemetry.nodes > 0
+      ? liveTelemetry
+      : streamTelemetry;
   const primaryLine = lines[0];
   const liveAnalysisHidden = workspace === 'play';
   const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
+  const isWaitingFirstLine = engineStatus === 'ready' && isAnalyzing && !primaryLine && !masked;
+  const [showLoadingSkeleton, setShowLoadingSkeleton] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isWaitingFirstLine) {
+      setShowLoadingSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowLoadingSkeleton(true);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [isWaitingFirstLine]);
 
   const formatScore = (cp: number) => (cp >= 0 ? `+${cp.toFixed(2)}` : cp.toFixed(2));
   const depthReached =
-    searchMode === 'depth' && streamTelemetry.depth >= targetDepth;
+    searchMode === 'depth' && activeTelemetry.depth >= targetDepth;
   const timeReached =
-    searchMode === 'movetime' && streamTelemetry.elapsedMs >= moveTimeMs;
+    searchMode === 'movetime' && activeTelemetry.elapsedMs >= moveTimeMs;
   const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
 
   const secondaryTop = secondaryLines[0];
@@ -142,12 +161,12 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
 
   const statusTooltip = !isAnalyzing
     ? '分析已暂停'
-    : `${engineFullName || engineLabel} · d=${streamTelemetry.depth}/${
-        streamTelemetry.selDepth || streamTelemetry.depth
-      }${streamTelemetry.nodes > 0 ? ` · ${formatNodeCount(streamTelemetry.nodes)} 节点` : ''}${
-        streamTelemetry.nps > 0 ? ` · ${streamTelemetry.nps}k/s` : ''
+    : `${engineFullName || engineLabel} · d=${activeTelemetry.depth}/${
+        activeTelemetry.selDepth || activeTelemetry.depth
+      }${activeTelemetry.nodes > 0 ? ` · ${formatNodeCount(activeTelemetry.nodes)} 节点` : ''}${
+        activeTelemetry.nps > 0 ? ` · ${activeTelemetry.nps}k/s` : ''
       }${primaryLine && primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · ${(
-        streamTelemetry.elapsedMs / 1000
+        activeTelemetry.elapsedMs / 1000
       ).toFixed(1)}s`;
 
   const renderPvCard = (
@@ -583,7 +602,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               </button>
             )}
           </div>
-        ) : !isAnalyzing || !primaryLine ? (
+        ) : !isAnalyzing ? (
           <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-[0.8125rem] xq-text-muted bg-[var(--xq-bg-canvas)]/40">
             <span className="truncate">
               {analysisBlockedReason
@@ -593,6 +612,50 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             <span className="text-xs font-mono-tabular shrink-0 opacity-75">
               待命中
             </span>
+          </div>
+        ) : !primaryLine ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-2.5 space-y-1.5"
+          >
+            <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 text-[0.8125rem]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="px-1.5 py-0.5 rounded text-xs bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] border border-[var(--xq-accent-jade)]/30 shrink-0 whitespace-nowrap">
+                  {engineLabel}
+                </span>
+                <span className="xq-text-secondary truncate">
+                  正在推演首层主变…
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 text-xs xq-text-muted">
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] animate-pulse"
+                  aria-hidden="true"
+                />
+                <span>推演中</span>
+              </div>
+            </div>
+
+            {showLoadingSkeleton && (
+              <div className="space-y-1.5" aria-hidden="true">
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="px-2.5 py-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/60 space-y-1.5 animate-pulse"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-4 h-4 rounded bg-[var(--xq-bg-elevated)] border xq-border shrink-0" />
+                        <span className="h-3.5 w-20 rounded bg-[var(--xq-bg-elevated)]" />
+                      </div>
+                      <span className="h-3.5 w-12 rounded bg-[var(--xq-bg-elevated)] shrink-0" />
+                    </div>
+                    <div className="h-3 w-4/5 rounded bg-[var(--xq-bg-elevated)]/80" />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : !compareMode ? (
           /* ==================== 单引擎标准模式 ==================== */
@@ -774,8 +837,12 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                         .map((line) => renderPvCard(line, 'secondary', false))}
                     </div>
                   ) : (
-                    <div className="py-1.5 text-xs xq-text-muted">
-                      副引擎正在同步当前局面推演…
+                    <div className="py-1.5 flex items-center gap-1.5 text-xs xq-text-muted">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-azure)] animate-pulse shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>副引擎正在同步当前局面推演…</span>
                     </div>
                   )}
                 </>

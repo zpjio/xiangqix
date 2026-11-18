@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_STUDY_METADATA } from '../constants/xiangqiConstants';
 import { countMatchingLibraryGames, lookupOpeningBookMatch } from '../data/openingBook';
+import { gamesSearchPosition, isTauriRuntime } from '../engineBridge';
 import type { GameReviewRuntime } from '../gameReview';
 import type { StudySnapshot } from '../studySession';
 import type {
@@ -19,8 +20,10 @@ import type {
   OpeningSourceMode,
   Piece,
   Position,
+  PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
+import { isBuiltinGameId } from '../utils/gameRecordMapper';
 import {
   computeMistakeDedupKey,
   createMistakeCardFromMove,
@@ -185,10 +188,87 @@ export function useOpeningAndMistakesController({
     () => countMatchingLibraryGames(libraryGames, activeMatchKeyword),
     [libraryGames, activeMatchKeyword],
   );
-  const positionSearchHits = useMemo(
-    () => (isOpeningContext ? searchLibraryByPosition(pieces, turn, libraryGames) : []),
-    [isOpeningContext, pieces, turn, libraryGames],
+  const tauriMode = isTauriRuntime();
+  const builtinLibraryGames = useMemo(
+    () => (tauriMode ? libraryGames.filter((g) => isBuiltinGameId(g.id)) : libraryGames),
+    [tauriMode, libraryGames],
   );
+  const libraryGameById = useMemo(
+    () => new Map(libraryGames.map((g) => [g.id, g])),
+    [libraryGames],
+  );
+  const builtinPositionHits = useMemo(
+    () => (isOpeningContext ? searchLibraryByPosition(pieces, turn, builtinLibraryGames) : []),
+    [isOpeningContext, pieces, turn, builtinLibraryGames],
+  );
+  const [dbPositionHits, setDbPositionHits] = useState<PositionSearchHit[]>([]);
+
+  useEffect(() => {
+    if (!tauriMode || !isOpeningContext) {
+      setDbPositionHits([]);
+      return;
+    }
+    let cancelled = false;
+    const currentFen = piecesToFen(pieces, turn);
+    void (async () => {
+      const rows = await gamesSearchPosition(currentFen, { limit: 300 });
+      if (cancelled || !rows) return;
+      const mapped: PositionSearchHit[] = [];
+      for (const row of rows) {
+        const game = libraryGameById.get(String(row.gameId));
+        if (!game) continue;
+        const nextNotation = row.nextMoveNotation ?? undefined;
+        const snippet =
+          row.comment && row.comment.trim()
+            ? row.comment.trim()
+            : nextNotation
+              ? row.matchedPly === 0
+                ? `起手变着：${nextNotation}`
+                : `第 ${row.matchedPly} 手后接走：${nextNotation}`
+              : row.matchedPly > 0
+                ? `匹配至第 ${row.matchedPly} 手末盘`
+                : game.description || game.opening;
+        mapped.push({
+          gameId: game.id,
+          game,
+          matchedPly: row.matchedPly,
+          matchedNodeId: row.matchedNodeId,
+          isMirrored: row.isMirrored,
+          nextMoveNotation: nextNotation,
+          contextSnippet: snippet,
+        });
+      }
+      setDbPositionHits(mapped);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tauriMode, isOpeningContext, pieces, turn, libraryGameById]);
+
+  const positionSearchHits = useMemo(() => {
+    if (!isOpeningContext) return [];
+    if (!tauriMode) return builtinPositionHits;
+    const merged: PositionSearchHit[] = [];
+    const seen = new Set<string>();
+    for (const h of dbPositionHits) {
+      if (seen.has(h.gameId)) continue;
+      seen.add(h.gameId);
+      merged.push(h);
+    }
+    for (const h of builtinPositionHits) {
+      if (seen.has(h.gameId)) continue;
+      seen.add(h.gameId);
+      merged.push(h);
+    }
+    merged.sort((a, b) => {
+      if (a.isMirrored !== b.isMirrored) return a.isMirrored ? 1 : -1;
+      const aHasNext = a.nextMoveNotation ? 0 : 1;
+      const bHasNext = b.nextMoveNotation ? 0 : 1;
+      if (aHasNext !== bHasNext) return aHasNext - bHasNext;
+      return a.matchedPly - b.matchedPly;
+    });
+    return merged;
+  }, [isOpeningContext, tauriMode, builtinPositionHits, dbPositionHits]);
 
   const personalOpeningTree = useMemo(
     () => buildPrivateOpeningTree(libraryGames, privateTreeFolderId),

@@ -39,19 +39,20 @@ cd apps/desktop && npx tauri icon app-icon-src/xq-logo-1024.png -o src-tauri/ico
 |------|------|
 | `.deb` / AppImage | `tauri.conf` bundle targets：`deb` + `appimage` |
 | 二进制 | `target/release/` 下主程序 |
+| 图形栈兼容 | 启动时若检测到 Wayland 或 NVIDIA 专有驱动且未显式覆盖，自动设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 避免 WebKitGTK DMABUF 白屏/崩溃；如需强制开启可设置 `XIANGQIX_FORCE_DMABUF=1` |
 
 CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri build`。
-（当前仓库 GitHub Actions 已停用，实际发版以本机 `./scripts/build-desktop.sh` 为准。）
+（若使用 GitHub Actions 三端矩阵，见 `.github/workflows/ci.yml` 的 `desktop-tauri`、`desktop-windows`、`desktop-macos`；本机发版可执行 `./scripts/build-desktop.sh`。）
 
 ## Windows
 
-- Runner / 本机：`npm run tauri build` → NSIS（`bundle.targets` 含 `nsis`；中文/英文可选向导，免 WiX）
+- Runner / 本机：`npm run tauri build -- --features win32-capture` → NSIS（`bundle.targets` 含 `nsis`；中文/英文可选向导，免 WiX；`build-desktop.sh` 与 CI 已默认开启 `win32-capture`）
 - `msi` 已移出默认 targets：非主渠道，且需要本机安装 WiX Toolset v3
-- 连线实验：`cargo build -p xq_connect_win --release --features win32-capture`（非正式 v1.0 功能）
+- 若需构建无 Win32 钩子的纯 Mock 版本：设置 `XIANGQIX_NO_WIN32_CAPTURE=1` 或不传 `--features win32-capture`
 
 ## macOS
 
-- 本机或 Apple runner：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）；公证另议。
+- CI `desktop-macos` / 本机：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）；签名与公证可在 CI 中配置 `APPLE_CERTIFICATE` / `APPLE_ID` 等 Secrets。
 
 ## 移动
 

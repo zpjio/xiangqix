@@ -9,6 +9,7 @@ export interface ConnectModalProps {
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
   onStatus?: (msg: string) => void;
   onPullConnectMove?: () => Promise<string>;
+  onOpenImageImport?: () => void;
 }
 
 export const ConnectModal: React.FC<ConnectModalProps> = ({
@@ -18,6 +19,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
   onSwitchWorkspace,
   onStatus,
   onPullConnectMove,
+  onOpenImageImport,
 }) => {
   return (
     <ConnectWizard
@@ -27,6 +29,7 @@ export const ConnectModal: React.FC<ConnectModalProps> = ({
       onConnectedEnterStudy={() => onSwitchWorkspace('study')}
       onStatus={onStatus}
       onPullOnce={onPullConnectMove}
+      onOpenImageImport={onOpenImageImport}
     />
   );
 };

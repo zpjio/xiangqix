@@ -22,6 +22,11 @@ import {
   stopSecondaryLiveAnalysis,
 } from '../hostEngine';
 import type { EngineProfilePref, EngineProtocolPref, DesktopPrefs } from '../prefs';
+import {
+  patchEngineElapsed,
+  publishEngineTelemetry,
+  resetEngineTelemetry,
+} from '../state/engineTelemetryStore';
 import type {
   Camp,
   EngineInstallStatus,
@@ -105,13 +110,10 @@ export function useEngineController({
   );
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
 
-  const [streamTelemetry, setStreamTelemetry] = useState({
-    depth: 0,
-    selDepth: 0,
-    nodes: 0,
-    nps: 0,
-    elapsedMs: 0,
-  });
+  const streamTelemetry = useMemo(
+    () => ({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 }),
+    [],
+  );
   const analysisStartedAtRef = useRef(0);
   const [multiPvData, setMultiPvData] = useState<{
     lines: MultiPVLine[];
@@ -424,12 +426,12 @@ export function useEngineController({
     if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study') {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
-      setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+      resetEngineTelemetry('primary');
       void stopLiveAnalysis();
       return;
     }
     analysisStartedAtRef.current = Date.now();
-    setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+    resetEngineTelemetry('primary');
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
@@ -442,16 +444,34 @@ export function useEngineController({
             moveTimeMs: engineMoveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
-              setAnalysisFen(data.fen);
-              setMultiPvData({ lines: data.lines, arrows: data.arrows });
               if (data.lines.length > 0) {
-                setStreamTelemetry({
+                publishEngineTelemetry('primary', {
                   depth: Math.max(...data.lines.map((l) => l.depth)),
                   selDepth: Math.max(...data.lines.map((l) => l.selDepth ?? l.depth)),
                   nodes: Math.max(...data.lines.map((l) => l.nodes ?? 0)),
                   nps: Math.max(...data.lines.map((l) => l.nps)),
+                  hashfull: Math.max(...data.lines.map((l) => l.hashfull ?? 0)),
                   elapsedMs: Date.now() - analysisStartedAtRef.current,
                 });
+              }
+              const prev = liveAnalysisRef.current;
+              const linesUnchanged =
+                prev.fen === data.fen &&
+                prev.lines.length === data.lines.length &&
+                prev.lines.every((p, idx) => {
+                  const n = data.lines[idx];
+                  return (
+                    p.multipv === n.multipv &&
+                    p.depth === n.depth &&
+                    p.scoreCp === n.scoreCp &&
+                    p.summaryText === n.summaryText &&
+                    p.pvMoves.length === n.pvMoves.length &&
+                    p.pvMoves.every((m, mi) => m === n.pvMoves[mi])
+                  );
+                });
+              if (!linesUnchanged) {
+                setAnalysisFen(data.fen);
+                setMultiPvData({ lines: data.lines, arrows: data.arrows });
               }
             },
             onError: (msg) => {
@@ -459,6 +479,7 @@ export function useEngineController({
               setIsAnalyzing(false);
               setMultiPvData({ lines: [], arrows: [] });
               setAnalysisFen('');
+              resetEngineTelemetry('primary');
               setStatusMessage(`主引擎异常退出：${msg}`);
             },
           });
@@ -468,6 +489,7 @@ export function useEngineController({
             setIsAnalyzing(false);
             setMultiPvData({ lines: [], arrows: [] });
             setAnalysisFen('');
+            resetEngineTelemetry('primary');
             setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');
           }
         }
@@ -496,10 +518,7 @@ export function useEngineController({
   useEffect(() => {
     if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study') return;
     const timer = window.setInterval(() => {
-      const elapsed = Date.now() - analysisStartedAtRef.current;
-      setStreamTelemetry((prev) =>
-        prev.elapsedMs === elapsed ? prev : { ...prev, elapsedMs: elapsed },
-      );
+      patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
     }, 500);
     return () => window.clearInterval(timer);
   }, [isAnalyzing, engineStatus, workspace]);
