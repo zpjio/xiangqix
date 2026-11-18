@@ -147,6 +147,17 @@ impl Win32Capture {
 }
 
 impl ScreenCapture for Win32Capture {
+    fn try_rebind(&mut self, hwnd: usize) -> bool {
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+            if IsWindow(hwnd as _) == 0 {
+                return false;
+            }
+        }
+        self.hwnd = hwnd;
+        true
+    }
+
     fn capture(&mut self) -> Result<GrayImage, String> {
         unsafe {
             let hwnd = self.hwnd as HWND;

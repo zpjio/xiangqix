@@ -438,6 +438,62 @@ function createEngineChannel(callbacks: EngineChannelCallbacks): Channel<RawEngi
   return ch;
 }
 
+type ReviewGameChannelRaw =
+  | {
+      event: "progress";
+      ply: number;
+      totalPlies: number;
+      redCp: number;
+      scoreCp: number;
+      bestmove: string;
+      depth?: number;
+      etaMs?: number | null;
+    }
+  | { event: "done" }
+  | { event: "error"; message: string };
+
+export async function engineReviewGameChannel(
+  args: {
+    startFen: string;
+    moves: string[];
+    thinktype?: number;
+    thinktimeSec?: number;
+    thinkdepth?: number;
+    movetimeMs?: number;
+  },
+  onProgress: (ev: Extract<ReviewGameChannelRaw, { event: "progress" }>) => void,
+): Promise<boolean> {
+  if (!inTauri()) return false;
+  const ch = new Channel<ReviewGameChannelRaw>();
+  let errored = false;
+  ch.onmessage = (ev) => {
+    if (ev.event === "progress") onProgress(ev);
+    if (ev.event === "error") errored = true;
+  };
+  try {
+    await invoke("engine_review_game_channel", {
+      args: {
+        startFen: args.startFen,
+        moves: args.moves,
+        opts: {
+          fen: args.startFen,
+          multipv: 1,
+          ponder: false,
+          thinktype: args.thinktype ?? 0,
+          thinktime_sec: args.thinktimeSec ?? 1,
+          thinkdepth: args.thinkdepth ?? 12,
+          movetime_ms: args.movetimeMs,
+          new_game: false,
+        },
+      },
+      onEvent: ch,
+    });
+    return !errored;
+  } catch {
+    return false;
+  }
+}
+
 /** Point-to-point MultiPV streaming via Tauri v2 IPC Channel. */
 export async function analyzeFenChannel(
   opts: {
@@ -708,6 +764,17 @@ export type GamesListFilter = {
   result?: string;
   date?: string;
   limit?: number;
+  offset?: number;
+};
+
+export type GameSummaryRecord = Omit<GameRecord, "reviewJson" | "treeJson">;
+
+export type OpeningMoveStatDto = {
+  uci: string;
+  count: number;
+  redWins: number;
+  draws: number;
+  blackWins: number;
 };
 
 export type GameUpsertPayload = {
@@ -727,6 +794,47 @@ export type GameUpsertPayload = {
   reviewJson?: string | null;
   treeJson?: string | null;
 };
+
+export async function gamesListSummaries(
+  filter?: GamesListFilter,
+): Promise<GameSummaryRecord[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<GameSummaryRecord[]>("games_list_summaries", {
+      filter: filter ?? null,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function gamesOpeningStats(
+  fen: string,
+  folderId?: string | null,
+): Promise<OpeningMoveStatDto[] | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<OpeningMoveStatDto[]>("games_opening_stats", {
+      fen,
+      folderId: folderId ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function libraryMigrateLocalCache(payload: {
+  folders: { id: string; name: string }[];
+  mistakeCards: { id: string; payloadJson: string }[];
+}): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("library_migrate_local_cache", { payload });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function gamesList(
   filter?: GamesListFilter,
@@ -855,7 +963,7 @@ export async function gamesSearchPosition(
     return await invoke<PositionSearchHitDto[]>("games_search_position", {
       fen,
       source: opts?.source ?? null,
-      limit: opts?.limit ?? 200,
+      limit: opts?.limit ?? 500,
     });
   } catch {
     return null;

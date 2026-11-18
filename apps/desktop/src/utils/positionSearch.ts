@@ -1,4 +1,5 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
+import { wasmPositionKeys } from '../wasm/xqCoreWasm';
 import {
   Camp,
   CompactMoveTreeNode,
@@ -14,6 +15,7 @@ import {
   getPieceAt,
   getPositionKeyFromPieces,
   parseFenToPieces,
+  piecesToFen,
   replayCompactMoves,
 } from './xiangqiRules';
 
@@ -33,6 +35,13 @@ interface IndexedGamePosition {
 }
 
 const indexedGameCache = new WeakMap<LibraryGameItem, IndexedGamePosition[]>();
+
+function positionKeyFromBoard(pieces: Piece[], turn: Camp): string {
+  const fen = piecesToFen(pieces, turn);
+  const wasm = wasmPositionKeys(fen);
+  if (wasm?.exactHex) return wasm.exactHex;
+  return getPositionKeyFromPieces(pieces, turn);
+}
 
 function stepPieces(
   pieces: Piece[],
@@ -214,9 +223,9 @@ export function searchLibraryByPosition(
   turn: Camp,
   games: LibraryGameItem[]
 ): PositionSearchHit[] {
-  const exactKey = getPositionKeyFromPieces(pieces, turn);
+  const exactKey = positionKeyFromBoard(pieces, turn);
   const mirroredPieces = mirrorPiecesHorizontally(pieces);
-  const mirroredKey = getPositionKeyFromPieces(mirroredPieces, turn);
+  const mirroredKey = positionKeyFromBoard(mirroredPieces, turn);
   const isSymmetricTarget = exactKey === mirroredKey;
 
   const hits: PositionSearchHit[] = [];

@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 pub use xq_storage::{
-    BookmarkRecord, BookmarkUpsert, GameRecord, GameUpsert, GamesListFilter, PositionSearchHitDto,
-    StorageDb, SyncApplySummary, SyncChangeset,
+    BookmarkRecord, BookmarkUpsert, FolderRecord, GameRecord, GameSummaryRecord, GameUpsert,
+    GamesListFilter, LocalLibraryMigratePayload, MistakeCardRecord, OpeningMoveStatDto,
+    PositionSearchHitDto, StorageDb, SyncApplySummary, SyncChangeset,
 };
 
 #[derive(Clone, Default)]
@@ -293,4 +294,71 @@ pub async fn games_search_position(
     })
     .await
     .map_err(|e| format!("局面索引检索任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn games_list_summaries(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    filter: Option<GamesListFilter>,
+) -> Result<Vec<GameSummaryRecord>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.list_game_summaries(filter))
+    })
+    .await
+    .map_err(|e| format!("读取棋谱摘要列表失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn games_opening_stats(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    fen: String,
+    folder_id: Option<String>,
+) -> Result<Vec<OpeningMoveStatDto>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| {
+            db.opening_stats_for_position(&fen, folder_id.as_deref())
+        })
+    })
+    .await
+    .map_err(|e| format!("私人开局统计查询失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_migrate_local_cache(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    payload: LocalLibraryMigratePayload,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.migrate_local_library_cache(&payload))
+    })
+    .await
+    .map_err(|e| format!("本地棋谱缓存迁移失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_list_folders(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+) -> Result<Vec<FolderRecord>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.list_folders()))
+        .await
+        .map_err(|e| format!("读取文件夹失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_list_mistake_cards(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+) -> Result<Vec<MistakeCardRecord>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.list_mistake_cards()))
+        .await
+        .map_err(|e| format!("读取错题本失败：{e}"))?
 }

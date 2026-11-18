@@ -1,5 +1,7 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
+import type { OpeningMoveStatDto } from '../engineBridge';
 import { cloudQuery } from '../engineBridge';
+import { parseUciMove } from '../fenAdapter';
 import { isTauriRuntime } from '../hostEngine';
 import {
   Camp,
@@ -328,6 +330,49 @@ function hydratePersonalNodeMoves(
   return {
     ...rawNode,
     nextMoves: hydratedMoves,
+  };
+}
+
+export function lookupPersonalOpeningFromStats(
+  stats: OpeningMoveStatDto[],
+  pieces: Piece[],
+  turn: Camp
+): OpeningBookLookupResult | null {
+  if (!stats.length) return null;
+  const totalCount = stats.reduce((a, s) => a + s.count, 0);
+  const hydratedMoves: OpeningMoveStat[] = [];
+  for (const row of stats) {
+    const parsed = parseUciMove(row.uci);
+    if (!parsed) continue;
+    const movingPiece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
+    if (!movingPiece) continue;
+    const denom = row.count > 0 ? row.count : 1;
+    hydratedMoves.push({
+      from: parsed.from,
+      to: parsed.to,
+      notation: formatChineseMoveNotation(movingPiece, parsed.from, parsed.to),
+      frequencyPct: Math.round((row.count / Math.max(1, totalCount)) * 100),
+      redWinPct: Math.round((row.redWins / denom) * 100),
+      drawPct: Math.round((row.draws / denom) * 100),
+      blackWinPct: Math.round((row.blackWins / denom) * 100),
+      targetOpeningName: '私人棋谱',
+      hasRealWinrate: true,
+    });
+  }
+  if (!hydratedMoves.length) return null;
+  const posKey = getPositionKeyFromPieces(pieces, turn);
+  return {
+    node: {
+      positionKey: posKey,
+      openingName: '私人棋谱',
+      category: '初始布局',
+      matchKeyword: posKey,
+      plyDepth: 0,
+      totalGames: totalCount,
+      comment: '',
+      nextMoves: hydratedMoves,
+    },
+    isMirrored: false,
   };
 }
 

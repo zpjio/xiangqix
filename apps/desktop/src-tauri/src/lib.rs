@@ -22,6 +22,7 @@ use connect_cmd::{
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream, engine_get_config,
+    engine_review_game_channel,
     engine_get_secondary_config, engine_new_game, engine_options, engine_pick_binary,
     engine_pick_eval_file, engine_secondary_analyze_channel, engine_secondary_analyze_stream,
     engine_secondary_set_option, engine_secondary_start, engine_secondary_stop, engine_set_config,
@@ -36,7 +37,9 @@ use engine_install::{
 use games_cmd::{
     bookmarks_delete, bookmarks_list, bookmarks_upsert, games_delete, games_export_pgn,
     games_export_pgn_file, games_get, games_import_pgn, games_import_pgn_file, games_list,
-    games_save_pgn_text, games_search_position, games_set_pinned, games_upsert,
+    games_list_summaries, games_opening_stats, games_save_pgn_text, games_search_position,
+    games_set_pinned, games_upsert, library_list_folders, library_list_mistake_cards,
+    library_migrate_local_cache,
     sync_apply_changeset, sync_export_changeset, sync_export_changeset_file,
     sync_import_changeset_file, GamesState,
 };
@@ -90,6 +93,7 @@ pub fn run() {
             engine_analyze,
             engine_analyze_stream,
             engine_analyze_channel,
+            engine_review_game_channel,
             engine_options,
             engine_set_option,
             engine_get_config,
@@ -126,6 +130,11 @@ pub fn run() {
             games_delete,
             games_set_pinned,
             games_search_position,
+            games_list_summaries,
+            games_opening_stats,
+            library_migrate_local_cache,
+            library_list_folders,
+            library_list_mistake_cards,
             games_import_pgn,
             games_import_pgn_file,
             games_export_pgn,

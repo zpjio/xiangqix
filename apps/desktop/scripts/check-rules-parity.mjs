@@ -170,4 +170,21 @@ const START_FEN =
   assert.equal(kRight.mirrorHex, kLeft.exactHex);
 }
 
+// 5. PGN parse / export round-trip (minimal)
+{
+  const parsed = callWasm("pgn_parse", {
+    text: '[Event "XiangqiX test"]\n\n1. h2e2 h7e7 *\n',
+  });
+  assert.equal(parsed.ok, true);
+  assert.ok(Array.isArray(parsed.moves));
+  assert.ok(parsed.moves.length >= 1);
+  const exported = callWasm("pgn_export", {
+    moves: parsed.moves,
+    result: parsed.result ?? "*",
+    headers: parsed.headers ?? { Event: "XiangqiX test" },
+  });
+  assert.equal(exported.ok, true);
+  assert.ok(typeof exported.pgn === "string" && exported.pgn.length > 10);
+}
+
 console.log("rules-parity WASM check OK");

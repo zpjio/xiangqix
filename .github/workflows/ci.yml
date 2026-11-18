@@ -38,6 +38,8 @@ jobs:
         run: npm install
       - name: tsc + vite build
         run: npm run build
+      - name: vitest
+        run: npm test
 
   desktop-tauri:
     runs-on: ubuntu-latest

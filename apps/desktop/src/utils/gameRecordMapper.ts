@@ -1,6 +1,6 @@
 import { accuracyFromQualities, INITIAL_FEN } from '../constants/xiangqiConstants';
 import { INITIAL_LIBRARY_GAMES } from '../data/catalogRegistry';
-import type { GameRecord, GameUpsertPayload } from '../engineBridge';
+import type { GameRecord, GameSummaryRecord, GameUpsertPayload } from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
 import { parseReviewJson } from '../gameReview';
 import type { PlayDifficultyId } from '../playVsEngine';
@@ -80,6 +80,10 @@ function safeParseCompactMoveTree(raw: string | undefined): CompactMoveTree | un
     return parsed as unknown as CompactMoveTree;
   }
   return undefined;
+}
+
+export function gameSummaryToLibraryItem(rec: GameSummaryRecord): LibraryGameItem {
+  return gameRecordToLibraryItem({ ...rec, reviewJson: '', treeJson: '' });
 }
 
 export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {

@@ -30,11 +30,11 @@
 
 从库打开的对局若为 SQLite 记录会绑定 `activeLibraryGameId`（写回同一行）；内置目录项支持收藏/标签/文件夹自定义及「编辑后另存为个人对局」。
 
-完整嵌套着法树、文件夹与扩展标签通过 PGN 头（`X-XiangqiX-*`）存于 `games.sqlite` 的 `headers_json`，不新增数据库迁移版本。
+`games.sqlite` Schema v4：`games`（含 `tree_json` / `review_json`）、`game_positions` 局面索引、`folders`、`mistake_cards`（软删除 + revision）、`game_folder_links` 多对多；离线增量同步 `export_changeset` / `import_changeset` 覆盖上述实体。列表默认走 `games_list_summaries`（无大字段分页）；私人开局统计走 `games_opening_stats`。
 
 ## 存储位置
 
-应用数据目录下 `games.sqlite`（与引擎安装目录同属 `app_data_dir`）；文件夹定义、错题本与内置目录个人标签存于本地 `localStorage`（`utils/storage.ts`）。
+应用数据目录下 `games.sqlite`（与引擎安装目录同属 `app_data_dir`）。首次启动桌面端会将 `localStorage` 中的自定义文件夹与错题本幂等迁入 SQLite；内置目录个人标签覆盖仍存 `localStorage`（`utils/storage.ts`）。
 
 ## 棋谱分析落库
 

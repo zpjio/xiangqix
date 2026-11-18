@@ -47,6 +47,23 @@ interface XqWasmExports {
 
 let instanceExports: XqWasmExports | null = null;
 let initPromise: Promise<boolean> | null = null;
+let lastInitError: string | null = null;
+
+function recordInitFailure(err: unknown): false {
+  lastInitError = err instanceof Error ? err.message : String(err);
+  const env = (import.meta as { env?: { DEV?: boolean } }).env;
+  if (env?.DEV) {
+    console.warn('[xq_wasm] initialization failed, using TS fallback:', lastInitError);
+  }
+  return false;
+}
+
+export function getXqWasmStatus(): { ready: boolean; lastError: string | null } {
+  return {
+    ready: instanceExports !== null,
+    lastError: lastInitError,
+  };
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -101,8 +118,8 @@ export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
       if (!resp.ok) return false;
       const buf = await resp.arrayBuffer();
       return await initXqWasmFromBytes(buf);
-    } catch {
-      return false;
+    } catch (err) {
+      return recordInitFailure(err);
     }
   })();
   return initPromise;
@@ -196,4 +213,17 @@ export function wasmParseWxf(fen: string, token: string): string | null {
 
 export function wasmPositionKeys(fen: string): WasmPositionKeysResult | null {
   return invokeWasmRaw<WasmPositionKeysResult>('position_keys', { fen });
+}
+
+export function wasmPgnParse(text: string): unknown | null {
+  return invokeWasmRaw('pgn_parse', { text });
+}
+
+export function wasmPgnExport(payload: {
+  moves: string[];
+  result?: string;
+  headers?: Record<string, string>;
+}): string | null {
+  const res = invokeWasmRaw<{ ok: boolean; pgn: string }>('pgn_export', payload);
+  return res?.ok ? res.pgn : null;
 }

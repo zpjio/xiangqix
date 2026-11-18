@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { accuracyFromQualities } from '../constants/xiangqiConstants';
-import { engineNewGame, replayAllFens } from '../engineBridge';
+import { engineNewGame, engineReviewGameChannel, isTauriRuntime, replayAllFens } from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
 import {
+  analyzeOptsForProfile,
   cancelEngineQuietly,
   runGameReview,
+  runGameReviewViaChannel,
   scoreWithEngine,
   type GameReviewProfile,
   type GameReviewRuntime,
@@ -203,41 +205,74 @@ export function useGameReviewController({
       if (gen !== reviewGenRef.current) return;
 
       const reviewStartedAt = Date.now();
-      const result = await runGameReview({
-        startFen,
-        moves: uciMoves,
-        fens,
-        profile,
-        gen,
-        isCancelled: () => reviewCancelRef.current || gen !== reviewGenRef.current,
-        scorePosition: (posFen) => scoreWithEngine(posFen, profile),
-        onProgress: (partial) => {
-          if (gen !== reviewGenRef.current) return;
-          const elapsed = Date.now() - reviewStartedAt;
-          const etaMs =
-            partial.donePlies > 0
-              ? Math.max(
-                  0,
-                  Math.round(
-                    (elapsed / partial.donePlies) *
-                      Math.max(0, partial.totalPlies - partial.donePlies),
-                  ),
-                )
-              : null;
-          setReviewRuntime((prev) =>
-            prev && prev.gen === gen
-              ? {
-                  ...prev,
-                  status: 'running',
-                  donePlies: partial.donePlies,
-                  totalPlies: partial.totalPlies,
-                  etaMs,
-                  evals: partial.evals,
-                }
-              : prev,
-          );
-        },
-      });
+      const onReviewProgress = (partial: {
+        donePlies: number;
+        totalPlies: number;
+        evals: GameReviewRuntime['evals'];
+        etaMs?: number | null;
+      }) => {
+        if (gen !== reviewGenRef.current) return;
+        const elapsed = Date.now() - reviewStartedAt;
+        const etaMs =
+          partial.etaMs ??
+          (partial.donePlies > 0
+            ? Math.max(
+                0,
+                Math.round(
+                  (elapsed / partial.donePlies) *
+                    Math.max(0, partial.totalPlies - partial.donePlies),
+                ),
+              )
+            : null);
+        setReviewRuntime((prev) =>
+          prev && prev.gen === gen
+            ? {
+                ...prev,
+                status: 'running',
+                donePlies: partial.donePlies,
+                totalPlies: partial.totalPlies,
+                etaMs,
+                evals: partial.evals,
+              }
+            : prev,
+        );
+      };
+
+      const opts = analyzeOptsForProfile(profile);
+      const result =
+        isTauriRuntime()
+          ? await runGameReviewViaChannel({
+              startFen,
+              moves: uciMoves,
+              fens,
+              profile,
+              gen,
+              isCancelled: () => reviewCancelRef.current || gen !== reviewGenRef.current,
+              onProgress: (partial) => onReviewProgress(partial),
+              onChannelEvent: () => {},
+              startReviewChannel: (sf, mv, onProgress) =>
+                engineReviewGameChannel(
+                  {
+                    startFen: sf,
+                    moves: mv,
+                    thinktype: opts.thinktype,
+                    thinktimeSec: opts.thinktimeSec,
+                    thinkdepth: opts.thinkdepth,
+                    movetimeMs: opts.movetimeMs,
+                  },
+                  onProgress,
+                ),
+            })
+          : await runGameReview({
+              startFen,
+              moves: uciMoves,
+              fens,
+              profile,
+              gen,
+              isCancelled: () => reviewCancelRef.current || gen !== reviewGenRef.current,
+              scorePosition: (posFen) => scoreWithEngine(posFen, profile),
+              onProgress: (partial) => onReviewProgress(partial),
+            });
 
       if (gen !== reviewGenRef.current) return;
       setReviewRuntime(result);

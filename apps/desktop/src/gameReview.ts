@@ -125,6 +125,15 @@ export function qualityFromLoss(lossCp: number, isBest: boolean): MoveQuality {
  * loss = max(0, stmLoss) where stmLoss compares played vs best using
  * before score (STM) if played==best → 0, else afterRed swung vs beforeRed.
  */
+/** Logistic cp → win probability for expected-loss calibration. */
+export function cpToWinProbability(cpRedAdvantage: number): number {
+  return 1 / (1 + Math.exp(-0.004 * cpRedAdvantage));
+}
+
+/** Caps loss in already-winning positions so solid winning moves aren't tagged as blunders. */
+const WON_POSITION_WIN_RATE = 0.94;
+const WON_POSITION_LOSS_CAP_CP = 60;
+
 export function lossForMove(opts: {
   mover: Side;
   beforeRed: number;
@@ -134,11 +143,17 @@ export function lossForMove(opts: {
 }): number {
   const { mover, beforeRed, afterRed, played, bestmove } = opts;
   if (played === bestmove) return 0;
-  // Change in red advantage from the mover's perspective (positive = mover gained).
-  const deltaRed = afterRed - beforeRed;
-  const moverGain = mover === "red" ? deltaRed : -deltaRed;
-  // Best move would typically not lose; treat negative gain as loss.
-  return Math.max(0, Math.round(-moverGain));
+
+  const beforeWr = cpToWinProbability(beforeRed);
+  const afterWr = cpToWinProbability(afterRed);
+  const moverWrBefore = mover === "red" ? beforeWr : 1 - beforeWr;
+  const moverWrAfter = mover === "red" ? afterWr : 1 - afterWr;
+  let lossCp = Math.max(0, (moverWrBefore - moverWrAfter) * 8000);
+
+  if (moverWrBefore >= WON_POSITION_WIN_RATE) {
+    lossCp = Math.min(lossCp, WON_POSITION_LOSS_CAP_CP);
+  }
+  return Math.round(lossCp);
 }
 
 /** Major-piece material (车900 马/炮450); both sides &lt; 1500 → endgame. */
@@ -457,6 +472,79 @@ export type RunGameReviewArgs = {
     evals: (PlyEval | null)[];
   }) => void;
 };
+
+export type RunGameReviewChannelArgs = Omit<RunGameReviewArgs, "scorePosition"> & {
+  onChannelEvent: (event: {
+    ply: number;
+    totalPlies: number;
+    redCp: number;
+    scoreCp: number;
+    bestmove: string;
+    depth?: number;
+    etaMs?: number | null;
+  }) => void;
+  startReviewChannel: (
+    startFen: string,
+    moves: string[],
+    onProgress: RunGameReviewChannelArgs["onChannelEvent"],
+  ) => Promise<boolean>;
+};
+
+export async function runGameReviewViaChannel(
+  args: RunGameReviewChannelArgs,
+): Promise<GameReviewRuntime> {
+  const totalPlies = args.moves.length + 1;
+  const evals: (PlyEval | null)[] = Array.from(
+    { length: totalPlies },
+    () => null,
+  );
+
+  const ok = await args.startReviewChannel(
+    args.startFen,
+    args.moves,
+    (ev) => {
+      if (args.isCancelled()) return;
+      evals[ev.ply] = {
+        redCp: ev.redCp,
+        scoreCp: ev.scoreCp,
+        bestmove: ev.bestmove || undefined,
+        depth: ev.depth,
+      };
+      args.onProgress({
+        donePlies: ev.ply + 1,
+        totalPlies: ev.totalPlies,
+        evals: [...evals],
+      });
+      args.onChannelEvent(ev);
+    },
+  );
+
+  if (!ok || args.isCancelled()) {
+    return {
+      status: "cancelled",
+      gen: args.gen,
+      profile: args.profile,
+      donePlies: evals.filter(Boolean).length,
+      totalPlies,
+      evals,
+      annotations: [],
+      report: null,
+    };
+  }
+
+  const annotations = buildAnnotations(args.moves, evals, args.fens);
+  const report = buildReport(annotations, args.moves, args.fens);
+  return {
+    status: "done",
+    gen: args.gen,
+    profile: args.profile,
+    donePlies: totalPlies,
+    totalPlies,
+    evals,
+    annotations,
+    report,
+  };
+}
 
 export async function runGameReview(
   args: RunGameReviewArgs,
