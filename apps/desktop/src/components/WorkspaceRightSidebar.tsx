@@ -34,6 +34,7 @@ import type {
   WorkspaceMode,
 } from '../types/xiangqi';
 import type { SetupValidationResult } from '../utils/xiangqiRules';
+import { getActiveBranchTimeline } from '../utils/moveTree';
 import { EnginePanel } from './EnginePanel';
 import { MoveList } from './MoveList';
 
@@ -119,6 +120,7 @@ export interface WorkspaceRightSidebarProps {
   activeLibraryGameId: string | null;
   retryMistakePly: number | null;
   retryFeedback: string | null;
+  onClearRetryFeedback?: () => void;
   unmasteredMistakesCount: number;
   matchedOpeningNode: OpeningBookNode | null;
   lastMatchedOpeningInfo: {
@@ -563,9 +565,16 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 onChangeProfile={props.onChangeReviewProfile}
                 onStartReview={props.onStartGameReview}
                 onCancelReview={props.onCancelGameReview}
-                onJumpPly={(ply) => props.onJumpPly(ply, false)}
+                onJumpPly={(ply) => {
+                  props.onJumpPly(ply, false);
+                  props.onClearRetryFeedback?.();
+                }}
                 onStartRetryMistake={props.onStartRetryMistake}
                 onDemoBestAlternative={props.onDemoBestAlternative}
+                isOnVariation={
+                  getActiveBranchTimeline(props.studyMoveTree).isVariationActive
+                }
+                onReturnToMainline={props.onReturnToMainline}
                 isMistakeSaved={props.isMistakeMoveSaved}
                 mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
                 onAddMistakeCard={props.onAddMistakeCard}

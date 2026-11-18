@@ -23,7 +23,10 @@ import type {
   PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { isBuiltinGameId } from '../utils/gameRecordMapper';
+import {
+  isBuiltinGameId,
+  positionHitDtoToLibraryItem,
+} from '../utils/gameRecordMapper';
 import {
   computeMistakeDedupKey,
   createMistakeCardFromMove,
@@ -62,6 +65,7 @@ export interface UseOpeningAndMistakesParams {
   cloudBookEndpoint: string;
   reviewRuntime: GameReviewRuntime | null;
   soundEnabled: boolean;
+  positionSearchRequested?: boolean;
   commitStudySession: (snap: StudySnapshot, message: string) => void;
   setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
   setHintArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
@@ -89,6 +93,7 @@ export function useOpeningAndMistakesController({
   cloudBookEndpoint,
   reviewRuntime,
   soundEnabled,
+  positionSearchRequested = false,
   commitStudySession,
   setRightTab,
   setHintArrow,
@@ -197,14 +202,15 @@ export function useOpeningAndMistakesController({
     () => new Map(libraryGames.map((g) => [g.id, g])),
     [libraryGames],
   );
+  const shouldSearchPositions = isOpeningContext || Boolean(positionSearchRequested);
   const builtinPositionHits = useMemo(
-    () => (isOpeningContext ? searchLibraryByPosition(pieces, turn, builtinLibraryGames) : []),
-    [isOpeningContext, pieces, turn, builtinLibraryGames],
+    () => (shouldSearchPositions ? searchLibraryByPosition(pieces, turn, builtinLibraryGames) : []),
+    [shouldSearchPositions, pieces, turn, builtinLibraryGames],
   );
   const [dbPositionHits, setDbPositionHits] = useState<PositionSearchHit[]>([]);
 
   useEffect(() => {
-    if (!tauriMode || !isOpeningContext) {
+    if (!tauriMode || !shouldSearchPositions) {
       setDbPositionHits([]);
       return;
     }
@@ -215,8 +221,7 @@ export function useOpeningAndMistakesController({
       if (cancelled || !rows) return;
       const mapped: PositionSearchHit[] = [];
       for (const row of rows) {
-        const game = libraryGameById.get(String(row.gameId));
-        if (!game) continue;
+        const game = libraryGameById.get(String(row.gameId)) ?? positionHitDtoToLibraryItem(row);
         const nextNotation = row.nextMoveNotation ?? undefined;
         const snippet =
           row.comment && row.comment.trim()
@@ -243,10 +248,10 @@ export function useOpeningAndMistakesController({
     return () => {
       cancelled = true;
     };
-  }, [tauriMode, isOpeningContext, pieces, turn, libraryGameById]);
+  }, [tauriMode, shouldSearchPositions, pieces, turn, libraryGameById]);
 
   const positionSearchHits = useMemo(() => {
-    if (!isOpeningContext) return [];
+    if (!shouldSearchPositions) return [];
     if (!tauriMode) return builtinPositionHits;
     const merged: PositionSearchHit[] = [];
     const seen = new Set<string>();
@@ -268,7 +273,7 @@ export function useOpeningAndMistakesController({
       return a.matchedPly - b.matchedPly;
     });
     return merged;
-  }, [isOpeningContext, tauriMode, builtinPositionHits, dbPositionHits]);
+  }, [shouldSearchPositions, tauriMode, builtinPositionHits, dbPositionHits]);
 
   const personalOpeningTree = useMemo(
     () => buildPrivateOpeningTree(libraryGames, privateTreeFolderId),

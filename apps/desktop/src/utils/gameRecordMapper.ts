@@ -1,6 +1,10 @@
 import { accuracyFromQualities, INITIAL_FEN } from '../constants/xiangqiConstants';
 import { INITIAL_LIBRARY_GAMES } from '../data/catalogRegistry';
-import type { GameRecord, GameUpsertPayload } from '../engineBridge';
+import type {
+  GameRecord,
+  GameUpsertPayload,
+  PositionSearchHitDto,
+} from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
 import { parseReviewJson } from '../gameReview';
 import type { PlayDifficultyId } from '../playVsEngine';
@@ -177,6 +181,52 @@ export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
     ...(rec.uuid ? { uuid: rec.uuid } : {}),
     ...(typeof rec.revision === 'number' ? { revision: rec.revision } : {}),
     ...(rec.reviewJson ? { reviewJson: rec.reviewJson } : {}),
+  };
+}
+
+export function positionHitDtoToLibraryItem(hit: PositionSearchHitDto): LibraryGameItem {
+  const resultRaw = (hit.result || '*').trim();
+  let result: LibraryGameItem['result'] = '进行中';
+  if (resultRaw === '1-0' || resultRaw.includes('红')) result = '红胜';
+  else if (resultRaw === '0-1' || resultRaw.includes('黑')) result = '黑胜';
+  else if (resultRaw === '1/2-1/2' || resultRaw.includes('和')) result = '和棋';
+
+  const headers = hit.headers || {};
+  const opening = headers.Opening || headers.opening || '';
+  const folderIds = safeParseJson<string[]>(headers['X-XiangqiX-Folders']);
+  const tags = safeParseJson<string[]>(headers['X-XiangqiX-Tags']);
+  const description = headers['X-XiangqiX-Description'];
+  const rawCategory = headers['X-XiangqiX-Category'] as LibraryGameItem['category'] | undefined;
+  const category: LibraryGameItem['category'] =
+    rawCategory || (hit.source === 'history' ? 'recent' : 'user');
+  const materialSignature = safeParseJson<LibraryGameItem['materialSignature']>(
+    headers['X-XiangqiX-Material'],
+  );
+  const hdrRed = Number(headers['X-XiangqiX-AccRed']);
+  const hdrBlack = Number(headers['X-XiangqiX-AccBlack']);
+
+  return {
+    id: String(hit.gameId),
+    redPlayer: hit.red || '红方',
+    blackPlayer: hit.black || '黑方',
+    event: hit.event || '未命名对局',
+    date: hit.date || '',
+    result,
+    opening,
+    description,
+    pliesCount: hit.plyCount ?? 0,
+    accuracyRed: Number.isFinite(hdrRed) && hdrRed > 0 ? hdrRed : 0,
+    accuracyBlack: Number.isFinite(hdrBlack) && hdrBlack > 0 ? hdrBlack : 0,
+    isFavorite: Boolean(hit.pinned),
+    category,
+    fen: hit.startFen || INITIAL_FEN,
+    baseFen: hit.startFen || INITIAL_FEN,
+    folderIds: Array.isArray(folderIds) ? folderIds : undefined,
+    tags: Array.isArray(tags) ? tags : undefined,
+    materialSignature,
+    fingerprint: headers['X-XiangqiX-Fingerprint'],
+    updatedAt: hit.updatedAt ? new Date(hit.updatedAt).toISOString() : undefined,
+    syncStatus: 'local-only',
   };
 }
 

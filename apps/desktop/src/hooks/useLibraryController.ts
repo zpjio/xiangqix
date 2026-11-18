@@ -968,57 +968,75 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setLectureSpoilerMask(false);
       setFlipped(false);
 
-      const game = hit.game;
-      const baseSourceFen = game.baseFen || game.fen || INITIAL_FEN;
-      const parsedBase = parseFenToPieces(baseSourceFen);
-      const rawBasePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
-      const rawBaseTurn = parsedBase ? parsedBase.turn : 'red';
-      const replayedMoves =
-        game.movesData && game.movesData.length > 0
-          ? replayCompactMoves(rawBasePieces, game.movesData, rawBaseTurn).moves
-          : [];
+      const applyLoadedHit = (game: LibraryGameItem) => {
+        const baseSourceFen = game.baseFen || game.fen || INITIAL_FEN;
+        const parsedBase = parseFenToPieces(baseSourceFen);
+        const rawBasePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
+        const rawBaseTurn = parsedBase ? parsedBase.turn : 'red';
+        const replayedMoves =
+          game.movesData && game.movesData.length > 0
+            ? replayCompactMoves(rawBasePieces, game.movesData, rawBaseTurn).moves
+            : [];
 
-      const rawTree = game.moveTree
-        ? hydrateMoveTreeFromCompact(
-            game.moveTree,
-            rawBasePieces,
-            rawBaseTurn,
-            replayedMoves,
-            hit.matchedPly,
-            undefined,
-            hit.matchedNodeId,
-          )
-        : buildMoveTreeFromLinearMoves(replayedMoves, undefined, hit.matchedPly);
+        const rawTree = game.moveTree
+          ? hydrateMoveTreeFromCompact(
+              game.moveTree,
+              rawBasePieces,
+              rawBaseTurn,
+              replayedMoves,
+              hit.matchedPly,
+              undefined,
+              hit.matchedNodeId,
+            )
+          : buildMoveTreeFromLinearMoves(replayedMoves, undefined, hit.matchedPly);
 
-      const shouldMirror = applyMirror && hit.isMirrored;
-      const finalBundle = shouldMirror
-        ? mirrorMoveTreeState(rawTree, rawBasePieces)
-        : { tree: rawTree, basePieces: rawBasePieces };
+        const shouldMirror = applyMirror && hit.isMirrored;
+        const finalBundle = shouldMirror
+          ? mirrorMoveTreeState(rawTree, rawBasePieces)
+          : { tree: rawTree, basePieces: rawBasePieces };
 
-      setWorkspace('study');
-      setRightTab('moves');
-      setIsAnalyzing(false);
-      setManualTerminalOutcome(null);
-      setDismissedDrawClaimKey(null);
-      setMetadata((prev) => ({
-        ...prev,
-        redPlayer: game.redPlayer,
-        blackPlayer: game.blackPlayer,
-        event: game.event,
-        date: game.date,
-        result: game.result,
-        opening: game.opening,
-        isFavorite: game.isFavorite,
-      }));
-      rememberSessionStart(finalBundle.basePieces, rawBaseTurn);
-      setStudyResetNonce((n) => n + 1);
-      applyStudyMoveTree(finalBundle.tree, finalBundle.basePieces, rawBaseTurn);
-      setActiveLibraryGameId(game.id);
-      const msg = `已定位至「${game.opening || game.event}」第 ${hit.matchedPly} 手${
-        shouldMirror ? ' · 已自动左右镜像对齐当前盘面' : ''
-      }`;
-      setImportBannerMessage(msg);
-      setStatusMessage(msg);
+        setWorkspace('study');
+        setRightTab('moves');
+        setIsAnalyzing(false);
+        setManualTerminalOutcome(null);
+        setDismissedDrawClaimKey(null);
+        setMetadata((prev) => ({
+          ...prev,
+          redPlayer: game.redPlayer,
+          blackPlayer: game.blackPlayer,
+          event: game.event,
+          date: game.date,
+          result: game.result,
+          opening: game.opening,
+          isFavorite: game.isFavorite,
+        }));
+        rememberSessionStart(finalBundle.basePieces, rawBaseTurn);
+        setStudyResetNonce((n) => n + 1);
+        applyStudyMoveTree(finalBundle.tree, finalBundle.basePieces, rawBaseTurn);
+        setActiveLibraryGameId(game.id);
+        const msg = `已定位至「${game.opening || game.event}」第 ${hit.matchedPly} 手${
+          shouldMirror ? ' · 已自动左右镜像对齐当前盘面' : ''
+        }`;
+        setImportBannerMessage(msg);
+        setStatusMessage(msg);
+      };
+
+      const needsSqlHydration =
+        isTauriRuntime() &&
+        /^\d+$/.test(hit.game.id) &&
+        !hit.game.moveTree &&
+        (!hit.game.movesData || hit.game.movesData.length === 0);
+
+      if (needsSqlHydration) {
+        void (async () => {
+          const rec = await gamesGet(Number(hit.game.id));
+          const hydrated = rec ? gameRecordToLibraryItem(rec) : hit.game;
+          applyLoadedHit(hydrated);
+        })();
+        return;
+      }
+
+      applyLoadedHit(hit.game);
     },
     [
       cancelActiveGameReview,

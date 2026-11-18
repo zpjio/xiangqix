@@ -47,9 +47,26 @@ interface XqWasmExports {
 
 let instanceExports: XqWasmExports | null = null;
 let initPromise: Promise<boolean> | null = null;
+let lastInitError: string | null = null;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+function recordInitFailure(err: unknown): false {
+  lastInitError = err instanceof Error ? err.message : String(err);
+  const env = (import.meta as { env?: { DEV?: boolean } }).env;
+  if (env?.DEV) {
+    console.warn('[xq_wasm] initialization failed, using TS fallback:', lastInitError);
+  }
+  return false;
+}
+
+export function getXqWasmStatus(): { ready: boolean; lastError: string | null } {
+  return {
+    ready: instanceExports !== null,
+    lastError: lastInitError,
+  };
+}
 
 function bindInstance(inst: WebAssembly.Instance): boolean {
   const exp = inst.exports as unknown as Partial<XqWasmExports>;
@@ -59,16 +76,21 @@ function bindInstance(inst: WebAssembly.Instance): boolean {
     typeof exp.xq_wasm_dealloc !== 'function' ||
     typeof exp.xq_wasm_call !== 'function'
   ) {
-    return false;
+    return recordInitFailure('Missing required xq_wasm exports');
   }
   instanceExports = exp as XqWasmExports;
+  lastInitError = null;
   return true;
 }
 
 export async function initXqWasmFromBytes(bytes: BufferSource): Promise<boolean> {
   if (instanceExports) return true;
-  const { instance } = await WebAssembly.instantiate(bytes, {});
-  return bindInstance(instance);
+  try {
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    return bindInstance(instance);
+  } catch (err) {
+    return recordInitFailure(err);
+  }
 }
 
 export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
@@ -77,12 +99,14 @@ export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
   initPromise = (async () => {
     try {
       if (typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
-        return false;
+        return recordInitFailure('fetch or WebAssembly unavailable in current runtime');
       }
       if (typeof WebAssembly.instantiateStreaming === 'function') {
         try {
           const resp = await fetch(url);
-          if (!resp.ok) return false;
+          if (!resp.ok) {
+            return recordInitFailure(`HTTP ${resp.status} fetching ${url}`);
+          }
           const ct = resp.headers.get('content-type') || '';
           if (ct.includes('application/wasm')) {
             const { instance } = await WebAssembly.instantiateStreaming(resp, {});
@@ -92,17 +116,21 @@ export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
           return await initXqWasmFromBytes(buf);
         } catch {
           const resp = await fetch(url);
-          if (!resp.ok) return false;
+          if (!resp.ok) {
+            return recordInitFailure(`HTTP ${resp.status} fetching ${url}`);
+          }
           const buf = await resp.arrayBuffer();
           return await initXqWasmFromBytes(buf);
         }
       }
       const resp = await fetch(url);
-      if (!resp.ok) return false;
+      if (!resp.ok) {
+        return recordInitFailure(`HTTP ${resp.status} fetching ${url}`);
+      }
       const buf = await resp.arrayBuffer();
       return await initXqWasmFromBytes(buf);
-    } catch {
-      return false;
+    } catch (err) {
+      return recordInitFailure(err);
     }
   })();
   return initPromise;

@@ -28,7 +28,9 @@ if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
     node "$ROOT/apps/desktop/scripts/check-play-vs-engine.mjs"
   fi
   if [[ -f "$ROOT/apps/desktop/scripts/check-rules-parity.mjs" ]]; then
-    if [[ ! -f "$ROOT/apps/desktop/public/xq_wasm.wasm" ]] && [[ -x "$ROOT/scripts/build-wasm.sh" ]]; then
+    if command -v rustup >/dev/null 2>&1 && rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+      "$ROOT/scripts/build-wasm.sh"
+    elif [[ ! -f "$ROOT/apps/desktop/public/xq_wasm.wasm" ]] && [[ -x "$ROOT/scripts/build-wasm.sh" ]]; then
       "$ROOT/scripts/build-wasm.sh"
     fi
     echo "==> rules WASM parity"

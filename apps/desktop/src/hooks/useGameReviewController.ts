@@ -387,7 +387,7 @@ export function useGameReviewController({
       setRetryMistakePly(null);
       setRetryTargetMove(null);
       setRetryFeedback(
-        `已在棋盘演示第 ${mistakeMove.ply} 手推荐正着「${notation}」（已建立推演支线，可点击「升为主线」或「回主谱」）`,
+        `已在棋盘演示第 ${mistakeMove.ply} 手推荐正着「${notation}」（变着已保存至谱面树，可点击下方「回主谱」继续查看报告）`,
       );
       const treeAtOrigin = selectPlyInTree(studyMoveTree, originPly, true);
       const appended = appendOrSelectMoveInTree(treeAtOrigin, demoRecord);

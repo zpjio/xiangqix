@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import {
+  ArrowLeft,
   BookmarkPlus,
   Check,
   Eye,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react';
+
 import type { GameReviewProfile, PhaseScore } from '../gameReview';
 import { MoveRecord } from '../types/xiangqi';
 import { EvalGraph } from './EvalGraph';
@@ -38,6 +40,9 @@ interface GameReviewPanelProps {
   onJumpPly: (ply: number) => void;
   onStartRetryMistake: (mistakeMove: MoveRecord) => void;
   onDemoBestAlternative: (mistakeMove: MoveRecord) => void;
+  /** 当前棋盘是否处于变着分支上（用于条件显示「回主谱」按钮） */
+  isOnVariation?: boolean;
+  onReturnToMainline?: () => void;
   onLoadSampleGame?: () => void;
   onOpenImportModal?: () => void;
   masked?: boolean;
@@ -77,6 +82,8 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   onJumpPly,
   onStartRetryMistake,
   onDemoBestAlternative,
+  isOnVariation = false,
+  onReturnToMainline,
   onLoadSampleGame,
   onOpenImportModal,
   masked = false,
@@ -354,9 +361,24 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
 
       {/* 3. 失误重练实时反馈横幅 */}
       {retryFeedback && (
-        <div className="p-2.5 rounded-lg border border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 text-xs flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-          <span className="font-medium">{retryFeedback}</span>
+        <div className="p-2.5 rounded-lg border border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 text-xs space-y-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="font-medium">{retryFeedback}</span>
+          </div>
+          {isOnVariation && onReturnToMainline && (
+            <div className="flex items-center gap-1.5 pl-6">
+              <button
+                type="button"
+                onClick={onReturnToMainline}
+                title="返回主谱分叉处并继续查看复盘报告"
+                className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                <span>回主谱</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

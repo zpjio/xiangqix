@@ -254,6 +254,7 @@ export default function App() {
     cloudBookEndpoint,
     reviewRuntime: review.reviewRuntime,
     soundEnabled,
+    positionSearchRequested: activeModal === 'library' && libraryPositionSearchActive,
     commitStudySession,
     setRightTab,
     setHintArrow,

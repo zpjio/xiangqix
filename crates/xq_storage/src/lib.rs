@@ -186,6 +186,18 @@ pub struct PositionSearchHitDto {
     pub next_uci: Option<String>,
     pub next_move_notation: Option<String>,
     pub comment: Option<String>,
+    pub source: String,
+    pub pinned: bool,
+    pub red: String,
+    pub black: String,
+    pub event: String,
+    pub date: String,
+    pub result: String,
+    pub start_fen: String,
+    pub ply_count: i64,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    pub updated_at: i64,
 }
 
 pub struct StorageDb {
@@ -1503,7 +1515,9 @@ impl StorageDb {
 
         let mut sql = String::from(
             r#"
-            SELECT gp.game_id, gp.ply, gp.node_id, gp.zobrist_hash, gp.next_uci, gp.comment
+            SELECT gp.game_id, gp.ply, gp.node_id, gp.zobrist_hash, gp.next_uci, gp.comment,
+                   g.source, g.pinned, g.red, g.black, g.event, g.date, g.result,
+                   g.start_fen, g.ply_count, g.headers_json, g.updated_at
             FROM game_positions gp
             JOIN games g ON g.id = gp.game_id
             WHERE g.deleted_at IS NULL
@@ -1526,12 +1540,27 @@ impl StorageDb {
         let raw_rows = stmt
             .query_map(params_ref.as_slice(), |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
+                    (
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ),
+                    (
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)? != 0,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, String>(13)?,
+                        r.get::<_, i64>(14)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, i64>(16)?,
+                    ),
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -1540,7 +1569,23 @@ impl StorageDb {
 
         let mut seen_games = HashSet::new();
         let mut hits = Vec::new();
-        for (game_id, ply, node_id, hash, next_uci, comment) in raw_rows {
+        for (
+            (game_id, ply, node_id, hash, next_uci, comment),
+            (
+                src,
+                pinned,
+                red,
+                black,
+                event,
+                date,
+                result,
+                start_fen,
+                ply_count,
+                headers_raw,
+                updated_at,
+            ),
+        ) in raw_rows
+        {
             if !seen_games.insert(game_id) {
                 continue;
             }
@@ -1560,6 +1605,9 @@ impl StorageDb {
             let next_move_notation = effective_mv.and_then(|mv| pos.format_wxf(mv).ok());
             let out_next_uci = effective_mv.map(|mv| mv.to_uci());
             let clean_comment = comment.trim().to_string();
+            let mut headers = parse_headers_json(&headers_raw);
+            headers.remove("X-XiangqiX-MoveTree");
+            headers.remove("X-XiangqiX-MovesData");
             hits.push(PositionSearchHitDto {
                 game_id,
                 matched_ply: ply,
@@ -1572,6 +1620,17 @@ impl StorageDb {
                 } else {
                     Some(clean_comment)
                 },
+                source: src,
+                pinned,
+                red,
+                black,
+                event,
+                date,
+                result,
+                start_fen,
+                ply_count,
+                headers,
+                updated_at,
             });
         }
 
@@ -2404,12 +2463,16 @@ mod tests {
         assert!(!hits[0].is_mirrored);
         assert_eq!(hits[0].matched_ply, 1);
         assert_eq!(hits[0].next_move_notation.as_deref(), Some("马8进7"));
+        assert_eq!(hits[0].red, "王");
+        assert_eq!(hits[0].event, "v2迁入局");
 
         assert!(hits[1].is_mirrored);
         assert_eq!(hits[1].game_id, tree_game.id);
         assert_eq!(hits[1].matched_node_id, "n1");
         assert_eq!(hits[1].next_move_notation.as_deref(), Some("马8进7"));
         assert_eq!(hits[1].comment.as_deref(), Some("左中炮"));
+        assert_eq!(hits[1].red, "甲");
+        assert_eq!(hits[1].event, "紧凑变例树");
 
         // Soft delete hides hits immediately.
         db.delete_game(tree_game.id).unwrap();
