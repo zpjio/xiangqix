@@ -11,7 +11,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { ActiveModalId, AppTheme, WorkspaceMode } from '../types/xiangqi';
+import {
+  ActiveModalId,
+  AppTheme,
+  WorkspaceMode,
+} from '../types/xiangqi';
 
 interface TitlebarProps {
   workspace: WorkspaceMode;
@@ -37,11 +41,9 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   onToggleTheme,
 }) => {
   const navItems: { id: WorkspaceMode; label: string }[] = [
-    { id: 'study', label: '复盘分析' },
-    { id: 'opening', label: '开局研习' },
-    { id: 'challenge', label: '残局题库' },
-    { id: 'play', label: '人机对弈' },
-    { id: 'setup', label: '自由摆子' },
+    { id: 'study', label: '拆棋复盘' },
+    { id: 'play', label: '实战对弈' },
+    { id: 'setup', label: '局面编辑' },
   ];
 
   const themeTooltip =
@@ -52,20 +54,24 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
       : '当前：温润护眼（点击切换至深色夜案）';
 
   return (
-    <header className="min-h-13 py-1.5 px-5 lg:px-6 border-b xq-surface flex items-center justify-between gap-4 xl:gap-8 select-none shrink-0 z-40">
-      <a
-        href="#study"
-        onClick={(e) => {
-          e.preventDefault();
-          onChangeWorkspace('study');
-        }}
-        className="font-serif-sc font-bold text-base tracking-wide xq-text-primary whitespace-nowrap shrink-0 flex items-center gap-2.5"
-      >
-        <img src="/xq-logo.svg" alt="象棋X" className="w-6 h-6 shrink-0" draggable={false} />
-        <span>象棋X</span>
-      </a>
+    <header className="min-h-12 py-1.5 px-3 lg:px-5 border-b xq-surface flex items-center justify-between flex-wrap gap-x-3 gap-y-1.5 select-none shrink-0 z-40">
+      {/* Zone 1: 品牌印记 */}
+      <div className="flex items-center gap-2 shrink-0">
+        <a
+          href="#study"
+          onClick={(e) => {
+            e.preventDefault();
+            onChangeWorkspace('study');
+          }}
+          className="font-serif-sc font-bold text-base tracking-wide xq-text-primary whitespace-nowrap shrink-0 flex items-center gap-2"
+        >
+          <img src="/xq-logo.svg" alt="象棋X" className="w-6 h-6 shrink-0" draggable={false} />
+          <span>象棋X</span>
+        </a>
+      </div>
 
-      <nav className="flex items-center gap-4 xl:gap-6 text-sm font-medium min-w-0">
+      {/* Zone 2: 三大桌面工作空间导航（禁止挤压折叠或与右侧按钮重叠） */}
+      <nav className="flex items-center gap-3.5 lg:gap-5 text-sm font-medium shrink-0">
         {navItems.map((item) => {
           const isActive = workspace === item.id;
           return (
@@ -73,7 +79,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
               key={item.id}
               type="button"
               onClick={() => onChangeWorkspace(item.id)}
-              className={`py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
                 isActive
                   ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                   : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
@@ -85,24 +91,25 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
         })}
       </nav>
 
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Zone 3: 桌面右侧资源弹窗与系统工具（不设假登录/云同步按钮） */}
+      <div className="flex items-center gap-1 lg:gap-1.5 flex-wrap justify-end min-w-0">
         <button
           type="button"
           onClick={() => onOpenModal('fen-pgn')}
-          title="导入或导出 FEN / PGN 棋谱与图片识别局面"
-          className="px-3 py-1.5 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          title="导入或导出 FEN / PGN / XQF 棋谱与图片识别局面"
+          className="px-2 lg:px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <FileCode2 className="w-3.5 h-3.5 opacity-80" />
+          <FileCode2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
           <span>导入 / 导出</span>
         </button>
 
         <button
           type="button"
           onClick={() => onOpenModal('library')}
-          title="浏览已保存的棋谱"
-          className="px-3 py-1.5 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          title="浏览经典名局、古谱、残局排局、开局定式与自存复盘棋谱"
+          className="px-2 lg:px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <BookOpen className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+          <BookOpen className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
           <span>棋谱库</span>
           <span className="font-mono-tabular text-xs xq-text-muted">({libraryCount})</span>
         </button>
@@ -110,15 +117,15 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
         <button
           type="button"
           onClick={() => onOpenModal('connect')}
-          title="连线外部象棋平台同步至复盘分析"
-          className={`px-3 py-1.5 rounded-md text-[0.8125rem] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+          title="连线外部象棋平台同步至拆棋复盘"
+          className={`px-2 lg:px-2.5 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
             isConnected ? 'xq-btn-engine-on' : 'xq-btn-secondary'
           }`}
         >
           {isConnected ? (
-            <span className="w-2 h-2 rounded-full bg-[#F4EFE2] animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-[#F4EFE2] animate-pulse shrink-0" />
           ) : (
-            <Link2 className="w-3.5 h-3.5 opacity-80" />
+            <Link2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
           )}
           <span>{isConnected ? '连线中' : '连线'}</span>
         </button>
@@ -132,9 +139,9 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           type="button"
           onClick={() => onOpenModal('command-palette')}
           title="命令面板 (Ctrl/Cmd+K)"
-          className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-2 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Command className="w-3.5 h-3.5 opacity-80" />
+          <Command className="w-3.5 h-3.5 opacity-80 shrink-0" />
           <span className="font-mono-tabular text-xs xq-text-secondary">⌘K</span>
         </button>
 
@@ -142,7 +149,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           type="button"
           onClick={onToggleSound}
           title={soundEnabled ? '落子音效：开启（点击静音）' : '落子音效：已静音（点击开启）'}
-          className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
+          className="p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
         >
           {soundEnabled ? (
             <Volume2 className="w-4 h-4 text-[var(--xq-accent-gold)]" />
@@ -156,7 +163,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           onClick={onToggleTheme}
           title={themeTooltip}
           aria-label={themeTooltip}
-          className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
+          className="p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
         >
           {appTheme === 'dark' ? (
             <Moon className="w-4 h-4 text-[var(--xq-accent-gold)]" />
@@ -171,7 +178,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           type="button"
           onClick={() => onOpenModal('settings')}
           title="外观、引擎与关于设置"
-          className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
+          className="p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
         >
           <SlidersHorizontal className="w-4 h-4 opacity-85" />
         </button>

@@ -2,11 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightCircle,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   Copy,
+  Eraser,
+  FlipHorizontal2,
   Grid,
   RotateCcw,
+  Swords,
   Trash2,
 } from 'lucide-react';
 import { PIECE_LABELS, PIECE_QUOTA_LIST } from '../constants/xiangqiConstants';
@@ -20,11 +24,18 @@ interface SetupWorkbenchProps {
   setupTurn: Camp;
   validation: SetupValidationResult;
   setupPlacementError?: string | null;
+  flipped?: boolean;
+  hasBoardAnnotations?: boolean;
   onSelectSetupTemplate: (template: { camp: Camp; type: PieceType } | null) => void;
   onChangeSetupTurn: (camp: Camp) => void;
   onClearSetupToKings: () => void;
   onResetSetupInitial: () => void;
+  onMirrorSetup: () => void;
+  onFlipBoard?: () => void;
+  onClearBoardAnnotations?: () => void;
+  onApplySetupFen: (fenText: string) => boolean;
   onFinishSetup: () => void;
+  onFinishSetupToPlay?: () => void;
 }
 
 export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
@@ -34,13 +45,23 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
   setupTurn,
   validation,
   setupPlacementError = null,
+  flipped = false,
+  hasBoardAnnotations = false,
   onSelectSetupTemplate,
   onChangeSetupTurn,
   onClearSetupToKings,
   onResetSetupInitial,
+  onMirrorSetup,
+  onFlipBoard,
+  onClearBoardAnnotations,
+  onApplySetupFen,
   onFinishSetup,
+  onFinishSetupToPlay,
 }) => {
   const [copiedFen, setCopiedFen] = useState(false);
+  const [fenDraft, setFenDraft] = useState('');
+  const [showFenInput, setShowFenInput] = useState(false);
+  const [fenDraftError, setFenDraftError] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -71,17 +92,36 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
     }, 1500);
   };
 
+  const handleLoadFenSubmit = () => {
+    const trimmed = fenDraft.trim();
+    if (!trimmed) {
+      setFenDraftError('请先粘贴 FEN 局面编码');
+      return;
+    }
+    const ok = onApplySetupFen(trimmed);
+    if (!ok) {
+      setFenDraftError('FEN 格式不合法：请检查 10 行九路盘面编码');
+      return;
+    }
+    setFenDraftError(null);
+    setFenDraft('');
+    setShowFenInput(false);
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-[0.8125rem]">
+      {/* 顶栏 */}
       <div className="px-3.5 py-2.5 border-b xq-border flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
           <Grid className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-          <span className="font-semibold text-[0.9375rem]">自由摆子工坊</span>
+          <span className="font-semibold text-[0.9375rem]">局面编辑</span>
         </div>
-        <span className="text-xs xq-text-muted">点选子力落子 · 点盘面子移除（将帅除外）</span>
+        <span className="text-xs xq-text-muted">点选子力落子 · 点盘面子移除</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto no-scrollbar p-3.5 space-y-3">
+      {/* 中间可适应内容区 */}
+      <div className="flex-1 overflow-y-auto xq-scrollbar p-3.5 space-y-3">
+        {/* 合法性状态条 */}
         <div
           className={`px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2 ${
             isPositionValid
@@ -97,7 +137,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
             )}
             <span className="leading-snug">
               {isPositionValid
-                ? `局面可转入复盘（盘面共 ${pieces.length} 枚棋子）`
+                ? `局面合法（盘面共 ${pieces.length} 枚棋子）`
                 : validation.reason || '当前摆盘不符合象棋规例'}
             </span>
           </div>
@@ -113,76 +153,124 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
           </div>
         )}
 
+        {/* 双列棋子库存 */}
         <div className="grid grid-cols-2 gap-2.5">
-          {(['red', 'black'] as const).map((camp) => (
-            <div key={camp} className="space-y-1.5">
-              <div className="text-xs font-semibold xq-text-secondary text-center pb-1 border-b xq-border">
-                {camp === 'red' ? '红方子力库' : '黑方子力库'}
-              </div>
-              <div className="space-y-1">
-                {PIECE_QUOTA_LIST.map(({ type, max }) => {
-                  const remain = getRemainingCount(camp, type, max);
-                  const isSelected =
-                    setupSelectedTemplate?.camp === camp &&
-                    setupSelectedTemplate?.type === type;
-                  const label = useTraditionalChar
-                    ? PIECE_LABELS[camp][type].traditional
-                    : PIECE_LABELS[camp][type].simplified;
-                  const isGeneralReposition = type === 'general' && remain <= 0;
-                  const disabled = remain <= 0 && type !== 'general';
-                  const selectedClass =
-                    camp === 'red'
-                      ? 'border-[var(--xq-accent-crimson)] bg-[var(--xq-accent-crimson)]/14'
-                      : 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15';
-                  return (
-                    <button
-                      key={`setup-${camp}-${type}`}
-                      type="button"
-                      disabled={disabled}
-                      title={
-                        isGeneralReposition
-                          ? camp === 'red'
-                            ? '点击后点选红方九宫空位可调整红帅站位'
-                            : '点击后点选黑方九宫空位可调整黑将站位'
-                          : undefined
-                      }
-                      onClick={() =>
-                        onSelectSetupTemplate(isSelected ? null : { camp, type })
-                      }
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors ${
-                        disabled
-                          ? 'opacity-40 cursor-not-allowed xq-border'
-                          : isSelected
-                          ? `${selectedClass} cursor-pointer`
-                          : 'xq-border hover:bg-[var(--xq-bg-hover)] cursor-pointer'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`font-serif-sc font-bold w-6 h-6 rounded-full flex items-center justify-center border text-xs ${
-                            camp === 'red'
-                              ? 'text-[var(--xq-engraved-red)] bg-[var(--xq-piece-boxwood-2)] border-[var(--xq-engraved-red)]/45'
-                              : 'text-[var(--xq-engraved-gold)] bg-[var(--xq-piece-ebony-2)] border-[var(--xq-engraved-gold)]/45'
-                          }`}
-                        >
-                          {label}
-                        </span>
-                        <span className="font-medium xq-text-primary">
-                          {camp === 'red' ? '红' : '黑'}
-                          {label}
-                        </span>
-                      </div>
-                      <span className="font-mono-tabular text-xs xq-text-secondary">
-                        {isGeneralReposition ? '可调位' : `余 ${remain}`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          {/* 红方子力列 */}
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold xq-text-secondary text-center pb-1 border-b xq-border">
+              红方子力库
             </div>
-          ))}
+            <div className="space-y-1">
+              {PIECE_QUOTA_LIST.map(({ type, max }) => {
+                const remain = getRemainingCount('red', type, max);
+                const isSelected =
+                  setupSelectedTemplate?.camp === 'red' &&
+                  setupSelectedTemplate?.type === type;
+                const label = useTraditionalChar
+                  ? PIECE_LABELS.red[type].traditional
+                  : PIECE_LABELS.red[type].simplified;
+                const isGeneralReposition = type === 'general' && remain <= 0;
+                const disabled = remain <= 0 && type !== 'general';
+
+                return (
+                  <button
+                    key={`setup-r-${type}`}
+                    type="button"
+                    disabled={disabled}
+                    title={
+                      isGeneralReposition
+                        ? '点击后点选红方九宫空位可调整红帅站位'
+                        : undefined
+                    }
+                    onClick={() =>
+                      onSelectSetupTemplate(
+                        isSelected ? null : { camp: 'red', type }
+                      )
+                    }
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors ${
+                      disabled
+                        ? 'opacity-40 cursor-not-allowed xq-border'
+                        : isSelected
+                        ? 'border-[var(--xq-accent-crimson)] bg-[var(--xq-accent-crimson)]/14 cursor-pointer'
+                        : 'xq-border hover:bg-[var(--xq-bg-hover)] cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-red)] bg-[var(--xq-piece-boxwood-2)] w-6 h-6 rounded-full flex items-center justify-center border border-[var(--xq-engraved-red)]/45 text-xs">
+                        {label}
+                      </span>
+                      <span className="font-medium xq-text-primary">
+                        红{label}
+                      </span>
+                    </div>
+                    <span className="font-mono-tabular text-xs xq-text-secondary">
+                      {isGeneralReposition ? '可调位' : `余 ${remain}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 黑方子力列 */}
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold xq-text-secondary text-center pb-1 border-b xq-border">
+              黑方子力库
+            </div>
+            <div className="space-y-1">
+              {PIECE_QUOTA_LIST.map(({ type, max }) => {
+                const remain = getRemainingCount('black', type, max);
+                const isSelected =
+                  setupSelectedTemplate?.camp === 'black' &&
+                  setupSelectedTemplate?.type === type;
+                const label = useTraditionalChar
+                  ? PIECE_LABELS.black[type].traditional
+                  : PIECE_LABELS.black[type].simplified;
+                const isGeneralReposition = type === 'general' && remain <= 0;
+                const disabled = remain <= 0 && type !== 'general';
+
+                return (
+                  <button
+                    key={`setup-b-${type}`}
+                    type="button"
+                    disabled={disabled}
+                    title={
+                      isGeneralReposition
+                        ? '点击后点选黑方九宫空位可调整黑将站位'
+                        : undefined
+                    }
+                    onClick={() =>
+                      onSelectSetupTemplate(
+                        isSelected ? null : { camp: 'black', type }
+                      )
+                    }
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors ${
+                      disabled
+                        ? 'opacity-40 cursor-not-allowed xq-border'
+                        : isSelected
+                        ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 cursor-pointer'
+                        : 'xq-border hover:bg-[var(--xq-bg-hover)] cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-gold)] bg-[var(--xq-piece-ebony-2)] w-6 h-6 rounded-full flex items-center justify-center border border-[var(--xq-engraved-gold)]/45 text-xs">
+                        {label}
+                      </span>
+                      <span className="font-medium xq-text-primary">
+                        黑{label}
+                      </span>
+                    </div>
+                    <span className="font-mono-tabular text-xs xq-text-secondary">
+                      {isGeneralReposition ? '可调位' : `余 ${remain}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
+        {/* 先行方与快捷重置/镜像 */}
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="xq-text-secondary font-medium">设定先行方</span>
@@ -208,62 +296,161 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={onClearSetupToKings}
-              className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-2 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5 opacity-80" />
+              <Trash2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
               <span>仅留将帅</span>
             </button>
             <button
               type="button"
               onClick={onResetSetupInitial}
-              className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-2 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5 opacity-80" />
-              <span>恢复初始棋盘</span>
+              <RotateCcw className="w-3.5 h-3.5 opacity-80 shrink-0" />
+              <span>初始棋盘</span>
             </button>
+            <button
+              type="button"
+              onClick={onMirrorSetup}
+              title="左右镜像翻转当前棋盘子力分布"
+              className="px-2 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
+              <span>左右镜像</span>
+            </button>
+            {onFlipBoard && (
+              <button
+                type="button"
+                onClick={onFlipBoard}
+                title={
+                  flipped
+                    ? '当前黑方在下 · 点击切换为红方在下 (F)'
+                    : '当前红方在下 · 点击切换为黑方在下 (F)'
+                }
+                className={`px-2 py-1.5 rounded-md text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                  flipped ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                <span>{flipped ? '视角:黑下' : '上下翻转'}</span>
+              </button>
+            )}
           </div>
+
+          {hasBoardAnnotations && onClearBoardAnnotations && (
+            <button
+              type="button"
+              onClick={onClearBoardAnnotations}
+              className="w-full px-2 py-1.5 rounded-md xq-btn-option-active text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Eraser className="w-3.5 h-3.5 shrink-0" />
+              <span>清空盘面手绘标注</span>
+            </button>
+          )}
         </div>
 
-        <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 flex items-center justify-between gap-2">
-          <code className="font-mono-tabular text-xs xq-text-secondary truncate">
-            {currentFen}
-          </code>
-          <button
-            type="button"
-            onClick={handleCopyFen}
-            title="复制当前摆子 FEN"
-            className="px-2 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            {copiedFen ? (
-              <>
-                <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                <span>已复制</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3 opacity-80" />
-                <span>复制 FEN</span>
-              </>
-            )}
-          </button>
+        {/* 实时 FEN 预览与快捷载入 */}
+        <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <code className="font-mono-tabular text-xs xq-text-secondary truncate">
+              {currentFen}
+            </code>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFenInput((prev) => !prev);
+                  setFenDraftError(null);
+                }}
+                className={`px-2 py-1 rounded text-xs cursor-pointer whitespace-nowrap ${
+                  showFenInput ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                }`}
+              >
+                载入 FEN
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyFen}
+                title="复制当前摆子 FEN"
+                className="px-2 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                {copiedFen ? (
+                  <>
+                    <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3 opacity-80" />
+                    <span>复制</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showFenInput && (
+            <div className="space-y-1.5 pt-1 border-t xq-border">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={fenDraft}
+                  onChange={(e) => {
+                    setFenDraft(e.target.value);
+                    if (fenDraftError) setFenDraftError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleLoadFenSubmit();
+                    }
+                  }}
+                  placeholder="粘贴 FEN 编码并回车上盘编辑…"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular text-xs xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleLoadFenSubmit}
+                  className="px-2.5 py-1 rounded xq-btn-primary text-xs shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  上盘
+                </button>
+              </div>
+              {fenDraftError && (
+                <div className="text-xs text-[var(--xq-accent-crimson)]">{fenDraftError}</div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="p-3.5 border-t xq-border shrink-0 bg-[var(--xq-bg-surface)]">
+      {/* 底部主行动区：转入拆棋复盘 / 直接以此局实战对弈 */}
+      <div className="p-3.5 border-t xq-border shrink-0 bg-[var(--xq-bg-surface)] space-y-2">
         <button
           type="button"
           disabled={!isPositionValid}
           onClick={onFinishSetup}
-          title={isPositionValid ? '转入复盘分析，不会自动开始引擎分析' : '红帅与黑将都在盘上后才能完成'}
-          className="w-full py-2.5 px-4 rounded-lg xq-btn-primary disabled:opacity-45 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:cursor-not-allowed"
+          className="w-full py-2.5 px-4 rounded-lg xq-btn-primary disabled:opacity-45 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm"
         >
           <ArrowRightCircle className="w-4 h-4" />
-          <span>完成摆子 · 转入复盘分析</span>
+          <span>完成编辑 · 转入拆棋复盘</span>
         </button>
+
+        {onFinishSetupToPlay && (
+          <button
+            type="button"
+            disabled={!isPositionValid}
+            onClick={onFinishSetupToPlay}
+            className="w-full py-2 px-4 rounded-lg xq-btn-secondary disabled:opacity-45 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Swords className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+            <span>以此局面开启实战对弈</span>
+          </button>
+        )}
       </div>
     </div>
   );

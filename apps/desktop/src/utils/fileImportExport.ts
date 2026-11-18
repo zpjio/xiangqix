@@ -1,6 +1,7 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
 import {
   Camp,
+  CompactMoveTree,
   GameMetadata,
   LibraryBackupBundle,
   LibraryBackupImportStrategy,
@@ -11,14 +12,21 @@ import {
   PieceType,
 } from '../types/xiangqi';
 import {
+  appendOrSelectMoveInTree,
+  cloneAnnotations,
+  createEmptyMoveTree,
+  getMainlineMoves,
+  getMainlineNodes,
+  parsePgnTextToMoveTreeSession,
+  serializeMoveTreeToCompact,
+} from './moveTree';
+import {
   buildBoardGrid,
   createInitialPieces,
-  evaluateBoardScore,
   formatChineseMoveNotation,
   getPieceAt,
   getSafeLegalMovesForPiece,
   parseFenToPieces,
-  parsePgnTextToSession,
   validateSetupPosition,
 } from './xiangqiRules';
 
@@ -48,7 +56,7 @@ function decodePascalGbkString(bytes: Uint8Array, offset: number, maxBlockLen: n
   return decodeBytesSmart(slice).replace(/\0/g, '').trim();
 }
 
-// ==================== 2. 象棋演播室基础明文 .xqf 二进制解析器 ====================
+// ==================== 2. 象棋演播室明文 .xqf 二进制解析器 (含 0x80/0x40 变着树 DFS 解析) ====================
 const XQF_PIECE_ORDER: { camp: Camp; type: PieceType }[] = [
   { camp: 'red', type: 'chariot' },
   { camp: 'red', type: 'horse' },
@@ -193,32 +201,51 @@ export function parseXqfBufferToSession(
   const blackPlayer = decodePascalGbkString(bytes, 320, 16);
   const opening = title || event;
 
-  // 遍历主线着法节点（起始偏移 1024）
+  // 遍历着法树节点（起始偏移 1024，左孩子 0x80 / 右兄弟 0x40 前序深度优先遍历）
   let pos = 1024;
-  let current = basePieces.map((p) => ({ ...p }));
   let baseTurn: Camp = 'red';
-  let currentTurn: Camp = 'red';
-  const moves: MoveRecord[] = [];
+  const tree = createEmptyMoveTree();
+  let parsedNodesCount = 0;
   let warning: string | undefined;
 
+  interface XqfDfsFrame {
+    parentId: string;
+    piecesBefore: Piece[];
+    turnBefore: Camp;
+    ply: number;
+    skipSubtree?: boolean;
+  }
+
   if (pos + 8 <= bytes.length) {
-    // 跳过根节点（包含开局注释）
+    // 根节点（包含开局注释）
     const rootTag = bytes[pos + 2];
     const rootHasChild = (rootTag & 0x80) !== 0;
-    const rootCommentLen = version >= 11 || (rootTag & 0x20) !== 0 ? readUint32LE(bytes, pos + 4) : 0;
+    const rootCommentLen =
+      version >= 11 || (rootTag & 0x20) !== 0 ? readUint32LE(bytes, pos + 4) : 0;
     const safeRootCommentLen =
       rootCommentLen <= bytes.length - (pos + 8) ? rootCommentLen : 0;
     pos += 8 + safeRootCommentLen;
 
-    let hasNext = rootHasChild;
-    let safety = 0;
+    const dfsStack: XqfDfsFrame[] = [];
+    if (rootHasChild) {
+      dfsStack.push({
+        parentId: tree.rootId,
+        piecesBefore: basePieces.map((p) => ({ ...p })),
+        turnBefore: 'red',
+        ply: 1,
+      });
+    }
 
-    while (hasNext && pos + 8 <= bytes.length && safety < 800) {
+    let safety = 0;
+    while (dfsStack.length > 0 && pos + 8 <= bytes.length && safety < 2400) {
       safety++;
+      const frame = dfsStack.pop()!;
+
       const srcByte = bytes[pos] - 24;
       const dstByte = bytes[pos + 1] - 24;
       const tag = bytes[pos + 2];
       const hasChild = (tag & 0x80) !== 0;
+      const hasSibling = (tag & 0x40) !== 0;
       const hasComment = version >= 11 || (tag & 0x20) !== 0;
       const rawCommentLen = hasComment ? readUint32LE(bytes, pos + 4) : 0;
       const commentLen =
@@ -230,78 +257,156 @@ export function parseXqfBufferToSession(
 
       pos += 8 + commentLen;
 
+      // 先将右兄弟 (0x40) 压栈，因 XQF 文件流先存储左孩子整棵子树，再紧接存储右兄弟
+      if (hasSibling) {
+        dfsStack.push({
+          parentId: frame.parentId,
+          piecesBefore: frame.piecesBefore.map((p) => ({ ...p })),
+          turnBefore: frame.turnBefore,
+          ply: frame.ply,
+          skipSubtree: frame.skipSubtree,
+        });
+      }
+
+      if (frame.skipSubtree) {
+        if (hasChild) {
+          dfsStack.push({
+            parentId: frame.parentId,
+            piecesBefore: frame.piecesBefore,
+            turnBefore: frame.turnBefore,
+            ply: frame.ply + 1,
+            skipSubtree: true,
+          });
+        }
+        continue;
+      }
+
       const fromCoord = decodeXqfSquare(srcByte);
       const toCoord = decodeXqfSquare(dstByte);
       if (!fromCoord || !toCoord) {
-        if (moves.length === 0) {
+        if (parsedNodesCount === 0) {
           return {
             session: null,
             error:
               'XQF 着法区采用了加密编码（当前仅支持明文基础 XQF），请导出 PGN 后导入。',
           };
         }
-        warning = `已解析前 ${moves.length} 手合法着法，后续节点存在扩展或变例编码已安全截断。`;
-        break;
+        warning = `已解析 ${parsedNodesCount} 个合法着法节点，部分异常节点已自动跳过。`;
+        if (hasChild) {
+          dfsStack.push({
+            parentId: frame.parentId,
+            piecesBefore: frame.piecesBefore,
+            turnBefore: frame.turnBefore,
+            ply: frame.ply + 1,
+            skipSubtree: true,
+          });
+        }
+        continue;
       }
 
-      const moving = getPieceAt(current, fromCoord.row, fromCoord.col);
+      const moving = getPieceAt(frame.piecesBefore, fromCoord.row, fromCoord.col);
       if (!moving) {
-        if (moves.length === 0) {
+        if (parsedNodesCount === 0) {
           return {
             session: null,
             error: 'XQF 首着未匹配到有效棋子（可能为加密格式），请改用 PGN 导入。',
           };
         }
-        warning = `已解析主变前 ${moves.length} 手，余下分支未继续展开。`;
-        break;
+        warning = `已解析 ${parsedNodesCount} 个着法节点，部分分支由于子力坐标不匹配已跳过。`;
+        if (hasChild) {
+          dfsStack.push({
+            parentId: frame.parentId,
+            piecesBefore: frame.piecesBefore,
+            turnBefore: frame.turnBefore,
+            ply: frame.ply + 1,
+            skipSubtree: true,
+          });
+        }
+        continue;
       }
 
       // 若第一手即为黑方棋子，自动修正起始先手方
-      if (moves.length === 0 && moving.camp !== currentTurn) {
+      let effectiveTurn = frame.turnBefore;
+      if (parsedNodesCount === 0 && frame.ply === 1 && moving.camp !== effectiveTurn) {
         baseTurn = moving.camp;
-        currentTurn = moving.camp;
+        effectiveTurn = moving.camp;
       }
 
-      const grid = buildBoardGrid(current);
-      const legalTos = getSafeLegalMovesForPiece(moving, current, grid);
+      const grid = buildBoardGrid(frame.piecesBefore);
+      const legalTos = getSafeLegalMovesForPiece(moving, frame.piecesBefore, grid);
       const isLegal = legalTos.some(
         (m) => m.row === toCoord.row && m.col === toCoord.col
       );
       if (!isLegal) {
-        if (moves.length === 0) {
+        if (parsedNodesCount === 0) {
           return {
             session: null,
             error: 'XQF 着法校验未通过（可能为加密 XQF 格式），请改用 PGN 文件导入。',
           };
         }
-        warning = `已解析主变前 ${moves.length} 手（后续存在分支跳转已截止）。`;
-        break;
+        warning = `已解析 ${parsedNodesCount} 个合法着法节点，个别非标准变例已跳过。`;
+        if (hasChild) {
+          dfsStack.push({
+            parentId: frame.parentId,
+            piecesBefore: frame.piecesBefore,
+            turnBefore: effectiveTurn,
+            ply: frame.ply + 1,
+            skipSubtree: true,
+          });
+        }
+        continue;
       }
 
-      const captured = getPieceAt(current, toCoord.row, toCoord.col);
+      const captured = getPieceAt(frame.piecesBefore, toCoord.row, toCoord.col);
       const notation = formatChineseMoveNotation(moving, fromCoord, toCoord);
-      current = current
+      const nextPieces = frame.piecesBefore
         .filter((p) => !(p.row === toCoord.row && p.col === toCoord.col))
         .map((p) =>
           p.id === moving.id ? { ...p, row: toCoord.row, col: toCoord.col } : p
         );
 
-      moves.push({
-        ply: moves.length + 1,
+      const moveRec: MoveRecord = {
+        ply: frame.ply,
         piece: { ...moving },
         from: fromCoord,
         to: toCoord,
         captured: captured ? { ...captured } : undefined,
         notation,
-        evalScore: evaluateBoardScore(current),
-        quality: '良',
         ...(commentText ? { comment: commentText } : {}),
-        piecesSnapshot: current.map((p) => ({ ...p })),
-      });
-      currentTurn = moving.camp === 'red' ? 'black' : 'red';
-      hasNext = hasChild;
+        piecesSnapshot: nextPieces.map((p) => ({ ...p })),
+      };
+
+      tree.activeNodeId = frame.parentId;
+      const added = appendOrSelectMoveInTree(tree, moveRec);
+      tree.nodes = added.tree.nodes;
+      parsedNodesCount++;
+
+      const nextTurn: Camp = moving.camp === 'red' ? 'black' : 'red';
+      if (hasChild) {
+        dfsStack.push({
+          parentId: added.nodeId,
+          piecesBefore: nextPieces,
+          turnBefore: nextTurn,
+          ply: frame.ply + 1,
+        });
+      }
     }
   }
+
+  const mainlineNodes = getMainlineNodes(tree);
+  const moves = getMainlineMoves(tree);
+  const lastMainNode =
+    mainlineNodes.length > 0 ? mainlineNodes[mainlineNodes.length - 1] : null;
+  tree.activeNodeId = lastMainNode ? lastMainNode.id : tree.rootId;
+
+  const finalPieces = lastMainNode?.move
+    ? lastMainNode.move.piecesSnapshot.map((p) => ({ ...p }))
+    : basePieces;
+  const finalTurn: Camp = lastMainNode?.move
+    ? lastMainNode.move.piece.camp === 'red'
+      ? 'black'
+      : 'red'
+    : baseTurn;
 
   return {
     session: {
@@ -310,8 +415,9 @@ export function parseXqfBufferToSession(
       basePieces,
       baseTurn,
       moves,
-      finalPieces: current,
-      finalTurn: currentTurn,
+      moveTree: serializeMoveTreeToCompact(tree),
+      finalPieces,
+      finalTurn,
       metadata: {
         ...(redPlayer ? { redPlayer } : {}),
         ...(blackPlayer ? { blackPlayer } : {}),
@@ -353,6 +459,28 @@ export function downloadLibraryBackupJson(games: LibraryGameItem[]): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
+function sanitizeCompactMoveTree(raw: unknown): CompactMoveTree | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as Partial<CompactMoveTree>;
+  if (typeof candidate.rootId !== 'string' || !Array.isArray(candidate.rootChildrenIds)) {
+    return undefined;
+  }
+  if (!candidate.nodes || typeof candidate.nodes !== 'object') {
+    return undefined;
+  }
+  return {
+    rootId: candidate.rootId,
+    rootChildrenIds: candidate.rootChildrenIds.filter((id): id is string => typeof id === 'string'),
+    ...(candidate.rootAnnotations
+      ? { rootAnnotations: cloneAnnotations(candidate.rootAnnotations) }
+      : {}),
+    nodes: candidate.nodes,
+    ...(typeof candidate.activeNodeId === 'string'
+      ? { activeNodeId: candidate.activeNodeId }
+      : {}),
+  };
+}
+
 function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Partial<LibraryGameItem>;
@@ -369,6 +497,8 @@ function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
   const validCategory =
     item.category === 'master' ||
     item.category === 'ancient' ||
+    item.category === 'endgame' ||
+    item.category === 'opening' ||
     item.category === 'user' ||
     item.category === 'recent'
       ? item.category
@@ -397,26 +527,41 @@ function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
             m.to.col >= 0 &&
             m.to.col <= 8
         )
-        .map((m) => ({
-          from: { row: m.from.row, col: m.from.col },
-          to: { row: m.to.row, col: m.to.col },
-          ...(typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
-            ? { evalScore: m.evalScore }
-            : {}),
-          ...(typeof m.quality === 'string' && validQualitySet.has(m.quality)
-            ? { quality: m.quality }
-            : {}),
-          ...(typeof m.nag === 'string' && validNagSet.has(m.nag)
-            ? { nag: m.nag }
-            : {}),
-          ...(typeof m.comment === 'string' && m.comment.trim()
-            ? { comment: m.comment.trim().slice(0, 500) }
-            : {}),
-        }))
+        .map((m) => {
+          const ann = cloneAnnotations(m.annotations);
+          return {
+            from: { row: m.from.row, col: m.from.col },
+            to: { row: m.to.row, col: m.to.col },
+            ...(typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
+              ? { evalScore: m.evalScore }
+              : {}),
+            ...(typeof m.quality === 'string' && validQualitySet.has(m.quality)
+              ? { quality: m.quality }
+              : {}),
+            ...(typeof m.nag === 'string' && validNagSet.has(m.nag)
+              ? { nag: m.nag }
+              : {}),
+            ...(typeof m.comment === 'string' && m.comment.trim()
+              ? { comment: m.comment.trim().slice(0, 500) }
+              : {}),
+            ...(ann ? { annotations: ann } : {}),
+          };
+        })
     : undefined;
+
+  const cleanMoveTree = sanitizeCompactMoveTree(item.moveTree);
 
   if (item.baseFen && !parseFenToPieces(item.baseFen)) return null;
   if (item.fen && !parseFenToPieces(item.fen)) return null;
+
+  const cleanFolderIds = Array.isArray(item.folderIds)
+    ? item.folderIds.filter((fid): fid is string => typeof fid === 'string' && fid.trim().length > 0)
+    : undefined;
+  const cleanTags = Array.isArray(item.tags)
+    ? item.tags
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .map((t) => t.trim().slice(0, 24))
+    : undefined;
 
   return {
     id: item.id.trim(),
@@ -433,16 +578,25 @@ function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
     accuracyRed:
       typeof item.accuracyRed === 'number' && Number.isFinite(item.accuracyRed)
         ? item.accuracyRed
-        : 90,
+        : 0,
     accuracyBlack:
       typeof item.accuracyBlack === 'number' && Number.isFinite(item.accuracyBlack)
         ? item.accuracyBlack
-        : 90,
+        : 0,
     isFavorite: Boolean(item.isFavorite),
     category: validCategory,
+    ...(typeof item.description === 'string' ? { description: item.description.slice(0, 240) } : {}),
     ...(item.baseFen ? { baseFen: item.baseFen } : {}),
     ...(item.fen ? { fen: item.fen } : {}),
     ...(cleanMoves ? { movesData: cleanMoves } : {}),
+    ...(cleanMoveTree ? { moveTree: cleanMoveTree } : {}),
+    ...(cleanFolderIds && cleanFolderIds.length > 0 ? { folderIds: cleanFolderIds } : {}),
+    ...(cleanTags && cleanTags.length > 0 ? { tags: cleanTags } : {}),
+    ...(typeof item.fingerprint === 'string' ? { fingerprint: item.fingerprint } : {}),
+    ...(typeof item.materialSignature === 'string' ? { materialSignature: item.materialSignature } : {}),
+    ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+    ...(item.deletedAt !== undefined ? { deletedAt: item.deletedAt } : {}),
+    ...(item.syncStatus ? { syncStatus: item.syncStatus } : {}),
   };
 }
 
@@ -578,8 +732,8 @@ export async function parseImportedGameFile(file: File): Promise<ImportedFileOut
       }
     }
 
-    // 默认按 PGN 中文纵线棋谱解析
-    const pgnSession = parsePgnTextToSession(text);
+    // 默认按 PGN 中文纵线棋谱（含嵌套括号变着树）解析
+    const pgnSession = parsePgnTextToMoveTreeSession(text);
     if (pgnSession && (pgnSession.moves.length > 0 || pgnSession.hasExplicitFen)) {
       return {
         kind: 'session',
@@ -590,6 +744,7 @@ export async function parseImportedGameFile(file: File): Promise<ImportedFileOut
           basePieces: pgnSession.basePieces,
           baseTurn: pgnSession.baseTurn,
           moves: pgnSession.moves,
+          moveTree: pgnSession.moveTree,
           finalPieces: pgnSession.finalPieces,
           finalTurn: pgnSession.finalTurn,
           metadata: {

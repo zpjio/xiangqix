@@ -132,16 +132,22 @@ export function analysisLinesToMultiPv(
     const pvTokens = line.pv.split(/\s+/).filter(Boolean).slice(0, 8);
     const workBoard = pieces.map((p) => ({ ...p }));
     const pvMoves: string[] = [];
+    const pvSteps: { from: Position; to: Position; notation: string }[] = [];
     for (let i = 0; i < pvTokens.length; i += 1) {
       const step = parseUciMove(pvTokens[i]);
       if (!step) break;
       const movingPiece = getPieceAt(workBoard, step.from.row, step.from.col);
       if (!movingPiece) break;
-      pvMoves.push(
+      const stepNotation =
         i === 0
           ? notation
-          : formatChineseMoveNotation(movingPiece, step.from, step.to)
-      );
+          : formatChineseMoveNotation(movingPiece, step.from, step.to);
+      pvMoves.push(stepNotation);
+      pvSteps.push({
+        from: { row: step.from.row, col: step.from.col },
+        to: { row: step.to.row, col: step.to.col },
+        notation: stepNotation,
+      });
       const capIdx = workBoard.findIndex(
         (p) => p.row === step.to.row && p.col === step.to.col
       );
@@ -173,6 +179,9 @@ export function analysisLinesToMultiPv(
       timeMs: line.timeMs ?? undefined,
       hashfull: line.hashfull ?? 0,
       pvMoves: pvMoves.length ? pvMoves : [notation],
+      pvSteps: pvSteps.length
+        ? pvSteps
+        : [{ from: parsed.from, to: parsed.to, notation }],
       firstMove: {
         from: parsed.from,
         to: parsed.to,

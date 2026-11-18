@@ -79,9 +79,11 @@ interface BoardProps {
   isVariationActive?: boolean;
   isBotThinking?: boolean;
   annotationResetKey?: string | number;
+  initialAnnotations?: BoardAnnotationSnapshot;
   clearAnnotationsNonce?: number;
   onUserAnnotationsChange?: (hasAnnotations: boolean) => void;
   onAnnotationsSnapshotChange?: (snapshot: BoardAnnotationSnapshot) => void;
+  onUserEditedAnnotations?: (snapshot: BoardAnnotationSnapshot) => void;
   onSelectIntersection: (row: number, col: number) => void;
   onEnsureSelectedPiece?: (pieceId: string) => void;
   onDropMove?: (from: Position, to: Position) => void;
@@ -1042,6 +1044,7 @@ const IntersectionCell: React.FC<{
   impactCamp: Camp | null;
   impactIsCapture: boolean;
   impactId: number | null;
+  shouldPlayLandAnim?: boolean;
   isPieceInCheck: boolean;
   isAlertShaking: boolean;
   setupValidEmpty?: boolean;
@@ -1068,6 +1071,7 @@ const IntersectionCell: React.FC<{
     impactCamp,
     impactIsCapture,
     impactId,
+    shouldPlayLandAnim = false,
     isPieceInCheck,
     isAlertShaking,
     setupValidEmpty = false,
@@ -1147,9 +1151,9 @@ const IntersectionCell: React.FC<{
             } ${isDraggablePiece ? 'touch-none' : ''}`}
           >
             <div
-              key={impactId !== null && !glideOffset ? `piece-land-${impactId}` : piece.id}
+              key={piece.id}
               className={`relative w-full h-full flex items-center justify-center ${
-                impactId !== null && !glideOffset ? 'animate-piece-land' : ''
+                shouldPlayLandAnim && !glideOffset ? 'animate-piece-land' : ''
               }`}
             >
               <XiangqiPiece
@@ -1205,7 +1209,7 @@ export const Board: React.FC<BoardProps> = React.memo(
     onDismissTerminal,
     onRestoreTerminal,
     onTerminalPrimaryAction,
-    terminalPrimaryLabel = '复盘分析',
+    terminalPrimaryLabel = '拆棋复盘',
     onTerminalExtraAction,
     terminalExtraLabel,
     onTerminalRestartAction,
@@ -1227,9 +1231,11 @@ export const Board: React.FC<BoardProps> = React.memo(
     isVariationActive = false,
     isBotThinking = false,
     annotationResetKey,
+    initialAnnotations,
     clearAnnotationsNonce = 0,
     onUserAnnotationsChange,
     onAnnotationsSnapshotChange,
+    onUserEditedAnnotations,
     onSelectIntersection,
     onEnsureSelectedPiece,
     onDropMove,
@@ -1271,6 +1277,9 @@ export const Board: React.FC<BoardProps> = React.memo(
       Record<string, { dxPct: number; dyPct: number }>
     >({});
     const [glideSettling, setGlideSettling] = useState(false);
+    const [skipLandImpactId, setSkipLandImpactId] = useState<number | null>(null);
+    const impactIdRef = useRef<number | null>(impactEffect?.id ?? null);
+    impactIdRef.current = impactEffect?.id ?? null;
 
     useLayoutEffect(() => {
       const nextMap = new Map<string, Position>();
@@ -1319,6 +1328,10 @@ export const Board: React.FC<BoardProps> = React.memo(
         return;
       }
 
+      // FLIP 平滑滑移已接管落子动画，抑制随后的 animate-piece-land 二次弹跳
+      if (impactIdRef.current !== null) {
+        setSkipLandImpactId(impactIdRef.current);
+      }
       setGlideOffsets(computed);
       setGlideSettling(false);
 
@@ -1340,22 +1353,43 @@ export const Board: React.FC<BoardProps> = React.memo(
       };
     }, [pieces, flipped]);
 
-    // ==================== 右键战术标注（箭头 & 圆环） ====================
-    const [userArrows, setUserArrows] = useState<BoardUserArrow[]>([]);
-    const [userCircles, setUserCircles] = useState<BoardUserCircle[]>([]);
+    // ==================== 右键战术标注（箭头 & 圆环，支持随节点自动存取） ====================
+    const [userArrows, setUserArrows] = useState<BoardUserArrow[]>(
+      () => initialAnnotations?.arrows || []
+    );
+    const [userCircles, setUserCircles] = useState<BoardUserCircle[]>(
+      () => initialAnnotations?.circles || []
+    );
     const [previewUserArrow, setPreviewUserArrow] = useState<{
       from: Position;
       to: Position;
       color: BoardAnnotationColor;
     } | null>(null);
+    const userEditedFlagRef = useRef(false);
+    const prevClearNonceRef = useRef(clearAnnotationsNonce);
 
+    // 当切换手数/分支节点 (annotationResetKey) 时，恢复该节点已保存的画线标注
     useEffect(() => {
-      setUserArrows([]);
-      setUserCircles([]);
+      userEditedFlagRef.current = false;
+      setUserArrows(initialAnnotations?.arrows || []);
+      setUserCircles(initialAnnotations?.circles || []);
       setPreviewUserArrow(null);
-    }, [annotationResetKey, clearAnnotationsNonce]);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [annotationResetKey]);
+
+    // 当点击底栏「清标注」按钮时，清空当前节点的标注并写回节点
+    useEffect(() => {
+      if (clearAnnotationsNonce !== prevClearNonceRef.current) {
+        prevClearNonceRef.current = clearAnnotationsNonce;
+        userEditedFlagRef.current = true;
+        setUserArrows([]);
+        setUserCircles([]);
+        setPreviewUserArrow(null);
+      }
+    }, [clearAnnotationsNonce]);
 
     const clearUserAnnotations = useCallback(() => {
+      userEditedFlagRef.current = true;
       setUserArrows([]);
       setUserCircles([]);
       setPreviewUserArrow(null);
@@ -1527,6 +1561,7 @@ export const Board: React.FC<BoardProps> = React.memo(
           if (e.type === 'pointerup') {
             const coords = getBoardCoordsFromClient(e.clientX, e.clientY);
             if (coords) {
+              userEditedFlagRef.current = true;
               if (coords.row === startRow && coords.col === startCol) {
                 setUserCircles((prev) => {
                   const idx = prev.findIndex(
@@ -1622,6 +1657,7 @@ export const Board: React.FC<BoardProps> = React.memo(
         if (suppressNextClickRef.current) return;
         const targetPiece = boardGrid[row * 9 + col];
         if (
+          workspace !== 'study' &&
           !targetPiece &&
           !legalTargetSet.has(row * 9 + col) &&
           (userArrows.length > 0 || userCircles.length > 0)
@@ -1631,6 +1667,7 @@ export const Board: React.FC<BoardProps> = React.memo(
         onSelectIntersection(row, col);
       },
       [
+        workspace,
         boardGrid,
         legalTargetSet,
         userArrows.length,
@@ -1642,21 +1679,24 @@ export const Board: React.FC<BoardProps> = React.memo(
 
     const modeRimClass = isVariationActive
       ? 'ring-2 ring-[#CFA952] shadow-[0_0_18px_rgba(207,169,82,0.22)]'
-      : workspace === 'challenge'
-      ? 'ring-1 ring-[#B83A32]/50'
       : workspace === 'setup'
       ? 'ring-2 ring-[#BD7738]'
       : '';
 
-    const verticalReserve = workspace === 'setup' ? '4.75rem' : '8.5rem';
-    const horizontalReserve = workspace === 'study' ? '5.75rem' : '2.25rem';
+    const verticalReserve = workspace === 'setup' ? 'calc(44px + 0.75rem)' : 'calc(84px + 1.75rem)';
+    const horizontalReserve = workspace === 'study' ? 'calc(54px + 0.75rem)' : '20px';
     const hasUserAnnotations = userArrows.length > 0 || userCircles.length > 0;
     const prevHadAnnotationsRef = useRef(false);
 
     useEffect(() => {
       onUserAnnotationsChange?.(hasUserAnnotations);
+      const snapshot = { arrows: userArrows, circles: userCircles };
       if (hasUserAnnotations || prevHadAnnotationsRef.current) {
-        onAnnotationsSnapshotChange?.({ arrows: userArrows, circles: userCircles });
+        onAnnotationsSnapshotChange?.(snapshot);
+      }
+      if (userEditedFlagRef.current) {
+        userEditedFlagRef.current = false;
+        onUserEditedAnnotations?.(snapshot);
       }
       prevHadAnnotationsRef.current = hasUserAnnotations;
     }, [
@@ -1665,19 +1705,23 @@ export const Board: React.FC<BoardProps> = React.memo(
       userCircles,
       onUserAnnotationsChange,
       onAnnotationsSnapshotChange,
+      onUserEditedAnnotations,
     ]);
 
     return (
       <div className="relative flex items-center justify-center gap-3 select-none">
-        {/* 棋盘主体容器：基于左侧舞台尺寸容器 (cqh/cqw) 自适应放大至高宽极限并保留微距呼吸边 */}
+        {/* 桌面棋盘主体容器：基于 cqh/cqw 容器自适应 */}
         <div
-          className="relative transition-all"
-          style={{
-            width: `clamp(280px, min(calc((100cqh - ${verticalReserve}) * 0.89), calc(100cqw - ${horizontalReserve})), 820px)`,
-          }}
+          className="relative transition-all xq-board-stage-width"
+          style={
+            {
+              '--xq-v-reserve': verticalReserve,
+              '--xq-h-reserve': horizontalReserve,
+            } as React.CSSProperties
+          }
         >
           <div
-            className={`relative rounded-xl p-2 sm:p-2.5 border-2 transition-all duration-200 ${themeColors.frameClass} ${modeRimClass}`}
+            className={`relative rounded-xl p-2.5 border-2 transition-all duration-200 ${themeColors.frameClass} ${modeRimClass}`}
           >
             {/* 四个传统黄铜回纹包角 */}
             <span className="absolute top-1.5 left-1.5 w-4 h-4 border-t-2 border-l-2 border-[#CFA952]/45 pointer-events-none" />
@@ -1718,6 +1762,7 @@ export const Board: React.FC<BoardProps> = React.memo(
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerEnd}
               onPointerCancel={handleCanvasPointerEnd}
+              onLostPointerCapture={handleCanvasPointerEnd}
               className={`relative w-full aspect-[9/10] rounded-lg overflow-hidden shadow-inner ${
                 canDragPieces ? 'touch-none' : ''
               }`}
@@ -1825,7 +1870,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                   className="absolute top-[15%] left-1/2 -translate-x-1/2 z-40 pointer-events-none"
                 >
                   <div className="animate-check-seal px-5 py-2 rounded-lg border-2 border-[#CFA952]/75 bg-[#8B2420]/92 shadow-[0_10px_24px_rgba(16,12,8,0.52)] flex flex-col items-center gap-0.5">
-                    <span className="font-calligraphy text-3xl sm:text-4xl leading-none tracking-[0.22em] text-[#F4EFE2] drop-shadow">
+                    <span className="font-calligraphy text-4xl leading-none tracking-[0.22em] text-[#F4EFE2] drop-shadow">
                       將軍
                     </span>
                     <span className="text-xs font-serif-sc tracking-widest text-[#EED38A]">
@@ -1839,7 +1884,7 @@ export const Board: React.FC<BoardProps> = React.memo(
               {terminalOutcome && terminalCopy && !terminalDismissed && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-40 w-[min(90%,21rem)] pointer-events-auto"
+                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-40 w-[min(92%,22.5rem)] pointer-events-auto"
                 >
                   <div className="animate-endgame-seal relative rounded-xl border-2 border-[#CFA952]/75 bg-[#1B1613]/94 px-5 py-4 text-center shadow-[0_18px_42px_rgba(12,10,8,0.68)]">
                     {onDismissTerminal && (
@@ -1847,7 +1892,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                         type="button"
                         onClick={onDismissTerminal}
                         title="收起印章继续查看棋盘"
-                        className="absolute top-2.5 right-2.5 p-1 rounded-md text-[#C5A880] hover:text-[#F4EFE2] hover:bg-white/10 cursor-pointer transition-colors"
+                        className="absolute top-2 right-2 p-1 rounded-md text-[#C5A880] hover:text-[#F4EFE2] hover:bg-white/10 cursor-pointer transition-colors"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -1987,6 +2032,9 @@ export const Board: React.FC<BoardProps> = React.memo(
                         impactCamp={isImpactHere ? impactEffect.camp : null}
                         impactIsCapture={isImpactHere ? impactEffect.isCapture : false}
                         impactId={isImpactHere ? impactEffect.id : null}
+                        shouldPlayLandAnim={
+                          isImpactHere && impactEffect.id !== skipLandImpactId
+                        }
                         isPieceInCheck={isPieceInCheck}
                         isAlertShaking={isAlertShaking}
                         setupValidEmpty={isRestrictedSetupPiece && setupAllowed}

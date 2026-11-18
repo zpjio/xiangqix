@@ -1,7 +1,6 @@
-import type { Camp, GameMetadata, MoveRecord, Piece } from './types/xiangqi';
+import type { Camp, CompactMoveTree, GameMetadata, MoveRecord, Piece } from './types/xiangqi';
 
 export const STUDY_SESSION_KEY = 'xiangqix_study_session_v1';
-export const CHALLENGE_SOLVED_KEY = 'xiangqix_challenges_solved_v1';
 
 export type StudySnapshot = {
   pieces: Piece[];
@@ -11,9 +10,10 @@ export type StudySnapshot = {
   mainMoves: MoveRecord[];
   variationMoves: MoveRecord[] | null;
   branchOriginPly: number | null;
+  moveTree?: CompactMoveTree;
   ply: number;
   metadata: GameMetadata;
-  activeLibraryGameId: number | null;
+  activeLibraryGameId: string | null;
   flipped: boolean;
 };
 
@@ -21,11 +21,28 @@ export function loadStudySnapshot(): StudySnapshot | null {
   try {
     const raw = localStorage.getItem(STUDY_SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as StudySnapshot;
+    const parsed = JSON.parse(raw) as StudySnapshot & { activeLibraryGameId?: string | number | null };
     if (!parsed || !Array.isArray(parsed.pieces) || !Array.isArray(parsed.mainMoves)) {
       return null;
     }
-    return parsed;
+    const rawId = parsed.activeLibraryGameId;
+    const activeLibraryGameId =
+      typeof rawId === 'string'
+        ? rawId
+        : typeof rawId === 'number' && Number.isFinite(rawId)
+          ? String(rawId)
+          : null;
+    return {
+      ...parsed,
+      activeLibraryGameId,
+      moveTree:
+        parsed.moveTree &&
+        typeof parsed.moveTree === 'object' &&
+        typeof parsed.moveTree.rootId === 'string' &&
+        Array.isArray(parsed.moveTree.rootChildrenIds)
+          ? parsed.moveTree
+          : undefined,
+    };
   } catch {
     return null;
   }
@@ -34,25 +51,6 @@ export function loadStudySnapshot(): StudySnapshot | null {
 export function saveStudySnapshot(snap: StudySnapshot): void {
   try {
     localStorage.setItem(STUDY_SESSION_KEY, JSON.stringify(snap));
-  } catch {
-    /* quota */
-  }
-}
-
-export function loadSolvedChallengeIds(): string[] {
-  try {
-    const raw = localStorage.getItem(CHALLENGE_SOLVED_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveSolvedChallengeIds(ids: string[]): void {
-  try {
-    localStorage.setItem(CHALLENGE_SOLVED_KEY, JSON.stringify(ids));
   } catch {
     /* quota */
   }

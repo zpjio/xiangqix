@@ -1,22 +1,42 @@
 # 桌面 UI 同步
 
-对照 `apps/desktop/UI_REF` 所记的 xiangqix-ui 提交（`7b4d3fa` = 引擎流式 + XQF/JSON 导入 + 移动端布局）。交互与功能以参考仓库的 `docs/PRODUCT_INTERACTION_SPEC.md` 为准。移动端不在这次范围内。
+对照 `apps/desktop/UI_REF` 所记的 xiangqix-ui 提交（最新已同步至 `4a80833964e7ad6b2b7e390a4c260556fd5c02d8`：涵盖 `3f9dbb5` 嵌套着法树与逐节点批注 + `7dbbfb5` 桌面焦点三工作空间收敛 + `4a80833` 三栏棋谱库/四源定式参考/盘面缩略预览）。交互与功能以参考仓库及本仓库桌面规则为准。移动端不在本次同步范围内。
 
-参考仓库 `7b4d3fa` 的桌面范围已全部对齐（引擎搜索模式条、XQF/JSON 导入备份均已落地）；移动端布局与前端模拟流不迁入，见文末。
+## 最新已对齐（3f9dbb5 + 7dbbfb5 + 4a80833 → 4a80833964e7ad6b2b7e390a4c260556fd5c02d8）
 
-## 已对齐
+### 3f9dbb5（嵌套着法树 + 逐节点标注 + MultiPV 存入变着）
+- **嵌套着法树（`MoveTreeState` + `utils/moveTree.ts`）**：由线性主谱+单层支线升级为任意深度的递归着法树；支持多同层兄弟分支、`↑` / `↓` 键或分支按钮切换兄弟变着、局部/全局「升为主变」、分支调序与删除、`MoveList` 层级展示。
+- **逐节点持久化标注与 PGN/XQF 变着互通**：棋盘右键箭头/标圈标注与 NAG/文字批注改按树节点存储；PGN 解析/导出支持嵌套 `( ... )` RAV 变着与 `[%cal]` / `[%csl]`；XQF 导入支持基于 `0x80` / `0x40` 标志位的 DFS 变着树解析；`shareExport` 携带/解析 `mt` 着法树。
+- **MultiPV 交互增强与整局评分写回**：分析面板支持对某条 PV 按单步悬停预览、点击落地到该手分支、以及「存入变着」一键写入着法树；`applyBatchReviewToTreeMainline` 将实时或批处理复盘结果写回着法树主变节点。
 
-- 五个工作空间：复盘分析、开局研习、残局题库、人机对弈、自由摆子
+### 7dbbfb5（桌面焦点收敛：三大工作空间 + 防剧透/镜像）
+- **三工作空间收敛**：取消独立顶栏 `开局研习` / `ChallengeWorkbench` 入口，统一收敛为 **拆棋复盘** (`study`) / **实战对弈** (`play`) / **局面编辑** (`setup`)；原名局、古谱残局、开局示例并入三栏棋谱库与复盘工作台。
+- **讲解防剧透遮罩（`G`）与着法树水平镜像（`X`）**：复盘下支持开启/揭晓防剧透遮罩（隐藏后续着法、支线、定式与最佳着提醒），并支持一键左右镜像当前着法树及手绘标注。
+- **移动端规则不再对齐**：桌面 `index.css`、`Titlebar` 等保持桌面端专注布局，不引入 `<900px` 移动端规则。
+
+### 4a80833（三栏资料工作台 + 错题本 + 多源定式参考 + 局面编辑扩展）
+- **三栏棋谱库与混合存储**：`DialogsModalSuite.tsx` 重构为三栏归档工作台，新增 `MiniBoardPreview.tsx`、`utils/libraryRepository.ts`、`utils/storage.ts`、`utils/positionSearch.ts`；融合内置 31 局典籍目录（`catalogRegistry.ts`，un-reviewed 默认精准度 `0` 界面显示 `—`）与本机 SQLite 棋谱库（通过 `X-XiangqiX-*` PGN 头持久化完整着法树、自定义文件夹、标签、精准度与指纹），同时支持多选拖拽/批量导入去重、自定义文件夹 CRUD、子力筛选与对局状态筛选。
+- **同形局面检索 & 错题本 / 盲走特训**：支持从右侧定式面板或棋谱库一键「搜同形」（含左右镜像布局匹配）定位相关对局并直跳对应手数；错题本汇总失误着并支持盲走特训（盘面遮蔽推演与纠错）；所有复盘前失误回溯基于真实记录的 `evalScore` / `reviewRuntime.evals`。
+- **81 节点镜像定式库 + 四源切换**：`openingBook.ts` 扩展至 81 节点与 11 个常用开局预置，支持左右水平镜像自动识别；`utils/openingSources.ts` + `OpeningBookPanel.tsx` 提供 **内置库 / 私人树 / 外挂库（`.bin`・`.obk`） / 可选云库（设置内开启，经 Tauri `cloudQuery` 查询，无真和棋数据时不伪造 `drawPct`）** 四源切换。
+- **局面编辑增强**：`SetupWorkbench` 支持盘面左右镜像、上下翻盘、清除标注、直接粘贴 FEN 加载以及「从当前局面开局实战」。
+
+### 桌面宿主故意不对齐项（长期约束）
+- **账号 / 云同步 / 付费域**：仍**不迁入** `AccountPlaceholderModal.tsx`、`backendAuthSyncContract.ts`、顶栏「登录 / 云同步」按钮以及命令面板 `cmd-account`（`A`）。
+- **零伪造数据约束**：**不迁入** `engineSimulation.ts`、`playBotEngine.ts`、`DEFAULT_ENGINE_PROFILES`、内置定式假「样本 N 局」与假胜率柱、云库假和率 `drawPct`、目录假精准度以及 `SAMPLE_IMAGE_RECOGNITIONS` 假识图样本；Tauri 识图保持真实模板 SAD、对局引擎保持真实 `engineBestMove` / `startLiveAnalysis` / `runGameReview`、`ConnectWizard` 与双引擎/版本更新面板完整保留。
+
+---
+
+## 历史同期基准（7b4d3fa 及之前已合入基线）
+
+以下保留早先里程碑及设计原则记录以备追溯（顶栏当前已于 `7dbbfb5` 起由五个工作空间收敛为三大工作空间）：
+
 - 深色 / 浅色 / 护眼三套 token，字号标准 16px、大 18px、特大 20px；设置中心三态主题分段、字号、Threads / Hash、第二引擎路径入口均连通
 - 棋盘将军射线、受将印、终局牌、非法着抖动
 - 着法质量 妙 / 优 / 良 / 缓 / 败，准确度权重 99 / 95 / 88 / 74 / 48，未评分着法不计入
 - 客户端同步合法着；点击走子不再等待宿主规则回退
-- 棋谱库只来自本机 `gamesList`，空库计数为 0；不迁入参考仓库的 `INITIAL_LIBRARY_GAMES` 种子
-- 保存与收藏分开：保存走 `gamesUpsert`，收藏只对已有库 id 调 `gamesSetPinned`
+- 棋谱库SQLite记录来自本机 `gamesList`，另于 `4a80833` 起并入内置精选典籍目录（不写死假精准度）
+- 保存与收藏分开：SQLite 对局保存走 `gamesUpsert`，收藏走 `gamesSetPinned`；内置典籍目录的收藏与自定义文件夹由本地覆写存储
 - 人机难度文案 初级 / 中级 / 高级 / 大师，应手仍是本机引擎
-- 开局定式树与精练：应手取书中下一手，不启动实时分析，也不展示内置树的样本局数或假频率
-- 复盘会话与开局探索隔离，`xiangqix_study_session_v1` 防抖保存
-- 残局题库：与参考同提交对齐 **12 关**（六大古谱典籍，含 `bookSeries` / `expectedPlies` / 正着提示），典籍与难度筛选、仅看未破、破关进度持久化、转入复盘
 - 导入 / 导出分页，识图只显示真实数据
 - 连线保留 `connectStart` / `connectPoll` / `connectStop`，并增加手动拉取一手
 - 非 Tauri 的分析、规则查询和第二引擎启动改为抛出可见错误
@@ -87,51 +107,42 @@
 
 > 勘误：本文件此前记录的 `b5acfff` 完整哈希有误，正确值为 `b5acfffc4645378e4053eda7558f5c6cc9ed3fa2`（UI_REF 已随本次一并修正）。
 
-## 仍未完全同步
+## 仍未完全同步 / 宿主差异说明
 
-- chessdb 原始记录没有 `winrate` 字段时不画胜率条（只有分）
-- 模板 SAD 无法映射置信度时（无命中棋子 / `max_sad = 0`）不显示百分比
-- 参考 `06499f8` 的 `utils/playBotEngine.ts`（前端模拟选招、开局热度随机）**不迁入**：应手仍走真实引擎 `engineBestMove`；因此「AI 开局随机变化」不生效
-- 参考 `handleGoToOpeningWorkspace` 的「标准开局起步携带主线进精练」未迁入；本仓库「去精练」仍走 `handleSwitchWorkspace('opening')`
-- 参考导出元数据的 `matchedOpeningNode` / `lastMatchedOpeningInfo` 开局名回填不适用（本仓库无该开局匹配状态）
+- chessdb 原始记录没有和棋统计时，不画和棋分项或伪造 `drawPct`（云库结果由宿主 `cloudQuery` 经设置开关后触发查询）
+- 模板 SAD 无法映射置信度时（无命中棋子 / `max_sad = 0`）不显示百分比，也不展示示例识图样本（`SAMPLE_IMAGE_RECOGNITIONS`）
+- 对弈应手始终走本机真实引擎 `engineBestMove`，不迁入 `playBotEngine.ts`（前端模拟选招 / 开局热度随机）与 `DEFAULT_ENGINE_PROFILES`
+- 内置典籍目录（`INITIAL_LIBRARY_GAMES` 31 局）已合入资料库，但未复盘前精准度统一为 `0`（界面展示为 `—`），不编造虚假历史精准度；个人对局持续落盘本机 `games.sqlite`
 
-## 7b4d3fa（引擎流式 + XQF/JSON 导入 + 移动端布局）桌面评估
+## 7b4d3fa（引擎流式 + XQF/JSON 导入 + 移动端布局）历史评估
 
-`UI_REF` 已更新为 `7b4d3fa`。**结论：桌面范围内的功能已全部对齐；移动端布局与前端模拟流不迁入。**
+以下记录早期基线 `7b4d3fa` 评估结论（当前 `UI_REF` 已进一步更新至 `4a80833964e7ad6b2b7e390a4c260556fd5c02d8`）：
 
 | 领域 | 7b4d3fa 内容 | 桌面状态 |
 |------|--------------|----------|
 | 引擎流 | `startSimulatedEngineStream`（前端模拟 info/nps/缓存） | **已对齐（真实实现）**：Rust `engine_analyze_stream` → `engine://info` 流式推送，主/副擎都走宿主，不迁 `engineSimulation.ts` |
 | 引擎面板 | 限深 / 限时 / 无限模式条 + `d/seldepth/nodes/elapsed/cache` 遥测 | **已对齐**：`EnginePanel` 三档模式条（限深 18/24/30、限时 3/5 秒、无限）+ 实时 `d/selDepth/节点/耗时`；宿主新增 `go_movetime_start`，`engine_analyze_stream` 按 `thinktype` 选 `go depth` / `go movetime` / `go infinite`；`engineSearchMode` / `engineMoveTimeMs` 持久化，主副擎同步 |
-| MultiPV | 流式 MultiPV 条与双擎遥测 | **已对齐**：MultiPV 1–3、双擎对比、真实 nps/深度 |
-| 批量复盘 | 快析 12 层 / 精析 18 层、进度、预计剩余、停止扫描 | **行为已对齐（真实实现）**：`GameReviewProfile` 浅 8 层 / 标准 12 层、真实逐 ply 引擎评分、百分比 + ETA、可取消；档位层数按桌面引擎能力取值 |
-| 复盘生命周期 | 切工作台 / 新局 / 载入名局 / 转入复盘 / 主线变更时取消旧扫描 | **已对齐**：`cancelActiveGameReview()` 统一递增 `reviewGenRef` 并停引擎；覆盖切工作台、选关、新局、载入示例/库、导入 PGN、转入复盘、主线追加、支线升主 |
-| 终局入口 | 主按钮「转入复盘分析」/「复盘报告」+ 对弈额外「转入复盘并扫描」 | **已对齐**：`Board` 新增 `onTerminalExtraAction`；对弈主按钮走 `handleTransferPlayToStudy`，额外按钮走 `handleAnalyzeThisGame` 自动扫描；重开文案「再来一局 / 重摆此关 / 新开一局」 |
-| 正着演示 | 直接按失误前快照生成推演支线，去掉 `setTimeout` 竞态 | **已对齐**：`handleDemoBestAlternative` 用 `piecesSnapshot` 校验合法着并一次性落支线 |
-| 导入 / 备份 | `fileImportExport.ts`：XQF 解析、JSON 全库备份/恢复（合并/覆盖）、拖拽导入 | **已对齐**：`utils/fileImportExport.ts` 完整移植；导入页签支持拖拽/选择 `.pgn/.xqf/.fen/.txt/.json`，XQF 明文主变预览后「导入 XQF 至复盘分析」；棋谱库「导出备份 / 恢复备份」经 `gamesList` / `gamesUpsert` / `gamesDelete` 落 Rust/SQLite（合并按棋手/赛事/日期/结果/手数去重更新，覆盖重建库） |
-| 协议类型 | `EngineSearch*` / `BatchReview*` / `ParsedImportSession` / `LibraryBackupBundle` | **已对齐**：`EngineSearchMode`、`ParsedImportSession`、`LibraryBackupBundle`、`LibraryBackupImportStrategy` 已加入；批量复盘沿用桌面 `GameReviewProfile` / 进度事件 |
-| 移动端 | `index.css`、`Titlebar` 下拉、`Board` 舞台宽度、`BoardNav` 44px 热区、`EvalBar` / `MoveList` / `StatusBar` 响应式 | **不做**（按本轮范围，移动端不在桌面同步内） |
-
-### 桌面移植完成说明
-
-1. **引擎搜索模式条**：三档（限深 / 限时 / 无限）+ 流式遥测；宿主 `go_movetime_start` 与 `engine_analyze_stream` 的 `movetime` 分支已接，偏好重启后写回。
-2. **XQF / JSON 全库备份**：XQF 仅支持明文基础格式（加密/扩展格式给出错误并建议 PGN）；备份恢复走宿主棋谱库，不写前端数组。
-3. **库来源自动复盘**：不属于参考的独立待移植项——参考仅在对弈终局以 `autoReviewPreset` 触发，桌面已由 `handleAnalyzeThisGame`（转入复盘并扫描）覆盖。
+| MultiPV | 流式 MultiPV 条与双擎遥测 | **已对齐**：MultiPV 1–3、双擎对比、真实 nps/深度（`3f9dbb5` 起扩展至主变单步悬停预览与「存入变着」） |
+| 批量复盘 | 快析 12 层 / 精析 18 层、进度、预计剩余、停止扫描 | **行为已对齐（真实实现）**：`GameReviewProfile` 浅 / 标准、真实逐 ply 引擎评分、百分比 + ETA、可取消（`3f9dbb5` 起经 `applyBatchReviewToTreeMainline` 同步写回树节点） |
+| 复盘生命周期 | 切工作台 / 新局 / 载入名局 / 转入复盘 / 主线变更时取消旧扫描 | **已对齐**：`cancelActiveGameReview()` 统一递增 `reviewGenRef` 并停引擎 |
+| 终局入口 | 主按钮「转入复盘分析」/「复盘报告」+ 对弈额外「转入复盘并扫描」 | **已对齐**：`Board` 新增 `onTerminalExtraAction`；对弈主按钮走 `handleTransferPlayToStudy`，额外按钮走 `handleAnalyzeThisGame` 自动扫描 |
+| 正着演示 | 直接按失误前快照生成推演支线，去掉 `setTimeout` 竞态 | **已对齐**：`handleDemoBestAlternative` 用 `piecesSnapshot` 校验合法着并一次性落支线（已移除估算打分） |
+| 导入 / 备份 | `fileImportExport.ts`：XQF 解析、JSON 全库备份/恢复（合并/覆盖）、拖拽导入 | **已对齐**：`utils/fileImportExport.ts` 已持续同步至 `4a80833`，支持 PGN 嵌套 RAV/`[%cal]`/`[%csl]`、XQF `0x80`/`0x40` 变着树及多文件批量导入去重 |
+| 协议类型 | `EngineSearch*` / `BatchReview*` / `ParsedImportSession` / `LibraryBackupBundle` | **已对齐**：后续已进一步补充 `MoveTreeState`、`PositionSearchHit`、`PersonalOpeningTreeIndex` 等类型 |
+| 移动端 | `index.css`、`Titlebar` 下拉、`Board` 舞台宽度、`BoardNav` 44px 热区、`EvalBar` / `MoveList` / `StatusBar` 响应式 | **不做**（移动端为独立 Flutter 客户端，不迁 `<900px` 响应式样式） |
 
 ### 故意不迁
-
-- `utils/engineSimulation.ts` 前端模拟流、假 nps / 假缓存命中
-- `playBotEngine.ts` 前端模拟选招与开局热度随机；应手仍走真实引擎
-- 空库种子 `INITIAL_LIBRARY_GAMES`
+- `utils/engineSimulation.ts`、`utils/playBotEngine.ts`、`DEFAULT_ENGINE_PROFILES`
+- `AccountPlaceholderModal.tsx`、`backendAuthSyncContract.ts`
+- `SAMPLE_IMAGE_RECOGNITIONS` 假识图样本、内置定式假「样本 N 局」与假胜率柱
 
 ## 未同步参考提交
 
-- `7b4d3fa` 的桌面功能已全部同步；移动端布局（`index.css` 响应式、`Titlebar` 下拉、44px 热区等）与前端模拟流不迁入。`UI_REF` 已更新为 `7b4d3fa`。
+- **无未同步上游提交**：`UI_REF` 已更新至 `4a80833964e7ad6b2b7e390a4c260556fd5c02d8`，所有桌面能力范围内的变更已全部对齐。
 
 ## 故意不对齐
 
-- **右上角无「登录 / 个人中心」入口（常见疑问）**：参考 `4b027fd` 起 Titlebar 右区新增登录按钮、印章头像（`SealAvatar`）与同步状态指示，点开 `AuthModal` / `AccountCenterModal`——桌面端**有意不迁**：该体系为零网络演示闭环（规范标注【需后端实现】），含假登录态、假云配额、假会员权益与模拟收款码收银台，与「界面不编造数据」原则冲突。桌面端待真实云后端立项后再对接；此为预期现象，非对齐遗漏
+- **右上角无「登录 / 云同步 / 个人中心」入口**：参考仓库曾尝试 `AuthModal` / `AccountCenterModal`（后收拢为 `AccountPlaceholderModal.tsx` 与 `backendAuthSyncContract.ts`）；桌面端坚持「不提供占位账号面板、不编造配额与同步状态」，因此不迁入顶栏账号入口与命令面板 `cmd-account`（`A`），待真实云端服务立项后再接入
 - 旋风 / 天机一键安装行：只提供皮卡鱼一键安装 + 用户自选第二可执行文件
-- 假 nps、哈希占用、安装阶段、连线状态：界面不编造这些数字
-- 假精准度 / 空库种子对局（不迁 `INITIAL_LIBRARY_GAMES`）
-- 非 Tauri 浏览器假装分析 / 走子 / 识图成功：现在是可见错误提示
+- 假 nps、哈希占用、安装阶段、连线状态、假开局统计 / 假精准度：界面严格以真实宿主与可算数据为准
+- 非 Tauri 浏览器假装分析 / 走子 / 识图成功：保留可见错误提示

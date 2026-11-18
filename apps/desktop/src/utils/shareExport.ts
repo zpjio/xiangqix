@@ -11,6 +11,7 @@ import {
   BoardAnnotationSnapshot,
   BoardTheme,
   Camp,
+  CompactMoveTree,
   GameMetadata,
   MoveRecord,
   Piece,
@@ -30,6 +31,7 @@ interface CompactSharePayload {
   v: 1;
   bf?: string;
   m: [number, number, number, number][];
+  mt?: CompactMoveTree;
   p: number;
   fl?: 1;
   r?: string;
@@ -45,6 +47,7 @@ export interface DecodedShareSession {
   currentPieces: Piece[];
   currentTurn: Camp;
   moves: MoveRecord[];
+  moveTree?: CompactMoveTree;
   ply: number;
   flipped: boolean;
   metadata: Partial<GameMetadata>;
@@ -71,6 +74,7 @@ function base64UrlToBytes(b64Url: string): Uint8Array {
 export function buildShareUrl(params: {
   baseFen: string;
   moves: MoveRecord[];
+  moveTree?: CompactMoveTree;
   currentPly: number;
   flipped: boolean;
   metadata: GameMetadata;
@@ -81,6 +85,13 @@ export function buildShareUrl(params: {
     p: Math.max(0, Math.min(params.moves.length, params.currentPly)),
   };
 
+  if (
+    params.moveTree &&
+    (Object.keys(params.moveTree.nodes || {}).length > 0 ||
+      Boolean(params.moveTree.rootAnnotations))
+  ) {
+    payload.mt = params.moveTree;
+  }
   if (params.baseFen && params.baseFen.trim() !== INITIAL_FEN) {
     payload.bf = params.baseFen.trim();
   }
@@ -210,6 +221,14 @@ export function parseShareHashFromLocation(): {
         ? parsed.res
         : undefined;
 
+    const validMoveTree =
+      parsed.mt &&
+      typeof parsed.mt === 'object' &&
+      typeof parsed.mt.rootId === 'string' &&
+      Array.isArray(parsed.mt.rootChildrenIds)
+        ? parsed.mt
+        : undefined;
+
     return {
       hadShareParam: true,
       session: {
@@ -218,6 +237,7 @@ export function parseShareHashFromLocation(): {
         currentPieces,
         currentTurn,
         moves: replayed.moves,
+        ...(validMoveTree ? { moveTree: validMoveTree } : {}),
         ply: clampedPly,
         flipped: parsed.fl === 1,
         metadata: {

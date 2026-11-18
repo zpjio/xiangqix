@@ -9,7 +9,7 @@ interface PlayerSeatBarProps {
   subtitle?: string;
   isTurn: boolean;
   isInCheck: boolean;
-  materialDiff: number;
+  materialDiff: number; // 该方净子力分差（大于 0.4 时显示）
   advantagePieces?: MaterialAdvantagePiece[];
   useTraditionalChar?: boolean;
   clockMs?: number | null;
@@ -61,8 +61,9 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
       : undefined;
 
   return (
-    <div className="w-full px-1 py-0.5 flex items-center justify-between gap-3 select-none">
-      <div className="flex items-center gap-2 min-w-0">
+    <div className="w-full px-1 py-0.5 flex items-center justify-between gap-2 select-none min-w-0">
+      {/* 左侧：轻量红/黑标识 + 棋手姓名 + 赛事/难度副标 */}
+      <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
         <span
           className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold border shrink-0 ${
             isRed
@@ -85,7 +86,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
               {playerName}
             </span>
             {subtitle && (
-              <span className="text-xs xq-text-muted truncate hidden sm:inline">
+              <span className="text-xs xq-text-muted truncate inline">
                 · {subtitle}
               </span>
             )}
@@ -98,7 +99,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
           <div className="text-left min-w-0 flex items-center gap-1.5">
             <span className="text-sm font-semibold truncate">{playerName}</span>
             {subtitle && (
-              <span className="text-xs xq-text-muted truncate hidden sm:inline">
+              <span className="text-xs xq-text-muted truncate inline">
                 · {subtitle}
               </span>
             )}
@@ -111,7 +112,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
         {advantagePieces.length > 0 && (
           <div
             title={advantageTitle}
-            className="hidden sm:flex items-center gap-1 shrink-0"
+            className="flex items-center gap-1 shrink-0"
           >
             {advantagePieces.map((item) => {
               const char = useTraditionalChar

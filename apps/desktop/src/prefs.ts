@@ -57,6 +57,8 @@ export type DesktopPrefs = {
   secondaryEnginePath: string;
   clockPresetId: ChessClockPresetId;
   showBoardCoordinates: boolean;
+  cloudBookEnabled: boolean;
+  cloudBookEndpoint: string;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -92,6 +94,8 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   secondaryEnginePath: "",
   clockPresetId: "none",
   showBoardCoordinates: true,
+  cloudBookEnabled: false,
+  cloudBookEndpoint: "https://www.chessdb.cn/chessdb.php",
 };
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
@@ -209,6 +213,11 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.showBoardCoordinates === "boolean"
           ? parsed.showBoardCoordinates
           : DEFAULT_PREFS.showBoardCoordinates,
+      cloudBookEnabled: Boolean(parsed.cloudBookEnabled),
+      cloudBookEndpoint:
+        typeof parsed.cloudBookEndpoint === "string" && parsed.cloudBookEndpoint.trim()
+          ? parsed.cloudBookEndpoint.trim()
+          : DEFAULT_PREFS.cloudBookEndpoint,
     };
   } catch {
     return { ...DEFAULT_PREFS };

@@ -457,7 +457,15 @@ pub fn games_upsert(
     }
     let moves_uci = game.moves_uci.join(" ");
     let ply_count = game.moves_uci.len() as i64;
-    if ply_count == 0 && game.id.is_none() {
+    let start_fen = game
+        .start_fen
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| START_FEN.to_string());
+    let has_custom_tree = game
+        .headers
+        .as_ref()
+        .is_some_and(|h| h.contains_key("X-XiangqiX-MoveTree"));
+    if ply_count == 0 && game.id.is_none() && start_fen == START_FEN && !has_custom_tree {
         return Err("空棋谱不保存".into());
     }
     let red = game.red.unwrap_or_default();
@@ -471,10 +479,6 @@ pub fn games_upsert(
         .result
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "*".into());
-    let start_fen = game
-        .start_fen
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| START_FEN.to_string());
     let pinned_opt = game.pinned;
     let origin = if game.origin.is_empty() {
         "played".to_string()

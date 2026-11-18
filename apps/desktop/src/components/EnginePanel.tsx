@@ -1,6 +1,37 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Clock, Download, FolderOpen, GitCompare, Infinity as InfinityIcon, Layers, Play, Radar, Square, Zap } from 'lucide-react';
-import { EngineInstallStatus, EngineSearchMode, MultiPVArrow, MultiPVLine, Position, WorkspaceMode } from '../types/xiangqi';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  GitCompare,
+  Infinity as InfinityIcon,
+  Layers,
+  Play,
+  Radar,
+  Square,
+  Zap,
+} from 'lucide-react';
+import {
+  Camp,
+  EngineInstallStatus,
+  EngineSearchMode,
+  MultiPVArrow,
+  MultiPVLine,
+  Position,
+  WorkspaceMode,
+} from '../types/xiangqi';
+
+export interface EngineStreamTelemetry {
+  depth: number;
+  selDepth: number;
+  nodes: number;
+  nps: number;
+  elapsedMs: number;
+}
 
 interface EnginePanelProps {
   engineStatus: EngineInstallStatus;
@@ -14,20 +45,19 @@ interface EnginePanelProps {
   searchMode: EngineSearchMode;
   targetDepth: 18 | 24 | 30;
   moveTimeMs: 3000 | 5000;
-  streamTelemetry: {
-    depth: number;
-    selDepth: number;
-    nodes: number;
-    nps: number;
-    elapsedMs: number;
-  };
+  streamTelemetry: EngineStreamTelemetry;
+  currentTurn?: Camp;
   lines: MultiPVLine[];
   compareMode?: boolean;
   compareDisabledReason?: string | null;
   secondaryLines?: MultiPVLine[];
   secondaryEngineName?: string;
+  hasSecondaryEngine?: boolean;
+  masked?: boolean;
+  maskedReasonText?: string;
+  onRevealMasked?: () => void;
   onToggleCompare?: () => void;
-  /** Hide or mute live-analysis CTA in play/challenge (engine used by bot / hints). */
+  onPickSecondaryEngine?: () => void;
   workspace?: WorkspaceMode;
   analysisBlockedReason?: string | null;
   onInstallEngine: () => void;
@@ -37,14 +67,22 @@ interface EnginePanelProps {
   onChangeSearchMode: (mode: EngineSearchMode) => void;
   onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
   onSelectMultiPVMove: (from: Position, to: Position) => void;
+  onPlayMultiPVStep?: (line: MultiPVLine, stepIndex: number) => void;
+  onInsertMultiPVLine?: (line: MultiPVLine) => void;
   onHoverMultiPVMove: (arrow: MultiPVArrow | null) => void;
+}
+
+function formatNodeCount(nodes: number): string {
+  if (nodes >= 1_000_000) return `${(nodes / 1_000_000).toFixed(2)}M`;
+  if (nodes >= 1_000) return `${Math.round(nodes / 1_000)}k`;
+  return `${nodes}`;
 }
 
 export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   engineStatus,
   installProgress,
   installProgressMessage,
-  engineLabel = '本地引擎',
+  engineLabel = '主引擎',
   engineFullName = '',
   isAnalyzing,
   threatRadarEnabled,
@@ -52,12 +90,18 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   targetDepth,
   moveTimeMs,
   streamTelemetry,
+  currentTurn = 'red',
   lines,
   compareMode = false,
   compareDisabledReason = null,
   secondaryLines = [],
   secondaryEngineName = '',
+  hasSecondaryEngine = false,
+  masked = false,
+  maskedReasonText,
+  onRevealMasked,
   onToggleCompare,
+  onPickSecondaryEngine,
   workspace = 'study',
   analysisBlockedReason = null,
   onInstallEngine,
@@ -67,23 +111,21 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onChangeSearchMode,
   onChangeMoveTimeMs,
   onSelectMultiPVMove,
+  onPlayMultiPVStep,
+  onInsertMultiPVLine,
   onHoverMultiPVMove,
 }) => {
   const primaryLine = lines[0];
-  const liveAnalysisHidden = workspace === 'play' || workspace === 'challenge';
+  const liveAnalysisHidden = workspace === 'play';
   const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
 
   const formatScore = (cp: number) => (cp >= 0 ? `+${cp.toFixed(2)}` : cp.toFixed(2));
-  const formatNodeCount = (nodes: number) => {
-    if (nodes >= 1_000_000) return `${(nodes / 1_000_000).toFixed(2)}M`;
-    if (nodes >= 1_000) return `${Math.round(nodes / 1_000)}k`;
-    return `${nodes}`;
-  };
   const depthReached =
     searchMode === 'depth' && streamTelemetry.depth >= targetDepth;
   const timeReached =
     searchMode === 'movetime' && streamTelemetry.elapsedMs >= moveTimeMs;
   const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
+
   const secondaryTop = secondaryLines[0];
   const isConsensus =
     compareMode &&
@@ -98,13 +140,165 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
       ? Math.abs(primaryLine.scoreCp - secondaryTop.scoreCp).toFixed(2)
       : '0.00';
 
+  const statusTooltip = !isAnalyzing
+    ? '分析已暂停'
+    : `${engineFullName || engineLabel} · d=${streamTelemetry.depth}/${
+        streamTelemetry.selDepth || streamTelemetry.depth
+      }${streamTelemetry.nodes > 0 ? ` · ${formatNodeCount(streamTelemetry.nodes)} 节点` : ''}${
+        streamTelemetry.nps > 0 ? ` · ${streamTelemetry.nps}k/s` : ''
+      }${primaryLine && primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · ${(
+        streamTelemetry.elapsedMs / 1000
+      ).toFixed(1)}s`;
+
+  const renderPvCard = (
+    line: MultiPVLine,
+    variant: 'primary' | 'secondary',
+    showRankBadge: boolean
+  ) => {
+    const isSecondary = variant === 'secondary';
+    const hoverBorderClass = isSecondary
+      ? 'hover:border-[var(--xq-accent-azure)]'
+      : 'hover:border-[var(--xq-accent-gold)]';
+    const firstMoveColor = isSecondary
+      ? 'text-[var(--xq-accent-azure)]'
+      : 'text-[var(--xq-accent-gold)]';
+    const insertBtnClass = isSecondary
+      ? 'border-[var(--xq-accent-azure)]/45 bg-[var(--xq-accent-azure)]/12 text-[var(--xq-accent-azure)] hover:bg-[var(--xq-accent-azure)]/20'
+      : 'border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] hover:bg-[var(--xq-accent-gold)]/20';
+
+    return (
+      <div
+        key={`${variant}-multipv-${line.multipv}`}
+        onMouseEnter={() =>
+          onHoverMultiPVMove({
+            rank: line.multipv,
+            from: line.firstMove.from,
+            to: line.firstMove.to,
+            scoreText: isSecondary
+              ? `[副] ${line.firstMove.notation}`
+              : `预览 ${line.firstMove.notation}`,
+            notation: line.firstMove.notation,
+            isGhostPreview: true,
+          })
+        }
+        onMouseLeave={() => onHoverMultiPVMove(null)}
+        className={`w-full px-2.5 py-1.5 rounded-md border xq-border ${hoverBorderClass} hover:bg-[var(--xq-bg-hover)] transition-colors group`}
+      >
+        {/* 第一行：排名 + 评分 + 首步推荐 + 试走/存入变着 */}
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onHoverMultiPVMove(null);
+              onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
+            }}
+            title={`点击试走首步「${line.firstMove.notation}」`}
+            className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+          >
+            {showRankBadge && (
+              <span
+                className={`w-5 h-5 rounded text-xs font-mono-tabular font-bold flex items-center justify-center shrink-0 ${
+                  line.multipv === 1
+                    ? 'bg-[var(--xq-btn-engine-bg)] text-[var(--xq-btn-engine-text)]'
+                    : 'bg-[var(--xq-bg-canvas)] xq-text-secondary border xq-border'
+                }`}
+              >
+                {line.multipv}
+              </span>
+            )}
+            <span className="font-mono-tabular text-xs font-semibold min-w-[3.1rem] shrink-0">
+              {formatScore(line.scoreCp)}
+            </span>
+            <span className={`font-serif-sc font-bold text-sm shrink-0 group-hover:underline ${firstMoveColor}`}>
+              {line.firstMove.notation}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onHoverMultiPVMove(null);
+                onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
+              }}
+              title={`试走推荐首步「${line.firstMove.notation}」`}
+              className="px-1.5 py-0.5 rounded text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-active)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              试走
+            </button>
+            {onInsertMultiPVLine && line.pvMoves.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onHoverMultiPVMove(null);
+                  onInsertMultiPVLine(line);
+                }}
+                title="将该条推荐变例完整写入当前节点变着树"
+                className={`px-1.5 py-0.5 rounded border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${insertBtnClass}`}
+              >
+                存入变着
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 第二行：后续推演着法完整换行展示，每一步皆可直接点击连续试走 */}
+        {line.pvMoves.length > 1 && (
+          <div
+            className={`${
+              showRankBadge ? 'pl-7' : 'pl-1'
+            } pt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[0.8125rem] leading-snug`}
+          >
+            <span className="text-[11px] xq-text-muted select-none shrink-0 mr-0.5">
+              后续
+            </span>
+            {line.pvMoves.slice(1).map((moveNotation, offsetIdx) => {
+              const stepIdx = offsetIdx + 1;
+              const stepIsRed =
+                currentTurn === 'red' ? stepIdx % 2 === 0 : stepIdx % 2 === 1;
+              return (
+                <React.Fragment key={`${variant}-${line.multipv}-step-${stepIdx}`}>
+                  {offsetIdx > 0 && (
+                    <span
+                      className="text-[11px] xq-text-muted opacity-50 select-none"
+                      aria-hidden="true"
+                    >
+                      →
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onHoverMultiPVMove(null);
+                      if (onPlayMultiPVStep) {
+                        onPlayMultiPVStep(line, stepIdx);
+                      } else {
+                        onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
+                      }
+                    }}
+                    title={`点击直接连续推演至第 ${stepIdx + 1} 手「${moveNotation}」`}
+                    className={`font-serif-sc px-1 rounded hover:bg-[var(--xq-bg-active)] hover:text-[var(--xq-accent-gold)] transition-colors cursor-pointer whitespace-nowrap ${
+                      stepIsRed ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-secondary'
+                    }`}
+                  >
+                    {moveNotation}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <section className="flex flex-col border-b xq-border shrink-0">
-      {/* 引擎舱顶栏：根据引擎安装状态展示对应控制项 */}
-      <div className="px-4 py-2.5 border-b xq-border flex items-center justify-between gap-2">
+    <section className="flex flex-col border-b xq-border shrink-0 max-h-[48%] min-h-0">
+      {/* 引擎舱顶栏：启动开关 + 主引擎名称 + 双擎对比 + 威胁雷达 */}
+      <div className="px-3.5 py-1.5 border-b xq-border flex items-center justify-between gap-2 shrink-0">
         {engineStatus === 'ready' ? (
           <>
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {!liveAnalysisHidden && (
                 <button
                   type="button"
@@ -117,18 +311,18 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                         ? '停止当前局面实时分析'
                         : '开始当前局面实时分析（不切换复盘报告）'
                   }
-                  className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    isAnalyzing ? 'xq-btn-engine-on shadow-2xs' : 'xq-btn-secondary'
+                  className={`px-2.5 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed ${
+                    isAnalyzing ? 'xq-btn-engine-on' : 'xq-btn-primary'
                   }`}
                 >
                   {isAnalyzing ? (
                     <>
-                      <Square className="w-3 h-3 fill-current" />
+                      <Square className="w-2.5 h-2.5 fill-current" />
                       <span>停止分析</span>
                     </>
                   ) : (
                     <>
-                      <Play className="w-3 h-3 fill-current" />
+                      <Play className="w-2.5 h-2.5 fill-current" />
                       <span>开始分析</span>
                     </>
                   )}
@@ -136,57 +330,60 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               )}
 
               {liveAnalysisHidden && (
-                <span className="text-[13px] xq-text-secondary font-medium whitespace-nowrap">
-                  {workspace === 'play' ? '人机对弈中' : '残局挑战中'}
+                <span className="text-[0.8125rem] xq-text-secondary font-medium whitespace-nowrap">
+                  实战对弈中
                 </span>
               )}
 
-              <button
-                type="button"
-                onClick={onToggleThreatRadar}
-                disabled={engineStatus !== 'ready'}
-                title="开启后在棋盘用红色虚线标出对方下一步最具威胁的攻着"
-                className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
-                }`}
-              >
-                <Radar className="w-3.5 h-3.5" />
-                <span>威胁雷达</span>
-              </button>
+              {!compareMode ? (
+                <span
+                  className="text-xs xq-text-muted flex items-center gap-1 min-w-0"
+                  title={`${engineFullName || engineLabel} 已就绪`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                  <span className="truncate font-medium xq-text-secondary">{engineLabel}</span>
+                </span>
+              ) : (
+                <span className="text-[0.8125rem] font-medium text-[var(--xq-accent-gold)] truncate">
+                  双擎并行对比
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={onToggleCompare}
                 disabled={!!compareDisabledReason && !compareMode}
-                title={compareDisabledReason || `对照 ${secondaryEngineName || '第二引擎'}`}
-                className={`px-3 py-1 rounded-md text-[13px] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                title={
+                  compareDisabledReason ||
+                  `开启/关闭双引擎并行对比 (快捷键 C)：${engineLabel} vs ${secondaryEngineName || '第二引擎'}`
+                }
+                className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   compareMode ? 'xq-btn-option-active' : 'xq-btn-secondary'
                 }`}
               >
                 <GitCompare className="w-3.5 h-3.5" />
                 <span>双擎对比</span>
               </button>
-            </div>
 
-            {isAnalyzing && primaryLine ? (
-              <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                d={primaryLine.depth}
-                {primaryLine.nps > 0 ? ` · ${primaryLine.nps}k` : ''}
-                {primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''}
-              </span>
-            ) : (
-              <span
-                className="text-xs xq-text-muted flex items-center gap-1 min-w-0 max-w-[12rem]"
-                title={`${engineFullName || engineLabel} 已就绪`}
+              <button
+                type="button"
+                onClick={onToggleThreatRadar}
+                disabled={engineStatus !== 'ready'}
+                title="开启后在棋盘用红色虚线标出对方下一步最具威胁的攻着"
+                className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
+                }`}
               >
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-                <span className="truncate">{engineLabel}</span>
-                <span className="shrink-0">已就绪</span>
-              </span>
-            )}
+                <Radar className="w-3.5 h-3.5" />
+                <span>威胁</span>
+              </button>
+            </div>
           </>
         ) : (
           <>
-            <div className="flex items-center gap-2 text-[13px] font-semibold">
+            <div className="flex items-center gap-2 text-[0.8125rem] font-semibold">
               <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
               <span>引擎分析舱</span>
             </div>
@@ -197,10 +394,10 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
         )}
       </div>
 
-      {/* 流式分析模式条：限深 / 限时 / 无限 + 实时流式深度与算力节点计数 */}
+      {/* 固定单行分析模式条：禁止折行，右侧采用固定宽度静默状态胶囊消除数字跳动 */}
       {engineStatus === 'ready' && (
-        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)]/55 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-1">
+        <div className="px-3.5 py-1 border-b xq-border bg-[var(--xq-bg-canvas)]/55 flex items-center justify-between gap-2 text-xs whitespace-nowrap shrink-0">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => onChangeSearchMode('depth')}
@@ -244,374 +441,349 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 font-mono-tabular xq-text-muted shrink-0">
-            {isSearchingNow && (
+          <div
+            title={statusTooltip}
+            className="w-[4.75rem] flex items-center justify-end gap-1.5 xq-text-muted shrink-0 whitespace-nowrap select-none"
+          >
+            {isAnalyzing && (
               <span
-                className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] animate-pulse"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isSearchingNow
+                    ? 'bg-[var(--xq-accent-jade)] animate-pulse'
+                    : 'bg-[var(--xq-accent-jade)]'
+                }`}
                 aria-hidden="true"
               />
             )}
-            <span>
-              {!isAnalyzing
-                ? '已暂停'
-                : isSearchingNow
-                ? `d=${streamTelemetry.depth}/${streamTelemetry.selDepth || streamTelemetry.depth} · ${formatNodeCount(streamTelemetry.nodes)}节点 · ${(streamTelemetry.elapsedMs / 1000).toFixed(1)}s`
-                : `d=${streamTelemetry.depth} · 完成 (${(streamTelemetry.elapsedMs / 1000).toFixed(1)}s)`}
+            <span className="text-right">
+              {!isAnalyzing ? '已暂停' : isSearchingNow ? '推演中' : '已完成'}
             </span>
           </div>
         </div>
       )}
 
-      {/* 双擎对称配对栏：与 xiangqix-ui 对齐，主翠绿 / 副天青徽标 + 名称截断 */}
-      {compareMode && (
-        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 flex items-center gap-1.5 text-[13px]">
-          <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)] text-[#F4EFE2] font-bold text-xs shrink-0">
-            主
-          </span>
-          <span
-            className="flex-1 min-w-0 truncate font-medium xq-text-primary"
-            title={engineFullName || engineLabel}
-          >
-            {engineLabel}
-          </span>
-          <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-azure)] text-[#F4EFE2] font-bold text-xs shrink-0">
-            副
-          </span>
-          <span
-            className="flex-1 min-w-0 truncate text-right font-medium xq-text-primary"
-            title={secondaryEngineName || '未指定'}
-          >
-            {secondaryEngineName || '未指定'}
-          </span>
+      {/* 双擎对称配对栏 */}
+      {engineStatus === 'ready' && compareMode && (
+        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 flex items-center gap-1.5 text-[0.8125rem] shrink-0">
+          <div className="flex-1 min-w-0 flex items-center gap-1.5">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)] text-[#F4EFE2] font-bold text-xs shrink-0">
+              主
+            </span>
+            <span
+              className="truncate font-medium xq-text-primary"
+              title={engineFullName || engineLabel}
+            >
+              {engineLabel}
+            </span>
+          </div>
+
+          <div className="flex-1 min-w-0 flex items-center justify-end gap-1.5">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-azure)] text-[#F4EFE2] font-bold text-xs shrink-0">
+              副
+            </span>
+            {hasSecondaryEngine ? (
+              <span
+                className="truncate font-medium xq-text-primary"
+                title={secondaryEngineName || '第二引擎'}
+              >
+                {secondaryEngineName || '第二引擎'}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                title="选择本地第二 UCI 引擎可执行文件"
+                className="px-2 py-0.5 rounded border border-dashed border-[var(--xq-accent-azure)]/55 bg-[var(--xq-accent-azure)]/8 hover:bg-[var(--xq-accent-azure)]/15 text-xs text-[var(--xq-accent-azure)] font-medium flex items-center gap-1 cursor-pointer truncate transition-colors"
+              >
+                <FolderOpen className="w-3 h-3 shrink-0" />
+                <span className="truncate">选择第二引擎</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* 主体：根据未安装 / 安装中 / 已就绪三种状态呈现 */}
-      {engineStatus === 'missing' ? (
-        <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
-          <div className="space-y-1">
-            <div className="text-[13px] font-semibold xq-text-primary">
-              首次使用或未检测到本地 Pikafish (皮卡鱼) 引擎
+      {/* 主体：未安装 / 安装中 / 遮罩 / 暂停待命 / 单擎 / 双擎（超出可用高度时展示滚动条） */}
+      <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar">
+        {engineStatus === 'missing' ? (
+          <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
+            <div className="space-y-1">
+              <div className="text-[0.8125rem] font-semibold xq-text-primary">
+                首次使用或未检测到本地 Pikafish (皮卡鱼) 引擎
+              </div>
+              <p className="text-xs xq-text-secondary leading-relaxed">
+                局面评估与候选主变需依赖 UCI 象棋引擎（包含{' '}
+                <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
+                  pikafish
+                </code>{' '}
+                主程序与{' '}
+                <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
+                  pikafish.nnue
+                </code>{' '}
+                权重文件）。
+              </p>
             </div>
-            <p className="text-xs xq-text-secondary leading-relaxed">
-              局面评估与候选主变需依赖 UCI 象棋引擎（包含{' '}
-              <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
-                pikafish
-              </code>{' '}
-              主程序与{' '}
-              <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
-                pikafish.nnue
-              </code>{' '}
-              权重文件）。
+
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={onInstallEngine}
+                className="flex-1 py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>一键下载并安装引擎</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenEngineSettings}
+                className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5 opacity-80" />
+                <span>手动指定 / 说明</span>
+              </button>
+            </div>
+          </div>
+        ) : engineStatus === 'installing' ? (
+          <div className="p-4 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="font-semibold xq-text-primary truncate">
+                {installProgressMessage || '正在安装引擎组件…'}
+              </span>
+              <span className="font-mono-tabular font-bold text-[var(--xq-accent-gold)] shrink-0">
+                {installProgress}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[var(--xq-bg-elevated)] border xq-border overflow-hidden">
+              <div
+                className="h-full bg-[var(--xq-btn-primary-bg)] transition-all duration-150"
+                style={{ width: `${installProgress}%` }}
+              />
+            </div>
+            <p className="text-xs xq-text-muted">
+              安装完成后将自动写入本地引擎目录并开启实时主变分析
             </p>
           </div>
-
-          <div className="flex items-center gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={onInstallEngine}
-              className="flex-1 py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>一键下载并安装引擎</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenEngineSettings}
-              className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <FolderOpen className="w-3.5 h-3.5 opacity-80" />
-              <span>手动指定 / 说明</span>
-            </button>
-          </div>
-        </div>
-      ) : engineStatus === 'installing' ? (
-        <div className="p-4 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
-          <div className="flex items-center justify-between text-xs gap-2">
-            <span className="font-semibold xq-text-primary truncate">
-              {installProgressMessage || '正在安装引擎组件…'}
-            </span>
-            <span className="font-mono-tabular font-bold text-[var(--xq-accent-gold)] shrink-0">
-              {installProgress}%
-            </span>
-          </div>
-          <div className="w-full h-2 rounded-full bg-[var(--xq-bg-elevated)] border xq-border overflow-hidden">
-            <div
-              className="h-full bg-[var(--xq-btn-primary-bg)] transition-all duration-150"
-              style={{ width: `${installProgress}%` }}
-            />
-          </div>
-          <p className="text-xs xq-text-muted">
-            安装完成后将自动写入本地引擎目录并开启实时主变分析
-          </p>
-        </div>
-      ) : liveAnalysisHidden ? (
-        <div className="py-3 px-4 text-[13px] xq-text-muted">
-          {workspace === 'play'
-            ? '人机占用引擎应手；实时「开始分析」已隐藏。终局可用「分析本局」进入棋谱分析。'
-            : '残局挑战中请用「支招」查看正着；实时分析已隐藏以免抢占引擎。'}
-        </div>
-      ) : !isAnalyzing || lines.length === 0 ? (
-        <div className="py-4 px-4 flex items-center justify-between gap-3 text-[13px] xq-text-muted">
-          <span>
-            {analysisBlockedReason
-              ? analysisBlockedReason
-              : '引擎已就绪（当前待命），点击开始当前局面实时分析'}
-          </span>
-          <button
-            type="button"
-            onClick={onToggleAnalysis}
-            disabled={analysisDisabled}
-            title={analysisBlockedReason ?? '开始分析'}
-            className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            开始分析
-          </button>
-        </div>
-      ) : compareMode ? (
-        /* ==================== 双擎对比并行模式（对齐 xiangqix-ui） ==================== */
-        <div className="p-2.5 space-y-2">
-          {/* 1. 顶部双擎共识/分歧诊断横幅 */}
-          {secondaryTop ? (
-            isConsensus ? (
-              <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 flex items-center justify-between gap-2 text-[13px]">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                  <span className="font-semibold text-[var(--xq-accent-jade)] shrink-0">双擎共识：</span>
-                  <span className="xq-text-primary truncate">
-                    一致首推{' '}
-                    <strong className="font-serif-sc text-[var(--xq-accent-gold)]">
-                      {primaryLine.firstMove.notation}
-                    </strong>
-                  </span>
-                </div>
-                <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
-                  分差 Δ{evalDiff}
-                </span>
-              </div>
-            ) : (
-              <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 flex items-center justify-between gap-2 text-[13px]">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Zap className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                  <span className="font-semibold text-[var(--xq-accent-gold)] shrink-0">
-                    双擎分歧：
-                  </span>
-                  <span className="xq-text-primary truncate">
-                    主推{' '}
-                    <strong className="font-serif-sc text-[var(--xq-accent-jade)]">
-                      {primaryLine.firstMove.notation}
-                    </strong>{' '}
-                    · 副推{' '}
-                    <strong className="font-serif-sc text-[var(--xq-accent-azure)]">
-                      {secondaryTop.firstMove.notation}
-                    </strong>
-                  </span>
-                </div>
-                <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
-                  Δ{evalDiff}
-                </span>
-              </div>
-            )
-          ) : (
-            <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] text-[13px] xq-text-secondary flex items-center justify-between gap-2">
-              <span className="truncate">已开启双擎对比：请在设置中指定已就绪的副引擎参与并行推演</span>
-              <span className="font-mono-tabular text-xs xq-text-muted shrink-0">1/2 运行中</span>
+        ) : masked ? (
+          <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs bg-[var(--xq-bg-canvas)]/70">
+            <div className="flex items-center gap-1.5 min-w-0 xq-text-secondary">
+              <EyeOff className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+              <span className="truncate">
+                {maskedReasonText || '防剧透遮罩已开启 · 已隐藏引擎评分与候选推荐变例'}
+              </span>
             </div>
-          )}
-
-          {/* 2. 主引擎紧凑卡片 */}
-          <div className="rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-bg-canvas)] p-2 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            {onRevealMasked && (
+              <button
+                type="button"
+                onClick={onRevealMasked}
+                className="px-2.5 py-1 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Eye className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                <span>揭晓分析</span>
+              </button>
+            )}
+          </div>
+        ) : !isAnalyzing || !primaryLine ? (
+          <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-[0.8125rem] xq-text-muted bg-[var(--xq-bg-canvas)]/40">
+            <span className="truncate">
+              {analysisBlockedReason
+                ? analysisBlockedReason
+                : `${engineLabel}已就绪 · 点击左上方「开始分析」推演当前局面`}
+            </span>
+            <span className="text-xs font-mono-tabular shrink-0 opacity-75">
+              待命中
+            </span>
+          </div>
+        ) : !compareMode ? (
+          /* ==================== 单引擎标准模式 ==================== */
+          <div className="p-2.5 space-y-1.5">
+            <div
+              title={`深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatScore(primaryLine.scoreCp)}`}
+              className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 text-[0.8125rem]"
+            >
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)] text-[#F4EFE2] font-bold text-xs shrink-0">
-                  主擎
-                </span>
-                <span className="font-semibold xq-text-primary truncate" title={engineFullName || engineLabel}>
+                <span className="px-1.5 py-0.5 rounded text-xs bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] border border-[var(--xq-accent-jade)]/30 shrink-0 whitespace-nowrap">
                   {engineLabel}
                 </span>
+                <span className="font-medium xq-text-primary truncate">
+                  {primaryLine.summaryText}
+                </span>
               </div>
-              <div className="flex items-center gap-2 font-mono-tabular shrink-0">
-                <span className="text-xs xq-text-muted">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs font-mono-tabular xq-text-muted">
                   d={primaryLine.depth}
                   {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
                 </span>
-                <span className="font-bold text-[var(--xq-accent-jade)]">
+                <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-sm text-[var(--xq-accent-jade)]">
                   {formatScore(primaryLine.scoreCp)}
                 </span>
               </div>
             </div>
-            <div className="space-y-1">
-              {lines.slice(0, 2).map((line) => (
-                <button
-                  key={`pri-pv-${line.multipv}`}
-                  type="button"
-                  onMouseEnter={() =>
-                    onHoverMultiPVMove({
-                      rank: line.multipv,
-                      from: line.firstMove.from,
-                      to: line.firstMove.to,
-                      scoreText: `[主] ${line.firstMove.notation}`,
-                      notation: line.firstMove.notation,
-                      isGhostPreview: true,
-                    })
-                  }
-                  onMouseLeave={() => onHoverMultiPVMove(null)}
-                  onClick={() => {
-                    onHoverMultiPVMove(null);
-                    onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
-                  }}
-                  className="w-full px-2 py-1 rounded border xq-border hover:border-[var(--xq-accent-jade)] hover:bg-[var(--xq-bg-hover)] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-mono-tabular xq-text-muted min-w-[2.9rem] shrink-0">
-                      {formatScore(line.scoreCp)}
+
+            <div className="space-y-1.5">
+              {lines.map((line) => renderPvCard(line, 'primary', true))}
+            </div>
+          </div>
+        ) : (
+          /* ==================== 双擎对比并行模式 ==================== */
+          <div className="p-2.5 space-y-2">
+            {hasSecondaryEngine && secondaryTop ? (
+              isConsensus ? (
+                <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 flex items-center justify-between gap-2 text-[0.8125rem]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                    <span className="font-semibold text-[var(--xq-accent-jade)] shrink-0">
+                      双擎共识：
                     </span>
-                    <span className="font-serif-sc font-bold text-sm text-[var(--xq-accent-jade)] shrink-0">
-                      {line.firstMove.notation}
-                    </span>
-                    <span className="text-xs font-serif-sc xq-text-secondary truncate">
-                      {line.pvMoves.slice(1).join(' · ')}
+                    <span className="xq-text-primary truncate">
+                      一致首推{' '}
+                      <strong className="font-serif-sc text-[var(--xq-accent-gold)]">
+                        {primaryLine.firstMove.notation}
+                      </strong>
                     </span>
                   </div>
-                  <span className="text-xs xq-text-muted shrink-0">试走</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 3. 副引擎紧凑卡片 */}
-          <div className="rounded-md border border-[var(--xq-accent-azure)]/35 bg-[var(--xq-bg-canvas)] p-2 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-azure)] text-[#F4EFE2] font-bold text-xs shrink-0">
-                  副擎
-                </span>
-                <span className="font-semibold xq-text-primary truncate" title={secondaryEngineName || '未指定'}>
-                  {secondaryEngineName || '未指定'}
-                </span>
-              </div>
-              {secondaryTop && (
-                <div className="flex items-center gap-2 font-mono-tabular shrink-0">
-                  <span className="text-xs xq-text-muted">
-                    d={secondaryTop.depth}
-                    {secondaryTop.nps > 0 ? `·${secondaryTop.nps}k` : ''}
-                  </span>
-                  <span className="font-bold text-[var(--xq-accent-azure)]">
-                    {formatScore(secondaryTop.scoreCp)}
+                  <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
+                    分差 Δ{evalDiff}
                   </span>
                 </div>
-              )}
+              ) : (
+                <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 flex items-center justify-between gap-2 text-[0.8125rem]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Zap className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                    <span className="font-semibold text-[var(--xq-accent-gold)] shrink-0">
+                      双擎分歧：
+                    </span>
+                    <span className="xq-text-primary truncate">
+                      {engineLabel}推{' '}
+                      <strong className="font-serif-sc text-[var(--xq-accent-jade)]">
+                        {primaryLine.firstMove.notation}
+                      </strong>{' '}
+                      · {secondaryEngineName || '副擎'}推{' '}
+                      <strong className="font-serif-sc text-[var(--xq-accent-azure)]">
+                        {secondaryTop.firstMove.notation}
+                      </strong>
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
+                    Δ{evalDiff}
+                  </span>
+                </div>
+              )
+            ) : null}
+
+            {/* 主擎卡片 */}
+            <div className="rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-bg-canvas)] p-2 space-y-1.5">
+              <div
+                title={`深度 ${primaryLine.depth} · 评分 ${formatScore(primaryLine.scoreCp)}`}
+                className="flex items-center justify-between gap-2 text-[0.8125rem]"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)] text-[#F4EFE2] font-bold text-xs shrink-0">
+                    主擎
+                  </span>
+                  <span className="font-semibold xq-text-primary truncate" title={engineFullName || engineLabel}>
+                    {engineLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs font-mono-tabular xq-text-muted">
+                    d={primaryLine.depth}
+                    {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
+                  </span>
+                  <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-[var(--xq-accent-jade)]">
+                    {formatScore(primaryLine.scoreCp)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                {lines.slice(0, 2).map((line) => renderPvCard(line, 'primary', false))}
+              </div>
             </div>
-            {secondaryTop ? (
-              <div className="space-y-1">
-                {secondaryLines.slice(0, 2).map((line) => (
-                  <button
-                    key={`sec-pv-${line.multipv}`}
-                    type="button"
-                    onMouseEnter={() =>
-                      onHoverMultiPVMove({
-                        rank: line.multipv,
-                        from: line.firstMove.from,
-                        to: line.firstMove.to,
-                        scoreText: `[副] ${line.firstMove.notation}`,
-                        notation: line.firstMove.notation,
-                        isGhostPreview: true,
-                      })
-                    }
-                    onMouseLeave={() => onHoverMultiPVMove(null)}
-                    onClick={() => {
-                      onHoverMultiPVMove(null);
-                      onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
-                    }}
-                    className="w-full px-2 py-1 rounded border xq-border hover:border-[var(--xq-accent-azure)] hover:bg-[var(--xq-bg-hover)] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs font-mono-tabular xq-text-muted min-w-[2.9rem] shrink-0">
-                        {formatScore(line.scoreCp)}
+
+            {/* 副擎卡片 */}
+            <div className="rounded-md border border-[var(--xq-accent-azure)]/35 bg-[var(--xq-bg-canvas)] p-2 space-y-1.5">
+              {!hasSecondaryEngine ? (
+                <div className="space-y-2 py-0.5">
+                  <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-azure)] text-[#F4EFE2] font-bold text-xs shrink-0">
+                        副擎
                       </span>
-                      <span className="font-serif-sc font-bold text-sm text-[var(--xq-accent-azure)] shrink-0">
-                        {line.firstMove.notation}
-                      </span>
-                      <span className="text-xs font-serif-sc xq-text-secondary truncate">
-                        {line.pvMoves.slice(1).join(' · ')}
+                      <span className="font-semibold xq-text-primary truncate">
+                        尚未挂载外部第二引擎
                       </span>
                     </div>
-                    <span className="text-xs xq-text-muted shrink-0">试走</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="px-2 py-1 text-xs xq-text-muted">等待副引擎就绪…</div>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="p-3 space-y-2">
-          {/* 顶部一行局势定性语 */}
-          <div className="px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 text-[13px]">
-            <span className="font-medium xq-text-primary truncate">{primaryLine.summaryText}</span>
-            <span className="font-mono-tabular font-bold text-[#10B981] shrink-0">
-              {primaryLine.scoreCp >= 0
-                ? `+${primaryLine.scoreCp.toFixed(2)}`
-                : primaryLine.scoreCp.toFixed(2)}
-            </span>
-          </div>
-
-          {/* 候选变例列表 */}
-          <div className="space-y-1">
-            {lines.map((line) => (
-              <button
-                key={`multipv-${line.multipv}`}
-                type="button"
-                onMouseEnter={() =>
-                  onHoverMultiPVMove({
-                    rank: line.multipv,
-                    from: line.firstMove.from,
-                    to: line.firstMove.to,
-                    scoreText: `预览 ${line.firstMove.notation}`,
-                    notation: line.firstMove.notation,
-                    isGhostPreview: true,
-                  })
-                }
-                onMouseLeave={() => onHoverMultiPVMove(null)}
-                onClick={() => {
-                  onHoverMultiPVMove(null);
-                  onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
-                }}
-                className="w-full px-3 py-1.5 rounded-md border xq-border hover:border-[var(--xq-accent-gold)] hover:bg-[var(--xq-bg-hover)] text-left transition-colors cursor-pointer flex items-center justify-between gap-3 group"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-4.5 h-4.5 rounded text-xs font-mono-tabular font-bold flex items-center justify-center shrink-0 ${
-                      line.multipv === 1
-                        ? 'bg-[#059669] text-white'
-                        : 'bg-[var(--xq-bg-canvas)] xq-text-secondary border xq-border'
-                    }`}
-                  >
-                    {line.multipv}
-                  </span>
-                  <span className="font-mono-tabular text-xs font-semibold w-12 shrink-0">
-                    {line.scoreCp >= 0
-                      ? `+${line.scoreCp.toFixed(2)}`
-                      : line.scoreCp.toFixed(2)}
-                  </span>
-                  <span className="font-serif-sc font-bold text-sm text-[var(--xq-accent-gold)] shrink-0">
-                    {line.firstMove.notation}
-                  </span>
-                  <span className="text-xs font-serif-sc xq-text-secondary truncate">
-                    {line.pvMoves.slice(1).join(' · ')}
-                  </span>
+                  </div>
+                  <p className="text-xs xq-text-secondary leading-relaxed">
+                    软件不捆绑预装第三方引擎。您可自行选择本机 UCI 象棋引擎可执行文件，挂载后即可与主引擎同盘对比推演。
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                      className="flex-1 py-1.5 px-2.5 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>选择本地第二引擎</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenEngineSettings}
+                      className="py-1.5 px-2.5 rounded-md xq-btn-secondary text-xs cursor-pointer whitespace-nowrap"
+                    >
+                      引擎设置
+                    </button>
+                  </div>
                 </div>
+              ) : (
+                <>
+                  <div
+                    title={
+                      secondaryTop
+                        ? `深度 ${secondaryTop.depth} · 评分 ${formatScore(secondaryTop.scoreCp)}`
+                        : '等待副引擎推演'
+                    }
+                    className="flex items-center justify-between gap-2 text-[0.8125rem]"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-azure)] text-[#F4EFE2] font-bold text-xs shrink-0">
+                        副擎
+                      </span>
+                      <span className="font-semibold xq-text-primary truncate">
+                        {secondaryEngineName || '第二引擎'}
+                      </span>
+                    </div>
+                    {secondaryTop && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs font-mono-tabular xq-text-muted">
+                          d={secondaryTop.depth}
+                          {secondaryTop.nps > 0 ? `·${secondaryTop.nps}k` : ''}
+                        </span>
+                        <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-[var(--xq-accent-azure)]">
+                          {formatScore(secondaryTop.scoreCp)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
 
-                <span className="text-xs xq-text-muted opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap shrink-0">
-                  试走
-                </span>
-              </button>
-            ))}
+                  {secondaryLines.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {secondaryLines
+                        .slice(0, 2)
+                        .map((line) => renderPvCard(line, 'secondary', false))}
+                    </div>
+                  ) : (
+                    <div className="py-1.5 text-xs xq-text-muted">
+                      副引擎正在同步当前局面推演…
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 });

@@ -1023,6 +1023,7 @@ export function replayCompactMoves(
       ...(step.quality ? { quality: step.quality } : {}),
       ...(step.nag ? { nag: step.nag } : {}),
       ...(step.comment ? { comment: step.comment } : {}),
+      ...(step.annotations ? { annotations: step.annotations } : {}),
       piecesSnapshot: current.map((p) => ({ ...p })),
     });
     currentTurn = moving.camp === 'red' ? 'black' : 'red';
@@ -1271,7 +1272,7 @@ const TRAD_TO_SIMP_CHAR_MAP: Record<string, string> = {
   '９': '9',
 };
 
-function normalizePgnMoveToken(token: string): string {
+export function normalizePgnMoveToken(token: string): string {
   let out = '';
   for (const ch of token.trim()) {
     out += TRAD_TO_SIMP_CHAR_MAP[ch] || ch;
@@ -1279,7 +1280,7 @@ function normalizePgnMoveToken(token: string): string {
   return out;
 }
 
-function matchPieceCandidatesForChineseToken(
+export function matchPieceCandidatesForChineseToken(
   token: string,
   camp: Camp,
   pieces: Piece[],

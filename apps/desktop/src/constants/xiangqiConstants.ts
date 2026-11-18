@@ -89,10 +89,10 @@ export function accuracyFromQualities(qualities: (MoveQuality | undefined)[]): n
 export const DEFAULT_STUDY_METADATA: GameMetadata = {
   redPlayer: '红方（先手）',
   blackPlayer: '黑方（后手）',
-  event: '自由拆棋 · 复盘分析',
+  event: '自由拆棋 · 拆棋复盘',
   date: '',
   result: '进行中',
-  site: '象棋X 分析工作台',
+  site: '象棋X 拆棋工作台',
   opening: '标准开局（待定式）',
   isFavorite: false,
 };

@@ -1,5 +1,15 @@
-import React from 'react';
-import { RotateCcw, Sparkles, Target } from 'lucide-react';
+import React, { useMemo } from 'react';
+import {
+  BookmarkPlus,
+  Check,
+  Eye,
+  EyeOff,
+  FileCode2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Target,
+} from 'lucide-react';
 import type { GameReviewProfile, PhaseScore } from '../gameReview';
 import { MoveRecord } from '../types/xiangqi';
 import { EvalGraph } from './EvalGraph';
@@ -17,12 +27,21 @@ interface GameReviewPanelProps {
   phases: PhaseScore[] | null;
   /** Red-advantage pawns at ply 0 from completed review. */
   startEvalScore?: number | null;
+  isMistakeSaved?: (m: MoveRecord) => boolean;
+  mistakeVaultUnmasteredCount?: number;
+  onAddMistakeCard?: (mistakeMove: MoveRecord) => void;
+  onAddAllMistakesToVault?: (mistakes: MoveRecord[]) => void;
+  onStartMistakeVaultDrill?: () => void;
   onChangeProfile: (profile: GameReviewProfile) => void;
   onStartReview: () => void;
   onCancelReview: () => void;
   onJumpPly: (ply: number) => void;
   onStartRetryMistake: (mistakeMove: MoveRecord) => void;
   onDemoBestAlternative: (mistakeMove: MoveRecord) => void;
+  onLoadSampleGame?: () => void;
+  onOpenImportModal?: () => void;
+  masked?: boolean;
+  onRevealMasked?: () => void;
 }
 
 function formatAccuracy(v: number | null): string {
@@ -47,12 +66,21 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   reviewProfile,
   phases,
   startEvalScore,
+  isMistakeSaved,
+  mistakeVaultUnmasteredCount = 0,
+  onAddMistakeCard,
+  onAddAllMistakesToVault,
+  onStartMistakeVaultDrill,
   onChangeProfile,
   onStartReview,
   onCancelReview,
   onJumpPly,
   onStartRetryMistake,
   onDemoBestAlternative,
+  onLoadSampleGame,
+  onOpenImportModal,
+  masked = false,
+  onRevealMasked,
 }) => {
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
@@ -61,13 +89,90 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
     list.filter((m) => m.quality === q).length;
 
   const reviewed = reviewStatus === 'done';
-  const criticalMistakes = reviewed
-    ? moves.filter((m) => m.quality === '缓' || m.quality === '败')
-    : [];
+  const criticalMistakes = useMemo(
+    () => (reviewed ? moves.filter((m) => m.quality === '缓' || m.quality === '败') : []),
+    [reviewed, moves]
+  );
   const engineUnavailable = reviewStatus === 'unavailable';
 
+  const collectableUnsavedMistakes = useMemo(
+    () =>
+      criticalMistakes.filter(
+        (m) =>
+          Boolean(m.bestFrom && m.bestTo && m.bestAlternative) &&
+          !(isMistakeSaved && isMistakeSaved(m))
+      ),
+    [criticalMistakes, isMistakeSaved]
+  );
+
+  if (masked) {
+    return (
+      <div className="flex-1 overflow-y-auto xq-scrollbar p-4 flex flex-col justify-center items-center text-center space-y-3 text-[0.8125rem]">
+        <div className="w-10 h-10 rounded-full border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-center text-[var(--xq-accent-gold)]">
+          <EyeOff className="w-5 h-5" />
+        </div>
+        <div className="space-y-1 max-w-[19rem]">
+          <div className="font-semibold text-[0.9375rem] xq-text-primary">
+            已开启讲棋防剧透遮罩
+          </div>
+          <p className="text-xs xq-text-muted leading-relaxed">
+            为避免剧透后续走势与关键正着，已暂隐胜率曲线、双边精准度与失误诊断列表。
+          </p>
+        </div>
+        {onRevealMasked && (
+          <button
+            type="button"
+            onClick={onRevealMasked}
+            className="px-3.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+            <span>展开谱面与复盘报告 (G)</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (moves.length === 0 && (onLoadSampleGame || onOpenImportModal)) {
+    return (
+      <div className="flex-1 overflow-y-auto xq-scrollbar p-4 flex flex-col justify-center items-center text-center space-y-3 text-[0.8125rem]">
+        <div className="w-10 h-10 rounded-full border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-center text-[var(--xq-accent-gold)]">
+          <Target className="w-5 h-5" />
+        </div>
+        <div className="space-y-1 max-w-[18rem]">
+          <div className="font-semibold text-[0.9375rem] xq-text-primary">暂无对局着法记录</div>
+          <p className="text-xs xq-text-muted leading-relaxed">
+            在棋盘走子、导入 FEN/PGN/XQF 棋谱，或载入名局后，即可逐手扫描并生成双边精准度与败着重练报告。
+          </p>
+        </div>
+        <div className="flex flex-col w-full max-w-[17rem] gap-2 pt-1">
+          {onLoadSampleGame && (
+            <button
+              type="button"
+              onClick={onLoadSampleGame}
+              className="w-full px-3 py-1.5 rounded-md xq-btn-primary text-[0.8125rem] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>载入示范名局（体验复盘与重练）</span>
+            </button>
+          )}
+          {onOpenImportModal && (
+            <button
+              type="button"
+              onClick={onOpenImportModal}
+              className="w-full px-3 py-1.5 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FileCode2 className="w-3.5 h-3.5 opacity-80" />
+              <span>导入 PGN / XQF / FEN 棋谱</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+    <div className="flex-1 overflow-y-auto xq-scrollbar p-3.5 space-y-3.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="xq-text-secondary font-medium">棋谱分析</span>
         <div className="flex items-center gap-1.5">
@@ -75,7 +180,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
             <button
               type="button"
               onClick={onCancelReview}
-              className="px-2.5 py-1 rounded-md border xq-border xq-text-secondary hover:xq-text-primary cursor-pointer"
+              className="px-2.5 py-1 rounded-md border xq-border xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
             >
               取消
             </button>
@@ -166,7 +271,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
           <div className="flex items-center justify-between">
             <span className="xq-text-secondary font-medium">红方精准度</span>
           </div>
-          <div className="text-xl font-mono-tabular font-bold text-[#C8372D]">
+          <div className="text-xl font-mono-tabular font-bold text-[var(--xq-accent-crimson)]">
             {reviewed ? formatAccuracy(accuracyRed) : '—'}
           </div>
           <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
@@ -249,100 +354,155 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
 
       {/* 3. 失误重练实时反馈横幅 */}
       {retryFeedback && (
-        <div className="p-2.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 text-xs flex items-center gap-2">
+        <div className="p-2.5 rounded-lg border border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 text-xs flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
           <span className="font-medium">{retryFeedback}</span>
         </div>
       )}
 
-      {/* 4. 缓 / 败着诊断列表（支持一键「在此手重练」） */}
+      {/* 4. 缓 / 败着诊断列表（支持一键「在此手重练」与「收入错题」） */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
             <Target className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
             <span>关键失误复盘 ({criticalMistakes.length})</span>
           </span>
-          <span className="text-[11px] xq-text-muted">点击「重练此手」回到失误前</span>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {onAddAllMistakesToVault && collectableUnsavedMistakes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onAddAllMistakesToVault(collectableUnsavedMistakes)}
+                className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                <span>全部收入错题 ({collectableUnsavedMistakes.length})</span>
+              </button>
+            )}
+            {onStartMistakeVaultDrill && mistakeVaultUnmasteredCount > 0 && (
+              <button
+                type="button"
+                onClick={onStartMistakeVaultDrill}
+                className="px-2 py-0.5 rounded xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-2.5 h-2.5 fill-current" />
+                <span>错题抽考 ({mistakeVaultUnmasteredCount})</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {!reviewed && reviewStatus !== 'running' && (
+        {!reviewed && reviewStatus !== 'running' ? (
           <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出缓着与败着。</p>
-        )}
-
-        {criticalMistakes.map((m) => {
-          const isRetryingThis = retryMistakePly === m.ply;
-          return (
-            <div
-              key={`mistake-card-${m.ply}`}
-              className={`p-3 rounded-lg border transition-colors space-y-2 ${
-                isRetryingThis
-                  ? 'border-[#D4AF37] bg-[#D4AF37]/10'
-                  : 'xq-border bg-[var(--xq-bg-canvas)]'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => onJumpPly(m.ply)}
-                  className="flex items-center gap-2 text-left hover:underline cursor-pointer"
-                >
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      m.quality === '败'
-                        ? 'bg-[var(--xq-badge-blunder)] text-white'
-                        : 'bg-[var(--xq-badge-mistake)]/20 text-[var(--xq-badge-mistake)] border border-[var(--xq-badge-mistake)]/50'
-                    }`}
+        ) : criticalMistakes.length === 0 && reviewed ? (
+          <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-[0.8125rem] xq-text-muted text-center">
+            当前着法中暂未发现明显「缓着」或「败着」，双方应对稳健。
+          </div>
+        ) : (
+          criticalMistakes.map((m) => {
+            const isRetryingThis = retryMistakePly === m.ply;
+            const hasBestRef = Boolean(m.bestFrom && m.bestTo && m.bestAlternative);
+            const alreadySaved = Boolean(isMistakeSaved && isMistakeSaved(m));
+            return (
+              <div
+                key={`mistake-card-${m.ply}`}
+                className={`p-3 rounded-lg border transition-colors space-y-2 ${
+                  isRetryingThis
+                    ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+                    : 'xq-border bg-[var(--xq-bg-canvas)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onJumpPly(m.ply)}
+                    className="flex items-center gap-2 text-left hover:underline cursor-pointer flex-wrap"
                   >
-                    {m.quality}着
-                  </span>
-                  <span className="font-mono-tabular text-[11px] xq-text-muted">
-                    第{m.ply}手
-                  </span>
-                  <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
-                  {typeof m.evalScore === 'number' && (
-                    <span className="font-mono-tabular text-[11px] text-[#E04F44]">
-                      (评分 {m.evalScore >= 0 ? '+' : ''}
-                      {m.evalScore.toFixed(2)})
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        m.quality === '败'
+                          ? 'bg-[var(--xq-eval-red)] text-[#F4EFE2]'
+                          : 'bg-[var(--xq-accent-amber)]/20 text-[var(--xq-accent-amber)] border border-[var(--xq-accent-amber)]/45'
+                      }`}
+                    >
+                      {m.quality}着
                     </span>
-                  )}
-                </button>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onStartRetryMistake(m)}
-                    className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>重练此手</span>
+                    <span className="font-mono-tabular text-[11px] xq-text-muted">
+                      第{m.ply}手
+                    </span>
+                    <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
+                    {typeof m.evalScore === 'number' && (
+                      <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-crimson)]">
+                        (评分 {m.evalScore >= 0 ? '+' : ''}
+                        {m.evalScore.toFixed(2)})
+                      </span>
+                    )}
                   </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onAddMistakeCard && (
+                      <button
+                        type="button"
+                        disabled={!hasBestRef || alreadySaved}
+                        onClick={() => onAddMistakeCard(m)}
+                        title={
+                          !hasBestRef
+                            ? '缺少正着参考'
+                            : alreadySaved
+                            ? '已收录至错题局面库'
+                            : '收录至个人错题局面库'
+                        }
+                        className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap ${
+                          alreadySaved
+                            ? 'xq-btn-secondary text-[var(--xq-accent-jade)] opacity-85 cursor-default'
+                            : hasBestRef
+                            ? 'xq-btn-secondary cursor-pointer'
+                            : 'xq-btn-secondary opacity-45 cursor-not-allowed'
+                        }`}
+                      >
+                        {alreadySaved ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                        )}
+                        <span>{alreadySaved ? '已入错题' : '收入错题'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onStartRetryMistake(m)}
+                      className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>重练此手</span>
+                    </button>
+                  </div>
                 </div>
+
+                {m.comment && (
+                  <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
+                )}
+
+                {m.bestAlternative && m.bestFrom && m.bestTo && (
+                  <div className="pt-1.5 border-t xq-border flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                    <span className="xq-text-muted">
+                      推荐正着：
+                      <strong className="font-serif-sc text-[var(--xq-accent-jade)] ml-1">
+                        {m.bestAlternative}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDemoBestAlternative(m)}
+                      className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                    >
+                      盘面演示正着 →
+                    </button>
+                  </div>
+                )}
               </div>
-
-              {m.comment && (
-                <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
-              )}
-
-              {m.bestAlternative && m.bestFrom && m.bestTo && (
-                <div className="pt-1.5 border-t xq-border flex items-center justify-between text-[11px]">
-                  <span className="xq-text-muted">
-                    推荐正着：
-                    <strong className="font-serif-sc text-[#46B886] ml-1">
-                      {m.bestAlternative}
-                    </strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onDemoBestAlternative(m)}
-                    className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
-                  >
-                    盘面演示正着 →
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
     </div>
   );

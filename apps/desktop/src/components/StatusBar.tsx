@@ -8,7 +8,7 @@ interface StatusBarProps {
   isAnalyzing: boolean;
   compareMode?: boolean;
   primaryEngineName?: string;
-  secondaryEngineName?: string;
+  secondaryEngineName?: string | null;
   engineThreads?: number;
   engineHashMb?: number;
   turn: Camp;
@@ -19,8 +19,11 @@ interface StatusBarProps {
   drawRuleStatus?: DrawRuleStatus | null;
   illegalMoveWarning?: string | null;
   isVariationActive: boolean;
-  isOpeningDrillActive?: boolean;
+  isLectureMasked?: boolean;
   advantageSummary: string;
+  setupTurn?: Camp;
+  setupPiecesCount?: number;
+  setupValid?: boolean;
 }
 
 function formatTerminalLabel(outcome: GameTerminalState): string {
@@ -53,7 +56,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   isAnalyzing,
   compareMode = false,
   primaryEngineName = '主引擎',
-  secondaryEngineName = '',
+  secondaryEngineName = null,
   engineThreads,
   engineHashMb,
   turn,
@@ -64,8 +67,11 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   drawRuleStatus = null,
   illegalMoveWarning = null,
   isVariationActive,
-  isOpeningDrillActive = false,
+  isLectureMasked = false,
   advantageSummary,
+  setupTurn = 'red',
+  setupPiecesCount = 32,
+  setupValid = true,
 }) => {
   const resource =
     typeof engineThreads === 'number' &&
@@ -76,40 +82,34 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       : '';
 
   const getWorkspaceLabel = () => {
-    if (workspace === 'opening') {
-      return isOpeningDrillActive
-        ? '开局研习 · 变例防剧透对练中（棋盘直接走子校验正误）'
-        : '开局研习 · 定式树探索（可携带定式转入复盘分析，分析不会自动开始）';
-    }
-    if (workspace === 'challenge') {
-      return '残局题库 · 执红先行破局（可携带试走转入复盘分析）';
-    }
     if (workspace === 'play') {
       if (playOpponentMode === 'local-pvp') {
-        return '本地双人对弈 · 支持面对面轮流落子、棋钟加秒与悔棋';
+        return '实战对弈 · 本地双人 · 支持面对面轮流落子、棋钟加秒与悔棋';
       }
-      return `人机对弈（我方${playHumanCamp === 'red' ? '执红先手' : '执黑后手'}）· 支持开局变例、低时提醒与认输提和`;
+      return `实战对弈 · 人机（我方${playHumanCamp === 'red' ? '执红先手' : '执黑后手'}）· 支持让子、低时提醒与认输提和`;
     }
     if (workspace === 'setup') {
-      return '自由摆子 · 点选右侧子力库布子，点击盘面已有棋子可移除（将帅不可移除）';
+      return '局面编辑 · 点选右侧子力库布子，点击盘面已有棋子可移除，支持镜像、上下翻转 (F) 与 FEN 载入';
+    }
+    if (isLectureMasked) {
+      return '讲棋防剧透遮罩已开启 · 隐去后续着法、引擎分值与画线 · 可自由试走（按 G 展开）';
     }
     if (isVariationActive) {
       return '分支推演中 · 可在右侧棋谱「升为主线」或返回主谱';
     }
     if (isAnalyzing) {
-      if (compareMode && secondaryEngineName) {
-        return `双擎并行对比中 (${primaryEngineName} vs ${secondaryEngineName}${resource}) · 快捷键 C 切换`;
-      }
       if (compareMode) {
-        return `双擎并行对比中 (${primaryEngineName}${resource})`;
+        return secondaryEngineName
+          ? `双擎对比中 (${primaryEngineName} vs ${secondaryEngineName}${resource}) · 快捷键 C 切换`
+          : `双擎对比待挂载副引擎 (${primaryEngineName}${resource}) · 可在右侧分析舱或设置选择第二引擎`;
       }
-      return `${primaryEngineName} 实时分析中${resource} · 悬停变例可预览走法`;
+      return `${primaryEngineName} 实时分析中${resource} · 悬停候选变例可预览走法`;
     }
-    return '复盘分析 · 支持拖拽走子、右键画战术箭头与单步批注编辑';
+    return '拆棋复盘 · 支持拖拽走子、右键画战术箭头与单步批注编辑';
   };
 
   return (
-    <footer className="min-h-8 py-1 px-6 border-t xq-surface flex items-center justify-between gap-3 text-xs select-none shrink-0">
+    <footer className="min-h-7 py-1 px-4 lg:px-6 border-t xq-surface flex items-center justify-between flex-wrap gap-x-3 gap-y-0.5 text-xs select-none shrink-0">
       <div className="flex items-center gap-3 min-w-0">
         {illegalMoveWarning ? (
           <span className="font-semibold text-[var(--xq-accent-amber)] truncate">
@@ -123,11 +123,31 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       <div className="flex items-center gap-2.5 shrink-0 xq-text-muted font-mono-tabular text-xs">
         <span>{advantageSummary}</span>
         <span aria-hidden="true">·</span>
-        <span>{turn === 'red' ? '红方行棋' : '黑方行棋'}</span>
-        <span aria-hidden="true">·</span>
-        <span>
-          第 {currentPly}/{totalPlies} 手
-        </span>
+        {workspace === 'setup' ? (
+          <>
+            <span>{setupTurn === 'red' ? '设定红先' : '设定黑先'}</span>
+            <span aria-hidden="true">·</span>
+            <span>盘面 {setupPiecesCount} 子</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                setupValid
+                  ? 'text-[var(--xq-accent-jade)] font-medium'
+                  : 'text-[var(--xq-accent-crimson)] font-semibold'
+              }
+            >
+              {setupValid ? '局面合法' : '站位待修正'}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>{turn === 'red' ? '红方行棋' : '黑方行棋'}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              第 {currentPly}/{totalPlies} 手
+            </span>
+          </>
+        )}
         {drawRuleStatus && drawRuleStatus.noCaptureRounds >= 10 && !terminalOutcome && (
           <>
             <span aria-hidden="true">·</span>

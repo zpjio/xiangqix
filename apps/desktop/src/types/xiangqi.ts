@@ -43,7 +43,63 @@ export interface MoveRecord {
   bestFrom?: Position;
   bestTo?: Position;
   comment?: string;
+  annotations?: BoardAnnotationSnapshot; // 随步保存的棋盘画线与标点标注
   piecesSnapshot: Piece[];
+}
+
+export interface MoveTreeNode {
+  id: string;
+  parentId: string | null;
+  ply: number; // 0 for root, 1..N for moves
+  move: MoveRecord | null; // null only on root
+  childrenIds: string[]; // childrenIds[0] is primary continuation, childrenIds[1..] are sibling variations
+  annotations?: BoardAnnotationSnapshot; // 节点级棋盘标注（含 root 第 0 手初始盘面标注）
+}
+
+export interface MoveTreeState {
+  rootId: string;
+  nodes: Record<string, MoveTreeNode>;
+  activeNodeId: string;
+}
+
+export interface CompactMoveTreeNode {
+  id: string;
+  parentId: string;
+  ply: number;
+  from: Position;
+  to: Position;
+  notation?: string;
+  evalScore?: number;
+  quality?: MoveQuality;
+  nag?: MoveNag;
+  bestAlternative?: string;
+  bestFrom?: Position;
+  bestTo?: Position;
+  comment?: string;
+  annotations?: BoardAnnotationSnapshot;
+  childrenIds: string[];
+}
+
+export interface CompactMoveTree {
+  rootId: string;
+  rootChildrenIds: string[];
+  rootAnnotations?: BoardAnnotationSnapshot;
+  nodes: Record<string, CompactMoveTreeNode>;
+  activeNodeId?: string;
+}
+
+export interface SiblingVariationOption {
+  nodeId: string;
+  index: number;
+  label: string; // 如 "主变" / "A变" / "B变"
+  ply: number;
+  turn: Camp;
+  notation: string;
+  nag?: MoveNag;
+  hasComment: boolean;
+  hasAnnotations: boolean;
+  isCurrent: boolean;
+  isMainChild: boolean;
 }
 
 export type BoardTheme = 'xuan-rosewood' | 'imperial-lacquer' | 'song-celadon';
@@ -67,9 +123,9 @@ export interface MultiPVArrow {
   scoreText: string;
   notation: string;
   isThreat?: boolean; // 对手威胁雷达虚线箭头
-  isGhostPreview?: boolean;
-  isSecondaryEngine?: boolean;
-  isConsensus?: boolean;
+  isGhostPreview?: boolean; // 鼠标悬停幽灵预览箭头
+  isSecondaryEngine?: boolean; // 双擎对比模式下副引擎天青蓝箭头
+  isConsensus?: boolean; // 双擎首推一致时的共识合并箭头
 }
 
 export interface MultiPVLine {
@@ -85,6 +141,11 @@ export interface MultiPVLine {
   timeMs?: number;
   hashfull: number; // ‰
   pvMoves: string[];
+  pvSteps?: {
+    from: Position;
+    to: Position;
+    notation: string;
+  }[];
   firstMove: {
     from: Position;
     to: Position;
@@ -95,12 +156,11 @@ export interface MultiPVLine {
 
 export type EngineSearchMode = 'depth' | 'movetime' | 'infinite';
 
+// 三大桌面工作空间 (Top Bar 导航：拆棋复盘 · 实战对弈 · 局面编辑)
 export type WorkspaceMode =
-  | 'study'
-  | 'opening'
-  | 'challenge'
-  | 'play'
-  | 'setup';
+  | 'study'      // 拆棋复盘（双栏棋谱 + 分支图谱 + 定式参考 + 残局推演 + 讲棋防剧透遮罩）
+  | 'play'       // 实战对弈（支持人机/本地双人、传统让子与棋钟）
+  | 'setup';     // 局面编辑（自由摆子、镜像翻转与 FEN 校验）
 
 export type HandicapType = 'even' | 'move-first' | 'left-horse' | 'two-horses';
 export type PlayOpponentMode = 'ai' | 'local-pvp';
@@ -119,6 +179,7 @@ export interface EngineProfile {
   sizeMb: number;
   status: EngineInstallStatus;
   installProgress: number;
+  isBuiltin?: boolean;
 }
 
 export type ActiveModalId =
@@ -150,23 +211,27 @@ export interface GameMetadata {
   isFavorite: boolean;
 }
 
-export interface ClassicalChallengeItem {
+export interface CompactLibraryMove {
+  from: Position;
+  to: Position;
+  evalScore?: number;
+  quality?: MoveQuality;
+  nag?: MoveNag;
+  comment?: string;
+  annotations?: BoardAnnotationSnapshot;
+}
+
+export type SyncStatus = 'local-only' | 'pending-push' | 'synced';
+
+export interface LibraryFolder {
   id: string;
-  title: string;
-  sourceBook: string;
-  bookSeries: string;
-  difficulty: '★★☆ · 进阶' | '★★★ · 高难' | '★★★★ · 绝杀';
-  expectedPlies: number;
-  objective: string;
-  lore: string;
-  initialTurn: Camp;
-  pieces: () => Piece[];
-  hintMove: {
-    from: Position;
-    to: Position;
-    notation: string;
-    explanation: string;
-  };
+  name: string;
+  kind: 'system' | 'custom';
+  parentId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  syncStatus?: SyncStatus;
 }
 
 export interface LibraryGameItem {
@@ -181,19 +246,65 @@ export interface LibraryGameItem {
   accuracyRed: number;
   accuracyBlack: number;
   isFavorite: boolean;
-  category: 'master' | 'ancient' | 'user' | 'recent';
+  category: 'master' | 'ancient' | 'endgame' | 'opening' | 'user' | 'recent';
+  description?: string;
   fen?: string;
   baseFen?: string;
   movesData?: CompactLibraryMove[];
+  moveTree?: CompactMoveTree;
+  // P1 SQLite & Metadata
+  folderIds?: string[];
+  tags?: string[];
+  fingerprint?: string;
+  materialSignature?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  syncStatus?: SyncStatus;
 }
 
-export interface CompactLibraryMove {
-  from: Position;
-  to: Position;
-  evalScore?: number;
-  quality?: MoveQuality;
-  nag?: MoveNag;
+export interface MistakeCardItem {
+  id: string;
+  sourceGameId?: string | null;
+  sourceLabel: string;
+  fen: string;
+  wrongMove: {
+    from: Position;
+    to: Position;
+    notation: string;
+  };
+  bestMove: {
+    from: Position;
+    to: Position;
+    notation: string;
+  };
+  quality: '缓' | '败';
+  scoreDrop: number;
+  openingTag: string;
   comment?: string;
+  reviewCount: number;
+  mastered: boolean;
+  lastReviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  syncStatus?: SyncStatus;
+}
+
+export interface MistakeDrillState {
+  active: boolean;
+  queueIds: string[];
+  currentIndex: number;
+  hintRevealed: boolean;
+  lastAttemptStatus: 'idle' | 'correct' | 'wrong';
+  lastAttemptFeedback: string | null;
+  solvedInSession: number;
+}
+
+export interface BatchImportOutcome {
+  addedGames: LibraryGameItem[];
+  addedCount: number;
+  skippedDuplicateCount: number;
+  failedFiles: { fileName: string; reason: string }[];
 }
 
 export type FileImportFormat = 'pgn' | 'fen' | 'xqf' | 'json-backup';
@@ -205,6 +316,7 @@ export interface ParsedImportSession {
   basePieces: Piece[];
   baseTurn: Camp;
   moves: MoveRecord[];
+  moveTree?: CompactMoveTree;
   finalPieces: Piece[];
   finalTurn: Camp;
   metadata: Partial<GameMetadata>;
@@ -225,7 +337,9 @@ export type OpeningBookCategory =
   | '中炮体系'
   | '仙人指路'
   | '飞相局'
-  | '起马局';
+  | '起马局'
+  | '过宫炮'
+  | '士角炮';
 
 export interface OpeningMoveStat {
   from: Position;
@@ -237,6 +351,9 @@ export interface OpeningMoveStat {
   blackWinPct: number;
   targetOpeningName: string;
   badge?: '主流' | '稳健' | '激烈' | '陷阱' | '古谱';
+  /** 仅真实云库等只返回局面分时使用 */
+  cloudScore?: number;
+  hasRealWinrate?: boolean;
 }
 
 export interface OpeningBookNode {
@@ -250,6 +367,21 @@ export interface OpeningBookNode {
   nextMoves: OpeningMoveStat[];
 }
 
+export interface OpeningBookLookupResult {
+  node: OpeningBookNode;
+  isMirrored: boolean;
+}
+
+export interface PositionSearchHit {
+  gameId: string;
+  game: LibraryGameItem;
+  matchedPly: number;
+  matchedNodeId: string;
+  isMirrored: boolean;
+  nextMoveNotation?: string;
+  contextSnippet: string;
+}
+
 export interface OpeningPresetLine {
   id: string;
   title: string;
@@ -260,24 +392,51 @@ export interface OpeningPresetLine {
   moves: { from: Position; to: Position }[];
 }
 
-export type OpeningPanelSubMode = 'explorer' | 'drill';
-export type OpeningDrillStatus = 'idle' | 'drilling' | 'mistake' | 'completed';
+export type MaterialFilterId =
+  | 'all'
+  | 'chariot-horse-cannon'
+  | 'chariot-horse'
+  | 'chariot-cannon'
+  | 'single-chariot'
+  | 'horse-cannon'
+  | 'pawn-endgame'
+  | 'symmetric-full';
 
-export interface OpeningDrillProgress {
-  bestAccuracyPct: number;
-  completedCount: number;
-  lastPracticedAt: string;
+export interface MaterialFilterSpec {
+  id: MaterialFilterId;
+  label: string;
+  description: string;
 }
 
-export interface OpeningDrillRuntime {
-  presetId: string;
-  playerCamp: Camp;
-  stepIndex: number;
-  attempts: number;
-  mistakes: number;
-  status: OpeningDrillStatus;
-  feedback: string | null;
+export type OpeningSourceMode = 'builtin' | 'personal' | 'external' | 'cloud';
+
+export type ExternalBookFormat = 'bin' | 'obk';
+
+export interface ExternalBookMoveEntry {
+  from: Position;
+  to: Position;
+  altFrom?: Position;
+  altTo?: Position;
+  weight: number;
+  winPct?: number;
+  drawPct?: number;
+  lossPct?: number;
+  note?: string;
 }
+
+export interface ExternalOpeningBookDataset {
+  id: string;
+  fileName: string;
+  format: ExternalBookFormat;
+  fileSizeBytes: number;
+  entryCount: number;
+  positionCount: number;
+  loadedAt: string;
+  entriesByHash: Record<string, ExternalBookMoveEntry[]>;
+  summaryNote: string;
+}
+
+export type CloudBookStatus = 'disabled' | 'idle' | 'loading' | 'ready' | 'empty' | 'error';
 
 export interface CheckSealEffect {
   id: number;

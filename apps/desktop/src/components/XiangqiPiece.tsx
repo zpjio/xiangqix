@@ -16,7 +16,7 @@ interface XiangqiPieceProps {
   sizeClass?: string;
 }
 
-export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
+export const XiangqiPiece: React.FC<XiangqiPieceProps> = React.memo(({
   piece,
   isSelected = false,
   isLastMove = false,
@@ -55,12 +55,12 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
 
   const getRingStrokeColor = (camp: Camp, style: PieceCraftStyle) => {
     if (style === 'boxwood-ebony') {
-      return camp === 'red' ? '#9E2A2B' : '#D4AF37';
+      return camp === 'red' ? 'var(--xq-piece-ring-red)' : 'var(--xq-piece-ring-gold)';
     }
     if (style === 'ebony-gilt') {
-      return camp === 'red' ? '#E05342' : '#D4AF37';
+      return camp === 'red' ? 'var(--xq-piece-ring-crimson)' : 'var(--xq-piece-ring-gold)';
     }
-    return camp === 'red' ? '#A62626' : '#292524';
+    return camp === 'red' ? 'var(--xq-piece-ring-red)' : 'var(--xq-piece-ring-ink)';
   };
 
   const getFontClass = (scheme: FontScheme) => {
@@ -73,24 +73,32 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
   const isGeneral = piece.type === 'general';
   const octagonPoints = '50,12 77,23 88,50 77,77 50,88 23,77 12,50 23,23';
 
+  const handleClick = () => {
+    if (onSelectIntersection) {
+      onSelectIntersection(piece.row, piece.col);
+    } else {
+      onClick?.();
+    }
+  };
+
   return (
     <button
       type="button"
-      onClick={onClick ?? (() => onSelectIntersection?.(piece.row, piece.col))}
+      onClick={handleClick}
       aria-label={`${isRed ? '红方' : '黑方'}${char}`}
-      className={`group relative rounded-full select-none cursor-pointer flex items-center justify-center transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-[#D4AF37] ${isAlertShaking ? 'animate-illegal-shake' : ''} ${sizeClass} ${getSurfaceClass(
+      className={`group relative rounded-full select-none cursor-pointer flex items-center justify-center transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-[var(--xq-accent-gold)] ${sizeClass} ${getSurfaceClass(
         piece.camp,
         craftStyle
       )} ${
         isSelected
-          ? '-translate-y-1.5 scale-110 ring-2 ring-[#D4AF37] shadow-[0_14px_24px_rgba(0,0,0,0.85)] z-30'
+          ? '-translate-y-1.5 scale-110 ring-2 ring-[#CFA952] shadow-[0_10px_18px_rgba(20,14,8,0.48)] z-30'
           : 'hover:-translate-y-0.5 active:translate-y-0 z-10'
-      }`}
+      } ${isAlertShaking ? 'animate-illegal-shake' : ''}`}
     >
       {/* 上一步落子微光光环 */}
       {isLastMove && !isSelected && (
         <span
-          className="absolute -inset-1 rounded-full border border-[#D4AF37]/80 pointer-events-none"
+          className="absolute -inset-1 rounded-full border border-[#CFA952]/75 pointer-events-none"
           aria-hidden="true"
         />
       )}
@@ -98,7 +106,7 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
       {/* 将军状态朱砂警示环 */}
       {isInCheck && (
         <span
-          className="absolute -inset-1.5 rounded-full border-2 border-[#E03126] shadow-[0_0_16px_rgba(224,49,38,0.9)] pointer-events-none"
+          className="absolute -inset-1.5 rounded-full border-2 border-[#C8372D] shadow-[0_0_12px_rgba(200,55,45,0.68)] pointer-events-none"
           aria-hidden="true"
         />
       )}
@@ -116,8 +124,8 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
           fill="none"
           stroke={
             isRed && craftStyle !== 'ebony-gilt'
-              ? 'rgba(255,250,240,0.5)'
-              : 'rgba(255,255,255,0.14)'
+              ? 'var(--xq-piece-svg-outer-red)'
+              : 'var(--xq-piece-svg-outer-dark)'
           }
           strokeWidth="1"
         />
@@ -128,7 +136,7 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
           fill="none"
           stroke={ringColor}
           strokeWidth="2.2"
-          strokeOpacity="0.88"
+          strokeOpacity="0.86"
         />
 
         {isRed ? (
@@ -184,6 +192,7 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
             strokeOpacity="0.45"
           />
         )}
+
         {/* 核心汉字阴刻层：置于棋子矢量坐标系内，随棋盘与棋子严格等比缩放，免疫浏览器最小字号截断 */}
         <text
           x="50"
@@ -201,4 +210,4 @@ export const XiangqiPiece: React.FC<XiangqiPieceProps> = ({
       </svg>
     </button>
   );
-};
+});
