@@ -2,6 +2,7 @@ import { accuracyFromQualities, INITIAL_FEN } from '../constants/xiangqiConstant
 import { INITIAL_LIBRARY_GAMES } from '../data/catalogRegistry';
 import type {
   GameRecord,
+  GameSummaryRecord,
   GameUpsertPayload,
   PositionSearchHitDto,
 } from '../engineBridge';
@@ -84,6 +85,10 @@ function safeParseCompactMoveTree(raw: string | undefined): CompactMoveTree | un
     return parsed as unknown as CompactMoveTree;
   }
   return undefined;
+}
+
+export function gameSummaryToLibraryItem(rec: GameSummaryRecord): LibraryGameItem {
+  return gameRecordToLibraryItem({ ...rec, reviewJson: '', treeJson: '' });
 }
 
 export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {

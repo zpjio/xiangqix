@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_STUDY_METADATA } from '../constants/xiangqiConstants';
 import { countMatchingLibraryGames, lookupOpeningBookMatch } from '../data/openingBook';
-import { gamesSearchPosition, isTauriRuntime } from '../engineBridge';
+import { gamesOpeningStats, gamesSearchPosition, isTauriRuntime } from '../engineBridge';
 import type { GameReviewRuntime } from '../gameReview';
 import type { StudySnapshot } from '../studySession';
 import type {
@@ -36,6 +36,7 @@ import {
   buildPrivateOpeningTree,
   lookupExternalOpeningBook,
   lookupPersonalOpeningBook,
+  lookupPersonalOpeningFromStats,
   parseExternalOpeningBookFile,
   queryCloudOpeningBook,
 } from '../utils/openingSources';
@@ -217,7 +218,7 @@ export function useOpeningAndMistakesController({
     let cancelled = false;
     const currentFen = piecesToFen(pieces, turn);
     void (async () => {
-      const rows = await gamesSearchPosition(currentFen, { limit: 300 });
+      const rows = await gamesSearchPosition(currentFen, { limit: 500 });
       if (cancelled || !rows) return;
       const mapped: PositionSearchHit[] = [];
       for (const row of rows) {
@@ -275,17 +276,47 @@ export function useOpeningAndMistakesController({
     return merged;
   }, [shouldSearchPositions, tauriMode, builtinPositionHits, dbPositionHits]);
 
-  const personalOpeningTree = useMemo(
-    () => buildPrivateOpeningTree(libraryGames, privateTreeFolderId),
-    [libraryGames, privateTreeFolderId],
-  );
-  const personalOpeningResult = useMemo(
-    () =>
-      isOpeningContext && openingSourceMode === 'personal'
-        ? lookupPersonalOpeningBook(personalOpeningTree, pieces, turn)
-        : null,
-    [isOpeningContext, openingSourceMode, personalOpeningTree, pieces, turn],
-  );
+  const personalOpeningTree = useMemo(() => {
+    if (!isOpeningContext || openingSourceMode !== 'personal') {
+      return { nodeCount: 0, sourceGamesCount: 0, nodesByKey: new Map() };
+    }
+    return buildPrivateOpeningTree(libraryGames, privateTreeFolderId);
+  }, [isOpeningContext, openingSourceMode, libraryGames, privateTreeFolderId]);
+
+  const [personalSqlStats, setPersonalSqlStats] = useState<
+    import('../engineBridge').OpeningMoveStatDto[] | null
+  >(null);
+
+  useEffect(() => {
+    if (!tauriMode || !isOpeningContext || openingSourceMode !== 'personal') {
+      setPersonalSqlStats(null);
+      return;
+    }
+    let cancelled = false;
+    const fen = piecesToFen(pieces, turn);
+    void (async () => {
+      const rows = await gamesOpeningStats(fen, privateTreeFolderId);
+      if (!cancelled) setPersonalSqlStats(rows);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tauriMode, isOpeningContext, openingSourceMode, pieces, turn, privateTreeFolderId]);
+
+  const personalOpeningResult = useMemo(() => {
+    if (!isOpeningContext || openingSourceMode !== 'personal') return null;
+    if (personalSqlStats && personalSqlStats.length > 0) {
+      return lookupPersonalOpeningFromStats(personalSqlStats, pieces, turn);
+    }
+    return lookupPersonalOpeningBook(personalOpeningTree, pieces, turn);
+  }, [
+    isOpeningContext,
+    openingSourceMode,
+    personalSqlStats,
+    personalOpeningTree,
+    pieces,
+    turn,
+  ]);
   const externalOpeningResult = useMemo(
     () =>
       isOpeningContext && openingSourceMode === 'external'

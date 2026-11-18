@@ -47,6 +47,8 @@ jobs:
         run: npm install
       - name: tsc + vite build
         run: npm run build
+      - name: vitest
+        run: npm test
       - name: play-vs-engine & rules WASM parity
         run: |
           node scripts/check-play-vs-engine.mjs

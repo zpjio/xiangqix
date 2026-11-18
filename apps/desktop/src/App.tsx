@@ -23,6 +23,7 @@ import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
+import { getXqWasmStatus } from './wasm/xqCoreWasm';
 import { loadPrefs } from './prefs';
 import { useEngineScheduler } from './state/engineScheduler';
 import { saveStudySnapshot, type StudySnapshot } from './studySession';
@@ -94,6 +95,15 @@ export default function App() {
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [initialLibrarySearch, setInitialLibrarySearch] = useState<string | null>(null);
   const [libraryPositionSearchActive, setLibraryPositionSearchActive] = useState(false);
+  const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const st = getXqWasmStatus();
+      setWasmFallbackHint(st.ready ? null : st.lastError);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [legalTargets, setLegalTargets] = useState<Position[]>([]);
@@ -239,6 +249,8 @@ export default function App() {
   });
 
   const opening = useOpeningAndMistakesController({
+    positionSearchRequested:
+      activeModal === 'library' && libraryPositionSearchActive,
     workspace,
     pieces: sess.pieces,
     turn: sess.turn,
@@ -254,7 +266,6 @@ export default function App() {
     cloudBookEndpoint,
     reviewRuntime: review.reviewRuntime,
     soundEnabled,
-    positionSearchRequested: activeModal === 'library' && libraryPositionSearchActive,
     commitStudySession,
     setRightTab,
     setHintArrow,
@@ -740,6 +751,7 @@ export default function App() {
         setupTurn={gameplay.setupTurn}
         setupPiecesCount={sess.pieces.length}
         setupValid={gameplay.setupValidation.isValid}
+        wasmFallbackHint={wasmFallbackHint}
       />
 
       <ModalHost {...modalHostProps} />

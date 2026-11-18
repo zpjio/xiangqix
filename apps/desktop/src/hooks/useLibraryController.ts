@@ -5,9 +5,11 @@ import {
   gamesDelete,
   gamesGet,
   gamesList,
+  gamesListSummaries,
   gamesSetPinned,
   gamesUpsert,
   isTauriRuntime,
+  libraryMigrateLocalCache,
   parsePgn,
 } from '../engineBridge';
 import { campFromFen } from '../fenAdapter';
@@ -34,6 +36,7 @@ import type {
 import { parseImportedGameFile } from '../utils/fileImportExport';
 import {
   gameRecordToLibraryItem,
+  gameSummaryToLibraryItem,
   isBuiltinGameId,
   libraryItemToUpsertPayload,
 } from '../utils/gameRecordMapper';
@@ -58,6 +61,7 @@ import {
   getBuiltinLibraryGamesWithOverrides,
   readBuiltinLibraryOverrides,
   readStoredFolders,
+  readStoredMistakeCards,
   writeBuiltinLibraryOverrides,
   writeStoredFolders,
 } from '../utils/storage';
@@ -169,8 +173,17 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   const refreshLibrary = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const rows = await gamesList({ limit: 500 });
-      setSqliteGames(rows.map(gameRecordToLibraryItem));
+      const aggregated = [];
+      let offset = 0;
+      const pageSize = 500;
+      for (;;) {
+        const page = await gamesListSummaries({ limit: pageSize, offset });
+        if (!page.length) break;
+        aggregated.push(...page.map(gameSummaryToLibraryItem));
+        if (page.length < pageSize) break;
+        offset += page.length;
+      }
+      setSqliteGames(aggregated);
     } catch {
       setSqliteGames([]);
     }
@@ -179,6 +192,29 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   useEffect(() => {
     void refreshLibrary();
   }, [refreshLibrary]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const folders = readStoredFolders();
+    const mistakeCards = readStoredMistakeCards();
+    if (folders.length === 0 && mistakeCards.length === 0) return;
+    const markerKey = 'xiangqix_sqlite_v4_migrated';
+    if (typeof window !== 'undefined' && window.localStorage.getItem(markerKey) === '1') {
+      return;
+    }
+    void (async () => {
+      const ok = await libraryMigrateLocalCache({
+        folders: folders.map((f) => ({ id: f.id, name: f.name })),
+        mistakeCards: mistakeCards.map((c) => ({
+          id: c.id,
+          payloadJson: JSON.stringify(c),
+        })),
+      });
+      if (ok && typeof window !== 'undefined') {
+        window.localStorage.setItem(markerKey, '1');
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

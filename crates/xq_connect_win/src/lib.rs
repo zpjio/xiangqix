@@ -139,6 +139,9 @@ impl GrayImage {
 
 pub trait ScreenCapture: Send {
     fn capture(&mut self) -> Result<GrayImage, String>;
+    fn try_rebind(&mut self, _hwnd: usize) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +167,13 @@ impl ScreenCapture for DynCapture {
         match self {
             DynCapture::Mock(c) => c.capture(),
             DynCapture::Win32(c) => c.capture(),
+        }
+    }
+
+    fn try_rebind(&mut self, hwnd: usize) -> bool {
+        match self {
+            DynCapture::Mock(_) => false,
+            DynCapture::Win32(c) => c.try_rebind(hwnd),
         }
     }
 }
@@ -1016,6 +1026,8 @@ pub struct ConnectSession<C: ScreenCapture> {
     pending_count: u32,
     pending_since: Option<Instant>,
     last_accept_at: Option<Instant>,
+    last_rebind_attempt: Option<Instant>,
+    capture_fail_streak: u32,
 }
 
 impl<C: ScreenCapture> ConnectSession<C> {
@@ -1047,6 +1059,8 @@ impl<C: ScreenCapture> ConnectSession<C> {
             pending_count: 0,
             pending_since: None,
             last_accept_at: None,
+            last_rebind_attempt: None,
+            capture_fail_streak: 0,
         }
     }
 
@@ -1309,8 +1323,27 @@ impl<C: ScreenCapture> ConnectSession<C> {
         }
 
         let frame = match self.capture.capture() {
-            Ok(f) => f,
+            Ok(f) => {
+                self.capture_fail_streak = 0;
+                f
+            }
             Err(e) => {
+                self.capture_fail_streak = self.capture_fail_streak.saturating_add(1);
+                let throttle = Duration::from_secs(2);
+                let may_rebind = self
+                    .last_rebind_attempt
+                    .map(|t| t.elapsed() >= throttle)
+                    .unwrap_or(true);
+                if self.capture_fail_streak >= 2
+                    && may_rebind
+                    && self.hwnd.is_some_and(|hwnd| self.capture.try_rebind(hwnd))
+                {
+                    self.last_rebind_attempt = Some(Instant::now());
+                    self.capture_fail_streak = 0;
+                    return vec![ConnectEvent::Status {
+                        message: "截帧失败，已节流重绑目标窗口".into(),
+                    }];
+                }
                 return vec![ConnectEvent::Error { message: e }];
             }
         };

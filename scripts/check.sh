@@ -22,6 +22,10 @@ if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
       npm install
     fi
     npx tsc --noEmit
+    if npm run 2>/dev/null | grep -qE '^  test'; then
+      echo "==> desktop vitest"
+      npm test
+    fi
   )
   if [[ -f "$ROOT/apps/desktop/scripts/check-play-vs-engine.mjs" ]]; then
     echo "==> play-vs-engine helpers"

@@ -24,6 +24,7 @@ interface StatusBarProps {
   setupTurn?: Camp;
   setupPiecesCount?: number;
   setupValid?: boolean;
+  wasmFallbackHint?: string | null;
 }
 
 function formatTerminalLabel(outcome: GameTerminalState): string {
@@ -72,6 +73,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   setupTurn = 'red',
   setupPiecesCount = 32,
   setupValid = true,
+  wasmFallbackHint = null,
 }) => {
   const resource =
     typeof engineThreads === 'number' &&
@@ -114,6 +116,10 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
         {illegalMoveWarning ? (
           <span className="font-semibold text-[var(--xq-accent-amber)] truncate">
             {illegalMoveWarning}
+          </span>
+        ) : wasmFallbackHint ? (
+          <span className="font-medium text-[var(--xq-accent-amber)] truncate" title={wasmFallbackHint}>
+            规则内核 WASM 未就绪，已回退 TS 实现
           </span>
         ) : (
           <span className="font-medium xq-text-secondary truncate">{getWorkspaceLabel()}</span>

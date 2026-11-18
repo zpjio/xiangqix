@@ -10,7 +10,7 @@ use xq_pgn::{Game, MoveTree, PgnDialect};
 use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
 pub const HISTORY_CAP: usize = 200;
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +79,87 @@ pub struct GamesListFilter {
     pub result: Option<String>,
     pub date: Option<String>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSummaryRecord {
+    pub id: i64,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default = "default_revision")]
+    pub revision: i64,
+    #[serde(default)]
+    pub device_id: String,
+    pub source: String,
+    pub origin: String,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub red: String,
+    pub black: String,
+    pub event: String,
+    pub date: String,
+    pub result: String,
+    pub start_fen: String,
+    pub moves_uci: String,
+    pub ply_count: i64,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpeningMoveStatDto {
+    pub uci: String,
+    pub count: i64,
+    pub red_wins: i64,
+    pub draws: i64,
+    pub black_wins: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRecord {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderUpsert {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MistakeCardRecord {
+    pub id: String,
+    pub payload_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistakeCardUpsert {
+    pub id: String,
+    pub payload_json: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLibraryMigratePayload {
+    pub folders: Vec<FolderUpsert>,
+    pub mistake_cards: Vec<MistakeCardUpsert>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -163,6 +244,34 @@ pub struct SyncChangeset {
     pub max_revision: i64,
     pub games: Vec<SyncGameEntry>,
     pub bookmarks: Vec<SyncBookmarkEntry>,
+    #[serde(default)]
+    pub folders: Vec<SyncFolderEntry>,
+    #[serde(default)]
+    pub mistake_cards: Vec<SyncMistakeCardEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFolderEntry {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub revision: i64,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMistakeCardEntry {
+    pub id: String,
+    pub payload_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub revision: i64,
+    pub device_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,6 +283,10 @@ pub struct SyncApplySummary {
     pub conflicts_preserved: usize,
     pub upserted_bookmarks: usize,
     pub deleted_bookmarks: usize,
+    pub upserted_folders: usize,
+    pub deleted_folders: usize,
+    pub upserted_mistake_cards: usize,
+    pub deleted_mistake_cards: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,6 +318,8 @@ pub struct StorageDb {
 }
 
 const SELECT_GAME_COLS: &str = "id, uuid, revision, device_id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json, COALESCE(tree_json, '')";
+const SELECT_GAME_SUMMARY_COLS: &str =
+    "id, uuid, revision, device_id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json";
 
 impl StorageDb {
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -312,6 +427,31 @@ impl StorageDb {
                     PRIMARY KEY (game_id, ordinal),
                     FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS folders (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    device_id TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS mistake_cards (
+                    id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    device_id TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS game_folder_links (
+                    game_id INTEGER NOT NULL,
+                    folder_id TEXT NOT NULL,
+                    PRIMARY KEY (game_id, folder_id),
+                    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+                    FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE CASCADE
+                );
                 "#,
             )
             .map_err(|e| e.to_string())?;
@@ -407,6 +547,8 @@ impl StorageDb {
                 Ok(())
             })?;
         }
+
+        let _ = self.backfill_folder_links_from_headers();
 
         self.conn
             .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
@@ -574,6 +716,293 @@ impl StorageDb {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
+    }
+
+    pub fn list_game_summaries(
+        &self,
+        filter: Option<GamesListFilter>,
+    ) -> Result<Vec<GameSummaryRecord>, String> {
+        let f = filter.unwrap_or(GamesListFilter {
+            limit: Some(200),
+            ..Default::default()
+        });
+        let mut sql =
+            format!("SELECT {SELECT_GAME_SUMMARY_COLS} FROM games WHERE deleted_at IS NULL");
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(ref source) = f.source {
+            if source != "all" && !source.is_empty() {
+                sql.push_str(&format!(" AND source = ?{}", args.len() + 1));
+                args.push(Box::new(source.clone()));
+            }
+        }
+        if f.pinned_only.unwrap_or(false) {
+            sql.push_str(" AND pinned = 1");
+        }
+        if let Some(ref player) = f.player {
+            let p = player.trim();
+            if !p.is_empty() {
+                let a = args.len() + 1;
+                let b = args.len() + 2;
+                sql.push_str(&format!(" AND (red LIKE ?{a} OR black LIKE ?{b})"));
+                let pat = format!("%{p}%");
+                args.push(Box::new(pat.clone()));
+                args.push(Box::new(pat));
+            }
+        }
+        if let Some(ref event) = f.event {
+            let e = event.trim();
+            if !e.is_empty() {
+                sql.push_str(&format!(" AND event LIKE ?{}", args.len() + 1));
+                args.push(Box::new(format!("%{e}%")));
+            }
+        }
+        if let Some(ref result) = f.result {
+            let r = result.trim();
+            if !r.is_empty() && r != "all" {
+                sql.push_str(&format!(" AND result = ?{}", args.len() + 1));
+                args.push(Box::new(r.to_string()));
+            }
+        }
+        if let Some(ref date) = f.date {
+            let d = date.trim();
+            if !d.is_empty() {
+                sql.push_str(&format!(" AND date LIKE ?{}", args.len() + 1));
+                args.push(Box::new(format!("%{d}%")));
+            }
+        }
+        sql.push_str(" ORDER BY pinned DESC, updated_at DESC");
+        let limit = f.limit.unwrap_or(200).clamp(1, 2000);
+        let offset = f.offset.unwrap_or(0).max(0);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            args.iter().map(|a| a.as_ref()).collect();
+        let rows = stmt
+            .query_map(params_ref.as_slice(), row_to_summary)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn opening_stats_for_position(
+        &self,
+        fen: &str,
+        folder_id: Option<&str>,
+    ) -> Result<Vec<OpeningMoveStatDto>, String> {
+        let pos = Position::from_fen(fen)?;
+        let (exact_u64, mirror_u64, _) = pos.canonical_zobrist();
+        let exact_i64 = exact_u64 as i64;
+        let mirror_i64 = mirror_u64 as i64;
+
+        let folder_scope = folder_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+
+        let mut sql = String::from(
+            r#"
+            SELECT gp.next_uci, gp.zobrist_hash, g.result
+            FROM game_positions gp
+            JOIN games g ON g.id = gp.game_id
+            WHERE g.deleted_at IS NULL
+              AND gp.zobrist_hash IN (?1, ?2)
+              AND TRIM(gp.next_uci) != ''
+            "#,
+        );
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> =
+            vec![Box::new(exact_i64), Box::new(mirror_i64)];
+
+        if let Some(fid) = folder_scope {
+            sql.push_str(
+                r#"
+              AND (
+                EXISTS (
+                  SELECT 1 FROM game_folder_links gl
+                  WHERE gl.game_id = g.id AND gl.folder_id = ?
+                )
+                OR headers_json LIKE '%' || ? || '%'
+              )
+            "#,
+            );
+            args.push(Box::new(fid.to_string()));
+            args.push(Box::new(fid.to_string()));
+        }
+
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            args.iter().map(|a| a.as_ref()).collect();
+        let raw_rows: Vec<(String, i64, String)> = stmt
+            .query_map(params_ref.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut by_uci: HashMap<String, OpeningAgg> = HashMap::new();
+
+        for (next_uci, hash, result_raw) in raw_rows {
+            let is_mirrored = hash != exact_i64;
+            let Some(raw_mv) = Move::from_uci(next_uci.trim()) else {
+                continue;
+            };
+            let effective = if is_mirrored {
+                mirror_move_horizontal(raw_mv)
+            } else {
+                raw_mv
+            };
+            let uci_key = effective.to_uci();
+            let entry = by_uci.entry(uci_key).or_default();
+            entry.count += 1;
+            classify_result_wdl(&result_raw, entry);
+        }
+
+        let mut stats: Vec<OpeningMoveStatDto> = by_uci
+            .into_iter()
+            .map(|(uci, a)| OpeningMoveStatDto {
+                uci,
+                count: a.count,
+                red_wins: a.red_wins,
+                draws: a.draws,
+                black_wins: a.black_wins,
+            })
+            .collect();
+        stats.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.uci.cmp(&b.uci)));
+        Ok(stats)
+    }
+
+    pub fn list_folders(&self) -> Result<Vec<FolderRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, created_at, updated_at, revision, device_id FROM folders WHERE deleted_at IS NULL ORDER BY name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FolderRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    created_at: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    revision: r.get(4)?,
+                    device_id: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list_mistake_cards(&self) -> Result<Vec<MistakeCardRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, payload_json, created_at, updated_at, revision, device_id FROM mistake_cards WHERE deleted_at IS NULL ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(MistakeCardRecord {
+                    id: r.get(0)?,
+                    payload_json: r.get(1)?,
+                    created_at: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    revision: r.get(4)?,
+                    device_id: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn migrate_local_library_cache(
+        &self,
+        payload: &LocalLibraryMigratePayload,
+    ) -> Result<(), String> {
+        let device_id = self.ensure_device_id()?;
+        let ts = now_secs();
+        self.with_savepoint("sp_migrate_local_v4", || {
+            for folder in &payload.folders {
+                let rev = self.next_revision()?;
+                let existing: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT revision FROM folders WHERE id = ?1",
+                        params![folder.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if existing.is_some() {
+                    continue;
+                }
+                self.conn
+                    .execute(
+                        "INSERT INTO folders (id, name, created_at, updated_at, revision, device_id) VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+                        params![folder.id, folder.name, ts, rev, device_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            for card in &payload.mistake_cards {
+                let rev = self.next_revision()?;
+                let existing: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT revision FROM mistake_cards WHERE id = ?1",
+                        params![card.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if existing.is_some() {
+                    continue;
+                }
+                self.conn
+                    .execute(
+                        "INSERT INTO mistake_cards (id, payload_json, created_at, updated_at, revision, device_id) VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+                        params![card.id, card.payload_json, ts, rev, device_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            self.backfill_folder_links_from_headers()?;
+            Ok(())
+        })
+    }
+
+    fn backfill_folder_links_from_headers(&self) -> Result<(), String> {
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, headers_json FROM games WHERE deleted_at IS NULL")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        for (game_id, headers_raw) in rows {
+            let headers = parse_headers_json(&headers_raw);
+            let folder_ids = headers
+                .get("X-XiangqiX-Folders")
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+            for fid in folder_ids {
+                let _ = self.conn.execute(
+                    "INSERT OR IGNORE INTO game_folder_links (game_id, folder_id) VALUES (?1, ?2)",
+                    params![game_id, fid],
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn get_game(&self, id: i64) -> Result<GameRecord, String> {
@@ -1114,6 +1543,54 @@ impl StorageDb {
                 .map_err(|e| e.to_string())?
         };
 
+        let folders = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, name, created_at, updated_at, deleted_at, revision, device_id FROM folders WHERE revision > ?1 ORDER BY revision ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![since_revision], |r| {
+                    Ok(SyncFolderEntry {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        created_at: r.get(2)?,
+                        updated_at: r.get(3)?,
+                        deleted_at: r.get(4)?,
+                        revision: r.get(5)?,
+                        device_id: r.get(6)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
+        let mistake_cards = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, payload_json, created_at, updated_at, deleted_at, revision, device_id FROM mistake_cards WHERE revision > ?1 ORDER BY revision ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![since_revision], |r| {
+                    Ok(SyncMistakeCardEntry {
+                        id: r.get(0)?,
+                        payload_json: r.get(1)?,
+                        created_at: r.get(2)?,
+                        updated_at: r.get(3)?,
+                        deleted_at: r.get(4)?,
+                        revision: r.get(5)?,
+                        device_id: r.get(6)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
         Ok(SyncChangeset {
             schema_version: SCHEMA_VERSION,
             source_device_id: device_id,
@@ -1121,6 +1598,8 @@ impl StorageDb {
             max_revision,
             games,
             bookmarks,
+            folders,
+            mistake_cards,
         })
     }
 
@@ -1133,6 +1612,10 @@ impl StorageDb {
                 conflicts_preserved: 0,
                 upserted_bookmarks: 0,
                 deleted_bookmarks: 0,
+                upserted_folders: 0,
+                deleted_folders: 0,
+                upserted_mistake_cards: 0,
+                deleted_mistake_cards: 0,
             };
 
             for g in &cs.games {
@@ -1282,6 +1765,98 @@ impl StorageDb {
                     summary.deleted_bookmarks += 1;
                 } else {
                     summary.upserted_bookmarks += 1;
+                }
+            }
+
+            for folder in &cs.folders {
+                let local_updated: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT updated_at FROM folders WHERE id = ?1",
+                        params![folder.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(prev_ts) = local_updated {
+                    if folder.updated_at < prev_ts {
+                        continue;
+                    }
+                }
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        r#"
+                        INSERT INTO folders (id, name, created_at, updated_at, deleted_at, revision, device_id)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name = excluded.name,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at,
+                            revision = excluded.revision,
+                            device_id = excluded.device_id
+                        "#,
+                        params![
+                            folder.id,
+                            folder.name,
+                            folder.created_at,
+                            folder.updated_at,
+                            folder.deleted_at,
+                            rev,
+                            folder.device_id,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if folder.deleted_at.is_some() {
+                    summary.deleted_folders += 1;
+                } else {
+                    summary.upserted_folders += 1;
+                }
+            }
+
+            for card in &cs.mistake_cards {
+                let local_updated: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT updated_at FROM mistake_cards WHERE id = ?1",
+                        params![card.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(prev_ts) = local_updated {
+                    if card.updated_at < prev_ts {
+                        continue;
+                    }
+                }
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        r#"
+                        INSERT INTO mistake_cards (id, payload_json, created_at, updated_at, deleted_at, revision, device_id)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        ON CONFLICT(id) DO UPDATE SET
+                            payload_json = excluded.payload_json,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at,
+                            revision = excluded.revision,
+                            device_id = excluded.device_id
+                        "#,
+                        params![
+                            card.id,
+                            card.payload_json,
+                            card.created_at,
+                            card.updated_at,
+                            card.deleted_at,
+                            rev,
+                            card.device_id,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if card.deleted_at.is_some() {
+                    summary.deleted_mistake_cards += 1;
+                } else {
+                    summary.upserted_mistake_cards += 1;
                 }
             }
 
@@ -1511,7 +2086,7 @@ impl StorageDb {
         let (exact_u64, mirror_u64, _is_sym) = pos.canonical_zobrist();
         let exact_i64 = exact_u64 as i64;
         let mirror_i64 = mirror_u64 as i64;
-        let cap = limit.clamp(1, 500);
+        let cap = limit.clamp(1, 2000);
 
         let mut sql = String::from(
             r#"
@@ -2078,6 +2653,67 @@ fn merge_column_headers(
         headers.remove("FEN");
     }
     headers
+}
+
+fn classify_result_wdl(result_raw: &str, entry: &mut impl WdlMut) {
+    let r = result_raw.trim();
+    if r == "1-0" || r.contains('红') {
+        entry.add_red_win();
+    } else if r == "0-1" || r.contains('黑') {
+        entry.add_black_win();
+    } else if r == "1/2-1/2" || r.contains('和') {
+        entry.add_draw();
+    }
+}
+
+trait WdlMut {
+    fn add_red_win(&mut self);
+    fn add_black_win(&mut self);
+    fn add_draw(&mut self);
+}
+
+#[derive(Default)]
+struct OpeningAgg {
+    count: i64,
+    red_wins: i64,
+    draws: i64,
+    black_wins: i64,
+}
+
+impl WdlMut for OpeningAgg {
+    fn add_red_win(&mut self) {
+        self.red_wins += 1;
+    }
+    fn add_black_win(&mut self) {
+        self.black_wins += 1;
+    }
+    fn add_draw(&mut self) {
+        self.draws += 1;
+    }
+}
+
+fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameSummaryRecord> {
+    let headers_raw: String = row.get(17).unwrap_or_else(|_| "{}".into());
+    Ok(GameSummaryRecord {
+        id: row.get(0)?,
+        uuid: row.get(1)?,
+        revision: row.get(2)?,
+        device_id: row.get(3)?,
+        source: row.get(4)?,
+        origin: row.get(5)?,
+        pinned: row.get::<_, i64>(6)? != 0,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        red: row.get(9)?,
+        black: row.get(10)?,
+        event: row.get(11)?,
+        date: row.get(12)?,
+        result: row.get(13)?,
+        start_fen: row.get(14)?,
+        moves_uci: row.get(15)?,
+        ply_count: row.get(16)?,
+        headers: parse_headers_json(&headers_raw),
+    })
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {

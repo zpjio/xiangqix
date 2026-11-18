@@ -38,10 +38,33 @@ final class _LoadedFfi {
   final _VoidPtrDart cFree;
 }
 
+final class _ExtendedFfi {
+  _ExtendedFfi({
+    required this.validateSetup,
+    required this.adjudicateHistory,
+    required this.formatWxf,
+    required this.parsePgn,
+    required this.freeString,
+    required this.cMalloc,
+    required this.cFree,
+  });
+
+  final _UnaryStrC validateSetup;
+  final _BinaryStrC adjudicateHistory;
+  final _BinaryStrC formatWxf;
+  final _UnaryStrC parsePgn;
+  final _VoidPtrDart freeString;
+  final _MallocDart cMalloc;
+  final _VoidPtrDart cFree;
+}
+
 abstract final class LiteFfiBridge {
   static final _LoadedFfi? _native = _tryLoad();
+  static final _ExtendedFfi? _extended = _tryLoadExtended();
 
   static bool get isAvailable => _native != null;
+
+  static bool get hasExtendedSymbols => _extended != null;
 
   static _LoadedFfi? _tryLoad() {
     try {
@@ -58,6 +81,39 @@ abstract final class LiteFfiBridge {
         ),
         suggestMove: lib.lookupFunction<_SuggestC, _SuggestDart>(
           'xq_mobile_suggest_move_json',
+        ),
+        freeString: lib.lookupFunction<_VoidPtrC, _VoidPtrDart>(
+          'xq_mobile_free_string',
+        ),
+        cMalloc: libc.lookupFunction<_MallocC, _MallocDart>('malloc'),
+        cFree: libc.lookupFunction<_VoidPtrC, _VoidPtrDart>('free'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static _ExtendedFfi? _tryLoadExtended() {
+    try {
+      final lib = _openNativeLibrary();
+      if (lib == null) return null;
+      final libc = _openLibc();
+      if (libc == null) return null;
+      if (!lib.providesSymbol('xq_validate_setup_json')) {
+        return null;
+      }
+      return _ExtendedFfi(
+        validateSetup: lib.lookupFunction<_UnaryStrC, _UnaryStrC>(
+          'xq_validate_setup_json',
+        ),
+        adjudicateHistory: lib.lookupFunction<_BinaryStrC, _BinaryStrC>(
+          'xq_adjudicate_history_json',
+        ),
+        formatWxf: lib.lookupFunction<_BinaryStrC, _BinaryStrC>(
+          'xq_format_wxf_json',
+        ),
+        parsePgn: lib.lookupFunction<_UnaryStrC, _UnaryStrC>(
+          'xq_mobile_parse_pgn_json',
         ),
         freeString: lib.lookupFunction<_VoidPtrC, _VoidPtrDart>(
           'xq_mobile_free_string',
@@ -176,6 +232,66 @@ abstract final class LiteFfiBridge {
     } finally {
       n.cFree(fenPtr);
       n.cFree(uciPtr);
+    }
+  }
+
+  static Map<String, dynamic>? validateSetupJson(String fen) =>
+      _extendedUnary('validateSetup', fen);
+
+  static Map<String, dynamic>? adjudicateHistoryJson(
+    String startFen,
+    String movesJson,
+  ) =>
+      _extendedBinary('adjudicateHistory', startFen, movesJson);
+
+  static String? formatWxfJson(String fen, String uci) =>
+      _extendedBinary('formatWxf', fen, uci)?['wxf'] as String?;
+
+  static Map<String, dynamic>? parsePgnJson(String text) =>
+      _extendedUnary('parsePgn', text);
+
+  static Map<String, dynamic>? _extendedUnary(String which, String text) {
+    final ext = _extended;
+    if (ext == null) return null;
+    final ptr = _allocUtf8(_native!, text);
+    try {
+      final outPtr = switch (which) {
+        'validateSetup' => ext.validateSetup(ptr),
+        'parsePgn' => ext.parsePgn(ptr),
+        _ => ffi.nullptr,
+      };
+      final raw = _readAndFreeUtf8(_native!, outPtr);
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    } finally {
+      _native!.cFree(ptr);
+    }
+  }
+
+  static Map<String, dynamic>? _extendedBinary(
+    String which,
+    String a,
+    String b,
+  ) {
+    final ext = _extended;
+    final n = _native;
+    if (ext == null || n == null) return null;
+    final aPtr = _allocUtf8(n, a);
+    final bPtr = _allocUtf8(n, b);
+    try {
+      final outPtr = switch (which) {
+        'adjudicateHistory' => ext.adjudicateHistory(aPtr, bPtr),
+        'formatWxf' => ext.formatWxf(aPtr, bPtr),
+        _ => ffi.nullptr,
+      };
+      final raw = _readAndFreeUtf8(n, outPtr);
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    } finally {
+      n.cFree(aPtr);
+      n.cFree(bPtr);
     }
   }
 

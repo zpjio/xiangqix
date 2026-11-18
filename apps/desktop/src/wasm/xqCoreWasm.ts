@@ -225,3 +225,16 @@ export function wasmParseWxf(fen: string, token: string): string | null {
 export function wasmPositionKeys(fen: string): WasmPositionKeysResult | null {
   return invokeWasmRaw<WasmPositionKeysResult>('position_keys', { fen });
 }
+
+export function wasmPgnParse(text: string): unknown | null {
+  return invokeWasmRaw('pgn_parse', { text });
+}
+
+export function wasmPgnExport(payload: {
+  moves: string[];
+  result?: string;
+  headers?: Record<string, string>;
+}): string | null {
+  const res = invokeWasmRaw<{ ok: boolean; pgn: string }>('pgn_export', payload);
+  return res?.ok ? res.pgn : null;
+}

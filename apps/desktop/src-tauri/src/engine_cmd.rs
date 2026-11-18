@@ -1294,6 +1294,191 @@ pub async fn engine_secondary_stop(state: State<'_, Arc<EngineState>>) -> Result
         .map_err(|e| format!("停止第二引擎任务失败：{e}"))?
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewGameProgressDto {
+    pub ply: usize,
+    pub total_plies: usize,
+    pub red_cp: i32,
+    pub score_cp: i32,
+    pub bestmove: String,
+    pub depth: Option<u32>,
+    pub eta_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewGameErrorDto {
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum ReviewGameChannelEvent {
+    Progress(ReviewGameProgressDto),
+    Done,
+    Error(ReviewGameErrorDto),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewGameChannelArgs {
+    pub start_fen: Option<String>,
+    pub moves: Vec<String>,
+    pub opts: AnalyzeOpts,
+}
+
+fn stm_side_from_fen(fen: &str) -> char {
+    fen.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.chars().next())
+        .unwrap_or('w')
+}
+
+fn score_to_red_cp(score_cp: i32, stm: char) -> i32 {
+    if stm == 'w' {
+        score_cp
+    } else {
+        -score_cp
+    }
+}
+
+fn analyze_fen_blocking(
+    state_arc: &EngineState,
+    opts: &AnalyzeOpts,
+) -> Result<AnalysisResultDto, String> {
+    let slot = state_arc.slot(SlotId::Primary);
+    slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+    stop_ctrl(&slot.ctrl);
+    ensure_slot(state_arc, SlotId::Primary)?;
+    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+    let thinktype = opts.thinktype.unwrap_or(0);
+    let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
+    let thinkdepth = opts.thinkdepth.unwrap_or(12);
+    let movetime = opts.movetime_ms.unwrap_or(thinktime.saturating_mul(1000));
+
+    let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
+    let host = guard.as_mut().ok_or("engine not started")?;
+    host.stop_and_drain(Duration::from_millis(800))
+        .map_err(|e| e.to_string())?;
+    host.set_option("MultiPV", &multipv.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(p) = opts.ponder {
+        host.set_option("Ponder", if p { "true" } else { "false" })
+            .map_err(|e| e.to_string())?;
+    }
+    if opts.new_game {
+        host.new_game().map_err(|e| e.to_string())?;
+    }
+    host.position_fen(&opts.fen, &[])
+        .map_err(|e| e.to_string())?;
+
+    let timeout = Duration::from_secs(30);
+    let (bm, infos) = if thinktype == 1 {
+        host.go_thinktype(1, thinktime, thinkdepth, timeout)
+            .map_err(|e| e.to_string())?
+    } else if thinktype == 2 {
+        return Err("review channel does not support thinktype=2 (infinite)".into());
+    } else {
+        host.go_movetime_infos(movetime, timeout)
+            .map_err(|e| e.to_string())?
+    };
+
+    let (mut lines, _) = fold_infos(multipv, &infos);
+    if lines.is_empty() {
+        lines.push(AnalysisLineDto {
+            multipv: 1,
+            depth: 0,
+            seldepth: 0,
+            score_cp: 0,
+            nodes: 0,
+            nps: None,
+            time_ms: None,
+            hashfull: None,
+            pv: bm.mv.clone(),
+            bestmove: bm.mv.clone(),
+        });
+    }
+
+    Ok(AnalysisResultDto {
+        lines,
+        bestmove: bm.mv,
+        ponder: bm.ponder,
+    })
+}
+
+/// Whole-game review: validate FENs once, analyze plies end→start for hash locality, stream progress.
+#[tauri::command]
+pub async fn engine_review_game_channel(
+    state: State<'_, Arc<EngineState>>,
+    args: ReviewGameChannelArgs,
+    on_event: Channel<ReviewGameChannelEvent>,
+) -> Result<(), String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let fen = args
+            .start_fen
+            .clone()
+            .unwrap_or_else(|| START_FEN.to_string());
+        let fens = rules_replay_all_internal(&fen, &args.moves)?;
+        let total = fens.len();
+        let started = Instant::now();
+        let mut done = 0usize;
+
+        for ply in (0..total).rev() {
+            let mut single = args.opts.clone();
+            single.fen = fens[ply].clone();
+            single.new_game = done == 0;
+            let analyzed = analyze_fen_blocking(&state_arc, &single);
+            let Ok(result) = analyzed else {
+                let _ = on_event.send(ReviewGameChannelEvent::Error(ReviewGameErrorDto {
+                    message: analyzed.unwrap_err(),
+                }));
+                return Ok(());
+            };
+            done += 1;
+            let line = result.lines.first();
+            let score_cp = line.map(|l| l.score_cp).unwrap_or(0);
+            let depth = line.map(|l| l.depth);
+            let stm = stm_side_from_fen(&single.fen);
+            let red_cp = score_to_red_cp(score_cp, stm);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let eta_ms = if done > 0 {
+                Some(
+                    elapsed_ms.saturating_mul((total - done) as u64).saturating_div(done as u64),
+                )
+            } else {
+                None
+            };
+            let _ = on_event.send(ReviewGameChannelEvent::Progress(ReviewGameProgressDto {
+                ply,
+                total_plies: total,
+                red_cp,
+                score_cp,
+                bestmove: result.bestmove,
+                depth,
+                eta_ms,
+            }));
+        }
+        let _ = on_event.send(ReviewGameChannelEvent::Done);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("整局复盘通道失败：{e}"))?
+}
+
+fn rules_replay_all_internal(start_fen: &str, moves: &[String]) -> Result<Vec<String>, String> {
+    let mut pos = Position::from_fen(start_fen)?;
+    let mut fens = Vec::with_capacity(moves.len() + 1);
+    fens.push(pos.to_fen());
+    for uci in moves {
+        let mv = Move::from_uci(uci).ok_or_else(|| format!("bad uci {uci}"))?;
+        pos.apply(mv)?;
+        fens.push(pos.to_fen());
+    }
+    Ok(fens)
+}
+
 #[tauri::command]
 pub async fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
