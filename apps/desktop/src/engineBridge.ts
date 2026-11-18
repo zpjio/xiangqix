@@ -60,14 +60,16 @@ export type EngineConfigDto = {
   evalFile?: string | null;
   resolved?: string | null;
   available: boolean;
-  /** UCI `id name` captured after the host handshake; null before first analysis. */
+  /** UCI/UCCI `id name` captured after the host handshake; null before first analysis. */
   engineName?: string | null;
+  protocol?: string;
+  detectedProtocol?: string | null;
 };
 
 /** 常见引擎的中文/规范别名（界面紧凑显示用）。 */
 const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
   [/pikafish/i, '皮卡鱼'],
-  [/天机|tianji/i, '天机'],
+  [/天机|tianji|xqms/i, '天机'],
   [/旋风|cyclone/i, '象棋旋风'],
   [/佳佳|jiajia/i, '佳佳象棋'],
   [/名手|mingshou/i, '象棋名手'],
@@ -105,14 +107,68 @@ export async function setEngineConfig(opts: {
   path: string;
   workingDir?: string;
   evalFile?: string;
+  protocol?: string;
 }): Promise<EngineConfigDto> {
   return invoke<EngineConfigDto>("engine_set_config", {
     args: {
       path: opts.path,
       working_dir: opts.workingDir || null,
       eval_file: opts.evalFile || null,
+      protocol: opts.protocol || null,
     },
   });
+}
+
+export async function getSecondaryEngineConfig(): Promise<EngineConfigDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<EngineConfigDto>("engine_get_secondary_config");
+  } catch {
+    return null;
+  }
+}
+
+export async function setSecondaryEngineConfig(opts: {
+  path: string;
+  workingDir?: string;
+  evalFile?: string;
+  protocol?: string;
+}): Promise<EngineConfigDto> {
+  return invoke<EngineConfigDto>("engine_set_secondary_config", {
+    args: {
+      path: opts.path,
+      working_dir: opts.workingDir || null,
+      eval_file: opts.evalFile || null,
+      protocol: opts.protocol || null,
+    },
+  });
+}
+
+export type ResourceBudgetResultDto = {
+  threadsPerSlot?: number | null;
+  hashMbPerSlot?: number | null;
+  isSplit: boolean;
+};
+
+export async function setEngineResourceBudget(opts: {
+  threads?: number | null;
+  hashMb?: number | null;
+  splitOnDual: boolean;
+  dualActive: boolean;
+}): Promise<ResourceBudgetResultDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<ResourceBudgetResultDto>("engine_set_resource_budget", {
+      args: {
+        threads: opts.threads ?? null,
+        hashMb: opts.hashMb ?? null,
+        splitOnDual: opts.splitOnDual,
+        dualActive: opts.dualActive,
+      },
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function pickEngineBinary(): Promise<string | null> {
@@ -264,8 +320,8 @@ export async function analyzeFenStream(opts: {
   thinktype?: number;
   thinkdepth?: number;
   movetimeMs?: number;
-}): Promise<void> {
-  await invoke("engine_analyze_stream", {
+}): Promise<number> {
+  return invoke<number>("engine_analyze_stream", {
     opts: {
       fen: opts.fen,
       multipv: opts.multipv ?? 3,
@@ -278,10 +334,19 @@ export async function analyzeFenStream(opts: {
 }
 
 export async function onEngineInfo(
-  cb: (payload: { lines: AnalysisLine[]; hashfull?: number | null }) => void,
+  cb: (payload: {
+    slot?: string;
+    gen?: number;
+    fen?: string;
+    lines: AnalysisLine[];
+    hashfull?: number | null;
+  }) => void,
 ): Promise<UnlistenFn> {
   if (!inTauri()) return () => undefined;
   return listen<{
+    slot?: string;
+    gen?: number;
+    fen?: string;
     lines: Array<{
       multipv: number;
       depth: number;
@@ -297,6 +362,9 @@ export async function onEngineInfo(
     hashfull: number | null;
   }>("engine://info", (ev) => {
     cb({
+      slot: ev.payload.slot,
+      gen: ev.payload.gen,
+      fen: ev.payload.fen,
       hashfull: ev.payload.hashfull,
       lines: ev.payload.lines.map((l) => ({
         multipv: l.multipv,
@@ -312,6 +380,32 @@ export async function onEngineInfo(
       })),
     });
   });
+}
+
+export async function onEngineError(
+  cb: (payload: { slot: string; gen: number; fen: string; message: string }) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => undefined;
+  return listen<{ slot: string; gen: number; fen: string; message: string }>(
+    "engine://error",
+    (ev) => cb(ev.payload),
+  );
+}
+
+export type TacticalThreatDto = {
+  from: string;
+  to: string;
+  kind: string;
+  gainCp: number;
+};
+
+export async function queryTacticalThreats(fen: string): Promise<TacticalThreatDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<TacticalThreatDto[]>("rules_tactical_threats", { fen });
+  } catch {
+    return [];
+  }
 }
 
 export async function onEngineBestmove(
@@ -402,6 +496,9 @@ export async function exportPgn(
 
 export type GameRecord = {
   id: number;
+  uuid?: string;
+  revision?: number;
+  deviceId?: string;
   source: "history" | "library" | string;
   origin: string;
   pinned: boolean;
@@ -418,6 +515,8 @@ export type GameRecord = {
   headers?: Record<string, string>;
   /** Whole-game review JSON from 棋谱分析. */
   reviewJson?: string;
+  /** Serialized variation tree JSON from 拆棋复盘. */
+  treeJson?: string;
 };
 
 export type GamesListFilter = {
@@ -432,6 +531,7 @@ export type GamesListFilter = {
 
 export type GameUpsertPayload = {
   id?: number | null;
+  uuid?: string | null;
   source: "history" | "library";
   origin: string;
   pinned?: boolean;
@@ -444,6 +544,7 @@ export type GameUpsertPayload = {
   movesUci: string[];
   headers?: Record<string, string>;
   reviewJson?: string | null;
+  treeJson?: string | null;
 };
 
 export async function gamesList(
@@ -554,6 +655,143 @@ export async function gamesSavePgnText(
   }
 }
 
+export type BookmarkEntityType = "game" | "position" | "opening" | "puzzle";
+
+export type BookmarkRecord = {
+  uuid: string;
+  entityType: BookmarkEntityType;
+  targetRef: string;
+  fen: string;
+  title: string;
+  folder: string;
+  tags: string[];
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+  deviceId: string;
+};
+
+export type BookmarkUpsertPayload = {
+  uuid?: string | null;
+  entityType: BookmarkEntityType;
+  targetRef: string;
+  fen?: string;
+  title?: string;
+  folder?: string;
+  tags?: string[];
+  note?: string;
+};
+
+export type SyncApplySummary = {
+  insertedGames: number;
+  updatedGames: number;
+  deletedGames: number;
+  conflictsPreserved: number;
+  upsertedBookmarks: number;
+  deletedBookmarks: number;
+};
+
+const WEB_BOOKMARKS_KEY = "xiangqix.bookmarks.v1";
+
+function loadWebBookmarks(): BookmarkRecord[] {
+  try {
+    const raw = localStorage.getItem(WEB_BOOKMARKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BookmarkRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveWebBookmarks(items: BookmarkRecord[]): void {
+  try {
+    localStorage.setItem(WEB_BOOKMARKS_KEY, JSON.stringify(items));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function bookmarksList(
+  entityType?: BookmarkEntityType | null,
+): Promise<BookmarkRecord[]> {
+  if (!inTauri()) {
+    const all = loadWebBookmarks();
+    return entityType ? all.filter((b) => b.entityType === entityType) : all;
+  }
+  try {
+    return await invoke<BookmarkRecord[]>("bookmarks_list", {
+      entityType: entityType ?? null,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function bookmarksUpsert(
+  bookmark: BookmarkUpsertPayload,
+): Promise<BookmarkRecord | null> {
+  if (!inTauri()) {
+    const now = Math.floor(Date.now() / 1000);
+    const items = loadWebBookmarks();
+    const uuid =
+      bookmark.uuid ||
+      `bm-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const prev = items.find((b) => b.uuid === uuid);
+    const next: BookmarkRecord = {
+      uuid,
+      entityType: bookmark.entityType,
+      targetRef: bookmark.targetRef,
+      fen: bookmark.fen ?? "",
+      title: bookmark.title ?? "",
+      folder: bookmark.folder ?? "",
+      tags: bookmark.tags ?? [],
+      note: bookmark.note ?? "",
+      createdAt: prev?.createdAt ?? now,
+      updatedAt: now,
+      revision: (prev?.revision ?? 0) + 1,
+      deviceId: "web-preview",
+    };
+    const merged = [next, ...items.filter((b) => b.uuid !== uuid)];
+    saveWebBookmarks(merged);
+    return next;
+  }
+  try {
+    return await invoke<BookmarkRecord>("bookmarks_upsert", { bookmark });
+  } catch (e) {
+    console.warn("bookmarks_upsert", e);
+    return null;
+  }
+}
+
+export async function bookmarksDelete(uuid: string): Promise<boolean> {
+  if (!inTauri()) {
+    saveWebBookmarks(loadWebBookmarks().filter((b) => b.uuid !== uuid));
+    return true;
+  }
+  try {
+    await invoke("bookmarks_delete", { uuid });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function syncExportChangesetFile(
+  sinceRevision = 0,
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  return await invoke<string | null>("sync_export_changeset_file", {
+    sinceRevision,
+  });
+}
+
+export async function syncImportChangesetFile(): Promise<SyncApplySummary | null> {
+  if (!inTauri()) return null;
+  return await invoke<SyncApplySummary | null>("sync_import_changeset_file");
+}
+
 export async function cloudQuery(fen: string): Promise<{
   status: string;
   moves: Array<{ uci: string; raw?: string; score?: number | null; winrate?: string | null }>;
@@ -592,9 +830,9 @@ export async function analyzeSecondaryFenStream(opts: {
   thinktype?: number;
   thinkdepth?: number;
   movetimeMs?: number;
-}): Promise<void> {
+}): Promise<number> {
   requireTauri("启动第二引擎分析");
-  await invoke("engine_secondary_analyze_stream", {
+  return invoke<number>("engine_secondary_analyze_stream", {
     opts: {
       fen: opts.fen,
       multipv: opts.multipv ?? 1,
@@ -607,10 +845,19 @@ export async function analyzeSecondaryFenStream(opts: {
 }
 
 export async function onSecondaryEngineInfo(
-  cb: (payload: { lines: AnalysisLine[]; hashfull?: number | null }) => void,
+  cb: (payload: {
+    slot?: string;
+    gen?: number;
+    fen?: string;
+    lines: AnalysisLine[];
+    hashfull?: number | null;
+  }) => void,
 ): Promise<UnlistenFn> {
   requireTauri("监听第二引擎");
   return listen<{
+    slot?: string;
+    gen?: number;
+    fen?: string;
     lines: Array<{
       multipv: number;
       depth: number;
@@ -626,6 +873,9 @@ export async function onSecondaryEngineInfo(
     hashfull: number | null;
   }>("engine://secondary-info", (ev) => {
     cb({
+      slot: ev.payload.slot,
+      gen: ev.payload.gen,
+      fen: ev.payload.fen,
       hashfull: ev.payload.hashfull,
       lines: ev.payload.lines.map((l) => ({
         multipv: l.multipv,

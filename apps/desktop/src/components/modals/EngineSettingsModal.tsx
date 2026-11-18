@@ -1,0 +1,855 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  CheckCircle2,
+  Cloud,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Info,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { checkAppUpdate, getAppVersion } from '../../appBridge';
+import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
+import { computeDualQuotaPreview } from '../../state/workspaceSessions';
+import type {
+  AppTheme,
+  BoardTheme,
+  EngineInstallStatus,
+  ExternalOpeningBookDataset,
+  FontScale,
+  PieceCraftStyle,
+} from '../../types/xiangqi';
+import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
+
+export interface EngineSettingsModalProps {
+  appTheme: AppTheme;
+  fontScale: FontScale;
+  soundEnabled: boolean;
+  boardTheme: BoardTheme;
+  craftStyle: PieceCraftStyle;
+  useTraditionalChar: boolean;
+  showBoardCoordinates: boolean;
+  multiPvCount: 1 | 2 | 3;
+  engineDepth: 18 | 24 | 30;
+  engineStatus: EngineInstallStatus;
+  installProgress: number;
+  engineLabel?: string;
+  engineFullName?: string;
+  installProgressMessage?: string;
+  threads?: string;
+  hashMb?: string;
+  secondaryEnginePath?: string;
+  secondaryEngineName?: string;
+  compareMode?: boolean;
+  engineProtocol?: EngineProtocolPref;
+  secondaryEngineProtocol?: EngineProtocolPref;
+  engineDetectedProtocol?: string | null;
+  secondaryDetectedProtocol?: string | null;
+  splitDualResources?: boolean;
+  engineProfiles?: EngineProfilePref[];
+  externalBooks?: ExternalOpeningBookDataset[];
+  cloudBookEnabled?: boolean;
+  cloudBookEndpoint?: string;
+  onClose: () => void;
+  onChangeAppTheme: (theme: AppTheme) => void;
+  onChangeFontScale: (scale: FontScale) => void;
+  onChangeSoundEnabled: (enabled: boolean) => void;
+  onChangeBoardTheme: (theme: BoardTheme) => void;
+  onChangeCraftStyle: (style: PieceCraftStyle) => void;
+  onChangeUseTraditionalChar: (useTrad: boolean) => void;
+  onChangeShowBoardCoordinates: (show: boolean) => void;
+  onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
+  onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
+  onInstallEngine: () => void;
+  onPickLocalEngine: () => void;
+  onResetEngineMissing: () => void;
+  onToggleCompareMode?: () => void;
+  onChangeThreads?: (value: string) => void;
+  onChangeHashMb?: (value: string) => void;
+  onPickSecondaryEngine?: () => void;
+  onClearSecondaryEngine?: () => void;
+  onChangeEngineProtocol?: (proto: EngineProtocolPref) => void;
+  onChangeSecondaryProtocol?: (proto: EngineProtocolPref) => void;
+  onChangeSplitDualResources?: (split: boolean) => void;
+  onSavePrimaryProfile?: () => void;
+  onActivateProfile?: (profile: EngineProfilePref) => void;
+  onRemoveProfile?: (id: string) => void;
+  onMountExternalBookFiles?: (files: File[]) => Promise<{ added: number; errors: string[] }>;
+  onRemoveExternalBook?: (bookId: string) => void;
+  onChangeCloudBookEnabled?: (enabled: boolean) => void;
+  onChangeCloudBookEndpoint?: (endpoint: string) => void;
+}
+
+const PROTOCOL_OPTIONS: { id: EngineProtocolPref; label: string }[] = [
+  { id: 'auto', label: '自动探测' },
+  { id: 'uci', label: 'UCI' },
+  { id: 'ucci', label: 'UCCI' },
+];
+
+export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
+  appTheme,
+  fontScale,
+  soundEnabled,
+  boardTheme,
+  craftStyle,
+  useTraditionalChar,
+  showBoardCoordinates,
+  multiPvCount,
+  engineDepth,
+  engineStatus,
+  installProgress,
+  engineLabel = '本地 UCI/UCCI 引擎',
+  engineFullName = '',
+  installProgressMessage,
+  threads = '',
+  hashMb = '',
+  secondaryEnginePath = '',
+  secondaryEngineName = '',
+  compareMode = false,
+  engineProtocol = 'auto',
+  secondaryEngineProtocol = 'auto',
+  engineDetectedProtocol = null,
+  secondaryDetectedProtocol = null,
+  splitDualResources = true,
+  engineProfiles = [],
+  externalBooks = [],
+  cloudBookEnabled = false,
+  cloudBookEndpoint = DEFAULT_CLOUD_BOOK_ENDPOINT,
+  onClose,
+  onChangeAppTheme,
+  onChangeFontScale,
+  onChangeSoundEnabled,
+  onChangeBoardTheme,
+  onChangeCraftStyle,
+  onChangeUseTraditionalChar,
+  onChangeShowBoardCoordinates,
+  onChangeMultiPvCount,
+  onChangeEngineDepth,
+  onInstallEngine,
+  onPickLocalEngine,
+  onResetEngineMissing,
+  onToggleCompareMode,
+  onChangeThreads,
+  onChangeHashMb,
+  onPickSecondaryEngine,
+  onClearSecondaryEngine,
+  onChangeEngineProtocol,
+  onChangeSecondaryProtocol,
+  onChangeSplitDualResources,
+  onSavePrimaryProfile,
+  onActivateProfile,
+  onRemoveProfile,
+  onMountExternalBookFiles,
+  onRemoveExternalBook,
+  onChangeCloudBookEnabled,
+  onChangeCloudBookEndpoint,
+}) => {
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<
+    'idle' | 'checking' | 'latest' | 'message'
+  >('idle');
+  const [updateCheckMessage, setUpdateCheckMessage] = useState('');
+
+  useEffect(() => {
+    void getAppVersion().then(setAppVersion);
+  }, []);
+
+  const quotaPreview = useMemo(
+    () =>
+      computeDualQuotaPreview({
+        threadsStr: threads,
+        hashStr: hashMb,
+        splitOnDual: splitDualResources,
+        dualActive: compareMode,
+      }),
+    [threads, hashMb, splitDualResources, compareMode],
+  );
+
+  return (
+    <div className="p-5 space-y-3 text-[0.8125rem]">
+      <div className="flex items-center justify-between flex-wrap gap-2 border-b xq-border pb-2.5">
+        <div className="flex items-center flex-wrap gap-2">
+          <h3 className="text-base font-semibold">设置中心</h3>
+          <span className="text-xs xq-text-muted">修改后实时生效，点击空白处即可关闭</span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* 多引擎库管理（UCI + UCCI 协议自适应 · 支持双擎并行对比） */}
+      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <span className="font-semibold text-[0.8125rem] xq-text-primary">
+            多引擎库管理（UCI / UCCI 双协议 · 支持双擎对比）
+          </span>
+          <div className="flex items-center gap-1.5">
+            {onSavePrimaryProfile && engineStatus === 'ready' && (
+              <button
+                type="button"
+                onClick={onSavePrimaryProfile}
+                title="将当前主引擎保存到快捷档案，方便在 Pikafish / 旋风 / 天机之间一键切换"
+                className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+              >
+                <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                <span>存为档案</span>
+              </button>
+            )}
+            {onToggleCompareMode && (
+              <button
+                type="button"
+                onClick={onToggleCompareMode}
+                className={`px-2 py-0.5 rounded text-xs cursor-pointer ${
+                  compareMode ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {compareMode ? '✓ 双擎对比已开启' : '开启双擎对比'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          {/* 主引擎 */}
+          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {engineStatus === 'ready' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+              )}
+              <span className="font-semibold truncate" title={engineFullName || engineLabel}>
+                {engineStatus === 'ready'
+                  ? engineLabel
+                  : engineStatus === 'installing'
+                    ? installProgressMessage || `正在安装引擎组件 (${installProgress}%)…`
+                    : '未检测到本地引擎'}
+              </span>
+              <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                {engineDetectedProtocol || engineProtocol}
+              </span>
+              <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
+                主擎
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              {onChangeEngineProtocol && (
+                <div className="flex items-center gap-0.5 p-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)]">
+                  {PROTOCOL_OPTIONS.map((opt) => (
+                    <button
+                      key={`p1-${opt.id}`}
+                      type="button"
+                      onClick={() => onChangeEngineProtocol(opt.id)}
+                      className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer ${
+                        engineProtocol === opt.id ? 'xq-btn-option-active' : 'xq-text-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {engineStatus === 'ready' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onPickLocalEngine}
+                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    <span>更换…</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResetEngineMissing}
+                    title="不删除本机文件，仅将状态标记为未安装（调试用）"
+                    className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                  >
+                    标记未安装
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={engineStatus === 'installing'}
+                    onClick={onInstallEngine}
+                    className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>
+                      {engineStatus === 'installing'
+                        ? `安装中 ${installProgress}%`
+                        : '一键下载 Pikafish'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={engineStatus === 'installing'}
+                    onClick={onPickLocalEngine}
+                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    <span>选择本地引擎</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* 副引擎（双擎对比用） */}
+          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {secondaryEnginePath ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+              )}
+              <span className="font-semibold truncate" title={secondaryEnginePath || '未指定可执行文件'}>
+                {secondaryEnginePath ? secondaryEngineName || '第二引擎' : '未指定（可选）'}
+              </span>
+              <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                {secondaryDetectedProtocol || secondaryEngineProtocol}
+              </span>
+              <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-azure)] text-[#F4EFE2] shrink-0">
+                副擎
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              {onChangeSecondaryProtocol && (
+                <div className="flex items-center gap-0.5 p-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)]">
+                  {PROTOCOL_OPTIONS.map((opt) => (
+                    <button
+                      key={`p2-${opt.id}`}
+                      type="button"
+                      onClick={() => onChangeSecondaryProtocol(opt.id)}
+                      className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer ${
+                        secondaryEngineProtocol === opt.id ? 'xq-btn-option-active' : 'xq-text-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onPickSecondaryEngine?.()}
+                className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>{secondaryEnginePath ? '更换…' : '选择…'}</span>
+              </button>
+              {secondaryEnginePath && (
+                <button
+                  type="button"
+                  onClick={() => onClearSecondaryEngine?.()}
+                  className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+          </div>
+
+          {engineProfiles.length > 0 && (
+            <div className="pt-1 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="xq-text-muted">已存档案：</span>
+              {engineProfiles.map((prof) => (
+                <div
+                  key={prof.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onActivateProfile?.(prof)}
+                    className="font-medium hover:text-[var(--xq-accent-gold)] cursor-pointer"
+                    title={prof.path}
+                  >
+                    {prof.name} ({prof.protocol.toUpperCase()})
+                  </button>
+                  {onRemoveProfile && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveProfile(prof.id)}
+                      className="xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="text-xs xq-text-muted leading-relaxed">
+          说明：支持标准 <span className="font-mono-tabular">UCI</span>（如 Pikafish）与{' '}
+          <span className="font-mono-tabular">UCCI</span>（如象棋旋风 Cyclone、天机 XQMS Pro），宿主会自动将引擎所在目录设为工作目录以确保同目录开局库 /{' '}
+          <span className="font-mono-tabular">.ini</span> / 权重文件正常加载。
+        </div>
+      </div>
+
+      {/* 外挂本地开局库 (.bin / .obk) 与可选云库开关 */}
+      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <HardDrive className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="font-semibold text-[0.8125rem] xq-text-primary">
+              外挂开局库 (.bin / .obk) 与可选云库
+            </span>
+            <span className="px-1.5 py-0.5 rounded text-[11px] border xq-border xq-text-muted">
+              离线优先
+            </span>
+          </div>
+
+          {onMountExternalBookFiles && (
+            <label className="px-2.5 py-1 rounded-md border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] text-xs font-medium cursor-pointer inline-flex items-center gap-1 whitespace-nowrap">
+              <Upload className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+              <span>+ 挂载本地 .bin / .obk</span>
+              <input
+                type="file"
+                multiple
+                accept=".bin,.obk"
+                className="hidden"
+                onChange={async (e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (files.length === 0) return;
+                  const res = await onMountExternalBookFiles(files);
+                  if (res.errors.length > 0) {
+                    setExtBookUploadNotice(res.errors[0]);
+                  } else {
+                    setExtBookUploadNotice(`已成功挂载 ${res.added} 份本地开局库`);
+                  }
+                }}
+              />
+            </label>
+          )}
+        </div>
+
+        {extBookUploadNotice && (
+          <div className="text-xs text-[var(--xq-accent-gold)]">{extBookUploadNotice}</div>
+        )}
+
+        {externalBooks.length > 0 ? (
+          <div className="space-y-1.5">
+            {externalBooks.map((bk) => (
+              <div
+                key={bk.id}
+                className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold xq-text-primary truncate">{bk.fileName}</div>
+                  <div className="text-[11px] xq-text-muted truncate font-mono-tabular">
+                    {bk.summaryNote}
+                  </div>
+                </div>
+                {onRemoveExternalBook && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveExternalBook(bk.id)}
+                    className="p-1 rounded border xq-border hover:bg-[var(--xq-accent-crimson)]/15 hover:text-[var(--xq-accent-crimson)] xq-text-muted cursor-pointer shrink-0"
+                    title="卸载该外挂开局库"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs xq-text-muted leading-relaxed">
+            支持导入您本地收集的 Polyglot `.bin` 或未加密 `.obk` 开局库，在「定式参考 → 外挂库」页签进行 Zobrist 离线检索（不捆绑三方库）。
+          </p>
+        )}
+
+        {onChangeCloudBookEnabled && (
+          <div className="pt-2 border-t xq-border space-y-2">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-xs xq-text-primary">
+                    启用公开云库只读参考（默认关闭）
+                  </div>
+                  <div className="text-[11px] xq-text-muted">
+                    仅在打开「定式参考 → 云库」时按需请求当前 FEN 推荐着法；断网时本地库 100% 独立运行
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={cloudBookEnabled}
+                onChange={(e) => onChangeCloudBookEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[var(--xq-accent-primary)] shrink-0"
+              />
+            </label>
+
+            {cloudBookEnabled && onChangeCloudBookEndpoint && (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="xq-text-muted shrink-0">云库端点：</span>
+                <input
+                  type="url"
+                  value={cloudBookEndpoint}
+                  onChange={(e) => onChangeCloudBookEndpoint(e.target.value)}
+                  placeholder={DEFAULT_CLOUD_BOOK_ENDPOINT}
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] text-xs font-mono-tabular focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 外观与棋具 */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-xs xq-text-secondary">
+              界面主题（与顶栏按钮同步）
+            </span>
+            <span className="text-xs xq-text-muted">低蓝光防眩校准</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'dark', label: '深色夜案' },
+                { id: 'light', label: '清朗浅色' },
+                { id: 'eyecare', label: '温润护眼' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeAppTheme(item.id)}
+                className={`py-1.5 rounded-md text-xs cursor-pointer whitespace-nowrap ${
+                  appTheme === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="font-semibold text-xs xq-text-secondary">棋子字形</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChangeUseTraditionalChar(false)}
+              className={`py-1.5 rounded-md text-xs cursor-pointer ${
+                !useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              标准简体 (车马炮)
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeUseTraditionalChar(true)}
+              className={`py-1.5 rounded-md text-xs cursor-pointer ${
+                useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              传统繁体 (俥傌炮)
+            </button>
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="font-semibold text-xs xq-text-secondary">棋盘材质样式</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'xuan-rosewood', label: '宣纸紫檀' },
+                { id: 'imperial-lacquer', label: '深色黑金' },
+                { id: 'song-celadon', label: '宋韵青瓷' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeBoardTheme(item.id)}
+                className={`py-1.5 rounded-md text-xs cursor-pointer ${
+                  boardTheme === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="font-semibold text-xs xq-text-secondary">棋子工艺样式</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'boxwood-ebony', label: '黄杨乌木' },
+                { id: 'ebony-gilt', label: '乌木描金' },
+                { id: 'mutton-jade', label: '温润白玉' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeCraftStyle(item.id)}
+                className={`py-1.5 rounded-md text-xs cursor-pointer ${
+                  craftStyle === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 引擎核心算力配置 */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="font-semibold text-xs xq-text-secondary">
+            候选变例 (MultiPV) 与计算深度
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1">
+              {([1, 2, 3] as const).map((cnt) => (
+                <button
+                  key={`mpv-${cnt}`}
+                  type="button"
+                  onClick={() => onChangeMultiPvCount(cnt)}
+                  className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                    multiPvCount === cnt ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  {cnt}变
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {([18, 24, 30] as const).map((d) => (
+                <button
+                  key={`depth-${d}`}
+                  type="button"
+                  onClick={() => onChangeEngineDepth(d)}
+                  className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                    engineDepth === d ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  {d}层
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-xs xq-text-secondary">
+              引擎算力分配（CPU 线程 / Hash 内存）
+            </span>
+            {onChangeSplitDualResources && (
+              <label className="flex items-center gap-1 text-[11px] xq-text-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={splitDualResources}
+                  onChange={(e) => onChangeSplitDualResources(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)]"
+                />
+                <span>双擎自动均分</span>
+              </label>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { value: '', label: '自动' },
+                  { value: '4', label: '4' },
+                  { value: '8', label: '8' },
+                  { value: '16', label: '16' },
+                ] as Array<{ value: string; label: string }>
+              )
+                .concat(
+                  threads && !['', '4', '8', '16'].includes(threads)
+                    ? [{ value: threads, label: threads }]
+                    : [],
+                )
+                .map((opt) => (
+                  <button
+                    key={`threads-${opt.value || 'auto'}`}
+                    type="button"
+                    onClick={() => onChangeThreads?.(opt.value)}
+                    className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                      threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { value: '', label: '自动' },
+                  { value: '256', label: '256M' },
+                  { value: '512', label: '512M' },
+                  { value: '1024', label: '1G' },
+                ] as Array<{ value: string; label: string }>
+              )
+                .concat(
+                  hashMb && !['', '256', '512', '1024'].includes(hashMb)
+                    ? [{ value: hashMb, label: hashMb }]
+                    : [],
+                )
+                .map((opt) => (
+                  <button
+                    key={`hash-${opt.value || 'auto'}`}
+                    type="button"
+                    onClick={() => onChangeHashMb?.(opt.value)}
+                    className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                      hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+            </div>
+          </div>
+          {quotaPreview.isSplit && (
+            <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
+              双擎并行配额生效中：每槽位 {quotaPreview.threadsPerSlot} 线程 /{' '}
+              {quotaPreview.hashMbPerSlot} MB
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 字号、路数坐标与音效 */}
+      <div className="space-y-2.5">
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-xs xq-text-secondary">界面字号</span>
+            <span className="text-[11px] xq-text-muted">
+              仅放大文字与控件，棋盘自动铺满可用空间
+            </span>
+          </div>
+          <div className="flex items-center flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'standard', label: '标准 100%' },
+                { id: 'large', label: '大 112%' },
+                { id: 'xlarge', label: '特大 125%' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onChangeFontScale(s.id)}
+                className={`px-2.5 py-1 rounded-md text-xs cursor-pointer whitespace-nowrap ${
+                  fontScale === s.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between cursor-pointer">
+            <span className="font-semibold text-xs xq-text-secondary">
+              棋盘路数坐标 (九~一 / 1~9)
+            </span>
+            <input
+              type="checkbox"
+              checked={showBoardCoordinates}
+              onChange={(e) => onChangeShowBoardCoordinates(e.target.checked)}
+              className="w-4 h-4 accent-[var(--xq-accent-primary)]"
+            />
+          </label>
+
+          <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between cursor-pointer">
+            <span className="font-semibold text-xs xq-text-secondary">落子木纹音效</span>
+            <input
+              type="checkbox"
+              checked={soundEnabled}
+              onChange={(e) => onChangeSoundEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[var(--xq-accent-primary)]"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* 底部内嵌关于栏 + 完成按钮 */}
+      <div className="pt-2.5 border-t xq-border flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center flex-wrap gap-2 text-xs xq-text-muted">
+          <Info className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+          <span>
+            关于：象棋X Desktop v{appVersion}
+            {updateCheckMessage ? ` · ${updateCheckMessage}` : ''}
+          </span>
+          <span>·</span>
+          <button
+            type="button"
+            onClick={() => {
+              setUpdateCheckStatus('checking');
+              setUpdateCheckMessage('');
+              void (async () => {
+                try {
+                  const r = await checkAppUpdate();
+                  if (r.hasUpdate) {
+                    setUpdateCheckStatus('message');
+                    setUpdateCheckMessage(`有新版本 ${r.latest ?? ''}`);
+                  } else if (r.status === 'unconfigured') {
+                    setUpdateCheckStatus('message');
+                    setUpdateCheckMessage(r.message || '更新检查暂未配置');
+                  } else {
+                    setUpdateCheckStatus('latest');
+                    setUpdateCheckMessage('');
+                  }
+                } catch (e) {
+                  setUpdateCheckStatus('message');
+                  setUpdateCheckMessage(String(e).replace(/^Error:\s*/, ''));
+                }
+              })();
+            }}
+            className="text-[var(--xq-accent-gold)] font-medium hover:underline flex items-center gap-1 cursor-pointer"
+          >
+            {updateCheckStatus === 'checking' && <RefreshCw className="w-3 h-3 animate-spin" />}
+            <span>
+              {updateCheckStatus === 'latest'
+                ? '✓ 已是最新版本'
+                : updateCheckStatus === 'checking'
+                  ? '正在检查…'
+                  : '检查更新'}
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-4 py-1.5 rounded-md xq-btn-primary text-[0.8125rem] cursor-pointer shrink-0"
+        >
+          完成
+        </button>
+      </div>
+    </div>
+  );
+};

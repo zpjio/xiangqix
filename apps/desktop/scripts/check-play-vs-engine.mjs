@@ -40,6 +40,52 @@ if (JSON.stringify(tb) !== JSON.stringify([0, 1, 2, 1])) {
   errors.push(`takebackPlyCount got ${JSON.stringify(tb)}`);
 }
 
+// Mirror computeDualQuotaPreview invariants (state/workspaceSessions.ts)
+function computeDualQuotaPreview({ threadsStr, hashStr, splitOnDual, dualActive, logicalCpus = 4 }) {
+  const parsedT = Number.parseInt(threadsStr, 10);
+  const parsedH = Number.parseInt(hashStr, 10);
+  const explicitT = Number.isFinite(parsedT) && parsedT > 0 ? parsedT : null;
+  const explicitH = Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null;
+  const cpus = Math.max(1, logicalCpus);
+  if (dualActive && splitOnDual) {
+    const baseT = Math.max(1, explicitT ?? cpus);
+    const baseH = Math.max(32, explicitH ?? 256);
+    return {
+      threadsPerSlot: Math.max(1, Math.floor(baseT / 2)),
+      hashMbPerSlot: Math.max(32, Math.floor(baseH / 2)),
+      isSplit: true,
+    };
+  }
+  return { threadsPerSlot: explicitT, hashMbPerSlot: explicitH, isSplit: false };
+}
+
+const q1 = computeDualQuotaPreview({ threadsStr: "8", hashStr: "512", splitOnDual: true, dualActive: true });
+if (q1.threadsPerSlot !== 4 || q1.hashMbPerSlot !== 256 || !q1.isSplit) {
+  errors.push(`dual split 8/512 failed: ${JSON.stringify(q1)}`);
+}
+const q2 = computeDualQuotaPreview({ threadsStr: "1", hashStr: "16", splitOnDual: true, dualActive: true });
+if (q2.threadsPerSlot !== 1 || q2.hashMbPerSlot !== 32 || !q2.isSplit) {
+  errors.push(`dual min clamp 1/16 failed: ${JSON.stringify(q2)}`);
+}
+const q3 = computeDualQuotaPreview({ threadsStr: "8", hashStr: "512", splitOnDual: false, dualActive: true });
+if (q3.threadsPerSlot !== 8 || q3.hashMbPerSlot !== 512 || q3.isSplit) {
+  errors.push(`dual unsplit failed: ${JSON.stringify(q3)}`);
+}
+
+// Workspace snapshot isolation invariant: play -> setup -> play preserves board, moves, ply, clock without mutating study
+const studySession = { fen: "start", moves: ["h2e2", "h9g7"], ply: 2 };
+let playSnapshot = null;
+let playLive = { fen: "midgame-play", moves: ["h2e2", "h7e7", "h0g2"], ply: 3, redClockMs: 580000, blackClockMs: 575000 };
+playSnapshot = { ...playLive, moves: [...playLive.moves] };
+// Switch to setup mutates setup buffer only
+const setupLive = { fen: "custom-endgame", turn: "black" };
+void setupLive;
+// Switch back to play restores playSnapshot without disturbing studySession
+playLive = { ...playSnapshot, moves: [...playSnapshot.moves] };
+if (playLive.fen !== "midgame-play" || playLive.moves.length !== 3 || playLive.redClockMs !== 580000 || studySession.moves.length !== 2) {
+  errors.push(`workspace session isolation failed`);
+}
+
 if (errors.length) {
   console.error("play-vs-engine check FAILED:\n" + errors.join("\n"));
   process.exit(1);

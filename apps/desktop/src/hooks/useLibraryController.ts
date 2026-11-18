@@ -1,0 +1,1310 @@
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { accuracyFromQualities, INITIAL_FEN } from '../constants/xiangqiConstants';
+import {
+  gamesDelete,
+  gamesGet,
+  gamesList,
+  gamesSetPinned,
+  gamesUpsert,
+  isTauriRuntime,
+  parsePgn,
+} from '../engineBridge';
+import { campFromFen } from '../fenAdapter';
+import { parseReviewJson, runtimeFromSnapshot, serializeReview, snapshotFromRuntime, type GameReviewRuntime } from '../gameReview';
+import { resultToPgnToken, uciMovesToRecords } from '../sessionLoad';
+import type {
+  BatchImportOutcome,
+  Camp,
+  CompactLibraryMove,
+  GameMetadata,
+  LibraryBackupImportStrategy,
+  LibraryFolder,
+  LibraryGameItem,
+  MistakeDrillState,
+  MoveQuality,
+  MoveRecord,
+  MoveTreeState,
+  ParsedImportSession,
+  Piece,
+  PositionSearchHit,
+  WorkspaceMode,
+} from '../types/xiangqi';
+import {
+  gameRecordToLibraryItem,
+  isBuiltinGameId,
+  libraryItemToUpsertPayload,
+} from '../utils/gameRecordMapper';
+import {
+  computeLibraryGameFingerprint,
+  computeMaterialSignature,
+  extractBatchLibraryGamesFromFiles,
+} from '../utils/libraryRepository';
+import {
+  buildMoveTreeFromLinearMoves,
+  buildSampleStudyMoveTree,
+  countTreeVariations,
+  formatMoveTreeToPgn,
+  getActiveNodeAnnotations,
+  hydrateMoveTreeFromCompact,
+  mirrorMoveTreeState,
+  parsePgnTextToMoveTreeSession,
+  selectPlyInTree,
+  serializeMoveTreeToCompact,
+} from '../utils/moveTree';
+import {
+  getBuiltinLibraryGamesWithOverrides,
+  readBuiltinLibraryOverrides,
+  readStoredFolders,
+  writeBuiltinLibraryOverrides,
+  writeStoredFolders,
+} from '../utils/storage';
+import {
+  createInitialPieces,
+  createSampleSessionMoves,
+  downloadTextFile,
+  formatGameToPgn,
+  parseFenToPieces,
+  piecesToFen,
+  replayCompactMoves,
+  sanitizeExportFilename,
+} from '../utils/xiangqiRules';
+
+export interface UseLibraryControllerParams {
+  workspace: WorkspaceMode;
+  pieces: Piece[];
+  turn: Camp;
+  mainMoves: MoveRecord[];
+  activeMovesList: MoveRecord[];
+  sessionStartPieces: Piece[];
+  sessionStartTurn: Camp;
+  studyMoveTree: MoveTreeState;
+  metadata: GameMetadata;
+  getMatchedOpeningName: () => string | undefined;
+  reviewRuntime: GameReviewRuntime | null;
+  reviewGenRef: React.MutableRefObject<number>;
+  activeLibraryGameId: string | null;
+  setActiveLibraryGameId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMetadata: React.Dispatch<React.SetStateAction<GameMetadata>>;
+  setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceMode>>;
+  setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
+  setIsAnalyzing: React.Dispatch<React.SetStateAction<boolean>>;
+  setFlipped: React.Dispatch<React.SetStateAction<boolean>>;
+  setStudyResetNonce: React.Dispatch<React.SetStateAction<number>>;
+  setManualTerminalOutcome: React.Dispatch<React.SetStateAction<import('../types/xiangqi').GameTerminalState | null>>;
+  setDismissedDrawClaimKey: React.Dispatch<React.SetStateAction<string | null>>;
+  setMistakeDrillState: React.Dispatch<React.SetStateAction<MistakeDrillState | null>>;
+  setLectureSpoilerMask: React.Dispatch<React.SetStateAction<boolean>>;
+  setReviewRuntime: React.Dispatch<React.SetStateAction<GameReviewRuntime | null>>;
+  setReviewAccuracy: React.Dispatch<
+    React.SetStateAction<{ red: number | null; black: number | null }>
+  >;
+  setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
+  setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
+  cancelActiveGameReview: () => void;
+  rememberSessionStart: (pieces: Piece[], turn: Camp) => void;
+  applyStudyMoveTree: (tree: MoveTreeState, basePieces?: Piece[], baseTurn?: Camp) => void;
+  getSampleSession: () => ReturnType<typeof createSampleSessionMoves>;
+}
+
+export function useLibraryController(p: UseLibraryControllerParams) {
+  const {
+    workspace,
+    pieces,
+    turn,
+    mainMoves,
+    activeMovesList,
+    sessionStartPieces,
+    sessionStartTurn,
+    studyMoveTree,
+    metadata,
+    getMatchedOpeningName,
+    reviewRuntime,
+    reviewGenRef,
+    activeLibraryGameId,
+    setActiveLibraryGameId,
+    setMetadata,
+    setWorkspace,
+    setRightTab,
+    setIsAnalyzing,
+    setFlipped,
+    setStudyResetNonce,
+    setManualTerminalOutcome,
+    setDismissedDrawClaimKey,
+    setMistakeDrillState,
+    setLectureSpoilerMask,
+    setReviewRuntime,
+    setReviewAccuracy,
+    setImportBannerMessage,
+    setStatusMessage,
+    cancelActiveGameReview,
+    rememberSessionStart,
+    applyStudyMoveTree,
+    getSampleSession,
+  } = p;
+
+  const [sqliteGames, setSqliteGames] = useState<LibraryGameItem[]>([]);
+  const [localFallbackUserGames, setLocalFallbackUserGames] = useState<LibraryGameItem[]>([]);
+  const [builtinRev, setBuiltinRev] = useState<number>(0);
+  const builtinLibraryGames = useMemo(
+    () => getBuiltinLibraryGamesWithOverrides(),
+    [builtinRev],
+  );
+  const libraryGames = useMemo(
+    () => [...sqliteGames, ...localFallbackUserGames, ...builtinLibraryGames],
+    [sqliteGames, localFallbackUserGames, builtinLibraryGames],
+  );
+  const [libraryFolders, setLibraryFolders] = useState<LibraryFolder[]>(() =>
+    readStoredFolders(),
+  );
+  const [isRootFileDragging, setIsRootFileDragging] = useState<boolean>(false);
+  const dragDepthRef = useRef<number>(0);
+  const [pendingDroppedBackup, setPendingDroppedBackup] = useState<{
+    fileName: string;
+    games: LibraryGameItem[];
+  } | null>(null);
+
+  const refreshLibrary = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const rows = await gamesList({ limit: 500 });
+      setSqliteGames(rows.map(gameRecordToLibraryItem));
+    } catch {
+      setSqliteGames([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLibrary();
+  }, [refreshLibrary]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      writeStoredFolders(libraryFolders);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [libraryFolders]);
+
+  const sessionStoreId = useMemo(
+    () =>
+      activeLibraryGameId && /^\d+$/.test(activeLibraryGameId)
+        ? Number(activeLibraryGameId)
+        : null,
+    [activeLibraryGameId],
+  );
+
+  const canSaveCurrentGame = useMemo(
+    () =>
+      activeMovesList.length > 0 ||
+      (workspace === 'study' &&
+        (Object.keys(studyMoveTree.nodes).length > 1 ||
+          getActiveNodeAnnotations(studyMoveTree).arrows.length > 0 ||
+          getActiveNodeAnnotations(studyMoveTree).circles.length > 0 ||
+          piecesToFen(sessionStartPieces, sessionStartTurn) !== INITIAL_FEN)),
+    [activeMovesList.length, workspace, studyMoveTree, sessionStartPieces, sessionStartTurn],
+  );
+
+  const activeLibraryGame = useMemo(
+    () =>
+      activeLibraryGameId ? libraryGames.find((g) => g.id === activeLibraryGameId) || null : null,
+    [activeLibraryGameId, libraryGames],
+  );
+
+  const isExistingUserSave =
+    activeLibraryGame != null && !isBuiltinGameId(activeLibraryGame.id);
+
+  const handleApplyFen = useCallback(
+    (fenStr: string): boolean => {
+      const parsed = parseFenToPieces(fenStr);
+      if (!parsed) return false;
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setMistakeDrillState(null);
+      setLectureSpoilerMask(false);
+      const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
+      rememberSessionStart(parsed.pieces, parsed.turn);
+      setStudyResetNonce((n) => n + 1);
+      applyStudyMoveTree(freshTree, parsed.pieces, parsed.turn);
+      setActiveLibraryGameId(null);
+      setWorkspace('study');
+      setRightTab('moves');
+      setIsAnalyzing(false);
+      setManualTerminalOutcome(null);
+      setDismissedDrawClaimKey(null);
+      setMetadata((prev) => ({
+        ...prev,
+        opening: '导入 FEN 局面',
+        isFavorite: false,
+      }));
+      setStatusMessage('已导入 FEN 局面至拆棋复盘');
+      return true;
+    },
+    [
+      cancelActiveGameReview,
+      rememberSessionStart,
+      applyStudyMoveTree,
+      setReviewRuntime,
+      setReviewAccuracy,
+      setMistakeDrillState,
+      setLectureSpoilerMask,
+      setStudyResetNonce,
+      setActiveLibraryGameId,
+      setWorkspace,
+      setRightTab,
+      setIsAnalyzing,
+      setManualTerminalOutcome,
+      setDismissedDrawClaimKey,
+      setMetadata,
+      setStatusMessage,
+    ],
+  );
+
+  const handleApplyPgn = useCallback(
+    async (text: string, fenFallback?: string): Promise<boolean> => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setMistakeDrillState(null);
+      setLectureSpoilerMask(false);
+
+      const treeSession = parsePgnTextToMoveTreeSession(text, fenFallback?.trim() || undefined);
+      if (treeSession && (treeSession.moves.length > 0 || treeSession.basePieces.length > 0)) {
+        const clonedBase = treeSession.basePieces.map((p) => ({ ...p }));
+        const clonedMoves = treeSession.moves.map((m) => ({
+          ...m,
+          piecesSnapshot: m.piecesSnapshot.map((p) => ({ ...p })),
+        }));
+        const nextTree = hydrateMoveTreeFromCompact(
+          treeSession.moveTree,
+          clonedBase,
+          treeSession.baseTurn,
+          clonedMoves,
+          clonedMoves.length,
+        );
+        rememberSessionStart(clonedBase, treeSession.baseTurn);
+        setStudyResetNonce((n) => n + 1);
+        applyStudyMoveTree(nextTree, clonedBase, treeSession.baseTurn);
+        setActiveLibraryGameId(null);
+        setWorkspace('study');
+        setRightTab('moves');
+        setIsAnalyzing(false);
+        setManualTerminalOutcome(null);
+        setDismissedDrawClaimKey(null);
+        setMetadata((prev) => ({
+          ...prev,
+          redPlayer: treeSession.metadata.redPlayer || prev.redPlayer,
+          blackPlayer: treeSession.metadata.blackPlayer || prev.blackPlayer,
+          event: treeSession.metadata.event || prev.event,
+          date: treeSession.metadata.date || prev.date,
+          opening:
+            treeSession.metadata.opening ||
+            (clonedMoves.length > 0 ? '导入 PGN 棋谱' : prev.opening),
+          result: treeSession.metadata.result || prev.result,
+          isFavorite: false,
+        }));
+        const varCount = countTreeVariations(nextTree);
+        setStatusMessage(
+          clonedMoves.length
+            ? `已载入 PGN · 主线 ${clonedMoves.length} 手${
+                varCount > 0 ? `（含 ${varCount} 处变着分支）` : ''
+              }`
+            : '已载入 PGN 局面',
+        );
+        return true;
+      }
+
+      if (!isTauriRuntime()) {
+        setStatusMessage('PGN 无法按中文记谱解析，浏览器预览也不能走宿主解析');
+        return false;
+      }
+      const parsed = await parsePgn(text);
+      if (!parsed || !parsed.moves?.length) {
+        if (parsed?.startFen) {
+          const fenParsed = parseFenToPieces(parsed.startFen);
+          if (fenParsed) {
+            const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
+            rememberSessionStart(fenParsed.pieces, fenParsed.turn);
+            setStudyResetNonce((n) => n + 1);
+            applyStudyMoveTree(freshTree, fenParsed.pieces, fenParsed.turn);
+            setActiveLibraryGameId(null);
+            setWorkspace('study');
+            return true;
+          }
+        }
+        return false;
+      }
+      const startFen = parsed.startFen || INITIAL_FEN;
+      const rebuilt = await uciMovesToRecords(startFen, parsed.moves);
+      if (!rebuilt) {
+        setStatusMessage('PGN 着法无法按宿主棋规重放');
+        return false;
+      }
+      const baseT = campFromFen(startFen);
+      const nextTree = buildMoveTreeFromLinearMoves(rebuilt.moves, undefined, rebuilt.moves.length);
+      rememberSessionStart(rebuilt.startPieces, baseT);
+      setStudyResetNonce((n) => n + 1);
+      applyStudyMoveTree(nextTree, rebuilt.startPieces, baseT);
+      setActiveLibraryGameId(null);
+      setWorkspace('study');
+      setRightTab('moves');
+      const h = parsed.headers || {};
+      setMetadata((prev) => ({
+        ...prev,
+        redPlayer: h.Red || h.RedPlayer || prev.redPlayer,
+        blackPlayer: h.Black || h.BlackPlayer || prev.blackPlayer,
+        event: h.Event || prev.event,
+        date: h.Date || prev.date,
+        opening: h.Opening || prev.opening,
+        result:
+          parsed.result === '1-0'
+            ? '红胜'
+            : parsed.result === '0-1'
+              ? '黑胜'
+              : parsed.result === '1/2-1/2'
+                ? '和棋'
+                : prev.result,
+        isFavorite: false,
+      }));
+      setStatusMessage(`已载入 PGN · ${rebuilt.moves.length} 手`);
+      return true;
+    },
+    [
+      rememberSessionStart,
+      cancelActiveGameReview,
+      applyStudyMoveTree,
+      setReviewRuntime,
+      setReviewAccuracy,
+      setMistakeDrillState,
+      setLectureSpoilerMask,
+      setStudyResetNonce,
+      setActiveLibraryGameId,
+      setWorkspace,
+      setRightTab,
+      setIsAnalyzing,
+      setManualTerminalOutcome,
+      setDismissedDrawClaimKey,
+      setMetadata,
+      setStatusMessage,
+    ],
+  );
+
+  const handleApplyParsedImportSession = useCallback(
+    (session: ParsedImportSession) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setMistakeDrillState(null);
+      setLectureSpoilerMask(false);
+      const clonedBase = session.basePieces.map((p) => ({ ...p }));
+      const clonedMoves = session.moves.map((m) => ({
+        ...m,
+        piecesSnapshot: m.piecesSnapshot.map((p) => ({ ...p })),
+      }));
+      const nextTree = session.moveTree
+        ? hydrateMoveTreeFromCompact(
+            session.moveTree,
+            clonedBase,
+            session.baseTurn,
+            clonedMoves,
+            clonedMoves.length,
+          )
+        : buildMoveTreeFromLinearMoves(clonedMoves, undefined, clonedMoves.length);
+      rememberSessionStart(clonedBase, session.baseTurn);
+      setStudyResetNonce((n) => n + 1);
+      applyStudyMoveTree(nextTree, clonedBase, session.baseTurn);
+      setActiveLibraryGameId(null);
+      setWorkspace('study');
+      setRightTab('moves');
+      setIsAnalyzing(false);
+      setManualTerminalOutcome(null);
+      setDismissedDrawClaimKey(null);
+      setMetadata((prev) => ({
+        ...prev,
+        redPlayer: session.metadata.redPlayer || prev.redPlayer,
+        blackPlayer: session.metadata.blackPlayer || prev.blackPlayer,
+        event: session.metadata.event || prev.event,
+        date: session.metadata.date || prev.date,
+        opening: session.metadata.opening || prev.opening,
+        result: session.metadata.result || prev.result,
+        isFavorite: false,
+      }));
+      const varCount = countTreeVariations(nextTree);
+      if (session.warning) {
+        setImportBannerMessage(session.warning);
+        setStatusMessage(session.warning);
+      } else {
+        const msg = `已导入「${session.fileName}」（主线 ${clonedMoves.length} 手${
+          varCount > 0 ? ` · 含 ${varCount} 处变着分支` : ''
+        }）`;
+        setImportBannerMessage(msg);
+        setStatusMessage(msg);
+      }
+    },
+    [
+      rememberSessionStart,
+      cancelActiveGameReview,
+      applyStudyMoveTree,
+      setReviewRuntime,
+      setReviewAccuracy,
+      setMistakeDrillState,
+      setLectureSpoilerMask,
+      setStudyResetNonce,
+      setActiveLibraryGameId,
+      setWorkspace,
+      setRightTab,
+      setIsAnalyzing,
+      setManualTerminalOutcome,
+      setDismissedDrawClaimKey,
+      setMetadata,
+      setImportBannerMessage,
+      setStatusMessage,
+    ],
+  );
+
+  const handleRestoreLibraryBackup = useCallback(
+    async (
+      incoming: LibraryGameItem[],
+      strategy: LibraryBackupImportStrategy,
+    ): Promise<{ addedCount: number; updatedCount: number }> => {
+      let addedCount = 0;
+      let updatedCount = 0;
+
+      if (!isTauriRuntime()) {
+        setLocalFallbackUserGames((prev) => {
+          if (strategy === 'replace') {
+            addedCount = incoming.length;
+            return incoming.filter((g) => !isBuiltinGameId(g.id));
+          }
+          const byId = new Set(prev.map((g) => g.id));
+          const merged = [...prev];
+          for (const g of incoming) {
+            if (isBuiltinGameId(g.id)) continue;
+            if (byId.has(g.id)) {
+              const idx = merged.findIndex((x) => x.id === g.id);
+              if (idx >= 0) merged[idx] = g;
+              updatedCount++;
+            } else {
+              merged.unshift(g);
+              addedCount++;
+            }
+          }
+          return merged;
+        });
+        setImportBannerMessage(
+          strategy === 'replace'
+            ? `已恢复备份（共 ${incoming.length} 局）`
+            : `已合并备份：新增 ${addedCount} 局，更新 ${updatedCount} 局`,
+        );
+        return { addedCount, updatedCount };
+      }
+
+      const current = await gamesList({ limit: 1000 });
+      const builtinOverrides = strategy === 'replace' ? {} : readBuiltinLibraryOverrides();
+
+      if (strategy === 'replace') {
+        for (const rec of current) await gamesDelete(rec.id);
+        for (const item of incoming) {
+          if (isBuiltinGameId(item.id)) {
+            builtinOverrides[item.id] = {
+              isFavorite: item.isFavorite,
+              folderIds: item.folderIds,
+              tags: item.tags,
+              deleted: false,
+            };
+            updatedCount++;
+            continue;
+          }
+          const saved = await gamesUpsert(libraryItemToUpsertPayload(item, null));
+          if (saved) addedCount++;
+        }
+      } else {
+        const keyOf = (g: {
+          red: string;
+          black: string;
+          date: string;
+          event: string;
+          result: string;
+          plyCount: number;
+        }) => `${g.red}|${g.black}|${g.date}|${g.event}|${g.result}|${g.plyCount}`;
+        const byKey = new Map(current.map((rec) => [keyOf(rec), rec]));
+        for (const item of incoming) {
+          if (isBuiltinGameId(item.id)) {
+            builtinOverrides[item.id] = {
+              isFavorite: item.isFavorite,
+              folderIds: item.folderIds,
+              tags: item.tags,
+              deleted: false,
+            };
+            updatedCount++;
+            continue;
+          }
+          const key = keyOf({
+            red: item.redPlayer,
+            black: item.blackPlayer,
+            date: item.date,
+            event: item.event,
+            result: resultToPgnToken(item.result),
+            plyCount: item.movesData?.length ?? item.pliesCount,
+          });
+          const match = byKey.get(key);
+          const saved = await gamesUpsert(libraryItemToUpsertPayload(item, match ? match.id : null));
+          if (!saved) continue;
+          if (match) updatedCount++;
+          else addedCount++;
+        }
+      }
+      writeBuiltinLibraryOverrides(builtinOverrides);
+      setBuiltinRev((r) => r + 1);
+      await refreshLibrary();
+      setImportBannerMessage(
+        strategy === 'replace'
+          ? `已使用备份替换棋谱库（载入 ${addedCount} 局自存谱）`
+          : `已合并棋谱库备份：新增 ${addedCount} 局，更新 ${updatedCount} 局`,
+      );
+      return { addedCount, updatedCount };
+    },
+    [refreshLibrary, setImportBannerMessage],
+  );
+
+  const handleBatchImportLibraryFiles = useCallback(
+    async (files: File[], targetFolderId?: string | null): Promise<BatchImportOutcome> => {
+      const outcome = await extractBatchLibraryGamesFromFiles(files, libraryGames, targetFolderId);
+      if (outcome.addedGames.length > 0) {
+        if (isTauriRuntime()) {
+          for (const item of outcome.addedGames) {
+            await gamesUpsert(libraryItemToUpsertPayload(item, null));
+          }
+          await refreshLibrary();
+        } else {
+          setLocalFallbackUserGames((prev) => {
+            const existingFps = new Set(prev.map((g) => computeLibraryGameFingerprint(g)));
+            const fresh = outcome.addedGames.filter(
+              (g) => !existingFps.has(computeLibraryGameFingerprint(g)),
+            );
+            return fresh.length > 0 ? [...fresh, ...prev] : prev;
+          });
+        }
+      }
+      return outcome;
+    },
+    [libraryGames, refreshLibrary],
+  );
+
+  const handleCreateLibraryFolder = useCallback((name: string): LibraryFolder | null => {
+    const clean = name.trim().slice(0, 20);
+    if (!clean) return null;
+    const nowIso = new Date().toISOString();
+    const created: LibraryFolder = {
+      id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: clean,
+      kind: 'custom',
+      parentId: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      syncStatus: 'local-only',
+    };
+    setLibraryFolders((prev) => [...prev, created]);
+    return created;
+  }, []);
+
+  const handleRenameLibraryFolder = useCallback((folderId: string, name: string) => {
+    const clean = name.trim().slice(0, 20);
+    if (!clean) return;
+    const nowIso = new Date().toISOString();
+    setLibraryFolders((prev) =>
+      prev.map((f) => (f.id === folderId ? { ...f, name: clean, updatedAt: nowIso } : f)),
+    );
+  }, []);
+
+  const handleDeleteLibraryFolder = useCallback(
+    (folderId: string) => {
+      setLibraryFolders((prev) => prev.filter((f) => f.id !== folderId));
+      const overrides = readBuiltinLibraryOverrides();
+      let overridesChanged = false;
+      for (const id of Object.keys(overrides)) {
+        const entry = overrides[id];
+        if (entry?.folderIds?.includes(folderId)) {
+          overrides[id] = {
+            ...entry,
+            folderIds: entry.folderIds.filter((x) => x !== folderId),
+          };
+          overridesChanged = true;
+        }
+      }
+      if (overridesChanged) {
+        writeBuiltinLibraryOverrides(overrides);
+        setBuiltinRev((r) => r + 1);
+      }
+      setLocalFallbackUserGames((prev) =>
+        prev.map((g) =>
+          Array.isArray(g.folderIds) && g.folderIds.includes(folderId)
+            ? { ...g, folderIds: g.folderIds.filter((id) => id !== folderId) }
+            : g,
+        ),
+      );
+      if (isTauriRuntime()) {
+        const affected = sqliteGames.filter((g) => g.folderIds?.includes(folderId));
+        if (affected.length > 0) {
+          void (async () => {
+            for (const g of affected) {
+              const updated: LibraryGameItem = {
+                ...g,
+                folderIds: (g.folderIds || []).filter((id) => id !== folderId),
+              };
+              const numId = Number(g.id);
+              if (Number.isFinite(numId) && numId > 0) {
+                await gamesUpsert(libraryItemToUpsertPayload(updated, numId));
+              }
+            }
+            await refreshLibrary();
+          })();
+        }
+      }
+    },
+    [sqliteGames, refreshLibrary],
+  );
+
+  const handleToggleGameFolder = useCallback(
+    (gameId: string, folderId: string) => {
+      const target = libraryGames.find((g) => g.id === gameId);
+      if (!target) return;
+      const curr = target.folderIds || [];
+      const nextFolders = curr.includes(folderId)
+        ? curr.filter((id) => id !== folderId)
+        : [...curr, folderId];
+      if (isBuiltinGameId(gameId)) {
+        const overrides = readBuiltinLibraryOverrides();
+        overrides[gameId] = { ...(overrides[gameId] || {}), folderIds: nextFolders };
+        writeBuiltinLibraryOverrides(overrides);
+        setBuiltinRev((r) => r + 1);
+        return;
+      }
+      const updatedItem: LibraryGameItem = {
+        ...target,
+        folderIds: nextFolders,
+        updatedAt: new Date().toISOString(),
+      };
+      if (isTauriRuntime() && /^\d+$/.test(gameId)) {
+        const numId = Number(gameId);
+        setSqliteGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
+        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId)).then(() => refreshLibrary());
+      } else {
+        setLocalFallbackUserGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
+      }
+    },
+    [libraryGames, refreshLibrary],
+  );
+
+  const handleUpdateGameTags = useCallback(
+    (gameId: string, tags: string[]) => {
+      const target = libraryGames.find((g) => g.id === gameId);
+      if (!target) return;
+      if (isBuiltinGameId(gameId)) {
+        const overrides = readBuiltinLibraryOverrides();
+        overrides[gameId] = { ...(overrides[gameId] || {}), tags };
+        writeBuiltinLibraryOverrides(overrides);
+        setBuiltinRev((r) => r + 1);
+        return;
+      }
+      const updatedItem: LibraryGameItem = {
+        ...target,
+        tags,
+        updatedAt: new Date().toISOString(),
+      };
+      if (isTauriRuntime() && /^\d+$/.test(gameId)) {
+        const numId = Number(gameId);
+        setSqliteGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
+        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId)).then(() => refreshLibrary());
+      } else {
+        setLocalFallbackUserGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
+      }
+    },
+    [libraryGames, refreshLibrary],
+  );
+
+  const handleExportLibraryGame = useCallback(
+    (game: LibraryGameItem) => {
+      let baseFenStr = game.baseFen || game.fen || INITIAL_FEN;
+      let exportMovesList: MoveRecord[] = [];
+      let basePieces = createInitialPieces('even');
+      let baseTurn: Camp = 'red';
+      if (game.movesData && game.movesData.length > 0) {
+        const parsedBase = parseFenToPieces(game.baseFen || INITIAL_FEN);
+        basePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
+        baseTurn = parsedBase ? parsedBase.turn : 'red';
+        baseFenStr = piecesToFen(basePieces, baseTurn);
+        exportMovesList = replayCompactMoves(basePieces, game.movesData, baseTurn).moves;
+      } else if (!game.fen) {
+        const sampleSession = getSampleSession();
+        basePieces = sampleSession.initialPieces;
+        baseFenStr = piecesToFen(sampleSession.initialPieces, 'red');
+        exportMovesList = sampleSession.moves;
+      }
+      const pgnContent = game.moveTree
+        ? formatMoveTreeToPgn(
+            game,
+            hydrateMoveTreeFromCompact(
+              game.moveTree,
+              basePieces,
+              baseTurn,
+              exportMovesList,
+              exportMovesList.length,
+            ),
+            baseFenStr,
+            true,
+            true,
+          )
+        : formatGameToPgn(game, exportMovesList, baseFenStr, true);
+      const fileName = sanitizeExportFilename(
+        `${game.redPlayer}_vs_${game.blackPlayer}_${game.opening || 'xiangqi'}`,
+      );
+      downloadTextFile(`${fileName}.pgn`, pgnContent);
+    },
+    [getSampleSession],
+  );
+
+  const handleLoadLibraryGame = useCallback(
+    (game: LibraryGameItem) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setMistakeDrillState(null);
+      setLectureSpoilerMask(false);
+      setFlipped(false);
+
+      const loadStructuredItem = (item: LibraryGameItem) => {
+        setWorkspace('study');
+        setRightTab('moves');
+        setIsAnalyzing(false);
+        setManualTerminalOutcome(null);
+        setDismissedDrawClaimKey(null);
+        setMetadata((prev) => ({
+          ...prev,
+          redPlayer: item.redPlayer,
+          blackPlayer: item.blackPlayer,
+          event: item.event,
+          date: item.date,
+          result: item.result,
+          opening: item.opening,
+          isFavorite: item.isFavorite,
+        }));
+        const isEndgameEntry = item.category === 'endgame';
+
+        if (item.movesData && item.movesData.length > 0) {
+          const parsedBase = parseFenToPieces(item.baseFen || item.fen || INITIAL_FEN);
+          const basePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
+          const baseTurn = parsedBase ? parsedBase.turn : 'red';
+          const replayed = replayCompactMoves(basePieces, item.movesData, baseTurn);
+          const targetPly = isEndgameEntry ? 0 : replayed.moves.length;
+          const nextTree = item.moveTree
+            ? hydrateMoveTreeFromCompact(
+                item.moveTree,
+                basePieces,
+                baseTurn,
+                replayed.moves,
+                targetPly,
+                undefined,
+                isEndgameEntry ? 'root' : undefined,
+              )
+            : buildMoveTreeFromLinearMoves(replayed.moves, undefined, targetPly);
+          rememberSessionStart(basePieces, baseTurn);
+          setStudyResetNonce((n) => n + 1);
+          applyStudyMoveTree(nextTree, basePieces, baseTurn);
+          setActiveLibraryGameId(item.id);
+          const parsedReview = parseReviewJson(item.reviewJson);
+          if (parsedReview) {
+            setReviewRuntime(runtimeFromSnapshot(parsedReview, reviewGenRef.current));
+            setReviewAccuracy({
+              red: item.accuracyRed > 0 ? item.accuracyRed : null,
+              black: item.accuracyBlack > 0 ? item.accuracyBlack : null,
+            });
+          }
+          setStatusMessage(`已打开「${item.opening || item.event}」`);
+          return true;
+        }
+
+        if (item.fen) {
+          const parsed = parseFenToPieces(item.fen);
+          if (parsed) {
+            const nextTree = item.moveTree
+              ? hydrateMoveTreeFromCompact(
+                  item.moveTree,
+                  parsed.pieces,
+                  parsed.turn,
+                  [],
+                  0,
+                  undefined,
+                  isEndgameEntry ? 'root' : undefined,
+                )
+              : buildMoveTreeFromLinearMoves([], undefined, 0);
+            rememberSessionStart(parsed.pieces, parsed.turn);
+            setStudyResetNonce((n) => n + 1);
+            applyStudyMoveTree(nextTree, parsed.pieces, parsed.turn);
+            setActiveLibraryGameId(item.id);
+            setStatusMessage('已载入局面 FEN');
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const n = Number(game.id);
+      if (isTauriRuntime() && Number.isFinite(n) && n > 0 && /^\d+$/.test(game.id)) {
+        void (async () => {
+          const rec = await gamesGet(n);
+          if (rec) {
+            const hydratedItem = gameRecordToLibraryItem(rec);
+            if (hydratedItem.moveTree) {
+              loadStructuredItem(hydratedItem);
+              return;
+            }
+            const ucis = (rec.movesUci || '')
+              .split(/\s+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const startFen = rec.startFen || INITIAL_FEN;
+            if (ucis.length > 0) {
+              const rebuilt = await uciMovesToRecords(startFen, ucis);
+              if (rebuilt) {
+                const baseT = campFromFen(startFen);
+                const nextTree = buildMoveTreeFromLinearMoves(
+                  rebuilt.moves,
+                  undefined,
+                  rebuilt.moves.length,
+                );
+                setWorkspace('study');
+                setRightTab('moves');
+                setIsAnalyzing(false);
+                setManualTerminalOutcome(null);
+                setDismissedDrawClaimKey(null);
+                setMetadata((prev) => ({
+                  ...prev,
+                  redPlayer: hydratedItem.redPlayer,
+                  blackPlayer: hydratedItem.blackPlayer,
+                  event: hydratedItem.event,
+                  date: hydratedItem.date,
+                  result: hydratedItem.result,
+                  opening: hydratedItem.opening,
+                  isFavorite: hydratedItem.isFavorite,
+                }));
+                rememberSessionStart(rebuilt.startPieces, baseT);
+                setStudyResetNonce((n2) => n2 + 1);
+                applyStudyMoveTree(nextTree, rebuilt.startPieces, baseT);
+                setActiveLibraryGameId(String(rec.id));
+                const parsedReview = parseReviewJson(rec.reviewJson);
+                if (parsedReview) {
+                  setReviewRuntime(runtimeFromSnapshot(parsedReview, reviewGenRef.current));
+                  setReviewAccuracy({
+                    red: hydratedItem.accuracyRed > 0 ? hydratedItem.accuracyRed : null,
+                    black: hydratedItem.accuracyBlack > 0 ? hydratedItem.accuracyBlack : null,
+                  });
+                }
+                setStatusMessage(`已打开库中对局 #${rec.id}`);
+                return;
+              }
+            }
+            if (loadStructuredItem(hydratedItem)) return;
+          }
+          if (!loadStructuredItem(game)) {
+            setStatusMessage('该条目无可用着法或 FEN，无法载入');
+          }
+        })();
+        return;
+      }
+
+      if (!loadStructuredItem(game)) {
+        const sampleSession = getSampleSession();
+        const sampleTree = selectPlyInTree(buildSampleStudyMoveTree(sampleSession.moves), 12, true);
+        setWorkspace('study');
+        setRightTab('moves');
+        setMetadata((prev) => ({
+          ...prev,
+          redPlayer: game.redPlayer,
+          blackPlayer: game.blackPlayer,
+          event: game.event,
+          date: game.date,
+          result: game.result,
+          opening: game.opening,
+          isFavorite: game.isFavorite,
+        }));
+        rememberSessionStart(sampleSession.initialPieces, 'red');
+        setStudyResetNonce((n2) => n2 + 1);
+        applyStudyMoveTree(sampleTree, sampleSession.initialPieces, 'red');
+        setActiveLibraryGameId(game.id);
+      }
+    },
+    [
+      rememberSessionStart,
+      cancelActiveGameReview,
+      applyStudyMoveTree,
+      getSampleSession,
+      reviewGenRef,
+      setReviewRuntime,
+      setReviewAccuracy,
+      setMistakeDrillState,
+      setLectureSpoilerMask,
+      setFlipped,
+      setWorkspace,
+      setRightTab,
+      setIsAnalyzing,
+      setManualTerminalOutcome,
+      setDismissedDrawClaimKey,
+      setMetadata,
+      setStudyResetNonce,
+      setActiveLibraryGameId,
+      setStatusMessage,
+    ],
+  );
+
+  const handleLoadLibraryGameAtHit = useCallback(
+    (hit: PositionSearchHit, applyMirror: boolean) => {
+      cancelActiveGameReview();
+      setReviewRuntime(null);
+      setReviewAccuracy({ red: null, black: null });
+      setMistakeDrillState(null);
+      setLectureSpoilerMask(false);
+      setFlipped(false);
+
+      const game = hit.game;
+      const baseSourceFen = game.baseFen || game.fen || INITIAL_FEN;
+      const parsedBase = parseFenToPieces(baseSourceFen);
+      const rawBasePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
+      const rawBaseTurn = parsedBase ? parsedBase.turn : 'red';
+      const replayedMoves =
+        game.movesData && game.movesData.length > 0
+          ? replayCompactMoves(rawBasePieces, game.movesData, rawBaseTurn).moves
+          : [];
+
+      const rawTree = game.moveTree
+        ? hydrateMoveTreeFromCompact(
+            game.moveTree,
+            rawBasePieces,
+            rawBaseTurn,
+            replayedMoves,
+            hit.matchedPly,
+            undefined,
+            hit.matchedNodeId,
+          )
+        : buildMoveTreeFromLinearMoves(replayedMoves, undefined, hit.matchedPly);
+
+      const shouldMirror = applyMirror && hit.isMirrored;
+      const finalBundle = shouldMirror
+        ? mirrorMoveTreeState(rawTree, rawBasePieces)
+        : { tree: rawTree, basePieces: rawBasePieces };
+
+      setWorkspace('study');
+      setRightTab('moves');
+      setIsAnalyzing(false);
+      setManualTerminalOutcome(null);
+      setDismissedDrawClaimKey(null);
+      setMetadata((prev) => ({
+        ...prev,
+        redPlayer: game.redPlayer,
+        blackPlayer: game.blackPlayer,
+        event: game.event,
+        date: game.date,
+        result: game.result,
+        opening: game.opening,
+        isFavorite: game.isFavorite,
+      }));
+      rememberSessionStart(finalBundle.basePieces, rawBaseTurn);
+      setStudyResetNonce((n) => n + 1);
+      applyStudyMoveTree(finalBundle.tree, finalBundle.basePieces, rawBaseTurn);
+      setActiveLibraryGameId(game.id);
+      const msg = `已定位至「${game.opening || game.event}」第 ${hit.matchedPly} 手${
+        shouldMirror ? ' · 已自动左右镜像对齐当前盘面' : ''
+      }`;
+      setImportBannerMessage(msg);
+      setStatusMessage(msg);
+    },
+    [
+      cancelActiveGameReview,
+      rememberSessionStart,
+      applyStudyMoveTree,
+      setReviewRuntime,
+      setReviewAccuracy,
+      setMistakeDrillState,
+      setLectureSpoilerMask,
+      setFlipped,
+      setWorkspace,
+      setRightTab,
+      setIsAnalyzing,
+      setManualTerminalOutcome,
+      setDismissedDrawClaimKey,
+      setMetadata,
+      setStudyResetNonce,
+      setActiveLibraryGameId,
+      setImportBannerMessage,
+      setStatusMessage,
+    ],
+  );
+
+  const handleSaveCurrentGame = useCallback(() => {
+    if (!canSaveCurrentGame) {
+      setStatusMessage('标准开局空谱不能保存');
+      return;
+    }
+    const sourceMoves = workspace === 'study' ? mainMoves : activeMovesList;
+    const compactMoves: CompactLibraryMove[] = sourceMoves.map((m) => ({
+      from: { ...m.from },
+      to: { ...m.to },
+      evalScore: m.evalScore,
+      quality: m.quality,
+      ...(m.nag ? { nag: m.nag } : {}),
+      ...(m.comment ? { comment: m.comment } : {}),
+      ...(m.annotations ? { annotations: m.annotations } : {}),
+    }));
+    const redQs = sourceMoves
+      .filter((m) => m.piece.camp === 'red' && m.quality)
+      .map((m) => m.quality as MoveQuality);
+    const blackQs = sourceMoves
+      .filter((m) => m.piece.camp === 'black' && m.quality)
+      .map((m) => m.quality as MoveQuality);
+    const accuracyRed = accuracyFromQualities(redQs) ?? 0;
+    const accuracyBlack = accuracyFromQualities(blackQs) ?? 0;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const baseFenStr =
+      workspace === 'study'
+        ? piecesToFen(sessionStartPieces, sessionStartTurn)
+        : piecesToFen(pieces, turn);
+    const currentFenStr = piecesToFen(pieces, turn);
+    const inferredOpening = getMatchedOpeningName() || metadata.opening || '自定义对局';
+
+    const existingUserTarget =
+      activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id) ? activeLibraryGame : null;
+    const reviewSnap =
+      workspace === 'study' && reviewRuntime ? snapshotFromRuntime(reviewRuntime) : null;
+    const serializedReview = reviewSnap ? serializeReview(reviewSnap) : undefined;
+    const newEntry: LibraryGameItem = {
+      id: existingUserTarget ? existingUserTarget.id : `user-${Date.now()}`,
+      redPlayer: metadata.redPlayer,
+      blackPlayer: metadata.blackPlayer,
+      event: metadata.event || '本地存局 · 拆棋复盘',
+      date: todayStr,
+      result: metadata.result,
+      opening: inferredOpening,
+      pliesCount: compactMoves.length,
+      accuracyRed,
+      accuracyBlack,
+      isFavorite: metadata.isFavorite,
+      category: 'user',
+      baseFen: baseFenStr,
+      fen: currentFenStr,
+      movesData: compactMoves,
+      materialSignature: computeMaterialSignature(pieces),
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'local-only',
+      ...(serializedReview !== undefined ? { reviewJson: serializedReview } : {}),
+      ...(existingUserTarget?.folderIds ? { folderIds: existingUserTarget.folderIds } : {}),
+      ...(existingUserTarget?.tags ? { tags: existingUserTarget.tags } : {}),
+      ...(workspace === 'study' ? { moveTree: serializeMoveTreeToCompact(studyMoveTree) } : {}),
+    };
+
+    if (!isTauriRuntime()) {
+      if (existingUserTarget) {
+        setLocalFallbackUserGames((prev) =>
+          prev.map((g) => (g.id === existingUserTarget.id ? newEntry : g)),
+        );
+      } else {
+        setActiveLibraryGameId(newEntry.id);
+        setLocalFallbackUserGames((prev) => [newEntry, ...prev]);
+      }
+      setStatusMessage(existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+      return;
+    }
+
+    void (async () => {
+      try {
+        const upserted = await gamesUpsert(libraryItemToUpsertPayload(newEntry, sessionStoreId));
+        if (upserted) setActiveLibraryGameId(String(upserted.id));
+        await refreshLibrary();
+        setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '保存失败');
+      }
+    })();
+  }, [
+    canSaveCurrentGame,
+    workspace,
+    mainMoves,
+    activeMovesList,
+    sessionStartPieces,
+    sessionStartTurn,
+    pieces,
+    turn,
+    getMatchedOpeningName,
+    metadata,
+    activeLibraryGame,
+    studyMoveTree,
+    reviewRuntime,
+    sessionStoreId,
+    refreshLibrary,
+    setActiveLibraryGameId,
+    setStatusMessage,
+  ]);
+
+  const handleToggleCurrentFavorite = useCallback(() => {
+    if (!activeLibraryGameId) {
+      setStatusMessage('请先保存到棋谱库或打开库中名局再收藏');
+      return;
+    }
+    const nextFav = !metadata.isFavorite;
+    if (isBuiltinGameId(activeLibraryGameId)) {
+      const overrides = readBuiltinLibraryOverrides();
+      overrides[activeLibraryGameId] = {
+        ...(overrides[activeLibraryGameId] || {}),
+        isFavorite: nextFav,
+      };
+      writeBuiltinLibraryOverrides(overrides);
+      setBuiltinRev((r) => r + 1);
+      setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+      setStatusMessage(nextFav ? '已收藏' : '已取消收藏');
+      return;
+    }
+    if (!isTauriRuntime()) {
+      setLocalFallbackUserGames((prev) =>
+        prev.map((g) => (g.id === activeLibraryGameId ? { ...g, isFavorite: nextFav } : g)),
+      );
+      setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+      return;
+    }
+    if (sessionStoreId == null) {
+      setStatusMessage('请先保存到棋谱库再收藏');
+      return;
+    }
+    void (async () => {
+      try {
+        await gamesSetPinned(sessionStoreId, nextFav);
+        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+        await refreshLibrary();
+        setStatusMessage(nextFav ? '已收藏' : '已取消收藏');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '收藏失败');
+      }
+    })();
+  }, [activeLibraryGameId, metadata.isFavorite, sessionStoreId, refreshLibrary, setMetadata, setStatusMessage]);
+
+  const handleToggleLibraryFavorite = useCallback(
+    (id: string) => {
+      const cur = libraryGames.find((g) => g.id === id);
+      const nextFav = !(cur?.isFavorite ?? false);
+      if (isBuiltinGameId(id)) {
+        const overrides = readBuiltinLibraryOverrides();
+        overrides[id] = { ...(overrides[id] || {}), isFavorite: nextFav };
+        writeBuiltinLibraryOverrides(overrides);
+        setBuiltinRev((r) => r + 1);
+      } else if (isTauriRuntime() && /^\d+$/.test(id)) {
+        const n = Number(id);
+        setSqliteGames((prev) =>
+          prev.map((g) => (g.id === id ? { ...g, isFavorite: nextFav } : g)),
+        );
+        void gamesSetPinned(n, nextFav)
+          .then(() => refreshLibrary())
+          .catch(() => undefined);
+      } else {
+        setLocalFallbackUserGames((prev) =>
+          prev.map((g) => (g.id === id ? { ...g, isFavorite: nextFav } : g)),
+        );
+      }
+      if (id === activeLibraryGameId) {
+        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+      }
+    },
+    [libraryGames, activeLibraryGameId, refreshLibrary, setMetadata],
+  );
+
+  const handleDeleteLibraryGame = useCallback(
+    (id: string) => {
+      if (isBuiltinGameId(id)) {
+        const overrides = readBuiltinLibraryOverrides();
+        overrides[id] = { ...(overrides[id] || {}), deleted: true };
+        writeBuiltinLibraryOverrides(overrides);
+        setBuiltinRev((r) => r + 1);
+      } else if (isTauriRuntime() && /^\d+$/.test(id)) {
+        const n = Number(id);
+        setSqliteGames((prev) => prev.filter((g) => g.id !== id));
+        void gamesDelete(n).catch(() => undefined);
+      } else {
+        setLocalFallbackUserGames((prev) => prev.filter((g) => g.id !== id));
+      }
+      if (id === activeLibraryGameId) {
+        setActiveLibraryGameId(null);
+        setMetadata((prev) => ({ ...prev, isFavorite: false }));
+      }
+    },
+    [activeLibraryGameId, setActiveLibraryGameId, setMetadata],
+  );
+
+  const handleRootFileDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsRootFileDragging(true);
+  }, []);
+
+  const handleRootFileDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  }, []);
+
+  const handleRootFileDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsRootFileDragging(false);
+  }, []);
+
+  const handleRootFileDrop = useCallback(
+    async (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsRootFileDragging(false);
+      const { parseImportedGameFile } = await import('../utils/fileImportExport');
+      const file = e.dataTransfer.files[0];
+      const outcome = await parseImportedGameFile(file);
+      if (outcome.kind === 'session') {
+        handleApplyParsedImportSession(outcome.session);
+      } else if (outcome.kind === 'library-backup') {
+        setPendingDroppedBackup({ fileName: outcome.fileName, games: outcome.games });
+      } else {
+        setImportBannerMessage(outcome.error);
+      }
+    },
+    [handleApplyParsedImportSession, setImportBannerMessage],
+  );
+
+  return {
+    libraryGames,
+    libraryFolders,
+    canSaveCurrentGame,
+    isExistingUserSave,
+    isRootFileDragging,
+    pendingDroppedBackup,
+    setPendingDroppedBackup,
+    refreshLibrary,
+    handleApplyFen,
+    handleApplyPgn,
+    handleApplyParsedImportSession,
+    handleRestoreLibraryBackup,
+    handleBatchImportLibraryFiles,
+    handleCreateLibraryFolder,
+    handleRenameLibraryFolder,
+    handleDeleteLibraryFolder,
+    handleToggleGameFolder,
+    handleUpdateGameTags,
+    handleExportLibraryGame,
+    handleLoadLibraryGame,
+    handleLoadLibraryGameAtHit,
+    handleSaveCurrentGame,
+    handleToggleCurrentFavorite,
+    handleToggleLibraryFavorite,
+    handleDeleteLibraryGame,
+    handleRootFileDragEnter,
+    handleRootFileDragOver,
+    handleRootFileDragLeave,
+    handleRootFileDrop,
+  };
+}

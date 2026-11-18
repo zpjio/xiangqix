@@ -1,0 +1,726 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  friendlyEngineName,
+  getEngineConfig,
+  getSecondaryEngineConfig,
+  pickEngineBinary,
+  setEngineConfig,
+  setEngineResourceBudget,
+  setSecondaryEngineConfig,
+  stopSecondaryEngine,
+} from '../engineBridge';
+import { boardFen, moveToUci } from '../fenAdapter';
+import { lossForMove, qualityFromLoss } from '../gameReview';
+import {
+  isTauriRuntime,
+  resolveInitialEngineStatus,
+  runRecommendedInstall,
+  startLiveAnalysis,
+  startSecondaryLiveAnalysis,
+  stopLiveAnalysis,
+  stopSecondaryLiveAnalysis,
+} from '../hostEngine';
+import type { EngineProfilePref, EngineProtocolPref, DesktopPrefs } from '../prefs';
+import type {
+  Camp,
+  EngineInstallStatus,
+  EngineSearchMode,
+  MoveRecord,
+  MoveTreeState,
+  MultiPVArrow,
+  MultiPVLine,
+  Piece,
+  WorkspaceMode,
+} from '../types/xiangqi';
+import { useThreatRadar } from './useThreatRadar';
+
+export interface UseEngineControllerParams {
+  initialPrefs: DesktopPrefs;
+  workspace: WorkspaceMode;
+  workspaceRef: React.MutableRefObject<WorkspaceMode>;
+  pieces: Piece[];
+  turn: Camp;
+  deferredPieces: Piece[];
+  deferredTurn: Camp;
+  setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
+  setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
+  setStudyMoveTree: React.Dispatch<React.SetStateAction<MoveTreeState>>;
+  setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
+}
+
+export function useEngineController({
+  initialPrefs,
+  workspace,
+  workspaceRef,
+  pieces,
+  turn,
+  deferredPieces,
+  deferredTurn,
+  setMainMoves,
+  setVariationMoves,
+  setStudyMoveTree,
+  setStatusMessage,
+}: UseEngineControllerParams) {
+  const [engineStatus, setEngineStatus] = useState<EngineInstallStatus>('missing');
+  const [installProgress, setInstallProgress] = useState<number>(0);
+  const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
+  const [engineLabel, setEngineLabel] = useState<string>('本地 UCI/UCCI 引擎');
+  const [engineFullName, setEngineFullName] = useState<string>('');
+  const [engineProtocol, setEngineProtocol] = useState<EngineProtocolPref>(
+    initialPrefs.engineProtocol,
+  );
+  const [engineDetectedProtocol, setEngineDetectedProtocol] = useState<string | null>(null);
+
+  const [secondaryEnginePath, setSecondaryEnginePath] = useState(
+    initialPrefs.secondaryEnginePath,
+  );
+  const [secondaryEngineProtocol, setSecondaryEngineProtocol] = useState<EngineProtocolPref>(
+    initialPrefs.secondaryEngineProtocol,
+  );
+  const [secondaryDetectedProtocol, setSecondaryDetectedProtocol] = useState<string | null>(null);
+  const [secondaryEngineReportedName, setSecondaryEngineReportedName] = useState<string>('');
+  const [secondaryStarted, setSecondaryStarted] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+
+  const [engineThreads, setEngineThreads] = useState(initialPrefs.threads);
+  const [engineHashMb, setEngineHashMb] = useState(initialPrefs.hashMb);
+  const [splitDualResources, setSplitDualResources] = useState<boolean>(
+    initialPrefs.splitDualResources,
+  );
+  const [engineProfiles, setEngineProfiles] = useState<EngineProfilePref[]>(
+    initialPrefs.engineProfiles,
+  );
+
+  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(
+    Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3,
+  );
+  const [engineDepth, setEngineDepth] = useState<18 | 24 | 30>(initialPrefs.engineDepthPreset);
+  const [engineSearchMode, setEngineSearchMode] = useState<EngineSearchMode>(
+    initialPrefs.engineSearchMode,
+  );
+  const [engineMoveTimeMs, setEngineMoveTimeMs] = useState<3000 | 5000>(
+    initialPrefs.engineMoveTimeMs,
+  );
+  const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
+
+  const [streamTelemetry, setStreamTelemetry] = useState({
+    depth: 0,
+    selDepth: 0,
+    nodes: 0,
+    nps: 0,
+    elapsedMs: 0,
+  });
+  const analysisStartedAtRef = useRef(0);
+  const [multiPvData, setMultiPvData] = useState<{
+    lines: MultiPVLine[];
+    arrows: MultiPVArrow[];
+  }>({ lines: [], arrows: [] });
+  const [analysisFen, setAnalysisFen] = useState('');
+  const [secondaryLines, setSecondaryLines] = useState<MultiPVLine[]>([]);
+  const [secondaryAnalysisFen, setSecondaryAnalysisFen] = useState('');
+
+  const liveAnalysisRef = useRef<{ fen: string; lines: MultiPVLine[] }>({
+    fen: '',
+    lines: [],
+  });
+  const pendingQualityRef = useRef<{
+    fen: string;
+    ply: number;
+    mover: Camp;
+    beforeRedCp: number;
+    playedUci: string;
+    bestUci: string;
+  } | null>(null);
+
+  const bothEnginesReady =
+    engineStatus === 'ready' && secondaryStarted && secondaryEnginePath.length > 0;
+
+  const refreshEngineLabel = useCallback(async () => {
+    try {
+      const cfg = await getEngineConfig();
+      if (cfg?.detectedProtocol !== undefined) {
+        setEngineDetectedProtocol(cfg.detectedProtocol ?? null);
+      }
+      const reported = cfg?.engineName?.trim();
+      if (reported) {
+        setEngineFullName(reported);
+        setEngineLabel(friendlyEngineName(reported));
+        return;
+      }
+      if (cfg?.path) {
+        const base = cfg.path.split(/[/\\]/).pop() || cfg.path;
+        setEngineFullName(base);
+        setEngineLabel(friendlyEngineName(base));
+        return;
+      }
+    } catch {
+      /* keep */
+    }
+    setEngineFullName('');
+    setEngineLabel('本地 UCI/UCCI 引擎');
+  }, []);
+
+  // Initial host engine probe
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const st = await resolveInitialEngineStatus();
+      if (cancelled) return;
+      setEngineStatus(st);
+      if (st === 'ready') {
+        setIsAnalyzing(workspaceRef.current === 'study');
+        setStatusMessage('引擎可用');
+        void refreshEngineLabel();
+      } else {
+        setStatusMessage(
+          isTauriRuntime()
+            ? '未检测到引擎 · 请安装 Pikafish'
+            : '浏览器预览无法进行引擎分析，请使用桌面客户端',
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleInstallEngine = useCallback(() => {
+    if (engineStatus === 'installing') return;
+    setEngineStatus('installing');
+    setInstallProgress(4);
+    setInstallProgressMessage('开始安装…');
+    void (async () => {
+      try {
+        await runRecommendedInstall((pct, msg) => {
+          setInstallProgress(pct);
+          if (msg) setInstallProgressMessage(msg);
+        });
+        setEngineStatus('ready');
+        setIsAnalyzing(true);
+        setInstallProgressMessage('');
+        await refreshEngineLabel();
+        setStatusMessage('引擎已启用');
+      } catch (e) {
+        setEngineStatus('missing');
+        setInstallProgress(0);
+        setInstallProgressMessage('');
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎安装失败');
+      }
+    })();
+  }, [engineStatus, refreshEngineLabel, setStatusMessage]);
+
+  const handlePickLocalEngine = useCallback(() => {
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法选择本地引擎 · 请使用桌面客户端');
+        return;
+      }
+      try {
+        const path = await pickEngineBinary();
+        if (!path) {
+          setStatusMessage('未选择引擎文件');
+          return;
+        }
+        await setEngineConfig({ path, protocol: engineProtocol });
+        setEngineStatus('ready');
+        await refreshEngineLabel();
+        setIsAnalyzing(true);
+        setStatusMessage(`已使用本地引擎：${path}`);
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '配置引擎失败');
+      }
+    })();
+  }, [engineProtocol, refreshEngineLabel, setStatusMessage]);
+
+  const handleResetEngineMissing = useCallback(() => {
+    setEngineStatus('missing');
+    setInstallProgress(0);
+    setInstallProgressMessage('');
+    setIsAnalyzing(false);
+    setThreatRadarEnabled(false);
+    setMultiPvData({ lines: [], arrows: [] });
+    void stopLiveAnalysis();
+    setStatusMessage('已标记为未安装（未删除本机文件）');
+  }, [setStatusMessage]);
+
+  const handlePickSecondaryEngine = useCallback(() => {
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法选择第二引擎');
+        return;
+      }
+      const path = await pickEngineBinary();
+      if (!path) return;
+      setSecondaryEnginePath(path);
+      setSecondaryStarted(false);
+    })();
+  }, [setStatusMessage]);
+
+  const handleClearSecondaryEngine = useCallback(() => {
+    setCompareMode(false);
+    setSecondaryStarted(false);
+    setSecondaryEnginePath('');
+    setSecondaryDetectedProtocol(null);
+    setSecondaryEngineReportedName('');
+    void stopSecondaryEngine().catch(() => {});
+  }, []);
+
+  const handleChangeEngineProtocol = useCallback(
+    (nextProto: EngineProtocolPref) => {
+      setEngineProtocol(nextProto);
+      if (!isTauriRuntime()) return;
+      void (async () => {
+        try {
+          const cfg = await getEngineConfig();
+          const targetPath = cfg?.path || cfg?.resolved;
+          if (!targetPath) return;
+          await setEngineConfig({
+            path: targetPath,
+            workingDir: cfg?.workingDir ?? undefined,
+            evalFile: cfg?.evalFile ?? undefined,
+            protocol: nextProto,
+          });
+          setEngineDetectedProtocol(null);
+          await refreshEngineLabel();
+          setStatusMessage(`已切换主引擎协议模式为 ${nextProto.toUpperCase()}`);
+        } catch (e) {
+          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换引擎协议失败');
+        }
+      })();
+    },
+    [refreshEngineLabel, setStatusMessage],
+  );
+
+  const handleChangeSecondaryProtocol = useCallback((nextProto: EngineProtocolPref) => {
+    setSecondaryEngineProtocol(nextProto);
+    setSecondaryDetectedProtocol(null);
+  }, []);
+
+  const handleSavePrimaryProfile = useCallback(() => {
+    void (async () => {
+      const cfg = await getEngineConfig();
+      const targetPath = cfg?.path || cfg?.resolved;
+      if (!targetPath) {
+        setStatusMessage('当前未检测到本地主引擎路径，无法保存档案');
+        return;
+      }
+      const nextProfile: EngineProfilePref = {
+        id: `prof-${Date.now()}`,
+        name: engineLabel || friendlyEngineName(targetPath),
+        path: targetPath,
+        protocol: engineProtocol,
+        evalFile: cfg?.evalFile ?? undefined,
+      };
+      setEngineProfiles((prev) => {
+        const filtered = prev.filter((p) => p.path !== nextProfile.path);
+        return [nextProfile, ...filtered];
+      });
+      setStatusMessage(`已保存引擎档案「${nextProfile.name}」`);
+    })();
+  }, [engineLabel, engineProtocol, setStatusMessage]);
+
+  const handleActivateProfile = useCallback(
+    (profile: EngineProfilePref) => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法切换本地引擎档案');
+        return;
+      }
+      void (async () => {
+        try {
+          setEngineProtocol(profile.protocol);
+          await setEngineConfig({
+            path: profile.path,
+            evalFile: profile.evalFile,
+            protocol: profile.protocol,
+          });
+          setEngineStatus('ready');
+          setEngineDetectedProtocol(null);
+          await refreshEngineLabel();
+          if (workspaceRef.current === 'study') setIsAnalyzing(true);
+          setStatusMessage(`已切换至引擎档案「${profile.name}」`);
+        } catch (e) {
+          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换档案失败');
+        }
+      })();
+    },
+    [refreshEngineLabel, setStatusMessage, workspaceRef],
+  );
+
+  const handleRemoveProfile = useCallback((id: string) => {
+    setEngineProfiles((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  // Local tactical threat radar (zero engine preemption)
+  const threatArrow = useThreatRadar({
+    enabled: threatRadarEnabled,
+    workspace,
+    pieces: deferredPieces,
+    turn: deferredTurn,
+  });
+
+  // Resource budget allocation & dual-engine automatic half split
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const parsedT = Number.parseInt(engineThreads.trim(), 10);
+    const parsedH = Number.parseInt(engineHashMb.trim(), 10);
+    void setEngineResourceBudget({
+      threads: Number.isFinite(parsedT) && parsedT > 0 ? parsedT : null,
+      hashMb: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
+      splitOnDual: splitDualResources,
+      dualActive: compareMode && bothEnginesReady,
+    });
+  }, [engineThreads, engineHashMb, splitDualResources, compareMode, bothEnginesReady]);
+
+  // Configure & warm-start secondary engine when path or protocol preference changes
+  useEffect(() => {
+    if (!secondaryEnginePath || !isTauriRuntime()) {
+      setSecondaryStarted(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        await setSecondaryEngineConfig({
+          path: secondaryEnginePath,
+          protocol: secondaryEngineProtocol,
+        });
+        const { startSecondaryEngine } = await import('../engineBridge');
+        await startSecondaryEngine();
+        if (cancelled) return;
+        const secCfg = await getSecondaryEngineConfig();
+        if (!cancelled) {
+          setSecondaryDetectedProtocol(secCfg?.detectedProtocol ?? null);
+          setSecondaryEngineReportedName(
+            secCfg?.engineName ? friendlyEngineName(secCfg.engineName) : '',
+          );
+          setSecondaryStarted(true);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setSecondaryStarted(false);
+          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎未能启动');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [secondaryEnginePath, secondaryEngineProtocol, setStatusMessage]);
+
+  // Primary engine live MultiPV stream
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study') {
+      setMultiPvData({ lines: [], arrows: [] });
+      setAnalysisFen('');
+      setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+      void stopLiveAnalysis();
+      return;
+    }
+    analysisStartedAtRef.current = Date.now();
+    setStreamTelemetry({ depth: 0, selDepth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          stop = await startLiveAnalysis({
+            pieces: deferredPieces,
+            turn: deferredTurn,
+            multipv: multiPvCount,
+            mode: engineSearchMode,
+            thinkdepth: engineDepth,
+            moveTimeMs: engineMoveTimeMs,
+            onUpdate: (data) => {
+              if (cancelled) return;
+              setAnalysisFen(data.fen);
+              setMultiPvData({ lines: data.lines, arrows: data.arrows });
+              if (data.lines.length > 0) {
+                setStreamTelemetry({
+                  depth: Math.max(...data.lines.map((l) => l.depth)),
+                  selDepth: Math.max(...data.lines.map((l) => l.selDepth ?? l.depth)),
+                  nodes: Math.max(...data.lines.map((l) => l.nodes ?? 0)),
+                  nps: Math.max(...data.lines.map((l) => l.nps)),
+                  elapsedMs: Date.now() - analysisStartedAtRef.current,
+                });
+              }
+            },
+            onError: (msg) => {
+              if (cancelled) return;
+              setIsAnalyzing(false);
+              setMultiPvData({ lines: [], arrows: [] });
+              setAnalysisFen('');
+              setStatusMessage(`主引擎异常退出：${msg}`);
+            },
+          });
+          void refreshEngineLabel();
+        } catch (e) {
+          if (!cancelled) {
+            setIsAnalyzing(false);
+            setMultiPvData({ lines: [], arrows: [] });
+            setAnalysisFen('');
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stop?.();
+      void stopLiveAnalysis();
+    };
+  }, [
+    engineStatus,
+    isAnalyzing,
+    workspace,
+    deferredPieces,
+    deferredTurn,
+    multiPvCount,
+    engineDepth,
+    engineSearchMode,
+    engineMoveTimeMs,
+    refreshEngineLabel,
+    setStatusMessage,
+  ]);
+
+  useEffect(() => {
+    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study') return;
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - analysisStartedAtRef.current;
+      setStreamTelemetry((prev) =>
+        prev.elapsedMs === elapsed ? prev : { ...prev, elapsedMs: elapsed },
+      );
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isAnalyzing, engineStatus, workspace]);
+
+  // Secondary compare stream
+  useEffect(() => {
+    if (!compareMode || workspace !== 'study' || !secondaryStarted) {
+      setSecondaryLines([]);
+      setSecondaryAnalysisFen('');
+      void stopSecondaryLiveAnalysis();
+      return;
+    }
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          stop = await startSecondaryLiveAnalysis({
+            pieces: deferredPieces,
+            turn: deferredTurn,
+            multipv: multiPvCount,
+            mode: engineSearchMode,
+            thinkdepth: engineDepth,
+            moveTimeMs: engineMoveTimeMs,
+            onUpdate: (data) => {
+              if (cancelled) return;
+              setSecondaryAnalysisFen(data.fen);
+              setSecondaryLines(data.lines);
+            },
+            onError: (msg) => {
+              if (cancelled) return;
+              setSecondaryLines([]);
+              setSecondaryAnalysisFen('');
+              setCompareMode(false);
+              setStatusMessage(`第二引擎异常退出：${msg}`);
+            },
+          });
+          const secCfg = await getSecondaryEngineConfig();
+          if (!cancelled && secCfg) {
+            setSecondaryDetectedProtocol(secCfg.detectedProtocol ?? null);
+            if (secCfg.engineName) {
+              setSecondaryEngineReportedName(friendlyEngineName(secCfg.engineName));
+            }
+          }
+        } catch (e) {
+          if (!cancelled) {
+            setSecondaryLines([]);
+            setSecondaryAnalysisFen('');
+            setCompareMode(false);
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎分析失败');
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stop?.();
+    };
+  }, [
+    compareMode,
+    workspace,
+    secondaryStarted,
+    deferredPieces,
+    deferredTurn,
+    multiPvCount,
+    engineDepth,
+    engineSearchMode,
+    engineMoveTimeMs,
+    setStatusMessage,
+  ]);
+
+  useEffect(() => {
+    liveAnalysisRef.current = { fen: analysisFen, lines: multiPvData.lines };
+  }, [analysisFen, multiPvData]);
+
+  // Real-time move quality annotation when post-move top-1 arrives
+  useEffect(() => {
+    const pending = pendingQualityRef.current;
+    if (!pending || analysisFen !== pending.fen) return;
+    const top = multiPvData.lines.find((l) => l.multipv === 1) ?? multiPvData.lines[0];
+    if (!top) return;
+    pendingQualityRef.current = null;
+    const isBest = pending.playedUci === pending.bestUci;
+    const lossCp = lossForMove({
+      mover: pending.mover,
+      beforeRed: pending.beforeRedCp,
+      afterRed: Math.round(top.scoreCp * 100),
+      played: pending.playedUci,
+      bestmove: pending.bestUci,
+    });
+    const quality = qualityFromLoss(lossCp, isBest);
+    const evalScore = top.scoreCp;
+    const patch = (list: MoveRecord[]) =>
+      list.map((m) =>
+        m.ply === pending.ply && moveToUci(m.from, m.to) === pending.playedUci
+          ? { ...m, quality, evalScore }
+          : m,
+      );
+    setMainMoves((prev) => patch(prev));
+    setVariationMoves((prev) => (prev ? patch(prev) : prev));
+    if (workspaceRef.current === 'study') {
+      setStudyMoveTree((prevTree) => {
+        let changed = false;
+        const nextNodes: MoveTreeState['nodes'] = {};
+        for (const [nid, node] of Object.entries(prevTree.nodes)) {
+          if (
+            node.move &&
+            node.move.ply === pending.ply &&
+            moveToUci(node.move.from, node.move.to) === pending.playedUci
+          ) {
+            changed = true;
+            nextNodes[nid] = { ...node, move: { ...node.move, quality, evalScore } };
+          } else {
+            nextNodes[nid] = node;
+          }
+        }
+        return changed ? { ...prevTree, nodes: nextNodes } : prevTree;
+      });
+    }
+  }, [analysisFen, multiPvData, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
+
+  const liveFen = boardFen(pieces, turn);
+  const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
+  const secondaryFresh = secondaryAnalysisFen !== '' && secondaryAnalysisFen === liveFen;
+  const freshSecondaryLines = secondaryFresh ? secondaryLines : [];
+  const secondaryEngineName =
+    secondaryEngineReportedName ||
+    (secondaryEnginePath
+      ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
+      : '');
+  const compareReason = !secondaryEnginePath
+    ? '未指定第二引擎可执行文件'
+    : engineStatus !== 'ready'
+      ? '主引擎未就绪'
+      : !secondaryStarted
+        ? '第二引擎尚未启动'
+        : null;
+
+  const primaryArrow = analysisFresh ? multiPvData.arrows[0] : undefined;
+  const secondaryFirst = freshSecondaryLines[0]?.firstMove;
+  const movesAgree =
+    !!primaryArrow &&
+    !!secondaryFirst &&
+    primaryArrow.from.row === secondaryFirst.from.row &&
+    primaryArrow.from.col === secondaryFirst.from.col &&
+    primaryArrow.to.row === secondaryFirst.to.row &&
+    primaryArrow.to.col === secondaryFirst.to.col;
+  const displayArrows = useMemo(
+    () =>
+      analysisFresh && primaryArrow
+        ? [{ ...primaryArrow, isConsensus: movesAgree && freshSecondaryLines.length > 0 }]
+        : [],
+    [analysisFresh, primaryArrow, movesAgree, freshSecondaryLines.length],
+  );
+  const secondaryPvArrow = useMemo(
+    () =>
+      analysisFresh && secondaryFirst && !movesAgree
+        ? {
+            rank: 2,
+            from: secondaryFirst.from,
+            to: secondaryFirst.to,
+            scoreText: freshSecondaryLines[0]?.summaryText || '',
+            notation: secondaryFirst.notation,
+            isSecondaryEngine: true,
+          }
+        : null,
+    [analysisFresh, secondaryFirst, movesAgree, freshSecondaryLines],
+  );
+
+  return {
+    engineStatus,
+    setEngineStatus,
+    installProgress,
+    installProgressMessage,
+    engineLabel,
+    engineFullName,
+    engineProtocol,
+    engineDetectedProtocol,
+    secondaryEnginePath,
+    secondaryEngineName,
+    secondaryEngineProtocol,
+    secondaryDetectedProtocol,
+    secondaryStarted,
+    bothEnginesReady,
+    compareMode,
+    setCompareMode,
+    compareReason,
+    engineThreads,
+    setEngineThreads,
+    engineHashMb,
+    setEngineHashMb,
+    splitDualResources,
+    setSplitDualResources,
+    engineProfiles,
+    isAnalyzing,
+    setIsAnalyzing,
+    multiPvCount,
+    setMultiPvCount,
+    engineDepth,
+    setEngineDepth,
+    engineSearchMode,
+    setEngineSearchMode,
+    engineMoveTimeMs,
+    setEngineMoveTimeMs,
+    threatRadarEnabled,
+    setThreatRadarEnabled,
+    threatArrow,
+    streamTelemetry,
+    multiPvData,
+    analysisFen,
+    analysisFresh,
+    secondaryLines,
+    freshSecondaryLines,
+    secondaryFresh,
+    displayArrows,
+    secondaryPvArrow,
+    liveAnalysisRef,
+    pendingQualityRef,
+    handleInstallEngine,
+    handlePickLocalEngine,
+    handleResetEngineMissing,
+    handlePickSecondaryEngine,
+    handleClearSecondaryEngine,
+    handleChangeEngineProtocol,
+    handleChangeSecondaryProtocol,
+    handleSavePrimaryProfile,
+    handleActivateProfile,
+    handleRemoveProfile,
+    refreshEngineLabel,
+  };
+}

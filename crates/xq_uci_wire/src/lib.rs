@@ -1,4 +1,20 @@
-//! Parse UCI engine → GUI lines (XiangqiX). No process I/O here.
+//! Parse UCI / UCCI engine → GUI lines (XiangqiX). No process I/O here.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineProtocol {
+    #[default]
+    Uci,
+    Ucci,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScoreBound {
+    Exact,
+    Lowerbound,
+    Upperbound,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Score {
@@ -12,6 +28,7 @@ pub struct Info {
     pub seldepth: Option<u32>,
     pub multipv: Option<u32>,
     pub score: Option<Score>,
+    pub bound: Option<ScoreBound>,
     pub nodes: Option<u64>,
     pub nps: Option<u64>,
     pub hashfull: Option<u32>,
@@ -39,6 +56,7 @@ pub struct EngineOption {
 pub enum EngineLine {
     Id { key: String, value: String },
     UciOk,
+    UcciOk,
     ReadyOk,
     Info(Info),
     BestMove(BestMove),
@@ -55,6 +73,7 @@ pub fn parse_line(line: &str) -> EngineLine {
     let cmd = parts.next().unwrap_or("");
     match cmd {
         "uciok" => EngineLine::UciOk,
+        "ucciok" => EngineLine::UcciOk,
         "readyok" => EngineLine::ReadyOk,
         "id" => {
             let key = parts.next().unwrap_or("").to_string();
@@ -69,6 +88,10 @@ pub fn parse_line(line: &str) -> EngineLine {
             }
             EngineLine::BestMove(BestMove { mv, ponder })
         }
+        "nobestmove" => EngineLine::BestMove(BestMove {
+            mv: "(none)".to_string(),
+            ponder: None,
+        }),
         "option" => EngineLine::Option(parse_option(line)),
         "info" => EngineLine::Info(parse_info(line)),
         _ => EngineLine::Other(line.to_string()),
@@ -110,17 +133,55 @@ fn parse_info(line: &str) -> Info {
                 info.time_ms = tokens.get(i).and_then(|t| t.parse().ok());
             }
             "score" => {
-                i += 1;
-                let kind = tokens.get(i).copied().unwrap_or("");
-                i += 1;
-                let val = tokens
-                    .get(i)
-                    .and_then(|t| t.parse::<i32>().ok())
-                    .unwrap_or(0);
-                info.score = Some(match kind {
-                    "mate" => Score::Mate(val),
-                    _ => Score::Cp(val),
-                });
+                match tokens.get(i + 1).copied() {
+                    Some("cp") => {
+                        if let Some(val) = tokens.get(i + 2).and_then(|t| t.parse::<i32>().ok()) {
+                            i += 2;
+                            info.score = Some(Score::Cp(val));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    Some("mate") => {
+                        if let Some(val) = tokens.get(i + 2).and_then(|t| t.parse::<i32>().ok()) {
+                            i += 2;
+                            info.score = Some(Score::Mate(val));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    Some(tok) => {
+                        // UCCI engines may emit `score 45 pv ...` without `cp`.
+                        if let Ok(val) = tok.parse::<i32>() {
+                            i += 1;
+                            info.score = Some(Score::Cp(val));
+                        }
+                    }
+                    None => {}
+                }
+                if info.score.is_some() {
+                    match tokens.get(i + 1).copied() {
+                        Some("upperbound") => {
+                            i += 1;
+                            info.bound = Some(ScoreBound::Upperbound);
+                        }
+                        Some("lowerbound") => {
+                            i += 1;
+                            info.bound = Some(ScoreBound::Lowerbound);
+                        }
+                        _ => {
+                            if info.bound.is_none() {
+                                info.bound = Some(ScoreBound::Exact);
+                            }
+                        }
+                    }
+                }
+            }
+            "upperbound" => {
+                info.bound = Some(ScoreBound::Upperbound);
+            }
+            "lowerbound" => {
+                info.bound = Some(ScoreBound::Lowerbound);
             }
             "pv" => {
                 info.pv = tokens[i + 1..].iter().map(|s| (*s).to_string()).collect();
@@ -135,7 +196,8 @@ fn parse_info(line: &str) -> Info {
 }
 
 fn parse_option(line: &str) -> EngineOption {
-    // option name Threads type spin default 1 min 1 max 512
+    // UCI:  option name Threads type spin default 1 min 1 max 512
+    // UCCI: option hashsize type spin min 16 max 4096 default 256
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut name = String::new();
     let mut opt_type = String::new();
@@ -144,6 +206,14 @@ fn parse_option(line: &str) -> EngineOption {
     let mut max = None;
     let mut vars = Vec::new();
     let mut i = 1;
+    if tokens.get(1).is_some_and(|t| *t != "name" && *t != "type") {
+        let mut parts = Vec::new();
+        while i < tokens.len() && !matches!(tokens[i], "type" | "default" | "min" | "max" | "var") {
+            parts.push(tokens[i]);
+            i += 1;
+        }
+        name = parts.join(" ");
+    }
     while i < tokens.len() {
         match tokens[i] {
             "name" => {
@@ -220,6 +290,74 @@ mod tests {
                 assert_eq!(i.score, Some(Score::Cp(42)));
                 assert_eq!(i.hashfull, Some(120));
                 assert_eq!(i.pv, vec!["h2e2", "h9g7"]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_ucci_score_without_cp_preserves_pv() {
+        let line = "info depth 12 score 45 pv h2e2 h9g7";
+        match parse_line(line) {
+            EngineLine::Info(i) => {
+                assert_eq!(i.depth, Some(12));
+                assert_eq!(i.score, Some(Score::Cp(45)));
+                assert_eq!(i.bound, Some(ScoreBound::Exact));
+                assert_eq!(i.pv, vec!["h2e2", "h9g7"]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_upperbound_and_lowerbound() {
+        let line = "info depth 14 multipv 1 score cp 88 lowerbound pv h2e2";
+        match parse_line(line) {
+            EngineLine::Info(i) => {
+                assert_eq!(i.score, Some(Score::Cp(88)));
+                assert_eq!(i.bound, Some(ScoreBound::Lowerbound));
+                assert_eq!(i.pv, vec!["h2e2"]);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let upper = "info depth 10 score cp -30 upperbound pv b0c2";
+        match parse_line(upper) {
+            EngineLine::Info(i) => {
+                assert_eq!(i.score, Some(Score::Cp(-30)));
+                assert_eq!(i.bound, Some(ScoreBound::Upperbound));
+                assert_eq!(i.pv, vec!["b0c2"]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_ucci_protocol_lines_and_options() {
+        assert_eq!(parse_line("ucciok"), EngineLine::UcciOk);
+        match parse_line("nobestmove") {
+            EngineLine::BestMove(b) => {
+                assert_eq!(b.mv, "(none)");
+                assert_eq!(b.ponder, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line("option hashsize type spin min 16 max 4096 default 256") {
+            EngineLine::Option(opt) => {
+                assert_eq!(opt.name, "hashsize");
+                assert_eq!(opt.opt_type, "spin");
+                assert_eq!(opt.min.as_deref(), Some("16"));
+                assert_eq!(opt.max.as_deref(), Some("4096"));
+                assert_eq!(opt.default.as_deref(), Some("256"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line("option style type combo var solid var normal var risky default normal") {
+            EngineLine::Option(opt) => {
+                assert_eq!(opt.name, "style");
+                assert_eq!(opt.opt_type, "combo");
+                assert_eq!(opt.vars, vec!["solid", "normal", "risky"]);
+                assert_eq!(opt.default.as_deref(), Some("normal"));
             }
             other => panic!("{other:?}"),
         }

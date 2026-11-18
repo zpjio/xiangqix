@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use xq_rules::{Move, Position};
 
+pub mod tree;
+pub use tree::{BoardShape, MoveNode, MoveTree, PgnDialect};
+
 const TAG_ORDER: &[&str] = &[
     "Game",
     "Event",
@@ -61,9 +64,14 @@ impl Game {
                 body.push(' ');
             }
         }
-        // Strip brace comments; capture {%eval …} in order after moves.
-        let (body_clean, evals) = strip_brace_comments(&body);
+        // Strip brace comments and parenthetical RAV variations; capture mainline {%eval …}.
+        let (body_clean, evals) = strip_variations_and_comments(&body);
         let mut eval_iter = evals.into_iter();
+        let mut pos = game
+            .headers
+            .get("FEN")
+            .and_then(|f| Position::from_fen(f).ok())
+            .unwrap_or_else(Position::start);
         for tok in body_clean.split_whitespace() {
             let t = tok.trim_matches(|c| c == ';' || c == ',');
             if t.is_empty() {
@@ -77,12 +85,20 @@ impl Game {
             if t.chars().all(|c| c.is_ascii_digit() || c == '.') {
                 continue;
             }
-            // Accept hyphenated ICCS (H2-E2) by normalizing to h2e2.
-            let normalized = normalize_move_token(t);
-            if Move::from_uci(&normalized).is_some() {
+            let after_num = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+            let core = after_num.trim_end_matches(['!', '?']);
+            if core.is_empty() || core.starts_with('$') {
+                continue;
+            }
+            // Accept hyphenated ICCS (H2-E2) or Chinese WXF notation (`炮二平五`).
+            let normalized = normalize_move_token(core);
+            if let Some(mv) = Move::from_uci(&normalized) {
                 game.moves.push(normalized);
-                // Pair next eval comment that appeared after this move in source order.
-                // Comments are collected left-to-right; assign sequentially.
+                let _ = pos.apply(mv);
+                game.evals_cp.push(eval_iter.next().flatten());
+            } else if let Some(mv) = pos.parse_wxf_move(core) {
+                game.moves.push(mv.to_uci());
+                let _ = pos.apply(mv);
                 game.evals_cp.push(eval_iter.next().flatten());
             }
         }
@@ -233,7 +249,7 @@ impl Game {
     }
 }
 
-fn normalize_move_token(tok: &str) -> String {
+pub(crate) fn normalize_move_token(tok: &str) -> String {
     let lower = tok.to_ascii_lowercase();
     if Move::from_uci(&lower).is_some() {
         return lower;
@@ -243,11 +259,13 @@ fn normalize_move_token(tok: &str) -> String {
     compact
 }
 
-/// Remove `{…}` comments; return cleaned body + ordered `%eval` values (None = non-eval comment).
-fn strip_brace_comments(body: &str) -> (String, Vec<Option<i32>>) {
+/// Remove nested `(...)` RAV variations and `{…}` comments; return cleaned
+/// mainline text + ordered `%eval` values from the mainline.
+fn strip_variations_and_comments(body: &str) -> (String, Vec<Option<i32>>) {
     let mut out = String::with_capacity(body.len());
     let mut evals = Vec::new();
     let mut chars = body.chars().peekable();
+    let mut paren_depth: usize = 0;
     while let Some(c) = chars.next() {
         if c == '{' {
             let mut inner = String::new();
@@ -257,9 +275,23 @@ fn strip_brace_comments(body: &str) -> (String, Vec<Option<i32>>) {
                 }
                 inner.push(c2);
             }
-            evals.push(parse_eval_comment(&inner));
-            out.push(' ');
-        } else {
+            if paren_depth == 0 {
+                evals.push(parse_eval_comment(&inner));
+                out.push(' ');
+            }
+        } else if c == '(' {
+            paren_depth += 1;
+            if paren_depth == 1 {
+                out.push(' ');
+            }
+        } else if c == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    out.push(' ');
+                }
+            }
+        } else if paren_depth == 0 {
             out.push(c);
         }
     }
@@ -282,7 +314,7 @@ fn parse_eval_comment(inner: &str) -> Option<i32> {
     Some((pawns * 100.0).round() as i32)
 }
 
-fn format_eval_cp(cp: i32) -> String {
+pub(crate) fn format_eval_cp(cp: i32) -> String {
     let abs = cp.unsigned_abs();
     if abs >= 99_000 {
         let ply = 100_000i32.saturating_sub(abs as i32);
@@ -440,5 +472,90 @@ mod tests {
         let back = Game::parse(&text).unwrap();
         assert_eq!(back.moves, g.moves);
         assert_eq!(back.evals_cp, vec![Some(42), Some(-15)]);
+    }
+
+    #[test]
+    fn parse_chinese_wxf_and_rav_pgn() {
+        let pgn = r#"
+[Game "Chinese Chess"]
+[Event "WXF Test"]
+[Result "*"]
+
+1. 炮二平五! ( 1. 相三进五 ) 马8进7 2. 马二进三 *
+"#;
+        let g = Game::parse(pgn).unwrap();
+        assert_eq!(g.moves, vec!["h2e2", "h9g7", "h0g2"]);
+        let exported = g.export();
+        let roundtrip = Game::parse(&exported).unwrap();
+        assert_eq!(roundtrip.moves, g.moves);
+    }
+
+    #[test]
+    fn move_tree_roundtrips_nested_rav_eval_shapes_nags_in_both_dialects() {
+        let pgn = r#"
+[Game "Chinese Chess"]
+[Event "Rich Tree Test"]
+[Result "*"]
+
+1. 炮二平五! {中炮开局 [%eval +0.35] [%cal Gh2e2] [%csl Re9]} ( 1. 相三进五? {飞相局 [%eval +0.10]} 1... h9g7 ) 1... h9g7 2. h0g2 $5 {灵动 [%cal Rg0e2]} *
+"#;
+        let tree = MoveTree::parse(pgn).unwrap();
+        // Root + 2 root children (h2e2 mainline, c0e2 alt) + nested children
+        assert_eq!(tree.nodes[tree.root_id].children.len(), 2);
+        let first_main = &tree.nodes[tree.nodes[tree.root_id].children[0]];
+        assert_eq!(first_main.uci.as_deref(), Some("h2e2"));
+        assert_eq!(first_main.wxf.as_deref(), Some("炮二平五"));
+        assert_eq!(first_main.eval_cp, Some(35));
+        assert_eq!(first_main.nags, vec![1]);
+        assert!(first_main.comment.as_deref().unwrap().contains("中炮开局"));
+        assert_eq!(
+            first_main.shapes,
+            vec![
+                BoardShape::Arrow {
+                    color: 'G',
+                    from: "h2".into(),
+                    to: "e2".into()
+                },
+                BoardShape::Circle {
+                    color: 'R',
+                    sq: "e9".into()
+                }
+            ]
+        );
+
+        let alt = &tree.nodes[tree.nodes[tree.root_id].children[1]];
+        assert_eq!(alt.uci.as_deref(), Some("g0e2"));
+        assert_eq!(alt.wxf.as_deref(), Some("相三进五"));
+        assert_eq!(alt.nags, vec![2]);
+        assert_eq!(alt.eval_cp, Some(10));
+        // Alt has child h9g7 plus nested sibling c6c5? Wait: after 相三进五, h9g7 is inside alt's continuation, wait inside alt's comment `( 1... c6c5 )` wasn't parsed as RAV because it was inside `{ ... }`! Let's test explicit nested RAV outside braces below too.
+
+        // Export & roundtrip in ICCS dialect
+        let iccs_text = tree.export(PgnDialect::Iccs);
+        assert!(iccs_text.contains("[Format \"ICCS\"]"));
+        assert!(iccs_text.contains("[%eval +0.35]"));
+        assert!(iccs_text.contains("[%cal Gh2e2]"));
+        assert!(iccs_text.contains("[%csl Re9]"));
+        let back_iccs = MoveTree::parse(&iccs_text).unwrap();
+        assert_eq!(back_iccs.nodes.len(), tree.nodes.len());
+        assert_eq!(back_iccs.to_game().moves, vec!["h2e2", "h9g7", "h0g2"]);
+
+        // Export & roundtrip in Chinese WXF dialect + explicit nested RAV
+        let nested_pgn = r#"
+[Event "Nested RAV"]
+[Result "1-0"]
+
+1. 炮二平五 ( 1. 相三进五 c6c5 ( 1... h9g7 {正应} ) 2. 马八进七 ) h9g7 2. 马二进三 $3 1-0
+"#;
+        let nested = MoveTree::parse(nested_pgn).unwrap();
+        let zh_text = nested.export(PgnDialect::Chinese);
+        assert!(zh_text.contains("[Format \"Chinese\"]"));
+        assert!(zh_text.contains("炮二平五"));
+        assert!(zh_text.contains("相三进五"));
+        assert!(zh_text.contains("$3"));
+        let back_zh = MoveTree::parse(&zh_text).unwrap();
+        assert_eq!(back_zh.nodes.len(), nested.nodes.len());
+        assert_eq!(back_zh.result.as_deref(), Some("1-0"));
+        assert_eq!(back_zh.to_game().moves, vec!["h2e2", "h9g7", "h0g2"]);
     }
 }

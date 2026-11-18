@@ -1,0 +1,566 @@
+import React from 'react';
+import { Award, BookMarked, BookOpen, ChevronRight } from 'lucide-react';
+import type { GameReviewProfile, GameReviewRuntime } from '../gameReview';
+import type {
+  ActiveModalId,
+  Camp,
+  ChessClockPresetId,
+  CloudBookStatus,
+  EngineInstallStatus,
+  EngineSearchMode,
+  EngineSkillTier,
+  ExternalConnectState,
+  ExternalOpeningBookDataset,
+  FontScale,
+  GameMetadata,
+  GameTerminalState,
+  HandicapType,
+  LibraryFolder,
+  MistakeCardItem,
+  MistakeDrillState,
+  MoveNag,
+  MoveRecord,
+  MoveTreeState,
+  MultiPVArrow,
+  MultiPVLine,
+  OpeningBookNode,
+  OpeningMoveStat,
+  OpeningPresetLine,
+  OpeningSourceMode,
+  Piece,
+  PieceType,
+  PlayOpponentMode,
+  Position,
+  WorkspaceMode,
+} from '../types/xiangqi';
+import type { SetupValidationResult } from '../utils/xiangqiRules';
+import { EnginePanel } from './EnginePanel';
+import { GameReviewPanel } from './GameReviewPanel';
+import { MoveList } from './MoveList';
+import { OpeningBookPanel } from './OpeningBookPanel';
+import { PlayWorkbench } from './PlayWorkbench';
+import { SetupWorkbench } from './SetupWorkbench';
+
+export interface WorkspaceRightSidebarProps {
+  workspace: WorkspaceMode;
+  sidebarCollapsed: boolean;
+  fontScale: FontScale;
+  rightTab: 'moves' | 'review' | 'opening';
+  turn: Camp;
+  pieces: Piece[];
+  flipped: boolean;
+  useTraditionalChar: boolean;
+  // Engine panel
+  engineStatus: EngineInstallStatus;
+  installProgress: number;
+  installProgressMessage: string;
+  isAnalyzing: boolean;
+  threatRadarEnabled: boolean;
+  engineSearchMode: EngineSearchMode;
+  engineDepth: 18 | 24 | 30;
+  engineMoveTimeMs: 3000 | 5000;
+  streamTelemetry: { depth: number; selDepth: number; nodes: number; nps: number; elapsedMs: number };
+  analysisFresh: boolean;
+  multiPvLines: MultiPVLine[];
+  engineLabel: string;
+  engineFullName: string;
+  compareMode: boolean;
+  compareReason: string | null;
+  freshSecondaryLines: MultiPVLine[];
+  secondaryEngineName: string;
+  secondaryEnginePath: string;
+  isStudySpoilerMasked: boolean;
+  mistakeDrillState: MistakeDrillState | null;
+  activeDrillCard: MistakeCardItem | null;
+  reviewRuntime: GameReviewRuntime | null;
+  reviewAccuracy: { red: number | null; black: number | null };
+  gameReviewProfile: GameReviewProfile;
+  // Play panel
+  playOpponentMode: PlayOpponentMode;
+  playHumanCamp: Camp;
+  handicap: HandicapType;
+  skillTier: EngineSkillTier;
+  playCustomPosition: { pieces: Piece[]; turn: Camp } | null;
+  clockPresetId: ChessClockPresetId;
+  clockPaused: boolean;
+  isBotThinking: boolean;
+  effectiveTerminal: GameTerminalState | null;
+  playActionNotice: string | null;
+  // Setup panel
+  setupSelectedTemplate: { camp: Camp; type: PieceType } | null;
+  setupTurn: Camp;
+  setupValidation: SetupValidationResult;
+  setupPlacementError: string | null;
+  hasBoardAnnotations: boolean;
+  // Study move tree & review & opening
+  mainMoves: MoveRecord[];
+  variationMoves: MoveRecord[] | null;
+  branchOriginPly: number | null;
+  studyMoveTree: MoveTreeState;
+  currentPly: number;
+  activeMovesList: MoveRecord[];
+  metadata: GameMetadata;
+  connectState: ExternalConnectState;
+  canSaveCurrentGame: boolean;
+  isExistingUserSave: boolean;
+  activeLibraryGameId: string | null;
+  retryMistakePly: number | null;
+  retryFeedback: string | null;
+  unmasteredMistakesCount: number;
+  matchedOpeningNode: OpeningBookNode | null;
+  lastMatchedOpeningInfo: {
+    ply: number;
+    openingName: string;
+    category: string;
+    matchKeyword: string;
+  } | null;
+  matchedLibraryCount: number;
+  activeMatchKeyword: string;
+  isMirroredOpeningMatch: boolean;
+  positionHitsCount: number;
+  openingSourceMode: OpeningSourceMode;
+  privateTreeFolderId: string;
+  libraryFolders: LibraryFolder[];
+  personalTreeStats: { nodeCount: number; sourceGamesCount: number };
+  personalMatchedNode: OpeningBookNode | null;
+  isPersonalMirrored: boolean;
+  externalBooks: ExternalOpeningBookDataset[];
+  externalMatchedMoves: OpeningMoveStat[];
+  isExternalMirrored: boolean;
+  externalMatchedBookNames: string[];
+  cloudBookEnabled: boolean;
+  cloudBookStatus: CloudBookStatus;
+  cloudBookMoves: OpeningMoveStat[];
+  cloudBookMessage: string | null;
+  // Callbacks
+  onCollapseSidebar: () => void;
+  onChangeRightTab: (tab: 'moves' | 'review' | 'opening') => void;
+  onOpenModal: (
+    id: ActiveModalId,
+    opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' },
+  ) => void;
+  onToggleLectureSpoilerMask: () => void;
+  onInstallEngine: () => void;
+  onToggleLiveAnalysis: () => void;
+  onToggleCompareMode: () => void;
+  onToggleThreatRadar: () => void;
+  onChangeSearchMode: (m: EngineSearchMode) => void;
+  onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
+  onPickSecondaryEngine: () => void;
+  onExecuteMoveOnBoard: (from: Position, to: Position) => void;
+  onPlayMultiPVStep: (line: MultiPVLine, stepIndex: number) => void;
+  onInsertMultiPVLine: (line: MultiPVLine) => void;
+  onHoverArrow: (arrow: MultiPVArrow | null) => void;
+  // Play callbacks
+  onStartPlayGame: (
+    mode: PlayOpponentMode,
+    humanCamp: Camp,
+    handicap: HandicapType,
+    tier: EngineSkillTier,
+    clearCustom?: boolean,
+  ) => void;
+  onChangeSkillTier: (tier: EngineSkillTier) => void;
+  onChangeClockPreset: (preset: ChessClockPresetId) => void;
+  onToggleClockPaused: () => void;
+  onOfferDraw: () => void;
+  onResign: () => void;
+  onAnalyzeThisGame: () => void;
+  onTransferPlayToStudy: () => void;
+  // Setup callbacks
+  onSelectSetupTemplate: (tpl: { camp: Camp; type: PieceType } | null) => void;
+  onChangeSetupTurn: (c: Camp) => void;
+  onClearSetupToKings: () => void;
+  onResetSetupInitial: () => void;
+  onMirrorSetup: () => void;
+  onFlipBoard: () => void;
+  onClearBoardAnnotations: () => void;
+  onApplySetupFen: (fen: string) => boolean;
+  onFinishSetup: () => void;
+  onFinishSetupToPlay: () => void;
+  // Study move list / review / opening callbacks
+  onJumpPly: (ply: number, useVar?: boolean) => void;
+  onSelectTreeNode: (nodeId: string) => void;
+  onPromoteVariationNode: (nodeId: string, toGlobal?: boolean) => void;
+  onReorderVariationNode: (nodeId: string, delta: -1 | 1) => void;
+  onDeleteVariationNode: (nodeId: string) => void;
+  onReturnToMainline: () => void;
+  onDiscardVariation: () => void;
+  onUpdateMoveAnnotation: (
+    ply: number,
+    isVariation: boolean,
+    nag: MoveNag | undefined,
+    comment: string,
+    nodeId?: string,
+  ) => void;
+  onMirrorStudyTree: () => void;
+  onToggleCurrentFavorite: () => void;
+  onSaveCurrentGame: () => void;
+  onLoadSampleGame: () => void;
+  onSyncNextExternalMove: () => void;
+  onDisconnectExternal: () => void;
+  onChangeReviewProfile: (p: GameReviewProfile) => void;
+  onStartGameReview: () => void;
+  onCancelGameReview: () => void;
+  onStartRetryMistake: (mv: MoveRecord) => void;
+  onDemoBestAlternative: (mv: MoveRecord) => void;
+  isMistakeMoveSaved: (mv: MoveRecord) => boolean;
+  onAddMistakeCard: (mv: MoveRecord) => void;
+  onAddAllMistakesToVault: (mvs: MoveRecord[]) => void;
+  onStartMistakeDrill: (cardIds?: string[]) => void;
+  onRevealMistakeDrillHint: () => void;
+  onAdvanceMistakeDrill: () => void;
+  onExitMistakeDrill: () => void;
+  onChangeOpeningSourceMode: (mode: OpeningSourceMode) => void;
+  onChangePrivateTreeFolderId: (id: string) => void;
+  onMountExternalBookFiles: (files: File[]) => Promise<{ added: number; errors: string[] }>;
+  onRemoveExternalBook: (id: string) => void;
+  onEnableCloudBook: () => void;
+  onRefreshCloudBook: () => void;
+  onApplyOpeningPreset: (preset: OpeningPresetLine) => void;
+  onOpenMatchingLibrary: (keyword: string) => void;
+  onOpenPositionSearch: () => void;
+}
+
+export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React.memo((props) => {
+  const { workspace, sidebarCollapsed, fontScale, rightTab } = props;
+
+  return (
+    <aside
+      className={`${sidebarCollapsed ? 'hidden' : 'flex'} ${
+        fontScale === 'xlarge'
+          ? 'w-[clamp(400px,37vw,560px)]'
+          : fontScale === 'large'
+            ? 'w-[clamp(395px,36.5vw,545px)]'
+            : 'w-[clamp(385px,36vw,530px)]'
+      } h-full min-h-0 border-l xq-surface flex-col shrink-0 relative`}
+    >
+      <button
+        type="button"
+        onClick={props.onCollapseSidebar}
+        title="收起右侧栏（全屏专注盘面）"
+        className="flex absolute -left-3 top-3 w-6 h-6 rounded-full border xq-elevated hover:bg-[var(--xq-bg-hover)] items-center justify-center shadow cursor-pointer z-20"
+      >
+        <ChevronRight className="w-3.5 h-3.5" />
+      </button>
+
+      {workspace === 'study' && (
+        <EnginePanel
+          engineStatus={props.engineStatus}
+          installProgress={props.installProgress}
+          isAnalyzing={props.isAnalyzing}
+          threatRadarEnabled={props.threatRadarEnabled}
+          searchMode={props.engineSearchMode}
+          targetDepth={props.engineDepth}
+          moveTimeMs={props.engineMoveTimeMs}
+          streamTelemetry={props.streamTelemetry}
+          currentTurn={props.turn}
+          lines={props.analysisFresh ? props.multiPvLines : []}
+          installProgressMessage={props.installProgressMessage}
+          engineLabel={props.engineLabel}
+          engineFullName={props.engineFullName}
+          workspace={workspace}
+          compareMode={props.compareMode}
+          compareDisabledReason={props.compareReason}
+          secondaryLines={props.freshSecondaryLines}
+          secondaryEngineName={props.secondaryEngineName}
+          hasSecondaryEngine={props.secondaryEnginePath.length > 0}
+          onPickSecondaryEngine={props.onPickSecondaryEngine}
+          masked={props.isStudySpoilerMasked}
+          maskedReasonText={
+            props.mistakeDrillState?.active
+              ? '错题盲测抽考中 · 主引擎估值已锁定，请独立找出最佳着法'
+              : '讲棋防剧透遮罩已开启 · 点「恢复显示」或按 G 展开'
+          }
+          onRevealMasked={
+            props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+          }
+          analysisBlockedReason={
+            props.reviewRuntime?.status === 'running'
+              ? '棋谱分析进行中，请先取消后再开始实时分析'
+              : null
+          }
+          onInstallEngine={props.onInstallEngine}
+          onOpenEngineSettings={() => props.onOpenModal('settings')}
+          onToggleAnalysis={props.onToggleLiveAnalysis}
+          onToggleCompare={props.onToggleCompareMode}
+          onToggleThreatRadar={props.onToggleThreatRadar}
+          onChangeSearchMode={props.onChangeSearchMode}
+          onChangeMoveTimeMs={props.onChangeMoveTimeMs}
+          onSelectMultiPVMove={props.onExecuteMoveOnBoard}
+          onPlayMultiPVStep={props.onPlayMultiPVStep}
+          onInsertMultiPVLine={props.onInsertMultiPVLine}
+          onHoverMultiPVMove={props.onHoverArrow}
+        />
+      )}
+
+      {workspace === 'play' ? (
+        <PlayWorkbench
+          playOpponentMode={props.playOpponentMode}
+          playHumanCamp={props.playHumanCamp}
+          handicap={props.handicap}
+          skillTier={props.skillTier}
+          playCustomPosition={props.playCustomPosition}
+          clockPresetId={props.clockPresetId}
+          clockPaused={props.clockPaused}
+          turn={props.turn}
+          mainMoves={props.mainMoves}
+          isBotThinking={props.isBotThinking}
+          effectiveTerminal={props.effectiveTerminal}
+          playActionNotice={props.playActionNotice}
+          onStartPlayGame={props.onStartPlayGame}
+          onChangeSkillTier={props.onChangeSkillTier}
+          onChangeClockPreset={props.onChangeClockPreset}
+          onToggleClockPaused={props.onToggleClockPaused}
+          onOfferDraw={props.onOfferDraw}
+          onResign={props.onResign}
+          onAnalyzeThisGame={props.onAnalyzeThisGame}
+          onTransferPlayToStudy={props.onTransferPlayToStudy}
+        />
+      ) : workspace === 'setup' ? (
+        <SetupWorkbench
+          pieces={props.pieces}
+          useTraditionalChar={props.useTraditionalChar}
+          flipped={props.flipped}
+          setupSelectedTemplate={props.setupSelectedTemplate}
+          setupTurn={props.setupTurn}
+          validation={props.setupValidation}
+          setupPlacementError={props.setupPlacementError}
+          hasBoardAnnotations={props.hasBoardAnnotations}
+          onSelectSetupTemplate={props.onSelectSetupTemplate}
+          onChangeSetupTurn={props.onChangeSetupTurn}
+          onClearSetupToKings={props.onClearSetupToKings}
+          onResetSetupInitial={props.onResetSetupInitial}
+          onMirrorSetup={props.onMirrorSetup}
+          onFlipBoard={props.onFlipBoard}
+          onClearBoardAnnotations={props.onClearBoardAnnotations}
+          onApplySetupFen={props.onApplySetupFen}
+          onFinishSetup={props.onFinishSetup}
+          onFinishSetupToPlay={props.onFinishSetupToPlay}
+        />
+      ) : workspace === 'study' ? (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {props.mistakeDrillState?.active && props.activeDrillCard && (
+            <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-accent-gold)]/12 space-y-1.5 text-xs shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--xq-accent-gold)]">
+                  错题盲测第 {props.mistakeDrillState.currentIndex + 1}/
+                  {props.mistakeDrillState.queueIds.length} 题 · {props.activeDrillCard.openingTag}
+                </span>
+                <button
+                  type="button"
+                  onClick={props.onExitMistakeDrill}
+                  className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer whitespace-nowrap"
+                >
+                  退出抽考
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="xq-text-secondary truncate">
+                  {props.mistakeDrillState.lastAttemptFeedback ||
+                    `原局${props.activeDrillCard.quality}着：${props.activeDrillCard.wrongMove.notation}，请在左侧盘面找出更佳正着`}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {props.mistakeDrillState.lastAttemptStatus !== 'correct' && (
+                    <button
+                      type="button"
+                      onClick={props.onRevealMistakeDrillHint}
+                      className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                    >
+                      查看提示
+                    </button>
+                  )}
+                  {props.mistakeDrillState.lastAttemptStatus === 'correct' && (
+                    <button
+                      type="button"
+                      onClick={props.onAdvanceMistakeDrill}
+                      className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
+                    >
+                      {props.mistakeDrillState.currentIndex + 1 >=
+                      props.mistakeDrillState.queueIds.length
+                        ? '完成抽考'
+                        : '下一题 →'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="px-4 pt-2.5 border-b xq-border flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-5 text-[13px] font-medium">
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('moves')}
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  rightTab === 'moves'
+                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>回合棋谱</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('review')}
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  rightTab === 'review'
+                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <Award className="w-4 h-4" />
+                <span>复盘报告</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('opening')}
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  rightTab === 'opening'
+                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <BookMarked className="w-4 h-4" />
+                <span>定式参考</span>
+              </button>
+            </div>
+          </div>
+
+          {rightTab === 'opening' ? (
+            <OpeningBookPanel
+              turn={props.turn}
+              currentPly={props.currentPly}
+              activeMoves={props.activeMovesList}
+              matchedNode={props.matchedOpeningNode}
+              lastMatchedInfo={props.lastMatchedOpeningInfo}
+              matchedLibraryCount={props.matchedLibraryCount}
+              activeMatchKeyword={props.activeMatchKeyword}
+              isMirroredMatch={props.isMirroredOpeningMatch}
+              positionHitsCount={props.positionHitsCount}
+              sourceMode={props.openingSourceMode}
+              onChangeSourceMode={props.onChangeOpeningSourceMode}
+              privateTreeFolderId={props.privateTreeFolderId}
+              onChangePrivateTreeFolderId={props.onChangePrivateTreeFolderId}
+              libraryFolders={props.libraryFolders}
+              personalTreeStats={props.personalTreeStats}
+              personalMatchedNode={props.personalMatchedNode}
+              isPersonalMirrored={props.isPersonalMirrored}
+              externalBooks={props.externalBooks}
+              externalMatchedMoves={props.externalMatchedMoves}
+              isExternalMirrored={props.isExternalMirrored}
+              externalMatchedBookNames={props.externalMatchedBookNames}
+              onMountExternalBookFiles={props.onMountExternalBookFiles}
+              onRemoveExternalBook={props.onRemoveExternalBook}
+              cloudBookEnabled={props.cloudBookEnabled}
+              onEnableCloudBook={props.onEnableCloudBook}
+              cloudBookStatus={props.cloudBookStatus}
+              cloudBookMoves={props.cloudBookMoves}
+              cloudBookMessage={props.cloudBookMessage}
+              onRefreshCloudBook={props.onRefreshCloudBook}
+              onOpenSettingsModal={() => props.onOpenModal('settings')}
+              onSelectOpeningMove={props.onExecuteMoveOnBoard}
+              onHoverOpeningMove={props.onHoverArrow}
+              onJumpToPly={(ply) => props.onJumpPly(ply, false)}
+              onApplyOpeningPreset={props.onApplyOpeningPreset}
+              onOpenMatchingLibrary={props.onOpenMatchingLibrary}
+              onOpenPositionSearch={props.onOpenPositionSearch}
+              masked={props.isStudySpoilerMasked}
+              onRevealMasked={
+                props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+              }
+            />
+          ) : rightTab === 'moves' ? (
+            <MoveList
+              mainMoves={props.mainMoves}
+              variationMoves={props.variationMoves}
+              branchOriginPly={props.branchOriginPly}
+              moveTree={props.studyMoveTree}
+              currentPly={props.currentPly}
+              metadata={props.metadata}
+              connectState={props.connectState}
+              onSelectPly={(ply, useVar) => props.onJumpPly(ply, useVar)}
+              onSelectNode={props.onSelectTreeNode}
+              onPromoteVariationToMain={() =>
+                props.onPromoteVariationNode(props.studyMoveTree.activeNodeId, true)
+              }
+              onPromoteVariationNode={props.onPromoteVariationNode}
+              onReorderVariationNode={props.onReorderVariationNode}
+              onDeleteVariationNode={props.onDeleteVariationNode}
+              onReturnToMainline={props.onReturnToMainline}
+              onDiscardVariation={props.onDiscardVariation}
+              onOpenGameInfo={() => props.onOpenModal('game-info')}
+              onUpdateMoveAnnotation={props.onUpdateMoveAnnotation}
+              lectureSpoilerMask={props.isStudySpoilerMasked && !props.mistakeDrillState?.active}
+              onToggleLectureSpoilerMask={props.onToggleLectureSpoilerMask}
+              onMirrorMoveTree={props.onMirrorStudyTree}
+              onToggleFavorite={props.onToggleCurrentFavorite}
+              onSaveToLibrary={props.onSaveCurrentGame}
+              canSaveToLibrary={props.canSaveCurrentGame}
+              isExistingUserSave={props.isExistingUserSave}
+              isLibraryLinked={props.activeLibraryGameId != null}
+              onOpenOpeningTab={() => props.onChangeRightTab('opening')}
+              onLoadSampleGame={props.onLoadSampleGame}
+              onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
+              onOpenExportModal={() => props.onOpenModal('fen-pgn', { ioTab: 'export' })}
+              onOpenLibraryModal={() => props.onOpenModal('library')}
+              onSyncNextExternalMove={props.onSyncNextExternalMove}
+              onDisconnectExternal={props.onDisconnectExternal}
+            />
+          ) : (
+            <GameReviewPanel
+              moves={props.mainMoves}
+              currentPly={props.currentPly}
+              retryMistakePly={props.retryMistakePly}
+              retryFeedback={props.retryFeedback}
+              accuracyRed={props.reviewAccuracy.red}
+              accuracyBlack={props.reviewAccuracy.black}
+              reviewStatus={
+                props.engineStatus !== 'ready' && props.reviewRuntime?.status !== 'done'
+                  ? 'unavailable'
+                  : (props.reviewRuntime?.status ?? 'idle')
+              }
+              reviewProgress={
+                props.reviewRuntime
+                  ? {
+                      done: props.reviewRuntime.donePlies,
+                      total: props.reviewRuntime.totalPlies,
+                      etaMs: props.reviewRuntime.etaMs ?? null,
+                    }
+                  : null
+              }
+              reviewProfile={props.gameReviewProfile}
+              phases={props.reviewRuntime?.report?.phases ?? null}
+              startEvalScore={
+                props.reviewRuntime?.status === 'done' &&
+                props.reviewRuntime.evals[0] &&
+                Number.isFinite(props.reviewRuntime.evals[0].redCp)
+                  ? Number((props.reviewRuntime.evals[0].redCp / 100).toFixed(2))
+                  : null
+              }
+              onChangeProfile={props.onChangeReviewProfile}
+              onStartReview={props.onStartGameReview}
+              onCancelReview={props.onCancelGameReview}
+              onJumpPly={(ply) => props.onJumpPly(ply, false)}
+              onStartRetryMistake={props.onStartRetryMistake}
+              onDemoBestAlternative={props.onDemoBestAlternative}
+              isMistakeSaved={props.isMistakeMoveSaved}
+              mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
+              onAddMistakeCard={props.onAddMistakeCard}
+              onAddAllMistakesToVault={props.onAddAllMistakesToVault}
+              onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
+              onLoadSampleGame={props.onLoadSampleGame}
+              onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
+              masked={props.isStudySpoilerMasked}
+              onRevealMasked={
+                props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+              }
+            />
+          )}
+        </div>
+      ) : null}
+    </aside>
+  );
+});

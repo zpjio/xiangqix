@@ -8,7 +8,7 @@ pub const RANKS: u8 = 10;
 /// Starting position used by Pikafish / common UCI hosts.
 pub const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Color {
     Red,
     Black,
@@ -23,7 +23,7 @@ impl Color {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PieceKind {
     King,     // 帅/将 K/k
     Advisor,  // 仕/士 A/a
@@ -34,7 +34,7 @@ pub enum PieceKind {
     Pawn,     // 兵/卒 P/p
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Piece {
     pub color: Color,
     pub kind: PieceKind,
@@ -121,7 +121,7 @@ pub struct Move {
 
 impl Move {
     pub fn from_uci(s: &str) -> Option<Self> {
-        if s.len() < 4 {
+        if !s.is_ascii() || s.len() < 4 {
             return None;
         }
         Some(Self {
@@ -524,6 +524,686 @@ impl Position {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreatItem {
+    pub from: Square,
+    pub to: Square,
+    pub attacker: Piece,
+    pub target: Piece,
+    pub kind: &'static str, // "check" | "hanging" | "unequal_trade"
+    pub gain_cp: i32,
+}
+
+fn piece_material_cp(piece: Piece, sq: Square) -> i32 {
+    match piece.kind {
+        PieceKind::King => 10_000,
+        PieceKind::Rook => 900,
+        PieceKind::Cannon => 450,
+        PieceKind::Knight => 400,
+        PieceKind::Advisor | PieceKind::Elephant => 200,
+        PieceKind::Pawn => {
+            let crossed = match piece.color {
+                Color::Red => sq.rank >= 5,
+                Color::Black => sq.rank <= 4,
+            };
+            if crossed {
+                200
+            } else {
+                100
+            }
+        }
+    }
+}
+
+fn parse_wxf_numeral(ch: char) -> Option<u8> {
+    match ch {
+        '一' | '1' => Some(1),
+        '二' | '2' => Some(2),
+        '三' | '3' => Some(3),
+        '四' | '4' => Some(4),
+        '五' | '5' => Some(5),
+        '六' | '6' => Some(6),
+        '七' | '7' => Some(7),
+        '八' | '8' => Some(8),
+        '九' | '9' => Some(9),
+        _ => None,
+    }
+}
+
+fn normalize_wxf_char(ch: char) -> char {
+    match ch {
+        '帥' => '帅',
+        '將' => '将',
+        '仕' => '士',
+        '相' => '象',
+        '傌' | '馬' => '马',
+        '俥' | '車' => '车',
+        '砲' | '包' => '炮',
+        '卒' => '兵',
+        '進' => '进',
+        '後' => '后',
+        '１' => '1',
+        '２' => '2',
+        '３' => '3',
+        '４' => '4',
+        '５' => '5',
+        '６' => '6',
+        '７' => '7',
+        '８' => '8',
+        '９' => '9',
+        _ => ch,
+    }
+}
+
+fn wxf_piece_kind(ch: char) -> Option<PieceKind> {
+    match ch {
+        '帅' | '将' => Some(PieceKind::King),
+        '士' | '仕' => Some(PieceKind::Advisor),
+        '象' | '相' => Some(PieceKind::Elephant),
+        '马' => Some(PieceKind::Knight),
+        '车' => Some(PieceKind::Rook),
+        '炮' => Some(PieceKind::Cannon),
+        '兵' | '卒' => Some(PieceKind::Pawn),
+        _ => None,
+    }
+}
+
+fn red_numeral(v: u8) -> Option<char> {
+    match v {
+        1 => Some('一'),
+        2 => Some('二'),
+        3 => Some('三'),
+        4 => Some('四'),
+        5 => Some('五'),
+        6 => Some('六'),
+        7 => Some('七'),
+        8 => Some('八'),
+        9 => Some('九'),
+        _ => None,
+    }
+}
+
+fn format_wxf_numeral(color: Color, v: u8) -> Option<char> {
+    match color {
+        Color::Red => red_numeral(v),
+        Color::Black => char::from_digit(v as u32, 10),
+    }
+}
+
+fn wxf_piece_glyph(piece: Piece) -> char {
+    match (piece.color, piece.kind) {
+        (Color::Red, PieceKind::King) => '帅',
+        (Color::Red, PieceKind::Advisor) => '仕',
+        (Color::Red, PieceKind::Elephant) => '相',
+        (Color::Red, PieceKind::Knight) => '马',
+        (Color::Red, PieceKind::Rook) => '车',
+        (Color::Red, PieceKind::Cannon) => '炮',
+        (Color::Red, PieceKind::Pawn) => '兵',
+        (Color::Black, PieceKind::King) => '将',
+        (Color::Black, PieceKind::Advisor) => '士',
+        (Color::Black, PieceKind::Elephant) => '象',
+        (Color::Black, PieceKind::Knight) => '马',
+        (Color::Black, PieceKind::Rook) => '车',
+        (Color::Black, PieceKind::Cannon) => '炮',
+        (Color::Black, PieceKind::Pawn) => '卒',
+    }
+}
+
+fn is_valid_advisor_square(color: Color, sq: Square) -> bool {
+    match color {
+        Color::Red => matches!(
+            (sq.file, sq.rank),
+            (3, 0) | (5, 0) | (4, 1) | (3, 2) | (5, 2)
+        ),
+        Color::Black => matches!(
+            (sq.file, sq.rank),
+            (3, 9) | (5, 9) | (4, 8) | (3, 7) | (5, 7)
+        ),
+    }
+}
+
+fn is_valid_elephant_square(color: Color, sq: Square) -> bool {
+    match color {
+        Color::Red => matches!(
+            (sq.file, sq.rank),
+            (2, 0) | (6, 0) | (0, 2) | (4, 2) | (8, 2) | (2, 4) | (6, 4)
+        ),
+        Color::Black => matches!(
+            (sq.file, sq.rank),
+            (2, 9) | (6, 9) | (0, 7) | (4, 7) | (8, 7) | (2, 5) | (6, 5)
+        ),
+    }
+}
+
+fn is_valid_pawn_square(color: Color, sq: Square) -> bool {
+    match color {
+        Color::Red => {
+            if sq.rank < 3 {
+                return false;
+            }
+            if sq.rank <= 4 && sq.file % 2 != 0 {
+                return false;
+            }
+            true
+        }
+        Color::Black => {
+            if sq.rank > 6 {
+                return false;
+            }
+            if sq.rank >= 5 && sq.file % 2 != 0 {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawRuleStatus {
+    pub repetition_count: u32,
+    pub natural_halfmoves: u32,
+    pub perpetual_check_violator: Option<Color>,
+    pub is_draw_by_60_moves: bool,
+    pub is_threefold_repetition: bool,
+}
+
+/// Adjudicate threefold repetition, perpetual-check violator, and 60-move natural limit.
+pub fn adjudicate_history(start: &Position, moves: &[Move]) -> Result<DrawRuleStatus, String> {
+    let mut pos = start.clone();
+    let mut keys: Vec<([Option<Piece>; 90], Color)> = Vec::with_capacity(moves.len() + 1);
+    keys.push((pos.squares, pos.side_to_move));
+
+    let mut step_records: Vec<(Color, bool)> = Vec::with_capacity(moves.len());
+    let mut natural_halfmoves: u32 = 0;
+
+    for mv in moves {
+        let mover = pos.side_to_move;
+        let is_capture = pos.get(mv.to).is_some();
+        pos.apply(*mv)?;
+        let gave_check = pos.in_check(mover.opposite());
+        if is_capture {
+            natural_halfmoves = 0;
+        } else if !gave_check {
+            natural_halfmoves += 1;
+        }
+        step_records.push((mover, gave_check));
+        keys.push((pos.squares, pos.side_to_move));
+    }
+
+    let final_key = *keys.last().expect("at least initial position");
+    let occ: Vec<usize> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, k)| if *k == final_key { Some(idx) } else { None })
+        .collect();
+    let repetition_count = occ.len() as u32;
+
+    let mut perpetual_check_violator = None;
+    let mut is_threefold_repetition = false;
+
+    if repetition_count >= 3 {
+        let first_idx = occ[0];
+        let cycle = &step_records[first_idx..];
+        let mut red_count = 0usize;
+        let mut red_all_check = true;
+        let mut black_count = 0usize;
+        let mut black_all_check = true;
+        for &(mover, chk) in cycle {
+            match mover {
+                Color::Red => {
+                    red_count += 1;
+                    if !chk {
+                        red_all_check = false;
+                    }
+                }
+                Color::Black => {
+                    black_count += 1;
+                    if !chk {
+                        black_all_check = false;
+                    }
+                }
+            }
+        }
+        let red_perpetual = red_count > 0 && red_all_check;
+        let black_perpetual = black_count > 0 && black_all_check;
+        if red_perpetual && !black_perpetual {
+            perpetual_check_violator = Some(Color::Red);
+        } else if black_perpetual && !red_perpetual {
+            perpetual_check_violator = Some(Color::Black);
+        } else {
+            is_threefold_repetition = true;
+        }
+    }
+
+    Ok(DrawRuleStatus {
+        repetition_count,
+        natural_halfmoves,
+        perpetual_check_violator,
+        is_draw_by_60_moves: natural_halfmoves >= 120,
+        is_threefold_repetition,
+    })
+}
+
+impl Position {
+    /// Validate setup legality: single king per palace, no facing kings, waiting side not in check,
+    /// piece quotas, and geometric constraints for advisors/elephants/pawns.
+    pub fn validate_setup(&self) -> Result<(), String> {
+        let mut red_counts = [0u8; 7];
+        let mut black_counts = [0u8; 7];
+        let kind_idx = |k: PieceKind| -> usize {
+            match k {
+                PieceKind::King => 0,
+                PieceKind::Advisor => 1,
+                PieceKind::Elephant => 2,
+                PieceKind::Knight => 3,
+                PieceKind::Rook => 4,
+                PieceKind::Cannon => 5,
+                PieceKind::Pawn => 6,
+            }
+        };
+
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let Some(piece) = self.get(sq) else {
+                    continue;
+                };
+                match piece.color {
+                    Color::Red => red_counts[kind_idx(piece.kind)] += 1,
+                    Color::Black => black_counts[kind_idx(piece.kind)] += 1,
+                }
+                match piece.kind {
+                    PieceKind::King if !Self::in_palace(piece.color, sq) => {
+                        return Err("将/帅必须位于九宫之内".into());
+                    }
+                    PieceKind::Advisor if !is_valid_advisor_square(piece.color, sq) => {
+                        return Err("仕/士位置不合法".into());
+                    }
+                    PieceKind::Elephant if !is_valid_elephant_square(piece.color, sq) => {
+                        return Err("相/象位置不合法或越过河界".into());
+                    }
+                    PieceKind::Pawn if !is_valid_pawn_square(piece.color, sq) => {
+                        return Err("未过河或倒退兵/卒位置不合法".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if red_counts[0] != 1 || black_counts[0] != 1 {
+            return Err("红帅与黑将必须各有一枚".into());
+        }
+        let limits = [1u8, 2, 2, 2, 2, 2, 5];
+        for (idx, &max_n) in limits.iter().enumerate() {
+            if red_counts[idx] > max_n || black_counts[idx] > max_n {
+                return Err("棋子数量超过象棋编制上限".into());
+            }
+        }
+        if self.kings_facing() {
+            return Err("将帅不可直接照面".into());
+        }
+        if self.in_check(self.side_to_move.opposite()) {
+            return Err("非行棋方不可处于被将军状态".into());
+        }
+        Ok(())
+    }
+
+    /// Format a legal move into standard Chinese WXF notation (`炮二平五`, `前车进二`, `二兵平五`).
+    pub fn format_wxf(&self, mv: Move) -> Result<String, String> {
+        if !self.legal_moves().contains(&mv) {
+            return Err(format!("illegal move {}", mv.to_uci()));
+        }
+        let piece = self
+            .get(mv.from)
+            .ok_or_else(|| format!("missing piece at {}", mv.from.to_uci()))?;
+        let us = self.side_to_move;
+        let road_of = |file: u8| -> u8 {
+            match us {
+                Color::Red => 9 - file,
+                Color::Black => file + 1,
+            }
+        };
+        let glyph = wxf_piece_glyph(piece);
+
+        let head = if matches!(piece.kind, PieceKind::Advisor | PieceKind::Elephant) {
+            let road_ch = format_wxf_numeral(us, road_of(mv.from.file))
+                .ok_or_else(|| "invalid file".to_string())?;
+            format!("{glyph}{road_ch}")
+        } else {
+            let mut by_file: [Vec<Square>; 9] = Default::default();
+            for rank in 0..RANKS {
+                for file in 0..FILES {
+                    let sq = Square::new(file, rank).unwrap();
+                    if let Some(p) = self.get(sq) {
+                        if p.color == us && p.kind == piece.kind {
+                            by_file[file as usize].push(sq);
+                        }
+                    }
+                }
+            }
+            let mut tandem_cols: Vec<Vec<Square>> = by_file
+                .into_iter()
+                .filter(|col| col.len() >= 2)
+                .map(|mut col| {
+                    col.sort_by(|a, b| match us {
+                        Color::Red => b.rank.cmp(&a.rank),
+                        Color::Black => a.rank.cmp(&b.rank),
+                    });
+                    col
+                })
+                .collect();
+
+            if !tandem_cols.iter().any(|c| c[0].file == mv.from.file) {
+                let road_ch = format_wxf_numeral(us, road_of(mv.from.file))
+                    .ok_or_else(|| "invalid file".to_string())?;
+                format!("{glyph}{road_ch}")
+            } else if tandem_cols.len() >= 2 {
+                // Multi-column tandem pawns: order columns ascending by road, then front-to-back.
+                tandem_cols.sort_by_key(|col| road_of(col[0].file));
+                let flat: Vec<Square> = tandem_cols.into_iter().flatten().collect();
+                let idx = flat
+                    .iter()
+                    .position(|sq| *sq == mv.from)
+                    .ok_or_else(|| "tandem pawn not found".to_string())?;
+                let ord = red_numeral((idx + 1) as u8)
+                    .ok_or_else(|| "too many tandem pawns".to_string())?;
+                format!("{ord}{glyph}")
+            } else {
+                let col = &tandem_cols[0];
+                let idx = col
+                    .iter()
+                    .position(|sq| *sq == mv.from)
+                    .ok_or_else(|| "tandem piece not found".to_string())?;
+                let pref = match col.len() {
+                    2 => {
+                        if idx == 0 {
+                            '前'
+                        } else {
+                            '后'
+                        }
+                    }
+                    3 => match idx {
+                        0 => '前',
+                        1 => '中',
+                        _ => '后',
+                    },
+                    _ => red_numeral((idx + 1) as u8)
+                        .ok_or_else(|| "too many pieces in file".to_string())?,
+                };
+                format!("{pref}{glyph}")
+            }
+        };
+
+        if mv.from.rank == mv.to.rank {
+            let to_ch = format_wxf_numeral(us, road_of(mv.to.file))
+                .ok_or_else(|| "invalid target file".to_string())?;
+            return Ok(format!("{head}平{to_ch}"));
+        }
+
+        let is_forward = match us {
+            Color::Red => mv.to.rank > mv.from.rank,
+            Color::Black => mv.to.rank < mv.from.rank,
+        };
+        let action = if is_forward { '进' } else { '退' };
+        let diagonal = matches!(
+            piece.kind,
+            PieceKind::Knight | PieceKind::Elephant | PieceKind::Advisor
+        );
+        let arg = if diagonal {
+            format_wxf_numeral(us, road_of(mv.to.file))
+                .ok_or_else(|| "invalid target file".to_string())?
+        } else {
+            let steps = mv.to.rank.abs_diff(mv.from.rank);
+            format_wxf_numeral(us, steps).ok_or_else(|| "invalid step count".to_string())?
+        };
+        Ok(format!("{head}{action}{arg}"))
+    }
+
+    /// Analyze immediate tactical threats posed by the waiting side (`side_to_move.opposite()`)
+    /// directly on the legal board without flipping `side_to_move`.
+    pub fn analyze_tactical_threats(&self) -> Vec<ThreatItem> {
+        let attacker_color = self.side_to_move.opposite();
+        let defender_color = self.side_to_move;
+        let mut sim_base = self.clone();
+        sim_base.side_to_move = attacker_color;
+
+        let mut items: Vec<ThreatItem> = Vec::new();
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let from = Square::new(file, rank).unwrap();
+                let Some(attacker) = self.get(from) else {
+                    continue;
+                };
+                if attacker.color != attacker_color {
+                    continue;
+                }
+                let mut pseudo = Vec::new();
+                self.gen_piece_moves(from, attacker, &mut pseudo);
+                for mv in pseudo {
+                    let Some(target) = self.get(mv.to) else {
+                        continue;
+                    };
+                    if target.color != defender_color {
+                        continue;
+                    }
+                    if target.kind == PieceKind::King {
+                        items.push(ThreatItem {
+                            from,
+                            to: mv.to,
+                            attacker,
+                            target,
+                            kind: "check",
+                            gain_cp: 10_000,
+                        });
+                        continue;
+                    }
+                    if !sim_base.is_legal_after(mv) {
+                        continue;
+                    }
+                    let mut after = sim_base.clone();
+                    after.apply_unchecked(mv);
+                    let defended = after.legal_moves().into_iter().any(|r| r.to == mv.to);
+                    let target_val = piece_material_cp(target, mv.to);
+                    let attacker_val = piece_material_cp(attacker, from);
+                    if !defended {
+                        items.push(ThreatItem {
+                            from,
+                            to: mv.to,
+                            attacker,
+                            target,
+                            kind: "hanging",
+                            gain_cp: target_val,
+                        });
+                    } else if target_val > attacker_val {
+                        items.push(ThreatItem {
+                            from,
+                            to: mv.to,
+                            attacker,
+                            target,
+                            kind: "unequal_trade",
+                            gain_cp: target_val - attacker_val,
+                        });
+                    }
+                }
+            }
+        }
+
+        items.sort_by(|a, b| {
+            b.gain_cp
+                .cmp(&a.gain_cp)
+                .then_with(|| a.from.file.cmp(&b.from.file))
+                .then_with(|| a.from.rank.cmp(&b.from.rank))
+                .then_with(|| a.to.file.cmp(&b.to.file))
+                .then_with(|| a.to.rank.cmp(&b.to.rank))
+        });
+
+        let mut deduped: Vec<ThreatItem> = Vec::with_capacity(items.len().min(8));
+        for item in items {
+            if deduped
+                .iter()
+                .any(|existing| existing.from == item.from && existing.to == item.to)
+            {
+                continue;
+            }
+            deduped.push(item);
+            if deduped.len() >= 8 {
+                break;
+            }
+        }
+        deduped
+    }
+
+    /// Parse standard Chinese WXF notation (e.g. `炮二平五`, `马8进7`, `前车进二`, `二兵平五`).
+    pub fn parse_wxf_move(&self, token: &str) -> Option<Move> {
+        let stripped = token.trim().trim_end_matches(['!', '?']);
+        let norm: Vec<char> = stripped.chars().map(normalize_wxf_char).collect();
+        if norm.len() != 4 {
+            return None;
+        }
+
+        let us = self.side_to_move;
+        let road_of = |file: u8| -> u8 {
+            match us {
+                Color::Red => 9 - file,
+                Color::Black => file + 1,
+            }
+        };
+
+        let (prefix, target_kind, road_val, action, arg_val) = if matches!(
+            norm[0],
+            '前' | '中' | '后' | '一' | '二' | '三' | '四' | '五'
+        ) && wxf_piece_kind(norm[1])
+            .is_some()
+        {
+            let kind = wxf_piece_kind(norm[1])?;
+            let action = norm[2];
+            let arg = parse_wxf_numeral(norm[3])?;
+            (Some(norm[0]), kind, None, action, arg)
+        } else {
+            let kind = wxf_piece_kind(norm[0])?;
+            let road = parse_wxf_numeral(norm[1])?;
+            let action = norm[2];
+            let arg = parse_wxf_numeral(norm[3])?;
+            (None, kind, Some(road), action, arg)
+        };
+
+        let candidate_squares: Vec<Square> = if let Some(pref) = prefix {
+            let mut by_file: [Vec<Square>; 9] = Default::default();
+            for rank in 0..RANKS {
+                for file in 0..FILES {
+                    let sq = Square::new(file, rank).unwrap();
+                    if let Some(p) = self.get(sq) {
+                        if p.color == us && p.kind == target_kind {
+                            by_file[file as usize].push(sq);
+                        }
+                    }
+                }
+            }
+            let mut multi: Vec<Square> = Vec::new();
+            let mut tandem_cols: Vec<Vec<Square>> = by_file
+                .into_iter()
+                .filter(|col| col.len() >= 2)
+                .map(|mut col| {
+                    col.sort_by(|a, b| match us {
+                        Color::Red => b.rank.cmp(&a.rank),
+                        Color::Black => a.rank.cmp(&b.rank),
+                    });
+                    col
+                })
+                .collect();
+            if tandem_cols.len() >= 2 && matches!(pref, '一' | '二' | '三' | '四' | '五') {
+                tandem_cols.sort_by_key(|col| road_of(col[0].file));
+                let flat: Vec<Square> = tandem_cols.into_iter().flatten().collect();
+                let ord_idx = match pref {
+                    '一' => 0,
+                    '二' => 1,
+                    '三' => 2,
+                    '四' => 3,
+                    '五' => 4,
+                    _ => unreachable!(),
+                };
+                if let Some(sq) = flat.get(ord_idx).copied() {
+                    multi.push(sq);
+                }
+            } else {
+                for col in tandem_cols {
+                    let pick = match (pref, col.len()) {
+                        ('前', _) => col.first().copied(),
+                        ('后', _) => col.last().copied(),
+                        ('中', 3) => col.get(1).copied(),
+                        ('一', _) => col.first().copied(),
+                        ('二', _) => col.get(1).copied(),
+                        ('三', _) => col.get(2).copied(),
+                        ('四', _) => col.get(3).copied(),
+                        ('五', _) => col.get(4).copied(),
+                        _ => None,
+                    };
+                    if let Some(sq) = pick {
+                        multi.push(sq);
+                    }
+                }
+            }
+            multi
+        } else {
+            let want_road = road_val?;
+            let want_file = match us {
+                Color::Red => 9u8.checked_sub(want_road)?,
+                Color::Black => want_road.checked_sub(1)?,
+            };
+            if want_file >= FILES {
+                return None;
+            }
+            let mut cols = Vec::new();
+            for rank in 0..RANKS {
+                let sq = Square::new(want_file, rank).unwrap();
+                if let Some(p) = self.get(sq) {
+                    if p.color == us && p.kind == target_kind {
+                        cols.push(sq);
+                    }
+                }
+            }
+            cols
+        };
+
+        for mv in self.legal_moves() {
+            if !candidate_squares.contains(&mv.from) {
+                continue;
+            }
+            match action {
+                '平' => {
+                    if mv.from.rank == mv.to.rank && road_of(mv.to.file) == arg_val {
+                        return Some(mv);
+                    }
+                }
+                '进' | '退' => {
+                    let is_forward = match us {
+                        Color::Red => mv.to.rank > mv.from.rank,
+                        Color::Black => mv.to.rank < mv.from.rank,
+                    };
+                    if mv.to.rank == mv.from.rank || (action == '进') != is_forward {
+                        continue;
+                    }
+                    let diagonal = matches!(
+                        target_kind,
+                        PieceKind::Knight | PieceKind::Elephant | PieceKind::Advisor
+                    );
+                    if diagonal {
+                        if mv.from.file != mv.to.file && road_of(mv.to.file) == arg_val {
+                            return Some(mv);
+                        }
+                    } else if mv.from.file == mv.to.file
+                        && mv.to.rank.abs_diff(mv.from.rank) == arg_val
+                    {
+                        return Some(mv);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
 fn offset(from: Square, df: i8, dr: i8) -> Option<Square> {
     let file = from.file as i8 + df;
     let rank = from.rank as i8 + dr;
@@ -569,5 +1249,169 @@ mod tests {
             let again = Position::from_fen(&pos.to_fen()).unwrap();
             assert_eq!(pos.side_to_move, again.side_to_move);
         }
+    }
+
+    #[test]
+    fn parse_wxf_standard_and_tandem_moves() {
+        let pos = Position::start();
+        assert_eq!(
+            pos.parse_wxf_move("炮二平五")
+                .map(|m| m.to_uci())
+                .as_deref(),
+            Some("h2e2")
+        );
+        let mut after_red = pos.clone();
+        after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        assert_eq!(
+            after_red
+                .parse_wxf_move("马8进7")
+                .map(|m| m.to_uci())
+                .as_deref(),
+            Some("h9g7")
+        );
+
+        // Two red rooks on file 'a' (road 九): a3 (rank 3, front) and a1 (rank 1, back)
+        let fen = "3k5/9/9/9/9/9/R8/9/R8/4K4 w - - 0 1";
+        let tandem = Position::from_fen(fen).unwrap();
+        assert_eq!(
+            tandem
+                .parse_wxf_move("前车进二")
+                .map(|m| m.to_uci())
+                .as_deref(),
+            Some("a3a5")
+        );
+        assert_eq!(
+            tandem
+                .parse_wxf_move("后车进一")
+                .map(|m| m.to_uci())
+                .as_deref(),
+            Some("a1a2")
+        );
+    }
+
+    #[test]
+    fn analyze_tactical_threats_handles_check_without_flipping_fen() {
+        // Black is in check from Red rook at e8 AND Red threatens undefended Black knight at a5.
+        let fen = "4k4/4R4/9/9/n8/9/9/9/9/4K4 b - - 0 1";
+        let pos = Position::from_fen(fen).unwrap();
+        let threats = pos.analyze_tactical_threats();
+        assert!(!threats.is_empty());
+        assert_eq!(threats[0].kind, "check");
+        assert_eq!(threats[0].from.to_uci(), "e8");
+        assert_eq!(threats[0].to.to_uci(), "e9");
+    }
+
+    #[test]
+    fn validate_setup_checks_quotas_geometry_and_checks() {
+        assert!(Position::start().validate_setup().is_ok());
+
+        // Facing kings
+        let facing = Position::from_fen("4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1").unwrap();
+        assert!(facing.validate_setup().is_err());
+
+        // Waiting side already in check (Black to move, Red king in check? Flip: Red to move, Black in check)
+        let waiting_check = Position::from_fen("4k4/4R4/9/9/9/9/9/9/9/3K5 w - - 0 1").unwrap();
+        assert!(waiting_check.validate_setup().is_err());
+
+        // Red elephant crossed river (c5 -> rank 5)
+        let bad_elephant = Position::from_fen("4k4/9/9/9/2B6/9/9/9/9/3K5 w - - 0 1").unwrap();
+        assert!(bad_elephant.validate_setup().is_err());
+
+        // Red advisor on wrong square inside palace (d1 is rank 1 file 3, invalid for advisor)
+        let bad_advisor = Position::from_fen("4k4/9/9/9/9/9/9/9/3A5/3K5 w - - 0 1").unwrap();
+        assert!(bad_advisor.validate_setup().is_err());
+
+        // Uncrossed Red pawn on file b (odd file 1, rank 3)
+        let bad_pawn = Position::from_fen("4k4/9/9/9/9/9/1P7/9/9/3K5 w - - 0 1").unwrap();
+        assert!(bad_pawn.validate_setup().is_err());
+    }
+
+    #[test]
+    fn format_wxf_roundtrips_standard_tandem_and_multi_column_pawns() {
+        let pos = Position::start();
+        let m1 = Move::from_uci("h2e2").unwrap();
+        let wxf1 = pos.format_wxf(m1).unwrap();
+        assert_eq!(wxf1, "炮二平五");
+        assert_eq!(pos.parse_wxf_move(&wxf1), Some(m1));
+
+        // 2-rook tandem
+        let fen2 = "3k5/9/9/9/9/9/R8/9/R8/4K4 w - - 0 1";
+        let p2 = Position::from_fen(fen2).unwrap();
+        for uci in ["a3a5", "a1a2"] {
+            let mv = Move::from_uci(uci).unwrap();
+            let s = p2.format_wxf(mv).unwrap();
+            assert_eq!(p2.parse_wxf_move(&s), Some(mv), "failed roundtrip {s}");
+        }
+
+        // 3-pawn tandem on file 'e': Front (e7), Middle (e6), Back (e5)
+        let fen3 = "3k5/9/4P4/4P4/4P4/9/9/9/9/4K4 w - - 0 1";
+        let p3 = Position::from_fen(fen3).unwrap();
+        assert_eq!(
+            p3.format_wxf(Move::from_uci("e7e8").unwrap()).unwrap(),
+            "前兵进一"
+        );
+        assert_eq!(
+            p3.format_wxf(Move::from_uci("e6d6").unwrap()).unwrap(),
+            "中兵平六"
+        );
+        assert_eq!(
+            p3.format_wxf(Move::from_uci("e5d5").unwrap()).unwrap(),
+            "后兵平六"
+        );
+
+        // Multi-column tandem pawns (2 on road 二 / file 'h', 2 on road 四 / file 'f')
+        let fen_multi = "3k5/9/5P1P1/5P1P1/9/9/9/9/9/4K4 w - - 0 1";
+        let pm = Position::from_fen(fen_multi).unwrap();
+        for uci in ["h7h8", "h6i6", "f7f8", "f6e6"] {
+            let mv = Move::from_uci(uci).unwrap();
+            let s = pm.format_wxf(mv).unwrap();
+            assert_eq!(pm.parse_wxf_move(&s), Some(mv), "multi-col roundtrip {s}");
+        }
+    }
+
+    #[test]
+    fn adjudicate_history_detects_perpetual_check_and_60_move_draw() {
+        // Perpetual check by Red Rook2 between d6 and e6 while Rook1 locks rank 8.
+        let fen_perp = "4ka3/R8/9/3R5/9/9/9/9/9/5K3 w - - 0 1";
+        let pos_perp = Position::from_fen(fen_perp).unwrap();
+        assert!(pos_perp.validate_setup().is_ok());
+        let cycle: Vec<Move> = [
+            "d6e6", "e9d9", "e6d6", "d9e9", "d6e6", "e9d9", "e6d6", "d9e9",
+        ]
+        .into_iter()
+        .map(|u| Move::from_uci(u).unwrap())
+        .collect();
+        let st = adjudicate_history(&pos_perp, &cycle).unwrap();
+        assert_eq!(st.repetition_count, 3);
+        assert_eq!(st.perpetual_check_violator, Some(Color::Red));
+        assert!(!st.is_threefold_repetition);
+        // Only the 4 non-checking Black escapes count toward natural halfmoves.
+        assert_eq!(st.natural_halfmoves, 4);
+
+        // Non-checking threefold repetition -> mutual draw.
+        let fen_draw = "4k4/9/9/9/9/9/9/9/9/3K5 w - - 0 1";
+        let pos_draw = Position::from_fen(fen_draw).unwrap();
+        let quiet_rep: Vec<Move> = [
+            "d0d1", "e9e8", "d1d0", "e8e9", "d0d1", "e9e8", "d1d0", "e8e9",
+        ]
+        .into_iter()
+        .map(|u| Move::from_uci(u).unwrap())
+        .collect();
+        let st_draw = adjudicate_history(&pos_draw, &quiet_rep).unwrap();
+        assert_eq!(st_draw.repetition_count, 3);
+        assert_eq!(st_draw.perpetual_check_violator, None);
+        assert!(st_draw.is_threefold_repetition);
+
+        // 120 quiet halfmoves without capture or check -> 60-move draw.
+        let mut simple_120 = Vec::with_capacity(120);
+        for _ in 0..30 {
+            simple_120.push(Move::from_uci("d0d1").unwrap());
+            simple_120.push(Move::from_uci("e9e8").unwrap());
+            simple_120.push(Move::from_uci("d1d0").unwrap());
+            simple_120.push(Move::from_uci("e8e9").unwrap());
+        }
+        let st_60 = adjudicate_history(&pos_draw, &simple_120).unwrap();
+        assert_eq!(st_60.natural_halfmoves, 120);
+        assert!(st_60.is_draw_by_60_moves);
     }
 }

@@ -1,47 +1,414 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use xq_cloudbook::{query_board_at, CloudQueryResult, DEFAULT_CLOUD_ADDR};
 use xq_pgn::Game;
 use xq_rules::{Move, Position, START_FEN};
-use xq_uci_host_desktop::{engine_dir, resolve_engine, EngineConfig, EngineHost};
-use xq_uci_wire::{EngineLine, EngineOption, Score};
+use xq_uci_host_desktop::{
+    engine_dir, resolve_engine, EngineConfig, EngineControl, EngineHost, EngineProtocol,
+};
+use xq_uci_wire::{EngineLine, EngineOption, Score, ScoreBound};
 
-pub struct EngineState {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotId {
+    Primary,
+    Secondary,
+}
+
+impl SlotId {
+    fn as_str(self) -> &'static str {
+        match self {
+            SlotId::Primary => "primary",
+            SlotId::Secondary => "secondary",
+        }
+    }
+
+    fn info_event(self) -> &'static str {
+        match self {
+            SlotId::Primary => "engine://info",
+            SlotId::Secondary => "engine://secondary-info",
+        }
+    }
+
+    fn bestmove_event(self) -> &'static str {
+        match self {
+            SlotId::Primary => "engine://bestmove",
+            SlotId::Secondary => "engine://secondary-bestmove",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SlotId::Primary => "主引擎",
+            SlotId::Secondary => "第二引擎",
+        }
+    }
+}
+
+pub struct EngineSlot {
+    pub slot: SlotId,
     pub host: Mutex<Option<EngineHost>>,
+    pub ctrl: Mutex<Option<EngineControl>>,
     /// Bumped to cancel in-flight stream loops.
     pub stream_gen: AtomicU64,
-    /// User-configured engine binary (prefs / dialog).
     pub program: Mutex<Option<PathBuf>>,
     pub working_dir: Mutex<Option<PathBuf>>,
     pub eval_file: Mutex<Option<String>>,
-    /// Optional second process. Never downloaded; only a user-supplied path.
-    pub secondary_host: Mutex<Option<EngineHost>>,
-    pub secondary_program: Mutex<Option<PathBuf>>,
-    pub secondary_stream_gen: AtomicU64,
-    /// `id name` captured after the primary host's handshake.
+    pub protocol_pref: Mutex<Option<EngineProtocol>>,
+    pub detected_protocol: Mutex<Option<EngineProtocol>>,
     pub engine_name: Mutex<Option<String>>,
+}
+
+impl EngineSlot {
+    fn new(slot: SlotId) -> Self {
+        Self {
+            slot,
+            host: Mutex::new(None),
+            ctrl: Mutex::new(None),
+            stream_gen: AtomicU64::new(0),
+            program: Mutex::new(None),
+            working_dir: Mutex::new(None),
+            eval_file: Mutex::new(None),
+            protocol_pref: Mutex::new(None),
+            detected_protocol: Mutex::new(None),
+            engine_name: Mutex::new(None),
+        }
+    }
+
+    fn configured_program(&self) -> Option<PathBuf> {
+        self.program
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|p| p.exists())
+    }
+
+    fn resolve_program(&self) -> Result<PathBuf, String> {
+        let explicit = self.configured_program();
+        match self.slot {
+            SlotId::Primary => resolve_engine(explicit.as_deref()).ok_or_else(|| {
+                "未找到引擎。请在「配置引擎」中选择可执行文件，或设置 XIANGQIX_ENGINE。".to_string()
+            }),
+            SlotId::Secondary => explicit.ok_or_else(|| {
+                "未配置第二引擎。请在设置中选择本机可执行文件，不会自动下载。".to_string()
+            }),
+        }
+    }
+
+    fn shutdown(&self) {
+        self.stream_gen.fetch_add(1, Ordering::SeqCst);
+        stop_ctrl(&self.ctrl);
+        if let Ok(mut guard) = self.ctrl.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.host.lock() {
+            if let Some(old) = guard.take() {
+                let _ = old.quit();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ResourceBudget {
+    pub threads: Option<u32>,
+    pub hash_mb: Option<u32>,
+    pub split_on_dual: bool,
+}
+
+impl Default for ResourceBudget {
+    fn default() -> Self {
+        Self {
+            threads: None,
+            hash_mb: None,
+            split_on_dual: true,
+        }
+    }
+}
+
+pub struct EngineState {
+    pub primary: EngineSlot,
+    pub secondary: EngineSlot,
+    pub budget: Mutex<ResourceBudget>,
+    pub dual_active: AtomicBool,
+    pub last_was_split: AtomicBool,
 }
 
 impl Default for EngineState {
     fn default() -> Self {
         Self {
-            host: Mutex::new(None),
-            stream_gen: AtomicU64::new(0),
-            program: Mutex::new(None),
-            working_dir: Mutex::new(None),
-            eval_file: Mutex::new(None),
-            secondary_host: Mutex::new(None),
-            secondary_program: Mutex::new(None),
-            secondary_stream_gen: AtomicU64::new(0),
-            engine_name: Mutex::new(None),
+            primary: EngineSlot::new(SlotId::Primary),
+            secondary: EngineSlot::new(SlotId::Secondary),
+            budget: Mutex::new(ResourceBudget::default()),
+            dual_active: AtomicBool::new(false),
+            last_was_split: AtomicBool::new(false),
         }
     }
+}
+
+fn stop_ctrl(ctrl_lock: &Mutex<Option<EngineControl>>) {
+    let ctrl = ctrl_lock.lock().ok().and_then(|g| g.clone());
+    if let Some(c) = ctrl {
+        let _ = c.stop();
+    }
+}
+
+fn protocol_to_str(proto: EngineProtocol) -> &'static str {
+    match proto {
+        EngineProtocol::Uci => "uci",
+        EngineProtocol::Ucci => "ucci",
+    }
+}
+
+fn parse_protocol_pref(raw: Option<&str>) -> Result<Option<EngineProtocol>, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(v) if v.eq_ignore_ascii_case("auto") => Ok(None),
+        Some(v) if v.eq_ignore_ascii_case("uci") => Ok(Some(EngineProtocol::Uci)),
+        Some(v) if v.eq_ignore_ascii_case("ucci") => Ok(Some(EngineProtocol::Ucci)),
+        Some(other) => Err(format!("不支持的引擎协议：{other}")),
+    }
+}
+
+fn protocol_pref_str(pref: Option<EngineProtocol>) -> String {
+    match pref {
+        None => "auto".into(),
+        Some(p) => protocol_to_str(p).into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuotaAllocation {
+    threads: Option<u32>,
+    hash_mb: Option<u32>,
+    is_split: bool,
+}
+
+fn compute_slot_allocation(
+    budget: &ResourceBudget,
+    dual_active: bool,
+    was_split: bool,
+    logical_cpus: u32,
+) -> QuotaAllocation {
+    let cpus = logical_cpus.max(1);
+    if dual_active && budget.split_on_dual {
+        let base_t = budget.threads.unwrap_or(cpus).max(1);
+        let base_h = budget.hash_mb.unwrap_or(256).max(32);
+        return QuotaAllocation {
+            threads: Some((base_t / 2).max(1)),
+            hash_mb: Some((base_h / 2).max(32)),
+            is_split: true,
+        };
+    }
+    if was_split {
+        return QuotaAllocation {
+            threads: Some(budget.threads.unwrap_or(cpus).max(1)),
+            hash_mb: Some(budget.hash_mb.unwrap_or(256).max(32)),
+            is_split: false,
+        };
+    }
+    QuotaAllocation {
+        threads: budget.threads.map(|t| t.max(1)),
+        hash_mb: budget.hash_mb.map(|h| h.max(16)),
+        is_split: false,
+    }
+}
+
+impl EngineState {
+    pub(crate) fn slot(&self, id: SlotId) -> &EngineSlot {
+        match id {
+            SlotId::Primary => &self.primary,
+            SlotId::Secondary => &self.secondary,
+        }
+    }
+
+    /// Gracefully stop and quit all running engine child processes (used on app exit).
+    pub fn shutdown_all(&self) {
+        self.primary.shutdown();
+        self.secondary.shutdown();
+    }
+
+    pub(crate) fn configure_slot_sync(
+        &self,
+        id: SlotId,
+        args: EngineConfigArgs,
+    ) -> Result<EngineConfigDto, String> {
+        let slot = self.slot(id);
+        let path = PathBuf::from(args.path.trim());
+        if !path.exists() {
+            return Err(format!(
+                "{}路径不存在：{}",
+                slot.slot.label(),
+                path.display()
+            ));
+        }
+        let proto_pref = if let Some(ref p) = args.protocol {
+            parse_protocol_pref(Some(p))?
+        } else {
+            *slot.protocol_pref.lock().map_err(|e| e.to_string())?
+        };
+        *slot.program.lock().map_err(|e| e.to_string())? = Some(path.clone());
+        *slot.working_dir.lock().map_err(|e| e.to_string())? = args
+            .working_dir
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(engine_dir(&path)));
+        *slot.eval_file.lock().map_err(|e| e.to_string())? = args
+            .eval_file
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        *slot.protocol_pref.lock().map_err(|e| e.to_string())? = proto_pref;
+        slot.shutdown();
+        *slot.engine_name.lock().map_err(|e| e.to_string())? = None;
+        *slot.detected_protocol.lock().map_err(|e| e.to_string())? = None;
+        read_slot_config_dto(slot)
+    }
+
+    fn current_allocation(&self) -> Result<QuotaAllocation, String> {
+        let budget = self.budget.lock().map_err(|e| e.to_string())?.clone();
+        let dual_active = self.dual_active.load(Ordering::SeqCst);
+        let was_split = self.last_was_split.load(Ordering::SeqCst);
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        Ok(compute_slot_allocation(
+            &budget,
+            dual_active,
+            was_split,
+            cpus,
+        ))
+    }
+
+    fn apply_allocation_to_running_slot(&self, id: SlotId, alloc: QuotaAllocation) {
+        let slot = self.slot(id);
+        let Ok(mut guard) = slot.host.lock() else {
+            return;
+        };
+        let Some(host) = guard.as_mut() else {
+            return;
+        };
+        if let Some(t) = alloc.threads {
+            let _ = host.set_option("Threads", &t.to_string());
+        }
+        if let Some(h) = alloc.hash_mb {
+            let _ = host.set_option("Hash", &h.to_string());
+        }
+    }
+}
+
+fn read_slot_config_dto(slot: &EngineSlot) -> Result<EngineConfigDto, String> {
+    let path = slot
+        .program
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let working_dir = slot
+        .working_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let eval_file = slot.eval_file.lock().map_err(|e| e.to_string())?.clone();
+    let explicit = slot.configured_program();
+    let resolved = match slot.slot {
+        SlotId::Primary => resolve_engine(explicit.as_deref()).map(|p| p.display().to_string()),
+        SlotId::Secondary => explicit.map(|p| p.display().to_string()),
+    };
+    let available = resolved.is_some();
+    let engine_name = slot.engine_name.lock().map_err(|e| e.to_string())?.clone();
+    let proto_pref = *slot.protocol_pref.lock().map_err(|e| e.to_string())?;
+    let detected = *slot.detected_protocol.lock().map_err(|e| e.to_string())?;
+    Ok(EngineConfigDto {
+        path,
+        working_dir,
+        eval_file,
+        resolved,
+        available,
+        engine_name,
+        protocol: protocol_pref_str(proto_pref),
+        detected_protocol: detected.map(|p| protocol_to_str(p).to_string()),
+    })
+}
+
+pub(crate) fn configured_program(state: &EngineState) -> Option<PathBuf> {
+    state.primary.configured_program()
+}
+
+fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
+    let slot = state.slot(id);
+    let program = slot.resolve_program()?;
+    let work = slot
+        .working_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| engine_dir(&program));
+    let eval = slot.eval_file.lock().map_err(|e| e.to_string())?.clone();
+    let proto_pref = *slot.protocol_pref.lock().map_err(|e| e.to_string())?;
+    let alloc = state.current_allocation()?;
+
+    let mut cfg = EngineConfig::new(program.clone());
+    cfg.working_dir = Some(work);
+    cfg.protocol_preference = proto_pref;
+
+    slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+    stop_ctrl(&slot.ctrl);
+
+    let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
+    if let Some(old) = guard.take() {
+        let _ = old.quit();
+    }
+    if let Ok(mut c) = slot.ctrl.lock() {
+        *c = None;
+    }
+
+    let mut host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
+    if let Some(ef) = eval {
+        if !ef.is_empty() {
+            let _ = host.set_option("EvalFile", &ef);
+        }
+    }
+    if let Some(t) = alloc.threads {
+        let _ = host.set_option("Threads", &t.to_string());
+    }
+    if let Some(h) = alloc.hash_mb {
+        let _ = host.set_option("Hash", &h.to_string());
+    }
+
+    let ctrl = host.control();
+    let engine_name = host.engine_name().map(str::to_string);
+    let detected = host.protocol();
+    *guard = Some(host);
+    *slot.ctrl.lock().map_err(|e| e.to_string())? = Some(ctrl);
+    *slot.engine_name.lock().map_err(|e| e.to_string())? = engine_name;
+    *slot.detected_protocol.lock().map_err(|e| e.to_string())? = Some(detected);
+    state.last_was_split.store(alloc.is_split, Ordering::SeqCst);
+    Ok(format!(
+        "started {} ({})",
+        program.display(),
+        protocol_to_str(detected)
+    ))
+}
+
+fn ensure_slot(state: &EngineState, id: SlotId) -> Result<(), String> {
+    let slot = state.slot(id);
+    let need = {
+        let guard = slot.host.lock().map_err(|e| e.to_string())?;
+        guard.is_none()
+    };
+    if need {
+        start_slot(state, id)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Serialize)]
@@ -51,7 +418,7 @@ pub struct AnalysisLineDto {
     pub seldepth: u32,
     pub score_cp: i32,
     pub nodes: u64,
-    /// Raw UCI `nps` from the engine; `None`/0 means the engine did not send it.
+    /// Raw UCI/UCCI `nps` from the engine; `None`/0 means the engine did not send it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +438,10 @@ pub struct AnalysisResultDto {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamInfoEvent {
+    pub slot: String,
+    pub gen: u64,
+    pub fen: String,
+    pub protocol: String,
     pub lines: Vec<AnalysisLineDto>,
     pub hashfull: Option<u32>,
 }
@@ -78,8 +449,29 @@ pub struct StreamInfoEvent {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamBestmoveEvent {
+    pub slot: String,
+    pub gen: u64,
+    pub fen: String,
     pub bestmove: String,
     pub ponder: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineErrorEvent {
+    pub slot: String,
+    pub gen: u64,
+    pub fen: String,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreatDto {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub gain_cp: i32,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +497,24 @@ pub struct EngineConfigArgs {
     pub path: String,
     pub working_dir: Option<String>,
     pub eval_file: Option<String>,
+    pub protocol: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceBudgetArgs {
+    pub threads: Option<u32>,
+    pub hash_mb: Option<u32>,
+    pub split_on_dual: bool,
+    pub dual_active: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceBudgetResult {
+    pub threads_per_slot: Option<u32>,
+    pub hash_mb_per_slot: Option<u32>,
+    pub is_split: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -115,61 +525,10 @@ pub struct EngineConfigDto {
     pub eval_file: Option<String>,
     pub resolved: Option<String>,
     pub available: bool,
-    /// UCI `id name` captured after the host started; None before first analysis.
+    /// UCI/UCCI `id name` captured after the host started; None before first analysis.
     pub engine_name: Option<String>,
-}
-
-pub(crate) fn configured_program(state: &EngineState) -> Option<PathBuf> {
-    state
-        .program
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .filter(|p| p.exists())
-}
-
-fn start_host(state: &EngineState) -> Result<String, String> {
-    let explicit = configured_program(state);
-    let program = resolve_engine(explicit.as_deref()).ok_or_else(|| {
-        "未找到引擎。请在「配置引擎」中选择可执行文件，或设置 XIANGQIX_ENGINE。".to_string()
-    })?;
-    let work = state
-        .working_dir
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| engine_dir(&program));
-    let eval = state.eval_file.lock().map_err(|e| e.to_string())?.clone();
-
-    let mut cfg = EngineConfig::new(program.clone());
-    cfg.working_dir = Some(work);
-
-    let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-    if let Some(old) = guard.take() {
-        let _ = old.quit();
-    }
-    let mut host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
-    if let Some(ef) = eval {
-        if !ef.is_empty() {
-            let _ = host.set_option("EvalFile", &ef);
-        }
-    }
-    let engine_name = host.engine_name().map(str::to_string);
-    *guard = Some(host);
-    *state.engine_name.lock().map_err(|e| e.to_string())? = engine_name;
-    Ok(format!("started {}", program.display()))
-}
-
-fn ensure_host(state: &EngineState) -> Result<(), String> {
-    let need = {
-        let guard = state.host.lock().map_err(|e| e.to_string())?;
-        guard.is_none()
-    };
-    if need {
-        start_host(state)?;
-    }
-    Ok(())
+    pub protocol: String,
+    pub detected_protocol: Option<String>,
 }
 
 fn score_to_cp(score: Option<Score>) -> i32 {
@@ -186,10 +545,6 @@ fn score_to_cp(score: Option<Score>) -> i32 {
     }
 }
 
-fn drain_pending(host: &mut EngineHost) {
-    while let Ok(Some(_)) = host.poll_line(Duration::from_millis(5)) {}
-}
-
 fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto>, Option<u32>) {
     let mut best_by_pv: Vec<Option<xq_uci_wire::Info>> = vec![None; multipv as usize];
     let mut hashfull = None;
@@ -199,6 +554,26 @@ fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto
         }
         let idx = info.multipv.unwrap_or(1).saturating_sub(1) as usize;
         if idx < best_by_pv.len() {
+            if let Some(prev) = &best_by_pv[idx] {
+                let prev_exact = !matches!(
+                    prev.bound,
+                    Some(ScoreBound::Lowerbound | ScoreBound::Upperbound)
+                );
+                let new_bound = matches!(
+                    info.bound,
+                    Some(ScoreBound::Lowerbound | ScoreBound::Upperbound)
+                );
+                let new_depth = info.depth.unwrap_or(0);
+                let prev_depth = prev.depth.unwrap_or(0);
+                if prev_exact
+                    && prev.pv.len() > 1
+                    && new_bound
+                    && new_depth <= prev_depth
+                    && info.pv.len() <= 1
+                {
+                    continue;
+                }
+            }
             best_by_pv[idx] = Some(info.clone());
         }
     }
@@ -233,86 +608,85 @@ pub fn engine_status(state: State<'_, Arc<EngineState>>) -> Result<String, Strin
 
 #[tauri::command]
 pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineConfigDto, String> {
-    let path = state
-        .program
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .map(|p| p.display().to_string());
-    let working_dir = state
-        .working_dir
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .map(|p| p.display().to_string());
-    let eval_file = state.eval_file.lock().map_err(|e| e.to_string())?.clone();
-    let explicit = configured_program(&state);
-    let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
-    let available = resolved.is_some();
-    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
-    Ok(EngineConfigDto {
-        path,
-        working_dir,
-        eval_file,
-        resolved,
-        available,
-        engine_name,
-    })
+    read_slot_config_dto(&state.primary)
 }
 
 #[tauri::command]
-pub fn engine_set_config(
+pub async fn engine_set_config(
     state: State<'_, Arc<EngineState>>,
     args: EngineConfigArgs,
 ) -> Result<EngineConfigDto, String> {
-    let path = PathBuf::from(args.path.trim());
-    if !path.exists() {
-        return Err(format!("引擎路径不存在：{}", path.display()));
-    }
-    *state.program.lock().map_err(|e| e.to_string())? = Some(path.clone());
-    *state.working_dir.lock().map_err(|e| e.to_string())? = args
-        .working_dir
-        .as_ref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(engine_dir(&path)));
-    *state.eval_file.lock().map_err(|e| e.to_string())? = args
-        .eval_file
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    // Force restart on next ensure
-    state.stream_gen.fetch_add(1, Ordering::SeqCst);
-    {
-        let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = guard.take() {
-            let _ = old.quit();
-        }
-    }
-    // Cached `id name` belongs to the previous binary; refresh on next start.
-    *state.engine_name.lock().map_err(|e| e.to_string())? = None;
-    let explicit = configured_program(&state);
-    let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
-    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
-    Ok(EngineConfigDto {
-        path: Some(path.display().to_string()),
-        working_dir: state
-            .working_dir
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .map(|p| p.display().to_string()),
-        eval_file: state.eval_file.lock().map_err(|e| e.to_string())?.clone(),
-        available: resolved.is_some(),
-        resolved,
-        engine_name,
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc.configure_slot_sync(SlotId::Primary, args)
     })
+    .await
+    .map_err(|e| format!("更新引擎配置失败：{e}"))?
+}
+
+#[tauri::command]
+pub fn engine_get_secondary_config(
+    state: State<'_, Arc<EngineState>>,
+) -> Result<EngineConfigDto, String> {
+    read_slot_config_dto(&state.secondary)
+}
+
+#[tauri::command]
+pub async fn engine_set_secondary_config(
+    state: State<'_, Arc<EngineState>>,
+    args: EngineConfigArgs,
+) -> Result<EngineConfigDto, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc.configure_slot_sync(SlotId::Secondary, args)
+    })
+    .await
+    .map_err(|e| format!("更新第二引擎配置失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn engine_set_resource_budget(
+    state: State<'_, Arc<EngineState>>,
+    args: ResourceBudgetArgs,
+) -> Result<ResourceBudgetResult, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let was_split = state_arc.last_was_split.load(Ordering::SeqCst);
+        {
+            let mut b = state_arc.budget.lock().map_err(|e| e.to_string())?;
+            b.threads = args.threads.filter(|&t| t > 0);
+            b.hash_mb = args.hash_mb.filter(|&h| h > 0);
+            b.split_on_dual = args.split_on_dual;
+        }
+        state_arc
+            .dual_active
+            .store(args.dual_active, Ordering::SeqCst);
+        let budget = state_arc.budget.lock().map_err(|e| e.to_string())?.clone();
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        let alloc = compute_slot_allocation(&budget, args.dual_active, was_split, cpus);
+        state_arc
+            .last_was_split
+            .store(alloc.is_split, Ordering::SeqCst);
+        state_arc.apply_allocation_to_running_slot(SlotId::Primary, alloc);
+        if args.dual_active {
+            state_arc.apply_allocation_to_running_slot(SlotId::Secondary, alloc);
+        }
+        Ok(ResourceBudgetResult {
+            threads_per_slot: alloc.threads,
+            hash_mb_per_slot: alloc.hash_mb,
+            is_split: alloc.is_split,
+        })
+    })
+    .await
+    .map_err(|e| format!("更新引擎算力配额失败：{e}"))?
 }
 
 #[tauri::command]
 pub fn engine_pick_binary() -> Result<Option<String>, String> {
     let picked = rfd::FileDialog::new()
-        .set_title("选择 UCI 引擎可执行文件")
+        .set_title("选择 UCI / UCCI 引擎可执行文件")
         .pick_file();
     Ok(picked.map(|p| p.display().to_string()))
 }
@@ -329,7 +703,7 @@ pub fn engine_pick_eval_file() -> Result<Option<String>, String> {
 #[tauri::command]
 pub async fn engine_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
     let state_arc = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || start_host(&state_arc))
+    tauri::async_runtime::spawn_blocking(move || start_slot(&state_arc, SlotId::Primary))
         .await
         .map_err(|e| format!("启动引擎任务失败：{e}"))?
 }
@@ -340,8 +714,8 @@ pub async fn engine_options(
 ) -> Result<Vec<EngineOption>, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_host(&state_arc)?;
-        let guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        ensure_slot(&state_arc, SlotId::Primary)?;
+        let guard = state_arc.primary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_ref().ok_or("engine not started")?;
         Ok(host.listed_options().to_vec())
     })
@@ -356,14 +730,215 @@ pub async fn engine_set_option(
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_host(&state_arc)?;
-        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        ensure_slot(&state_arc, SlotId::Primary)?;
+        let mut guard = state_arc.primary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("engine not started")?;
         host.set_option(&args.name, &args.value)
             .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("设置引擎选项任务失败：{e}"))?
+}
+
+struct StreamLoopConfig {
+    slot_id: SlotId,
+    gen: u64,
+    fen: String,
+    multipv: u32,
+    protocol: String,
+}
+
+fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfig) {
+    let StreamLoopConfig {
+        slot_id,
+        gen,
+        fen,
+        multipv,
+        protocol,
+    } = cfg;
+    let slot = state.slot(slot_id);
+    let slot_name = slot_id.as_str();
+    let info_event = slot_id.info_event();
+    let bestmove_event = slot_id.bestmove_event();
+
+    let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
+    let mut dirty = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut last_emitted_depth: u32 = 0;
+
+    let flush_emit = |latest: &[xq_uci_wire::Info],
+                      dirty: &mut bool,
+                      last_emit: &mut Option<Instant>,
+                      last_emitted_depth: &mut u32| {
+        let (lines, hashfull) = fold_infos(multipv, latest);
+        if !lines.is_empty() {
+            let max_d = lines.iter().map(|l| l.depth).max().unwrap_or(0);
+            *last_emitted_depth = (*last_emitted_depth).max(max_d);
+            *last_emit = Some(Instant::now());
+            *dirty = false;
+            let _ = app.emit(
+                info_event,
+                StreamInfoEvent {
+                    slot: slot_name.to_string(),
+                    gen,
+                    fen: fen.clone(),
+                    protocol: protocol.clone(),
+                    lines,
+                    hashfull,
+                },
+            );
+        }
+    };
+
+    loop {
+        if slot.stream_gen.load(Ordering::SeqCst) != gen {
+            break;
+        }
+        let poll_timeout = if dirty {
+            Duration::from_millis(50)
+                .saturating_sub(last_emit.map(|t| t.elapsed()).unwrap_or_default())
+                .max(Duration::from_millis(5))
+        } else {
+            Duration::from_millis(80)
+        };
+        let line = {
+            let Ok(mut guard) = slot.host.lock() else {
+                break;
+            };
+            let Some(host) = guard.as_mut() else {
+                break;
+            };
+            host.poll_line(poll_timeout)
+        };
+        if slot.stream_gen.load(Ordering::SeqCst) != gen {
+            break;
+        }
+        match line {
+            Ok(Some(EngineLine::Info(info))) => {
+                let incoming_depth = info.depth.unwrap_or(0);
+                latest.push(info);
+                if latest.len() > 64 {
+                    latest.drain(0..latest.len() - 48);
+                }
+                dirty = true;
+                if last_emit.is_none()
+                    || incoming_depth > last_emitted_depth
+                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50))
+                {
+                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
+                }
+            }
+            Ok(Some(EngineLine::BestMove(bm))) => {
+                if dirty {
+                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
+                }
+                let _ = app.emit(
+                    bestmove_event,
+                    StreamBestmoveEvent {
+                        slot: slot_name.to_string(),
+                        gen,
+                        fen: fen.clone(),
+                        bestmove: bm.mv,
+                        ponder: bm.ponder,
+                    },
+                );
+                break;
+            }
+            Ok(Some(_)) | Ok(None) => {
+                if dirty && last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50)) {
+                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
+                }
+            }
+            Err(err) => {
+                if slot.stream_gen.load(Ordering::SeqCst) == gen {
+                    let _ = app.emit(
+                        "engine://error",
+                        EngineErrorEvent {
+                            slot: slot_name.to_string(),
+                            gen,
+                            fen: fen.clone(),
+                            message: err.to_string(),
+                        },
+                    );
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn start_slot_stream(
+    app: AppHandle,
+    state_arc: Arc<EngineState>,
+    id: SlotId,
+    opts: AnalyzeOpts,
+) -> Result<u64, String> {
+    ensure_slot(&state_arc, id)?;
+    let slot = state_arc.slot(id);
+    let default_multipv = match id {
+        SlotId::Primary => 3,
+        SlotId::Secondary => 1,
+    };
+    let multipv = opts.multipv.unwrap_or(default_multipv).clamp(1, 8);
+    let gen = slot.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    stop_ctrl(&slot.ctrl);
+
+    let protocol_str = {
+        let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
+        let host = guard.as_mut().ok_or("engine not started")?;
+        host.stop_and_drain(Duration::from_millis(800))
+            .map_err(|e| e.to_string())?;
+        host.set_option("MultiPV", &multipv.to_string())
+            .map_err(|e| e.to_string())?;
+        if let Some(p) = opts.ponder {
+            host.set_option("Ponder", if p { "true" } else { "false" })
+                .map_err(|e| e.to_string())?;
+        }
+        host.position_fen(&opts.fen, &[])
+            .map_err(|e| e.to_string())?;
+        let thinktype = opts.thinktype.unwrap_or(2);
+        let thinkdepth = opts.thinkdepth.unwrap_or(24);
+        let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
+        if thinktype == 1 {
+            host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
+        } else if thinktype == 0 {
+            host.go_movetime_start(movetime)
+                .map_err(|e| e.to_string())?;
+        } else {
+            host.go_infinite().map_err(|e| e.to_string())?;
+        }
+        protocol_to_str(host.protocol()).to_string()
+    };
+
+    let state_bg = Arc::clone(&state_arc);
+    let fen_bg = opts.fen;
+    thread::spawn(move || {
+        run_stream_loop(
+            app,
+            state_bg,
+            StreamLoopConfig {
+                slot_id: id,
+                gen,
+                fen: fen_bg,
+                multipv,
+                protocol: protocol_str,
+            },
+        );
+    });
+
+    Ok(gen)
+}
+
+fn stop_slot(state_arc: &EngineState, id: SlotId) -> Result<(), String> {
+    let slot = state_arc.slot(id);
+    slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+    stop_ctrl(&slot.ctrl);
+    let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
+    if let Some(host) = guard.as_mut() {
+        host.stop_and_drain(Duration::from_millis(800))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -373,19 +948,20 @@ pub async fn engine_analyze(
 ) -> Result<AnalysisResultDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        // Cancel any stream first
-        state_arc.stream_gen.fetch_add(1, Ordering::SeqCst);
-        ensure_host(&state_arc)?;
+        let slot = state_arc.slot(SlotId::Primary);
+        slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+        stop_ctrl(&slot.ctrl);
+        ensure_slot(&state_arc, SlotId::Primary)?;
         let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
         let thinktype = opts.thinktype.unwrap_or(0);
         let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
         let thinkdepth = opts.thinkdepth.unwrap_or(12);
         let movetime = opts.movetime_ms.unwrap_or(thinktime.saturating_mul(1000));
 
-        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
+        let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("engine not started")?;
-        let _ = host.stop();
-        drain_pending(host);
+        host.stop_and_drain(Duration::from_millis(800))
+            .map_err(|e| e.to_string())?;
         host.set_option("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
         if let Some(p) = opts.ponder {
@@ -437,97 +1013,11 @@ pub async fn engine_analyze_stream(
     app: AppHandle,
     state: State<'_, Arc<EngineState>>,
     opts: AnalyzeOpts,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let state_arc = Arc::clone(state.inner());
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_host(&state_arc)?;
-        let multipv = opts.multipv.unwrap_or(3).clamp(1, 8);
-        let gen = state_arc.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
-
-        {
-            let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
-            let host = guard.as_mut().ok_or("engine not started")?;
-            let _ = host.stop();
-            // Brief wait for bestmove after stop
-            let deadline = std::time::Instant::now() + Duration::from_millis(400);
-            while std::time::Instant::now() < deadline {
-                match host.poll_line(Duration::from_millis(20)) {
-                    Ok(Some(EngineLine::BestMove(_))) => break,
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-            drain_pending(host);
-            host.set_option("MultiPV", &multipv.to_string())
-                .map_err(|e| e.to_string())?;
-            if let Some(p) = opts.ponder {
-                host.set_option("Ponder", if p { "true" } else { "false" })
-                    .map_err(|e| e.to_string())?;
-            }
-            host.position_fen(&opts.fen, &[])
-                .map_err(|e| e.to_string())?;
-            let thinktype = opts.thinktype.unwrap_or(2);
-            let thinkdepth = opts.thinkdepth.unwrap_or(24);
-            let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
-            if thinktype == 1 {
-                // Depth-capped stream: write `go depth N` without collecting so the
-                // poller thread can stream `info` lines until `bestmove`.
-                host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
-            } else if thinktype == 0 {
-                host.go_movetime_start(movetime)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                host.go_infinite().map_err(|e| e.to_string())?;
-            }
-        }
-
-        let state_bg = Arc::clone(&state_arc);
-        thread::spawn(move || {
-            let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
-            loop {
-                if state_bg.stream_gen.load(Ordering::SeqCst) != gen {
-                    break;
-                }
-                let line = {
-                    let Ok(mut guard) = state_bg.host.lock() else {
-                        break;
-                    };
-                    let Some(host) = guard.as_mut() else {
-                        break;
-                    };
-                    host.poll_line(Duration::from_millis(80))
-                };
-                match line {
-                    Ok(Some(EngineLine::Info(info))) => {
-                        // Keep rolling window of latest per-multipv updates
-                        latest.push(info);
-                        if latest.len() > 64 {
-                            latest.drain(0..latest.len() - 48);
-                        }
-                        let (lines, hashfull) = fold_infos(multipv, &latest);
-                        if !lines.is_empty() {
-                            let _ = app_clone
-                                .emit("engine://info", StreamInfoEvent { lines, hashfull });
-                        }
-                    }
-                    Ok(Some(EngineLine::BestMove(bm))) => {
-                        let _ = app_clone.emit(
-                            "engine://bestmove",
-                            StreamBestmoveEvent {
-                                bestmove: bm.mv,
-                                ponder: bm.ponder,
-                            },
-                        );
-                        break;
-                    }
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        });
-
-        Ok(())
+        start_slot_stream(app_clone, state_arc, SlotId::Primary, opts)
     })
     .await
     .map_err(|e| format!("启动实时分析任务失败：{e}"))?
@@ -536,25 +1026,9 @@ pub async fn engine_analyze_stream(
 #[tauri::command]
 pub async fn engine_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        state_arc.stream_gen.fetch_add(1, Ordering::SeqCst);
-        let mut guard = state_arc.host.lock().map_err(|e| e.to_string())?;
-        if let Some(host) = guard.as_mut() {
-            host.stop().map_err(|e| e.to_string())?;
-            let deadline = std::time::Instant::now() + Duration::from_millis(500);
-            while std::time::Instant::now() < deadline {
-                match host.poll_line(Duration::from_millis(20)) {
-                    Ok(Some(EngineLine::BestMove(_))) => break,
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-            drain_pending(host);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("停止引擎任务失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || stop_slot(&state_arc, SlotId::Primary))
+        .await
+        .map_err(|e| format!("停止引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -594,6 +1068,21 @@ pub fn rules_replay(
 }
 
 #[tauri::command]
+pub fn rules_tactical_threats(fen: String) -> Result<Vec<ThreatDto>, String> {
+    let pos = Position::from_fen(&fen)?;
+    Ok(pos
+        .analyze_tactical_threats()
+        .into_iter()
+        .map(|t| ThreatDto {
+            from: t.from.to_uci(),
+            to: t.to.to_uci(),
+            kind: t.kind.to_string(),
+            gain_cp: t.gain_cp,
+        })
+        .collect())
+}
+
+#[tauri::command]
 pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
     let mut games = Game::parse_multi(&text)?;
     if games.is_empty() {
@@ -630,41 +1119,6 @@ pub fn pgn_export(
     }
 }
 
-fn secondary_program(state: &EngineState) -> Option<PathBuf> {
-    state
-        .secondary_program
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .filter(|p| p.exists())
-}
-
-fn start_secondary_host(state: &EngineState) -> Result<String, String> {
-    let program = secondary_program(state).ok_or_else(|| {
-        "未配置第二引擎。请在设置中选择本机可执行文件，不会自动下载。".to_string()
-    })?;
-    let mut cfg = EngineConfig::new(program.clone());
-    cfg.working_dir = Some(engine_dir(&program));
-    let mut guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-    if let Some(old) = guard.take() {
-        let _ = old.quit();
-    }
-    let host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
-    *guard = Some(host);
-    Ok(format!("started {}", program.display()))
-}
-
-fn ensure_secondary_host(state: &EngineState) -> Result<(), String> {
-    let need = {
-        let guard = state.secondary_host.lock().map_err(|e| e.to_string())?;
-        guard.is_none()
-    };
-    if need {
-        start_secondary_host(state)?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn engine_set_secondary_program(
     state: State<'_, Arc<EngineState>>,
@@ -672,24 +1126,16 @@ pub async fn engine_set_secondary_program(
 ) -> Result<String, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let program = PathBuf::from(path.trim());
-        if !program.exists() {
-            return Err(format!("第二引擎路径不存在：{}", program.display()));
-        }
-        *state_arc
-            .secondary_program
-            .lock()
-            .map_err(|e| e.to_string())? = Some(program);
-        state_arc
-            .secondary_stream_gen
-            .fetch_add(1, Ordering::SeqCst);
-        {
-            let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
-            if let Some(old) = guard.take() {
-                let _ = old.quit();
-            }
-        }
-        start_secondary_host(&state_arc)
+        state_arc.configure_slot_sync(
+            SlotId::Secondary,
+            EngineConfigArgs {
+                path,
+                working_dir: None,
+                eval_file: None,
+                protocol: None,
+            },
+        )?;
+        start_slot(&state_arc, SlotId::Secondary)
     })
     .await
     .map_err(|e| format!("配置第二引擎任务失败：{e}"))?
@@ -698,12 +1144,12 @@ pub async fn engine_set_secondary_program(
 #[tauri::command]
 pub async fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
     let state_arc = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || start_secondary_host(&state_arc))
+    tauri::async_runtime::spawn_blocking(move || start_slot(&state_arc, SlotId::Secondary))
         .await
         .map_err(|e| format!("启动第二引擎任务失败：{e}"))?
 }
 
-/// Set a UCI option on the secondary engine (Threads / Hash …). Starts the
+/// Set an option on the secondary engine (Threads / Hash / ...). Starts the
 /// host on demand so prefs can be applied right after the path is configured.
 #[tauri::command]
 pub async fn engine_secondary_set_option(
@@ -712,8 +1158,8 @@ pub async fn engine_secondary_set_option(
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_secondary_host(&state_arc)?;
-        let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
+        ensure_slot(&state_arc, SlotId::Secondary)?;
+        let mut guard = state_arc.secondary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("secondary engine not started")?;
         host.set_option(&args.name, &args.value)
             .map_err(|e| e.to_string())
@@ -728,94 +1174,11 @@ pub async fn engine_secondary_analyze_stream(
     app: AppHandle,
     state: State<'_, Arc<EngineState>>,
     opts: AnalyzeOpts,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let state_arc = Arc::clone(state.inner());
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_secondary_host(&state_arc)?;
-        let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
-        let gen = state_arc
-            .secondary_stream_gen
-            .fetch_add(1, Ordering::SeqCst)
-            + 1;
-
-        {
-            let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
-            let host = guard.as_mut().ok_or("secondary engine not started")?;
-            let _ = host.stop();
-            let deadline = std::time::Instant::now() + Duration::from_millis(400);
-            while std::time::Instant::now() < deadline {
-                match host.poll_line(Duration::from_millis(20)) {
-                    Ok(Some(EngineLine::BestMove(_))) => break,
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-            drain_pending(host);
-            host.set_option("MultiPV", &multipv.to_string())
-                .map_err(|e| e.to_string())?;
-            host.position_fen(&opts.fen, &[])
-                .map_err(|e| e.to_string())?;
-            let thinktype = opts.thinktype.unwrap_or(2);
-            let thinkdepth = opts.thinkdepth.unwrap_or(24);
-            let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
-            if thinktype == 1 {
-                host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
-            } else if thinktype == 0 {
-                host.go_movetime_start(movetime)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                host.go_infinite().map_err(|e| e.to_string())?;
-            }
-        }
-
-        let state_bg = Arc::clone(&state_arc);
-        thread::spawn(move || {
-            let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
-            loop {
-                if state_bg.secondary_stream_gen.load(Ordering::SeqCst) != gen {
-                    break;
-                }
-                let line = {
-                    let Ok(mut guard) = state_bg.secondary_host.lock() else {
-                        break;
-                    };
-                    let Some(host) = guard.as_mut() else {
-                        break;
-                    };
-                    host.poll_line(Duration::from_millis(80))
-                };
-                match line {
-                    Ok(Some(EngineLine::Info(info))) => {
-                        latest.push(info);
-                        if latest.len() > 64 {
-                            latest.drain(0..latest.len() - 48);
-                        }
-                        let (lines, hashfull) = fold_infos(multipv, &latest);
-                        if !lines.is_empty() {
-                            let _ = app_clone.emit(
-                                "engine://secondary-info",
-                                StreamInfoEvent { lines, hashfull },
-                            );
-                        }
-                    }
-                    Ok(Some(EngineLine::BestMove(bm))) => {
-                        let _ = app_clone.emit(
-                            "engine://secondary-bestmove",
-                            StreamBestmoveEvent {
-                                bestmove: bm.mv,
-                                ponder: bm.ponder,
-                            },
-                        );
-                        break;
-                    }
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        });
-
-        Ok(())
+        start_slot_stream(app_clone, state_arc, SlotId::Secondary, opts)
     })
     .await
     .map_err(|e| format!("启动第二引擎分析任务失败：{e}"))?
@@ -824,27 +1187,9 @@ pub async fn engine_secondary_analyze_stream(
 #[tauri::command]
 pub async fn engine_secondary_stop(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        state_arc
-            .secondary_stream_gen
-            .fetch_add(1, Ordering::SeqCst);
-        let mut guard = state_arc.secondary_host.lock().map_err(|e| e.to_string())?;
-        if let Some(host) = guard.as_mut() {
-            host.stop().map_err(|e| e.to_string())?;
-            let deadline = std::time::Instant::now() + Duration::from_millis(500);
-            while std::time::Instant::now() < deadline {
-                match host.poll_line(Duration::from_millis(20)) {
-                    Ok(Some(EngineLine::BestMove(_))) => break,
-                    Ok(Some(_)) | Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-            drain_pending(host);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("停止第二引擎任务失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || stop_slot(&state_arc, SlotId::Secondary))
+        .await
+        .map_err(|e| format!("停止第二引擎任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -857,8 +1202,50 @@ pub async fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQuery
     .map_err(|e| format!("云库查询任务失败：{e}"))?
 }
 
-/// UCI thinktype help for AnalyzeOpts parity.
+/// UCI/UCCI thinktype help for AnalyzeOpts parity.
 #[tauri::command]
 pub fn parity_thinktype_help() -> String {
     "AnalyzeOpts.thinktype: 0=movetime (thinktime_sec / movetime_ms), 1=depth (thinkdepth), ponder → setoption Ponder, hashfull from info; thinktype=2 → go infinite stream. MultiPV via AnalyzeOpts.multipv.".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_engine_quota_splits_and_restores() {
+        let budget = ResourceBudget {
+            threads: None,
+            hash_mb: None,
+            split_on_dual: true,
+        };
+        let split = compute_slot_allocation(&budget, true, false, 8);
+        assert_eq!(split.threads, Some(4));
+        assert_eq!(split.hash_mb, Some(128));
+        assert!(split.is_split);
+
+        let restored = compute_slot_allocation(&budget, false, true, 8);
+        assert_eq!(restored.threads, Some(8));
+        assert_eq!(restored.hash_mb, Some(256));
+        assert!(!restored.is_split);
+
+        let explicit = ResourceBudget {
+            threads: Some(6),
+            hash_mb: Some(512),
+            split_on_dual: true,
+        };
+        let split_exp = compute_slot_allocation(&explicit, true, false, 16);
+        assert_eq!(split_exp.threads, Some(3));
+        assert_eq!(split_exp.hash_mb, Some(256));
+
+        let unsplit = ResourceBudget {
+            threads: Some(6),
+            hash_mb: Some(512),
+            split_on_dual: false,
+        };
+        let nosplit = compute_slot_allocation(&unsplit, true, false, 16);
+        assert_eq!(nosplit.threads, Some(6));
+        assert_eq!(nosplit.hash_mb, Some(512));
+        assert!(!nosplit.is_split);
+    }
 }

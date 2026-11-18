@@ -1,0 +1,309 @@
+import React, { useMemo, useState } from 'react';
+import { Search, X } from 'lucide-react';
+import type { ActiveModalId, AppTheme, WorkspaceMode } from '../../types/xiangqi';
+
+export interface CommandPaletteModalProps {
+  appTheme: AppTheme;
+  showBoardCoordinates: boolean;
+  compareMode?: boolean;
+  isAnalyzing?: boolean;
+  workspace?: WorkspaceMode;
+  onClose: () => void;
+  onSwitchWorkspace: (ws: WorkspaceMode) => void;
+  onOpenModal: (
+    id: ActiveModalId,
+    opts?: {
+      importMode?: 'fen-pgn' | 'image';
+      ioTab?: 'import' | 'export';
+      libraryCategory?: string;
+    },
+  ) => void;
+  onToggleLectureSpoilerMask?: () => void;
+  onToggleLiveAnalysis?: () => void;
+  onStartGameReview?: () => void;
+  onAnalyzeThisGame?: () => void;
+  onToggleCompareMode?: () => void;
+  onTriggerHint: () => void;
+  onMirrorStudyTree?: () => void;
+  onChangeAppTheme: (theme: AppTheme) => void;
+  onChangeShowBoardCoordinates: (show: boolean) => void;
+}
+
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
+  appTheme,
+  showBoardCoordinates,
+  compareMode = false,
+  isAnalyzing = false,
+  workspace = 'study',
+  onClose,
+  onSwitchWorkspace,
+  onOpenModal,
+  onToggleLectureSpoilerMask,
+  onToggleLiveAnalysis,
+  onStartGameReview,
+  onAnalyzeThisGame,
+  onToggleCompareMode,
+  onTriggerHint,
+  onMirrorStudyTree,
+  onChangeAppTheme,
+  onChangeShowBoardCoordinates,
+}) => {
+  const [cmdQuery, setCmdQuery] = useState('');
+
+  const filteredCommands = useMemo(() => {
+    const commands: { id: string; label: string; shortcut?: string; action: () => void }[] = [
+      {
+        id: 'cmd-study',
+        label: '切换至「拆棋复盘」',
+        shortcut: '1',
+        action: () => {
+          onSwitchWorkspace('study');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-play',
+        label: '开启「实战对弈」（人机 / 双人 · 让子与棋钟）',
+        shortcut: '2',
+        action: () => {
+          onSwitchWorkspace('play');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-setup',
+        label: '打开「局面编辑」摆设自定义局面',
+        shortcut: '3',
+        action: () => {
+          onSwitchWorkspace('setup');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-endgame-library',
+        label: '打开「棋谱库 · 残局排局专区」（七星聚会 / 野马操田等 12 局）',
+        shortcut: 'K',
+        action: () => {
+          onOpenModal('library', { libraryCategory: 'endgame' });
+        },
+      },
+      {
+        id: 'cmd-mistakes-library',
+        label: '打开「错题局面库」（盲测抽考与复习）',
+        shortcut: 'W',
+        action: () => {
+          onOpenModal('library', { libraryCategory: 'mistakes' });
+        },
+      },
+      {
+        id: 'cmd-lecture-mask',
+        label: '切换「讲棋防剧透遮罩」（隐去后续着法、引擎分值与棋盘画线）',
+        shortcut: 'G',
+        action: () => {
+          onToggleLectureSpoilerMask?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-live-analysis',
+        label: isAnalyzing ? '停止分析（当前局面实时 MultiPV）' : '开始分析（当前局面实时 MultiPV）',
+        action: () => {
+          onToggleLiveAnalysis?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-game-review',
+        label: '棋谱分析（整局批处理 → 复盘报告）',
+        action: () => {
+          onStartGameReview?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-analyze-this-game',
+        label: '分析本局（退出对弈后棋谱分析）',
+        action: () => {
+          if (workspace === 'play') {
+            onAnalyzeThisGame?.();
+          } else {
+            onStartGameReview?.();
+          }
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-game-info',
+        label: '编辑对局信息（红黑棋手 / 赛事 / 开局）',
+        shortcut: 'M',
+        action: () => {
+          onOpenModal('game-info');
+        },
+      },
+      {
+        id: 'cmd-export',
+        label: '分享战报与导出（高清战报图 .png / 分享直链 / .pgn / .fen）',
+        shortcut: 'E',
+        action: () => {
+          onOpenModal('fen-pgn', { ioTab: 'export' });
+        },
+      },
+      {
+        id: 'cmd-import-fen',
+        label: '导入 FEN / PGN 棋谱至「拆棋复盘」',
+        shortcut: 'F',
+        action: () => {
+          onOpenModal('fen-pgn', { importMode: 'fen-pgn', ioTab: 'import' });
+        },
+      },
+      {
+        id: 'cmd-image-board',
+        label: '从图片识别导入至「拆棋复盘」（截图识谱）',
+        shortcut: 'I',
+        action: () => {
+          onOpenModal('fen-pgn', { importMode: 'image', ioTab: 'import' });
+        },
+      },
+      {
+        id: 'cmd-connect',
+        label: '连线外部平台同步观棋分析（天天/JJ象棋）',
+        shortcut: 'L',
+        action: () => {
+          onOpenModal('connect');
+        },
+      },
+      ...(onToggleCompareMode
+        ? [
+            {
+              id: 'cmd-compare',
+              label: compareMode
+                ? '关闭「双擎并行对比」恢复单引擎视图'
+                : '开启「双擎并行对比」（主引擎 vs 自备外部引擎交叉印证）',
+              shortcut: 'C',
+              action: () => {
+                onToggleCompareMode();
+                onSwitchWorkspace('study');
+                onClose();
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'cmd-hint',
+        label: '请求引擎「支招」',
+        shortcut: 'H',
+        action: () => {
+          onTriggerHint();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-mirror-tree',
+        label: '左右镜像整谱（拆棋复盘：起始局面、分支记谱与画线对称翻转）',
+        shortcut: 'X',
+        action: () => {
+          onSwitchWorkspace('study');
+          onMirrorStudyTree?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-theme',
+        label: '循环切换护眼主题（深色夜案 → 清朗浅色 → 温润护眼）',
+        shortcut: 'T',
+        action: () => {
+          onChangeAppTheme(
+            appTheme === 'dark' ? 'light' : appTheme === 'light' ? 'eyecare' : 'dark',
+          );
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-theme-eyecare',
+        label: '直达「温润护眼」低蓝光纸质模式',
+        shortcut: 'Y',
+        action: () => {
+          onChangeAppTheme('eyecare');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-board-coords',
+        label: showBoardCoordinates
+          ? '隐藏棋盘路数坐标 (九~一 / 1~9)'
+          : '显示棋盘路数坐标 (九~一 / 1~9)',
+        shortcut: 'N',
+        action: () => {
+          onChangeShowBoardCoordinates(!showBoardCoordinates);
+          onClose();
+        },
+      },
+    ];
+    const q = cmdQuery.trim().toLowerCase();
+    return q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  }, [
+    cmdQuery,
+    appTheme,
+    showBoardCoordinates,
+    compareMode,
+    isAnalyzing,
+    workspace,
+    onSwitchWorkspace,
+    onClose,
+    onOpenModal,
+    onToggleLectureSpoilerMask,
+    onToggleLiveAnalysis,
+    onStartGameReview,
+    onAnalyzeThisGame,
+    onToggleCompareMode,
+    onTriggerHint,
+    onMirrorStudyTree,
+    onChangeAppTheme,
+    onChangeShowBoardCoordinates,
+  ]);
+
+  return (
+    <div className="p-4 space-y-3">
+      <div className="flex items-center justify-between border-b xq-border pb-2.5">
+        <div className="flex items-center gap-2 flex-1">
+          <Search className="w-4 h-4 xq-text-muted" />
+          <input
+            type="text"
+            value={cmdQuery}
+            onChange={(e) => setCmdQuery(e.target.value)}
+            placeholder="输入指令搜索（如：双擎对比、讲棋遮罩、左右镜像、图片识别、支招…）"
+            autoFocus
+            className="w-full bg-transparent text-sm focus:outline-none"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="space-y-1 max-h-72 overflow-y-auto xq-scrollbar">
+        {filteredCommands.map((cmd, idx) => (
+          <button
+            key={cmd.id}
+            type="button"
+            onClick={cmd.action}
+            className={`w-full px-3 py-2 rounded-lg text-left text-[0.8125rem] flex items-center justify-between transition-colors cursor-pointer ${
+              idx === 0 ? 'bg-[var(--xq-bg-active)] font-medium' : 'hover:bg-[var(--xq-bg-hover)]'
+            }`}
+          >
+            <span>{cmd.label}</span>
+            {cmd.shortcut && (
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] border xq-border font-mono-tabular text-xs xq-text-muted">
+                {cmd.shortcut}
+              </kbd>
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};

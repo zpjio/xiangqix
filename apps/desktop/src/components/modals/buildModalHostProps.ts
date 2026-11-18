@@ -1,0 +1,221 @@
+import { gamesExportPgn } from '../../engineBridge';
+import type { useBoardGameplayController } from '../../hooks/useBoardGameplayController';
+import type { useConnectController } from '../../hooks/useConnectController';
+import type { useEngineController } from '../../hooks/useEngineController';
+import type { useGameReviewController } from '../../hooks/useGameReviewController';
+import type { useLibraryController } from '../../hooks/useLibraryController';
+import type { useOpeningAndMistakesController } from '../../hooks/useOpeningAndMistakesController';
+import { startFenFromSession } from '../../sessionLoad';
+import type {
+  ActiveModalId,
+  AppTheme,
+  BoardAnnotationSnapshot,
+  BoardTheme,
+  Camp,
+  FontScale,
+  GameMetadata,
+  MoveRecord,
+  MoveTreeState,
+  Piece,
+  PieceCraftStyle,
+  WorkspaceMode,
+} from '../../types/xiangqi';
+import { formatMoveTreeToPgn } from '../../utils/moveTree';
+import { downloadTextFile, formatGameToPgn } from '../../utils/xiangqiRules';
+import type { ModalHostProps } from './ModalHost';
+
+export interface BuildModalHostArgs {
+  activeModal: ActiveModalId;
+  importTab: 'fen-pgn' | 'image';
+  exportTab: 'import' | 'export';
+  appTheme: AppTheme;
+  fontScale: FontScale;
+  soundEnabled: boolean;
+  boardTheme: BoardTheme;
+  craftStyle: PieceCraftStyle;
+  useTraditionalChar: boolean;
+  showBoardCoordinates: boolean;
+  flipped: boolean;
+  workspace: WorkspaceMode;
+  pieces: Piece[];
+  turn: Camp;
+  currentPly: number;
+  activeMovesList: MoveRecord[];
+  mainMoves: MoveRecord[];
+  sessionStartPieces: Piece[];
+  sessionStartTurn: Camp;
+  studyMoveTree: MoveTreeState;
+  exportedPgn: string;
+  boardAnnotations: BoardAnnotationSnapshot;
+  metadata: GameMetadata;
+  exportMetadata: GameMetadata;
+  initialLibrarySearch: string | null;
+  libraryPositionSearchActive: boolean;
+  cloudBookEnabled: boolean;
+  cloudBookEndpoint: string;
+  eng: ReturnType<typeof useEngineController>;
+  lib: ReturnType<typeof useLibraryController>;
+  opening: ReturnType<typeof useOpeningAndMistakesController>;
+  gameplay: ReturnType<typeof useBoardGameplayController>;
+  connect: ReturnType<typeof useConnectController>;
+  review: ReturnType<typeof useGameReviewController>;
+  onClose: () => void;
+  onOpenModal: (
+    id: ActiveModalId,
+    opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export'; libraryCategory?: string },
+  ) => void;
+  onSaveMetadata: React.Dispatch<React.SetStateAction<GameMetadata>>;
+  onTogglePositionSearchMode: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeAppTheme: React.Dispatch<React.SetStateAction<AppTheme>>;
+  onChangeFontScale: React.Dispatch<React.SetStateAction<FontScale>>;
+  onChangeSoundEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeBoardTheme: React.Dispatch<React.SetStateAction<BoardTheme>>;
+  onChangeCraftStyle: React.Dispatch<React.SetStateAction<PieceCraftStyle>>;
+  onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeShowBoardCoordinates: React.Dispatch<React.SetStateAction<boolean>>;
+  onToggleCompareMode: () => void;
+  onChangeCloudBookEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeCloudBookEndpoint: React.Dispatch<React.SetStateAction<string>>;
+  onStatus: (msg: string) => void;
+  onToggleLiveAnalysis: () => void;
+  onAnalyzeThisGame: () => void;
+}
+
+export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
+  const baseFen = startFenFromSession(a.activeMovesList, a.sessionStartPieces, a.sessionStartTurn);
+  const currentFen = startFenFromSession([], a.pieces, a.workspace === 'setup' ? a.gameplay.setupTurn : a.turn);
+  const currentPgn =
+    a.exportedPgn ||
+    (a.workspace === 'study'
+      ? formatMoveTreeToPgn(a.exportMetadata, a.studyMoveTree, baseFen, true, true)
+      : formatGameToPgn(a.exportMetadata, a.activeMovesList, baseFen, false));
+
+  return {
+    activeModal: a.activeModal,
+    importTab: a.importTab,
+    ioTab: a.exportTab,
+    appTheme: a.appTheme,
+    fontScale: a.fontScale,
+    soundEnabled: a.soundEnabled,
+    boardTheme: a.boardTheme,
+    craftStyle: a.craftStyle,
+    useTraditionalChar: a.useTraditionalChar,
+    showBoardCoordinates: a.showBoardCoordinates,
+    multiPvCount: a.eng.multiPvCount,
+    engineDepth: a.eng.engineDepth,
+    engineStatus: a.eng.engineStatus,
+    installProgress: a.eng.installProgress,
+    installProgressMessage: a.eng.installProgressMessage,
+    engineLabel: a.eng.engineLabel,
+    engineFullName: a.eng.engineFullName,
+    engineProtocol: a.eng.engineProtocol,
+    secondaryEngineProtocol: a.eng.secondaryEngineProtocol,
+    engineDetectedProtocol: a.eng.engineDetectedProtocol,
+    secondaryDetectedProtocol: a.eng.secondaryDetectedProtocol,
+    splitDualResources: a.eng.splitDualResources,
+    engineProfiles: a.eng.engineProfiles,
+    threads: a.eng.engineThreads,
+    hashMb: a.eng.engineHashMb,
+    secondaryEnginePath: a.eng.secondaryEnginePath,
+    secondaryEngineName: a.eng.secondaryEngineName,
+    compareMode: a.eng.compareMode,
+    connectState: a.connect.connectState,
+    currentFen,
+    currentPgn,
+    exportBaseFen: baseFen,
+    exportMoves: a.activeMovesList,
+    exportMoveTree: a.workspace === 'study' ? a.studyMoveTree : undefined,
+    moves: a.activeMovesList,
+    baseFen,
+    exportCurrentPieces: a.pieces,
+    exportCurrentTurn: a.turn,
+    exportCurrentPly: a.currentPly,
+    exportFlipped: a.flipped,
+    exportAnnotations: a.boardAnnotations,
+    metadata: a.activeModal === 'game-info' ? a.metadata : a.exportMetadata,
+    libraryGames: a.lib.libraryGames,
+    libraryFolders: a.lib.libraryFolders,
+    mistakeCards: a.opening.mistakeCards,
+    initialLibrarySearch: a.initialLibrarySearch,
+    positionSearchHits: a.opening.positionSearchHits,
+    positionSearchActive: a.libraryPositionSearchActive,
+    canSaveCurrentGame: a.lib.canSaveCurrentGame,
+    isExistingUserSave: a.lib.isExistingUserSave,
+    isAnalyzing: a.eng.isAnalyzing,
+    workspace: a.workspace,
+    externalBooks: a.opening.externalBooks,
+    cloudBookEnabled: a.cloudBookEnabled,
+    cloudBookEndpoint: a.cloudBookEndpoint,
+    onClose: a.onClose,
+    onSwitchWorkspace: a.gameplay.handleSwitchWorkspace,
+    onOpenModal: a.onOpenModal,
+    onToggleLectureSpoilerMask: a.opening.handleToggleLectureSpoilerMask,
+    onMirrorStudyTree: a.gameplay.handleMirrorStudyTree,
+    onApplyFen: a.lib.handleApplyFen,
+    onApplyPgn: a.lib.handleApplyPgn,
+    onApplyParsedImportSession: a.lib.handleApplyParsedImportSession,
+    onRestoreLibraryBackup: a.lib.handleRestoreLibraryBackup,
+    onBatchImportLibraryFiles: a.lib.handleBatchImportLibraryFiles,
+    onCreateLibraryFolder: a.lib.handleCreateLibraryFolder,
+    onRenameLibraryFolder: a.lib.handleRenameLibraryFolder,
+    onDeleteLibraryFolder: a.lib.handleDeleteLibraryFolder,
+    onToggleGameFolder: a.lib.handleToggleGameFolder,
+    onUpdateGameTags: a.lib.handleUpdateGameTags,
+    onStartMistakeDrill: a.opening.handleStartMistakeDrill,
+    onDeleteMistakeCard: a.opening.handleDeleteMistakeCard,
+    onSaveMetadata: a.onSaveMetadata,
+    onLoadLibraryGame: a.lib.handleLoadLibraryGame,
+    onToggleLibraryFavorite: a.lib.handleToggleLibraryFavorite,
+    onDeleteLibraryGame: a.lib.handleDeleteLibraryGame,
+    onTogglePositionSearchMode: a.onTogglePositionSearchMode,
+    onLoadLibraryGameAtHit: a.lib.handleLoadLibraryGameAtHit,
+    onSaveCurrentGame: a.lib.handleSaveCurrentGame,
+    onRefreshLibrary: a.lib.refreshLibrary,
+    onDownloadLibraryPgn: (id) => {
+      const item = a.lib.libraryGames.find((g) => g.id === id);
+      if (item) return a.lib.handleExportLibraryGame(item);
+      const n = Number(id);
+      if (Number.isFinite(n) && n > 0) {
+        void gamesExportPgn([n]).then((text) => {
+          if (text) downloadTextFile(`game-${n}.pgn`, text);
+          else a.onStatus('无法导出该棋谱');
+        });
+      }
+    },
+    onExportLibraryGame: a.lib.handleExportLibraryGame,
+    onChangeAppTheme: a.onChangeAppTheme,
+    onChangeFontScale: a.onChangeFontScale,
+    onChangeSoundEnabled: a.onChangeSoundEnabled,
+    onChangeBoardTheme: a.onChangeBoardTheme,
+    onChangeCraftStyle: a.onChangeCraftStyle,
+    onChangeUseTraditionalChar: a.onChangeUseTraditionalChar,
+    onChangeShowBoardCoordinates: a.onChangeShowBoardCoordinates,
+    onChangeMultiPvCount: a.eng.setMultiPvCount,
+    onChangeEngineDepth: a.eng.setEngineDepth,
+    onInstallEngine: a.eng.handleInstallEngine,
+    onPickLocalEngine: a.eng.handlePickLocalEngine,
+    onResetEngineMissing: a.eng.handleResetEngineMissing,
+    onToggleCompareMode: a.onToggleCompareMode,
+    onChangeThreads: a.eng.setEngineThreads,
+    onChangeHashMb: a.eng.setEngineHashMb,
+    onPickSecondaryEngine: a.eng.handlePickSecondaryEngine,
+    onClearSecondaryEngine: a.eng.handleClearSecondaryEngine,
+    onChangeEngineProtocol: a.eng.handleChangeEngineProtocol,
+    onChangeSecondaryProtocol: a.eng.handleChangeSecondaryProtocol,
+    onChangeSplitDualResources: a.eng.setSplitDualResources,
+    onSavePrimaryProfile: a.eng.handleSavePrimaryProfile,
+    onActivateProfile: a.eng.handleActivateProfile,
+    onRemoveProfile: a.eng.handleRemoveProfile,
+    onMountExternalBookFiles: a.opening.handleMountExternalBookFiles,
+    onRemoveExternalBook: a.opening.handleRemoveExternalBook,
+    onChangeCloudBookEnabled: a.onChangeCloudBookEnabled,
+    onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
+    onUpdateConnectState: a.connect.handleUpdateConnectState,
+    onPullConnectMove: a.connect.handlePullConnectMove,
+    onTriggerHint: a.gameplay.handleTriggerHint,
+    onStatus: a.onStatus,
+    onToggleLiveAnalysis: a.onToggleLiveAnalysis,
+    onStartGameReview: a.review.openGameReviewAndStart,
+    onAnalyzeThisGame: a.onAnalyzeThisGame,
+  };
+}

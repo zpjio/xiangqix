@@ -121,7 +121,7 @@ export function analysisLinesToMultiPv(
     if (!parsed) continue;
     const piece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
     const notation = piece
-      ? formatChineseMoveNotation(piece, parsed.from, parsed.to)
+      ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
       : uci;
     const scorePawns = line.scoreCp / 100;
     // Engine scores are side-to-move relative; convert to red-centric for UI.
@@ -141,7 +141,7 @@ export function analysisLinesToMultiPv(
       const stepNotation =
         i === 0
           ? notation
-          : formatChineseMoveNotation(movingPiece, step.from, step.to);
+          : formatChineseMoveNotation(movingPiece, step.from, step.to, workBoard);
       pvMoves.push(stepNotation);
       pvSteps.push({
         from: { row: step.from.row, col: step.from.col },

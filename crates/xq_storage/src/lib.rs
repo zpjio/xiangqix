@@ -1,0 +1,1721 @@
+//! Shared SQLite v2 persistence, soft-delete tombstones, multi-entity bookmarks,
+//! and conflict-preserving offline changeset sync (XiangqiX).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use xq_pgn::{Game, MoveTree, PgnDialect};
+use xq_rules::START_FEN;
+
+pub const HISTORY_CAP: usize = 200;
+pub const SCHEMA_VERSION: i64 = 2;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRecord {
+    pub id: i64,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default = "default_revision")]
+    pub revision: i64,
+    #[serde(default)]
+    pub device_id: String,
+    pub source: String,
+    pub origin: String,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub red: String,
+    pub black: String,
+    pub event: String,
+    pub date: String,
+    pub result: String,
+    pub start_fen: String,
+    pub moves_uci: String,
+    pub ply_count: i64,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub review_json: String,
+    #[serde(default)]
+    pub tree_json: String,
+}
+
+fn default_revision() -> i64 {
+    1
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameUpsert {
+    pub id: Option<i64>,
+    pub uuid: Option<String>,
+    pub source: String,
+    pub origin: String,
+    pub pinned: Option<bool>,
+    pub red: Option<String>,
+    pub black: Option<String>,
+    pub event: Option<String>,
+    pub date: Option<String>,
+    pub result: Option<String>,
+    pub start_fen: Option<String>,
+    pub moves_uci: Vec<String>,
+    pub headers: Option<BTreeMap<String, String>>,
+    /// Optional whole-game review payload; `None` preserves existing value on update.
+    pub review_json: Option<String>,
+    /// Optional serialized variation tree JSON; `None` preserves existing value on update.
+    pub tree_json: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamesListFilter {
+    pub source: Option<String>,
+    pub pinned_only: Option<bool>,
+    pub player: Option<String>,
+    pub event: Option<String>,
+    pub result: Option<String>,
+    pub date: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkRecord {
+    pub uuid: String,
+    pub entity_type: String,
+    pub target_ref: String,
+    pub fen: String,
+    pub title: String,
+    pub folder: String,
+    pub tags: Vec<String>,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkUpsert {
+    pub uuid: Option<String>,
+    pub entity_type: String,
+    pub target_ref: String,
+    pub fen: Option<String>,
+    pub title: Option<String>,
+    pub folder: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGameEntry {
+    pub uuid: String,
+    pub source: String,
+    pub origin: String,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub revision: i64,
+    pub device_id: String,
+    pub red: String,
+    pub black: String,
+    pub event: String,
+    pub date: String,
+    pub result: String,
+    pub start_fen: String,
+    pub moves_uci: String,
+    pub ply_count: i64,
+    pub headers_json: String,
+    pub review_json: String,
+    pub tree_json: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBookmarkEntry {
+    pub uuid: String,
+    pub entity_type: String,
+    pub target_ref: String,
+    pub fen: String,
+    pub title: String,
+    pub folder: String,
+    pub tags_json: String,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub revision: i64,
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChangeset {
+    pub schema_version: i64,
+    pub source_device_id: String,
+    pub exported_at: i64,
+    pub max_revision: i64,
+    pub games: Vec<SyncGameEntry>,
+    pub bookmarks: Vec<SyncBookmarkEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncApplySummary {
+    pub inserted_games: usize,
+    pub updated_games: usize,
+    pub deleted_games: usize,
+    pub conflicts_preserved: usize,
+    pub upserted_bookmarks: usize,
+    pub deleted_bookmarks: usize,
+}
+
+pub struct StorageDb {
+    conn: Connection,
+}
+
+const SELECT_GAME_COLS: &str = "id, uuid, revision, device_id, source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json, COALESCE(tree_json, '')";
+
+impl StorageDb {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if path.exists() {
+            Self::maybe_backup_v1(path)?;
+        }
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn maybe_backup_v1(path: &Path) -> Result<(), String> {
+        let needs_backup = {
+            let probe = Connection::open(path).map_err(|e| e.to_string())?;
+            let ver: i64 = probe
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap_or(0);
+            let has_games: i64 = probe
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='games'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            ver < SCHEMA_VERSION && has_games > 0
+        };
+        if needs_backup {
+            let mut bak_os = path.as_os_str().to_os_string();
+            bak_os.push(".v1.bak");
+            let bak_path = PathBuf::from(bak_os);
+            if !bak_path.exists() {
+                std::fs::copy(path, &bak_path).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                r#"
+                PRAGMA journal_mode = WAL;
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE IF NOT EXISTS games (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL CHECK(source IN ('history','library')),
+                    origin TEXT NOT NULL DEFAULT 'played',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    red TEXT NOT NULL DEFAULT '',
+                    black TEXT NOT NULL DEFAULT '',
+                    event TEXT NOT NULL DEFAULT '',
+                    date TEXT NOT NULL DEFAULT '',
+                    result TEXT NOT NULL DEFAULT '*',
+                    start_fen TEXT NOT NULL,
+                    moves_uci TEXT NOT NULL DEFAULT '',
+                    ply_count INTEGER NOT NULL DEFAULT 0,
+                    headers_json TEXT NOT NULL DEFAULT '{}',
+                    review_json TEXT NOT NULL DEFAULT '',
+                    uuid TEXT NOT NULL DEFAULT '',
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    deleted_at INTEGER,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    tree_json TEXT
+                );
+                CREATE TABLE IF NOT EXISTS bookmarks (
+                    uuid TEXT PRIMARY KEY,
+                    entity_type TEXT NOT NULL CHECK(entity_type IN ('game','position','opening','puzzle')),
+                    target_ref TEXT NOT NULL,
+                    fen TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    folder TEXT NOT NULL DEFAULT '',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    device_id TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS sync_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                "#,
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Idempotent v1 -> v2 column additions for legacy databases.
+        let alter_stmts = [
+            "ALTER TABLE games ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE games ADD COLUMN review_json TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN uuid TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE games ADD COLUMN deleted_at INTEGER",
+            "ALTER TABLE games ADD COLUMN device_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN tree_json TEXT",
+        ];
+        for sql in alter_stmts {
+            let _ = self.conn.execute(sql, []);
+        }
+
+        self.conn
+            .execute_batch(
+                r#"
+                CREATE INDEX IF NOT EXISTS idx_games_source_updated
+                    ON games(source, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_games_pinned ON games(pinned);
+                CREATE INDEX IF NOT EXISTS idx_games_uuid ON games(uuid);
+                CREATE INDEX IF NOT EXISTS idx_games_revision ON games(revision);
+                CREATE INDEX IF NOT EXISTS idx_bookmarks_type ON bookmarks(entity_type, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_bookmarks_revision ON bookmarks(revision);
+                "#,
+            )
+            .map_err(|e| e.to_string())?;
+
+        let device_id = self.ensure_device_id()?;
+        self.ensure_local_seq_initialized()?;
+
+        // Backfill UUIDs & device_id on legacy v1 rows.
+        let legacy_ids: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM games WHERE uuid = '' OR uuid IS NULL")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        for id in legacy_ids {
+            let uid = generate_uuid_v4(&self.conn)?;
+            let rev = self.next_revision()?;
+            self.conn
+                .execute(
+                    "UPDATE games SET uuid = ?1, device_id = CASE WHEN device_id = '' THEN ?2 ELSE device_id END, revision = ?3 WHERE id = ?4",
+                    params![uid, device_id, rev, id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.conn
+            .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn device_id(&self) -> Result<String, String> {
+        self.ensure_device_id()
+    }
+
+    fn ensure_device_id(&self) -> Result<String, String> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'device_id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = existing.filter(|s| !s.is_empty()) {
+            return Ok(id);
+        }
+        let id = generate_uuid_v4(&self.conn)?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('device_id', ?1)",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    fn ensure_local_seq_initialized(&self) -> Result<(), String> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'local_seq'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if existing.is_none() {
+            let max_game: i64 = self
+                .conn
+                .query_row("SELECT COALESCE(MAX(revision), 0) FROM games", [], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(0);
+            let max_bm: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(revision), 0) FROM bookmarks",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let base = max_game.max(max_bm);
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('local_seq', ?1)",
+                    params![base.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn next_revision(&self) -> Result<i64, String> {
+        let cur: i64 = self
+            .conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'local_seq'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let next = cur + 1;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('local_seq', ?1)",
+                params![next.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(next)
+    }
+
+    pub fn current_revision(&self) -> Result<i64, String> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'local_seq'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn list_games(&self, filter: Option<GamesListFilter>) -> Result<Vec<GameRecord>, String> {
+        let f = filter.unwrap_or(GamesListFilter {
+            limit: Some(200),
+            ..Default::default()
+        });
+        let mut sql = format!("SELECT {SELECT_GAME_COLS} FROM games WHERE deleted_at IS NULL");
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(ref source) = f.source {
+            if source != "all" && !source.is_empty() {
+                sql.push_str(&format!(" AND source = ?{}", args.len() + 1));
+                args.push(Box::new(source.clone()));
+            }
+        }
+        if f.pinned_only.unwrap_or(false) {
+            sql.push_str(" AND pinned = 1");
+        }
+        if let Some(ref player) = f.player {
+            let p = player.trim();
+            if !p.is_empty() {
+                let a = args.len() + 1;
+                let b = args.len() + 2;
+                sql.push_str(&format!(" AND (red LIKE ?{a} OR black LIKE ?{b})"));
+                let pat = format!("%{p}%");
+                args.push(Box::new(pat.clone()));
+                args.push(Box::new(pat));
+            }
+        }
+        if let Some(ref event) = f.event {
+            let e = event.trim();
+            if !e.is_empty() {
+                sql.push_str(&format!(" AND event LIKE ?{}", args.len() + 1));
+                args.push(Box::new(format!("%{e}%")));
+            }
+        }
+        if let Some(ref result) = f.result {
+            let r = result.trim();
+            if !r.is_empty() && r != "all" {
+                sql.push_str(&format!(" AND result = ?{}", args.len() + 1));
+                args.push(Box::new(r.to_string()));
+            }
+        }
+        if let Some(ref date) = f.date {
+            let d = date.trim();
+            if !d.is_empty() {
+                sql.push_str(&format!(" AND date LIKE ?{}", args.len() + 1));
+                args.push(Box::new(format!("%{d}%")));
+            }
+        }
+        sql.push_str(" ORDER BY pinned DESC, updated_at DESC");
+        let limit = f.limit.unwrap_or(200).clamp(1, 2000);
+        sql.push_str(&format!(" LIMIT {limit}"));
+
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            args.iter().map(|a| a.as_ref()).collect();
+        let rows = stmt
+            .query_map(params_ref.as_slice(), row_to_record)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn get_game(&self, id: i64) -> Result<GameRecord, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SELECT_GAME_COLS} FROM games WHERE id = ?1 AND deleted_at IS NULL"
+                ),
+                params![id],
+                row_to_record,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("对局不存在：{id}"))
+    }
+
+    pub fn upsert_game(&self, game: GameUpsert) -> Result<GameRecord, String> {
+        if game.source != "history" && game.source != "library" {
+            return Err("source 须为 history 或 library".into());
+        }
+        let moves_uci = game.moves_uci.join(" ");
+        let ply_count = game.moves_uci.len() as i64;
+        let start_fen = game
+            .start_fen
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| START_FEN.to_string());
+        let has_custom_tree = game
+            .tree_json
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || game
+                .headers
+                .as_ref()
+                .is_some_and(|h| h.contains_key("X-XiangqiX-MoveTree"));
+        if ply_count == 0 && game.id.is_none() && start_fen == START_FEN && !has_custom_tree {
+            return Err("空棋谱不保存".into());
+        }
+        let red = game.red.unwrap_or_default();
+        let black = game.black.unwrap_or_default();
+        let event = game.event.unwrap_or_default();
+        let date = game
+            .date
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(today_pgn_date);
+        let result = game
+            .result
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "*".into());
+        let origin = if game.origin.is_empty() {
+            "played".to_string()
+        } else {
+            game.origin
+        };
+        let headers = merge_column_headers(
+            game.headers.unwrap_or_default(),
+            &red,
+            &black,
+            &event,
+            &date,
+            &result,
+            &start_fen,
+        );
+        let headers_json = headers_to_json(&headers);
+        let device_id = self.ensure_device_id()?;
+        let rev = self.next_revision()?;
+
+        let id = if let Some(existing) = game.id {
+            let ts = now_secs();
+            let existing_meta: Option<(String, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT review_json, tree_json FROM games WHERE id = ?1 AND deleted_at IS NULL",
+                    params![existing],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((prev_review, prev_tree)) = existing_meta else {
+                return Err(format!("对局不存在：{existing}"));
+            };
+            let review_json = game.review_json.unwrap_or(prev_review);
+            let tree_json = match game.tree_json {
+                Some(t) => Some(t),
+                None => prev_tree,
+            };
+            let n = if let Some(pinned) = game.pinned {
+                self.conn
+                    .execute(
+                        r#"
+                        UPDATE games SET
+                            source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
+                            red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
+                            start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13,
+                            review_json = ?14, tree_json = ?15, revision = ?16, device_id = ?17
+                        WHERE id = ?18 AND deleted_at IS NULL
+                        "#,
+                        params![
+                            game.source,
+                            origin,
+                            if pinned { 1 } else { 0 },
+                            ts,
+                            red,
+                            black,
+                            event,
+                            date,
+                            result,
+                            start_fen,
+                            moves_uci,
+                            ply_count,
+                            headers_json,
+                            review_json,
+                            tree_json,
+                            rev,
+                            device_id,
+                            existing,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?
+            } else {
+                self.conn
+                    .execute(
+                        r#"
+                        UPDATE games SET
+                            source = ?1, origin = ?2, updated_at = ?3,
+                            red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
+                            start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12,
+                            review_json = ?13, tree_json = ?14, revision = ?15, device_id = ?16
+                        WHERE id = ?17 AND deleted_at IS NULL
+                        "#,
+                        params![
+                            game.source,
+                            origin,
+                            ts,
+                            red,
+                            black,
+                            event,
+                            date,
+                            result,
+                            start_fen,
+                            moves_uci,
+                            ply_count,
+                            headers_json,
+                            review_json,
+                            tree_json,
+                            rev,
+                            device_id,
+                            existing,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?
+            };
+            if n == 0 {
+                return Err(format!("对局不存在：{existing}"));
+            }
+            existing
+        } else {
+            let uuid = match game.uuid.filter(|s| !s.trim().is_empty()) {
+                Some(u) => u,
+                None => generate_uuid_v4(&self.conn)?,
+            };
+            let review_json = game.review_json.unwrap_or_default();
+            let tree_json = game.tree_json.as_deref();
+            let id = self.insert_game_row(&NewGameRow {
+                uuid: &uuid,
+                revision: rev,
+                device_id: &device_id,
+                source: &game.source,
+                origin: &origin,
+                pinned: game.pinned.unwrap_or(false),
+                red: &red,
+                black: &black,
+                event: &event,
+                date: &date,
+                result: &result,
+                start_fen: &start_fen,
+                moves_uci: &moves_uci,
+                ply_count,
+                headers_json: &headers_json,
+                review_json: &review_json,
+                tree_json,
+            })?;
+            if game.source == "history" {
+                self.prune_history()?;
+            }
+            id
+        };
+
+        self.get_game(id)
+    }
+
+    pub fn delete_game(&self, id: i64) -> Result<(), String> {
+        let ts = now_secs();
+        let rev = self.next_revision()?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                params![ts, rev, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err(format!("对局不存在：{id}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_game_pinned(&self, id: i64, pinned: bool) -> Result<GameRecord, String> {
+        let ts = now_secs();
+        let rev = self.next_revision()?;
+        let device_id = self.ensure_device_id()?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE games SET pinned = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5 AND deleted_at IS NULL",
+                params![if pinned { 1 } else { 0 }, ts, rev, device_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err(format!("对局不存在：{id}"));
+        }
+        if !pinned {
+            self.prune_history()?;
+        }
+        self.get_game(id)
+    }
+
+    pub fn import_pgn(&self, text: &str, source: Option<String>) -> Result<Vec<i64>, String> {
+        let source = source.unwrap_or_else(|| "library".into());
+        if source != "history" && source != "library" {
+            return Err("source 须为 history 或 library".into());
+        }
+        let games = Game::parse_multi(text)?;
+        if games.is_empty() {
+            return Err("未解析到对局".into());
+        }
+        let device_id = self.ensure_device_id()?;
+        let mut ids = Vec::new();
+        let mut skipped = 0usize;
+        for g in &games {
+            let cols = game_from_pgn(g);
+            if cols.ply_count == 0 {
+                skipped += 1;
+                continue;
+            }
+            let uuid = generate_uuid_v4(&self.conn)?;
+            let rev = self.next_revision()?;
+            let id = self.insert_game_row(&NewGameRow {
+                uuid: &uuid,
+                revision: rev,
+                device_id: &device_id,
+                source: &source,
+                origin: "imported",
+                pinned: false,
+                red: &cols.red,
+                black: &cols.black,
+                event: &cols.event,
+                date: &cols.date,
+                result: &cols.result,
+                start_fen: &cols.start_fen,
+                moves_uci: &cols.moves_uci,
+                ply_count: cols.ply_count,
+                headers_json: &headers_to_json(&cols.headers),
+                review_json: "",
+                tree_json: None,
+            })?;
+            ids.push(id);
+        }
+        if ids.is_empty() {
+            return Err(if skipped > 0 {
+                format!("未导入：{skipped} 局为空棋谱")
+            } else {
+                "未导入对局".into()
+            });
+        }
+        if source == "history" {
+            self.prune_history()?;
+        }
+        Ok(ids)
+    }
+
+    pub fn export_pgn(&self, ids: &[i64]) -> Result<String, String> {
+        if ids.is_empty() {
+            return Err("未选择对局".into());
+        }
+        let mut out_blocks = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let rec = self.get_game(id).map_err(|e| format!("对局 {id}：{e}"))?;
+            if !rec.tree_json.trim().is_empty() {
+                if let Ok(tree) = serde_json::from_str::<MoveTree>(&rec.tree_json) {
+                    out_blocks.push(tree.export(PgnDialect::Iccs));
+                    continue;
+                }
+            }
+            let headers = merge_column_headers(
+                rec.headers,
+                &rec.red,
+                &rec.black,
+                &rec.event,
+                &rec.date,
+                &rec.result,
+                &rec.start_fen,
+            );
+            let moves: Vec<String> = if rec.moves_uci.trim().is_empty() {
+                Vec::new()
+            } else {
+                rec.moves_uci
+                    .split_whitespace()
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            out_blocks.push(Game::from_moves(moves, Some(rec.result), headers).export());
+        }
+        Ok(out_blocks.join("\n"))
+    }
+
+    pub fn list_bookmarks(&self, entity_type: Option<&str>) -> Result<Vec<BookmarkRecord>, String> {
+        let mut sql = String::from(
+            "SELECT uuid, entity_type, target_ref, fen, title, folder, tags_json, note, created_at, updated_at, revision, device_id FROM bookmarks WHERE deleted_at IS NULL",
+        );
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+        if let Some(et) = entity_type.filter(|s| !s.is_empty() && *s != "all") {
+            sql.push_str(" AND entity_type = ?1");
+            args.push(Box::new(et.to_string()));
+        }
+        sql.push_str(" ORDER BY updated_at DESC");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            args.iter().map(|a| a.as_ref()).collect();
+        let rows = stmt
+            .query_map(params_ref.as_slice(), row_to_bookmark)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_bookmark(&self, input: BookmarkUpsert) -> Result<BookmarkRecord, String> {
+        if !matches!(
+            input.entity_type.as_str(),
+            "game" | "position" | "opening" | "puzzle"
+        ) {
+            return Err("entity_type 须为 game / position / opening / puzzle".into());
+        }
+        let ts = now_secs();
+        let rev = self.next_revision()?;
+        let device_id = self.ensure_device_id()?;
+        let uuid = match input.uuid.filter(|s| !s.trim().is_empty()) {
+            Some(u) => u,
+            None => generate_uuid_v4(&self.conn)?,
+        };
+        let fen = input.fen.unwrap_or_default();
+        let title = input.title.unwrap_or_default();
+        let folder = input.folder.unwrap_or_default();
+        let tags_json =
+            serde_json::to_string(&input.tags.unwrap_or_default()).unwrap_or_else(|_| "[]".into());
+        let note = input.note.unwrap_or_default();
+
+        let existing_created: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM bookmarks WHERE uuid = ?1",
+                params![uuid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let created_at = existing_created.unwrap_or(ts);
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO bookmarks (
+                    uuid, entity_type, target_ref, fen, title, folder, tags_json, note,
+                    created_at, updated_at, deleted_at, revision, device_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)
+                ON CONFLICT(uuid) DO UPDATE SET
+                    entity_type = excluded.entity_type,
+                    target_ref = excluded.target_ref,
+                    fen = excluded.fen,
+                    title = excluded.title,
+                    folder = excluded.folder,
+                    tags_json = excluded.tags_json,
+                    note = excluded.note,
+                    updated_at = excluded.updated_at,
+                    deleted_at = NULL,
+                    revision = excluded.revision,
+                    device_id = excluded.device_id
+                "#,
+                params![
+                    uuid,
+                    input.entity_type,
+                    input.target_ref,
+                    fen,
+                    title,
+                    folder,
+                    tags_json,
+                    note,
+                    created_at,
+                    ts,
+                    rev,
+                    device_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+        self.conn
+            .query_row(
+                "SELECT uuid, entity_type, target_ref, fen, title, folder, tags_json, note, created_at, updated_at, revision, device_id FROM bookmarks WHERE uuid = ?1",
+                params![uuid],
+                row_to_bookmark,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_bookmark(&self, uuid: &str) -> Result<(), String> {
+        let ts = now_secs();
+        let rev = self.next_revision()?;
+        let device_id = self.ensure_device_id()?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE bookmarks SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE uuid = ?4 AND deleted_at IS NULL",
+                params![ts, rev, device_id, uuid],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err(format!("收藏条目不存在：{uuid}"));
+        }
+        Ok(())
+    }
+
+    pub fn export_changeset(&self, since_revision: i64) -> Result<SyncChangeset, String> {
+        let device_id = self.ensure_device_id()?;
+        let max_revision = self.current_revision()?;
+
+        let games = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT uuid, source, origin, pinned, created_at, updated_at, deleted_at, revision, device_id, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json, COALESCE(tree_json, '') FROM games WHERE revision > ?1 ORDER BY revision ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![since_revision], |r| {
+                    Ok(SyncGameEntry {
+                        uuid: r.get(0)?,
+                        source: r.get(1)?,
+                        origin: r.get(2)?,
+                        pinned: r.get::<_, i64>(3)? != 0,
+                        created_at: r.get(4)?,
+                        updated_at: r.get(5)?,
+                        deleted_at: r.get(6)?,
+                        revision: r.get(7)?,
+                        device_id: r.get(8)?,
+                        red: r.get(9)?,
+                        black: r.get(10)?,
+                        event: r.get(11)?,
+                        date: r.get(12)?,
+                        result: r.get(13)?,
+                        start_fen: r.get(14)?,
+                        moves_uci: r.get(15)?,
+                        ply_count: r.get(16)?,
+                        headers_json: r.get(17)?,
+                        review_json: r.get(18)?,
+                        tree_json: r.get(19)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
+        let bookmarks = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT uuid, entity_type, target_ref, fen, title, folder, tags_json, note, created_at, updated_at, deleted_at, revision, device_id FROM bookmarks WHERE revision > ?1 ORDER BY revision ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![since_revision], |r| {
+                    Ok(SyncBookmarkEntry {
+                        uuid: r.get(0)?,
+                        entity_type: r.get(1)?,
+                        target_ref: r.get(2)?,
+                        fen: r.get(3)?,
+                        title: r.get(4)?,
+                        folder: r.get(5)?,
+                        tags_json: r.get(6)?,
+                        note: r.get(7)?,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
+                        deleted_at: r.get(10)?,
+                        revision: r.get(11)?,
+                        device_id: r.get(12)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
+        Ok(SyncChangeset {
+            schema_version: SCHEMA_VERSION,
+            source_device_id: device_id,
+            exported_at: now_secs(),
+            max_revision,
+            games,
+            bookmarks,
+        })
+    }
+
+    pub fn apply_changeset(&self, cs: &SyncChangeset) -> Result<SyncApplySummary, String> {
+        let mut summary = SyncApplySummary {
+            inserted_games: 0,
+            updated_games: 0,
+            deleted_games: 0,
+            conflicts_preserved: 0,
+            upserted_bookmarks: 0,
+            deleted_bookmarks: 0,
+        };
+
+        for g in &cs.games {
+            let existing: Option<(i64, SyncGameEntry)> = self
+                .conn
+                .query_row(
+                    "SELECT id, uuid, source, origin, pinned, created_at, updated_at, deleted_at, revision, device_id, red, black, event, date, result, start_fen, moves_uci, ply_count, headers_json, review_json, COALESCE(tree_json, '') FROM games WHERE uuid = ?1 LIMIT 1",
+                    params![g.uuid],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            SyncGameEntry {
+                                uuid: r.get(1)?,
+                                source: r.get(2)?,
+                                origin: r.get(3)?,
+                                pinned: r.get::<_, i64>(4)? != 0,
+                                created_at: r.get(5)?,
+                                updated_at: r.get(6)?,
+                                deleted_at: r.get(7)?,
+                                revision: r.get(8)?,
+                                device_id: r.get(9)?,
+                                red: r.get(10)?,
+                                black: r.get(11)?,
+                                event: r.get(12)?,
+                                date: r.get(13)?,
+                                result: r.get(14)?,
+                                start_fen: r.get(15)?,
+                                moves_uci: r.get(16)?,
+                                ply_count: r.get(17)?,
+                                headers_json: r.get(18)?,
+                                review_json: r.get(19)?,
+                                tree_json: r.get(20)?,
+                            },
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            let rev = self.next_revision()?;
+            match existing {
+                None => {
+                    self.insert_sync_game(g, rev)?;
+                    if g.deleted_at.is_some() {
+                        summary.deleted_games += 1;
+                    } else {
+                        summary.inserted_games += 1;
+                    }
+                }
+                Some((local_id, local)) => {
+                    if let Some(del_ts) = g.deleted_at {
+                        if g.updated_at >= local.updated_at {
+                            self.conn
+                                .execute(
+                                    "UPDATE games SET deleted_at = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5",
+                                    params![del_ts, g.updated_at, rev, g.device_id, local_id],
+                                )
+                                .map_err(|e| e.to_string())?;
+                            summary.deleted_games += 1;
+                        }
+                    } else if local.deleted_at.is_none()
+                        && local.device_id != g.device_id
+                        && (local.moves_uci != g.moves_uci || local.tree_json != g.tree_json)
+                    {
+                        // Concurrent divergent edit from another device: keep winner on canonical UUID and insert conflict copy.
+                        let (winner, loser) = if g.updated_at >= local.updated_at {
+                            (g, &local)
+                        } else {
+                            (&local, g)
+                        };
+                        self.update_sync_game(local_id, winner, rev)?;
+                        let copy_rev = self.next_revision()?;
+                        let mut conflict_entry = loser.clone();
+                        conflict_entry.uuid = generate_uuid_v4(&self.conn)?;
+                        conflict_entry.source = "library".into();
+                        conflict_entry.pinned = false;
+                        conflict_entry.event = if conflict_entry.event.trim().is_empty() {
+                            "(冲突副本)".into()
+                        } else {
+                            format!("{} (冲突副本)", conflict_entry.event)
+                        };
+                        self.insert_sync_game(&conflict_entry, copy_rev)?;
+                        summary.conflicts_preserved += 1;
+                    } else if g.updated_at >= local.updated_at || local.deleted_at.is_some() {
+                        self.update_sync_game(local_id, g, rev)?;
+                        summary.updated_games += 1;
+                    }
+                }
+            }
+        }
+
+        for bm in &cs.bookmarks {
+            let local_updated: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT updated_at FROM bookmarks WHERE uuid = ?1",
+                    params![bm.uuid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(prev_ts) = local_updated {
+                if bm.updated_at < prev_ts {
+                    continue;
+                }
+            }
+            let rev = self.next_revision()?;
+            self.conn
+                .execute(
+                    r#"
+                    INSERT INTO bookmarks (
+                        uuid, entity_type, target_ref, fen, title, folder, tags_json, note,
+                        created_at, updated_at, deleted_at, revision, device_id
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    ON CONFLICT(uuid) DO UPDATE SET
+                        entity_type = excluded.entity_type,
+                        target_ref = excluded.target_ref,
+                        fen = excluded.fen,
+                        title = excluded.title,
+                        folder = excluded.folder,
+                        tags_json = excluded.tags_json,
+                        note = excluded.note,
+                        updated_at = excluded.updated_at,
+                        deleted_at = excluded.deleted_at,
+                        revision = excluded.revision,
+                        device_id = excluded.device_id
+                    "#,
+                    params![
+                        bm.uuid,
+                        bm.entity_type,
+                        bm.target_ref,
+                        bm.fen,
+                        bm.title,
+                        bm.folder,
+                        bm.tags_json,
+                        bm.note,
+                        bm.created_at,
+                        bm.updated_at,
+                        bm.deleted_at,
+                        rev,
+                        bm.device_id,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if bm.deleted_at.is_some() {
+                summary.deleted_bookmarks += 1;
+            } else {
+                summary.upserted_bookmarks += 1;
+            }
+        }
+
+        Ok(summary)
+    }
+
+    fn insert_game_row(&self, row: &NewGameRow<'_>) -> Result<i64, String> {
+        let ts = now_secs();
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO games (
+                    uuid, revision, device_id, source, origin, pinned, created_at, updated_at,
+                    red, black, event, date, result, start_fen, moves_uci, ply_count,
+                    headers_json, review_json, tree_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                "#,
+                params![
+                    row.uuid,
+                    row.revision,
+                    row.device_id,
+                    row.source,
+                    row.origin,
+                    if row.pinned { 1 } else { 0 },
+                    ts,
+                    ts,
+                    row.red,
+                    row.black,
+                    row.event,
+                    row.date,
+                    row.result,
+                    row.start_fen,
+                    row.moves_uci,
+                    row.ply_count,
+                    row.headers_json,
+                    row.review_json,
+                    row.tree_json,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    fn insert_sync_game(&self, g: &SyncGameEntry, rev: i64) -> Result<(), String> {
+        let tree_opt = if g.tree_json.is_empty() {
+            None
+        } else {
+            Some(g.tree_json.as_str())
+        };
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO games (
+                    uuid, revision, device_id, source, origin, pinned, created_at, updated_at, deleted_at,
+                    red, black, event, date, result, start_fen, moves_uci, ply_count,
+                    headers_json, review_json, tree_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                "#,
+                params![
+                    g.uuid,
+                    rev,
+                    g.device_id,
+                    g.source,
+                    g.origin,
+                    if g.pinned { 1 } else { 0 },
+                    g.created_at,
+                    g.updated_at,
+                    g.deleted_at,
+                    g.red,
+                    g.black,
+                    g.event,
+                    g.date,
+                    g.result,
+                    g.start_fen,
+                    g.moves_uci,
+                    g.ply_count,
+                    g.headers_json,
+                    g.review_json,
+                    tree_opt,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn update_sync_game(&self, local_id: i64, g: &SyncGameEntry, rev: i64) -> Result<(), String> {
+        let tree_opt = if g.tree_json.is_empty() {
+            None
+        } else {
+            Some(g.tree_json.as_str())
+        };
+        self.conn
+            .execute(
+                r#"
+                UPDATE games SET
+                    source = ?1, origin = ?2, pinned = ?3, updated_at = ?4, deleted_at = NULL,
+                    revision = ?5, device_id = ?6, red = ?7, black = ?8, event = ?9, date = ?10,
+                    result = ?11, start_fen = ?12, moves_uci = ?13, ply_count = ?14,
+                    headers_json = ?15, review_json = ?16, tree_json = ?17
+                WHERE id = ?18
+                "#,
+                params![
+                    g.source,
+                    g.origin,
+                    if g.pinned { 1 } else { 0 },
+                    g.updated_at,
+                    rev,
+                    g.device_id,
+                    g.red,
+                    g.black,
+                    g.event,
+                    g.date,
+                    g.result,
+                    g.start_fen,
+                    g.moves_uci,
+                    g.ply_count,
+                    g.headers_json,
+                    g.review_json,
+                    tree_opt,
+                    local_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn prune_history(&self) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id FROM games WHERE source = 'history' AND pinned = 0 AND deleted_at IS NULL ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let unpinned: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if unpinned.len() > HISTORY_CAP {
+            let ts = now_secs();
+            for id in unpinned.into_iter().skip(HISTORY_CAP) {
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2 WHERE id = ?3",
+                        params![ts, rev, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct NewGameRow<'a> {
+    uuid: &'a str,
+    revision: i64,
+    device_id: &'a str,
+    source: &'a str,
+    origin: &'a str,
+    pinned: bool,
+    red: &'a str,
+    black: &'a str,
+    event: &'a str,
+    date: &'a str,
+    result: &'a str,
+    start_fen: &'a str,
+    moves_uci: &'a str,
+    ply_count: i64,
+    headers_json: &'a str,
+    review_json: &'a str,
+    tree_json: Option<&'a str>,
+}
+
+struct PgnColumns {
+    red: String,
+    black: String,
+    event: String,
+    date: String,
+    result: String,
+    start_fen: String,
+    moves_uci: String,
+    ply_count: i64,
+    headers: BTreeMap<String, String>,
+}
+
+fn game_from_pgn(g: &Game) -> PgnColumns {
+    let red = g.header("Red").unwrap_or("").to_string();
+    let black = g.header("Black").unwrap_or("").to_string();
+    let event = g.header("Event").unwrap_or("").to_string();
+    let date = g
+        .header("Date")
+        .map(|s| s.to_string())
+        .unwrap_or_else(today_pgn_date);
+    let result = g
+        .result
+        .clone()
+        .or_else(|| g.header("Result").map(|s| s.to_string()))
+        .unwrap_or_else(|| "*".into());
+    let start_fen = g
+        .header("FEN")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| START_FEN.to_string());
+    let moves_uci = g.moves.join(" ");
+    let ply_count = g.moves.len() as i64;
+    let headers = merge_column_headers(
+        g.headers.clone(),
+        &red,
+        &black,
+        &event,
+        &date,
+        &result,
+        &start_fen,
+    );
+    PgnColumns {
+        red,
+        black,
+        event,
+        date,
+        result,
+        start_fen,
+        moves_uci,
+        ply_count,
+        headers,
+    }
+}
+
+fn generate_uuid_v4(conn: &Connection) -> Result<String, String> {
+    let mut b: Vec<u8> = conn
+        .query_row("SELECT randomblob(16)", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if b.len() != 16 {
+        return Err("randomblob(16) returned wrong length".into());
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    ))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn today_pgn_date() -> String {
+    let secs = now_secs();
+    let days = secs / 86400;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}.{m:02}.{d:02}")
+}
+
+fn parse_headers_json(raw: &str) -> BTreeMap<String, String> {
+    serde_json::from_str::<BTreeMap<String, String>>(raw).unwrap_or_default()
+}
+
+fn headers_to_json(headers: &BTreeMap<String, String>) -> String {
+    serde_json::to_string(headers).unwrap_or_else(|_| "{}".into())
+}
+
+fn merge_column_headers(
+    mut headers: BTreeMap<String, String>,
+    red: &str,
+    black: &str,
+    event: &str,
+    date: &str,
+    result: &str,
+    start_fen: &str,
+) -> BTreeMap<String, String> {
+    if !red.is_empty() {
+        headers.insert("Red".into(), red.to_string());
+    }
+    if !black.is_empty() {
+        headers.insert("Black".into(), black.to_string());
+    }
+    if !event.is_empty() {
+        headers.insert("Event".into(), event.to_string());
+    }
+    if !date.is_empty() {
+        headers.insert("Date".into(), date.to_string());
+    }
+    if !result.is_empty() {
+        headers.insert("Result".into(), result.to_string());
+    }
+    if start_fen != START_FEN {
+        headers.insert("FEN".into(), start_fen.to_string());
+    } else {
+        headers.remove("FEN");
+    }
+    headers
+}
+
+fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
+    let headers_raw: String = row.get(17).unwrap_or_else(|_| "{}".into());
+    let review_json: String = row.get(18).unwrap_or_else(|_| String::new());
+    let tree_json: String = row.get(19).unwrap_or_else(|_| String::new());
+    Ok(GameRecord {
+        id: row.get(0)?,
+        uuid: row.get(1)?,
+        revision: row.get(2)?,
+        device_id: row.get(3)?,
+        source: row.get(4)?,
+        origin: row.get(5)?,
+        pinned: row.get::<_, i64>(6)? != 0,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        red: row.get(9)?,
+        black: row.get(10)?,
+        event: row.get(11)?,
+        date: row.get(12)?,
+        result: row.get(13)?,
+        start_fen: row.get(14)?,
+        moves_uci: row.get(15)?,
+        ply_count: row.get(16)?,
+        headers: parse_headers_json(&headers_raw),
+        review_json,
+        tree_json,
+    })
+}
+
+fn row_to_bookmark(row: &rusqlite::Row<'_>) -> rusqlite::Result<BookmarkRecord> {
+    let tags_raw: String = row.get(6).unwrap_or_else(|_| "[]".into());
+    let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+    Ok(BookmarkRecord {
+        uuid: row.get(0)?,
+        entity_type: row.get(1)?,
+        target_ref: row.get(2)?,
+        fen: row.get(3)?,
+        title: row.get(4)?,
+        folder: row.get(5)?,
+        tags,
+        note: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        revision: row.get(10)?,
+        device_id: row.get(11)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("xq_storage_{tag}_{nanos}.sqlite"))
+    }
+
+    #[test]
+    fn v1_migration_creates_backup_and_backfills_uuids() {
+        let path = unique_temp_path("mig");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE games (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL CHECK(source IN ('history','library')),
+                    origin TEXT NOT NULL DEFAULT 'played',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    red TEXT NOT NULL DEFAULT '',
+                    black TEXT NOT NULL DEFAULT '',
+                    event TEXT NOT NULL DEFAULT '',
+                    date TEXT NOT NULL DEFAULT '',
+                    result TEXT NOT NULL DEFAULT '*',
+                    start_fen TEXT NOT NULL,
+                    moves_uci TEXT NOT NULL DEFAULT '',
+                    ply_count INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO games (source, origin, pinned, created_at, updated_at, red, black, event, date, result, start_fen, moves_uci, ply_count)
+                VALUES ('library', 'user', 1, 1000, 1000, '甲', '乙', '旧版对局', '2026.01.01', '1-0', 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1', 'h2e2', 1);
+                PRAGMA user_version = 1;
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = StorageDb::open(&path).unwrap();
+        let mut bak_os = path.as_os_str().to_os_string();
+        bak_os.push(".v1.bak");
+        let bak_path = PathBuf::from(bak_os);
+        assert!(bak_path.exists(), "v1 backup must be created");
+
+        let rows = db.list_games(None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event, "旧版对局");
+        assert!(!rows[0].uuid.is_empty());
+        assert!(rows[0].revision >= 1);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak_path);
+    }
+
+    #[test]
+    fn soft_delete_hides_from_list_and_exports_tombstone() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let rec = db
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(false),
+                red: Some("红".into()),
+                black: Some("黑".into()),
+                event: Some("测试".into()),
+                date: None,
+                result: Some("*".into()),
+                start_fen: None,
+                moves_uci: vec!["h2e2".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+        let rev_before_delete = rec.revision;
+        db.delete_game(rec.id).unwrap();
+
+        assert!(db.list_games(None).unwrap().is_empty());
+        assert!(db.get_game(rec.id).is_err());
+
+        let cs = db.export_changeset(rev_before_delete).unwrap();
+        assert_eq!(cs.games.len(), 1);
+        assert_eq!(cs.games[0].uuid, rec.uuid);
+        assert!(cs.games[0].deleted_at.is_some());
+    }
+
+    #[test]
+    fn bookmarks_crud_supports_all_entity_types() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let bm = db
+            .upsert_bookmark(BookmarkUpsert {
+                uuid: None,
+                entity_type: "position".into(),
+                target_ref: "midgame-01".into(),
+                fen: Some(START_FEN.into()),
+                title: Some("中炮巡河炮".into()),
+                folder: Some("实战精选".into()),
+                tags: Some(vec!["中炮".into(), "进攻".into()]),
+                note: Some("注意退炮兑车".into()),
+            })
+            .unwrap();
+        let all = db.list_bookmarks(Some("position")).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].title, "中炮巡河炮");
+        assert_eq!(all[0].tags, vec!["中炮", "进攻"]);
+
+        db.delete_bookmark(&bm.uuid).unwrap();
+        assert!(db.list_bookmarks(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_divergent_edits_preserve_conflict_copy() {
+        let db_a = StorageDb::open_in_memory().unwrap();
+        let db_b = StorageDb::open_in_memory().unwrap();
+
+        let initial = db_a
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(false),
+                red: Some("甲".into()),
+                black: Some("乙".into()),
+                event: Some("名局".into()),
+                date: None,
+                result: Some("*".into()),
+                start_fen: None,
+                moves_uci: vec!["h2e2".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+
+        // Sync initial game A -> B.
+        let cs_init = db_a.export_changeset(0).unwrap();
+        let sum_init = db_b.apply_changeset(&cs_init).unwrap();
+        assert_eq!(sum_init.inserted_games, 1);
+
+        // Diverge independently on A and B.
+        let _ = db_a
+            .upsert_game(GameUpsert {
+                id: Some(initial.id),
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: None,
+                red: None,
+                black: None,
+                event: Some("名局".into()),
+                date: None,
+                result: None,
+                start_fen: None,
+                moves_uci: vec!["h2e2".into(), "h9g7".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+
+        let b_rec = &db_b.list_games(None).unwrap()[0];
+        let _ = db_b
+            .upsert_game(GameUpsert {
+                id: Some(b_rec.id),
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: None,
+                red: None,
+                black: None,
+                event: Some("名局".into()),
+                date: None,
+                result: None,
+                start_fen: None,
+                moves_uci: vec!["h2e2".into(), "c9e7".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+
+        let cs_b = db_b.export_changeset(0).unwrap();
+        let sum_merge = db_a.apply_changeset(&cs_b).unwrap();
+        assert_eq!(sum_merge.conflicts_preserved, 1);
+
+        let merged_games = db_a.list_games(None).unwrap();
+        assert_eq!(merged_games.len(), 2);
+        assert!(merged_games.iter().any(|g| g.event.contains("冲突副本")));
+    }
+}

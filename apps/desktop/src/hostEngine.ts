@@ -8,6 +8,7 @@ import {
   getEngineInstallStatus,
   installRecommendedEngine,
   isTauriRuntime,
+  onEngineError,
   onEngineInfo,
   onEngineInstallProgress,
   onSecondaryEngineInfo,
@@ -16,6 +17,7 @@ import {
   setEngineConfig,
   stopEngine,
   stopSecondaryEngine,
+  type AnalysisLine,
 } from "./engineBridge";
 import { analysisLinesToMultiPv, boardFen } from "./fenAdapter";
 import type { Camp, EngineInstallStatus, MultiPVArrow, MultiPVLine, Piece } from "./types/xiangqi";
@@ -71,14 +73,15 @@ export async function openEngineDownloadPage(): Promise<void> {
 }
 
 export type LiveAnalysis = {
+  fen: string;
   lines: MultiPVLine[];
   arrows: MultiPVArrow[];
 };
 
-export async function startLiveAnalysis(opts: {
+export type LiveAnalysisOpts = {
   pieces: Piece[];
   turn: Camp;
-  multipv: number;
+  multipv?: number;
   /** Search mode; defaults to depth-capped for backward compatibility. */
   mode?: 'depth' | 'movetime' | 'infinite';
   /** Depth cap for `depth` mode. */
@@ -86,96 +89,124 @@ export async function startLiveAnalysis(opts: {
   /** Time cap (ms) for `movetime` mode. */
   moveTimeMs?: number;
   onUpdate: (data: LiveAnalysis) => void;
-}): Promise<() => void> {
+  onError?: (message: string) => void;
+};
+
+async function startSlotLiveAnalysis(
+  slot: 'primary' | 'secondary',
+  opts: LiveAnalysisOpts,
+): Promise<() => void> {
   const fen = boardFen(opts.pieces, opts.turn);
   if (!isTauriRuntime()) {
     throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
   }
 
+  const stopFn = slot === 'primary' ? stopEngine : stopSecondaryEngine;
+  const subscribeInfo = slot === 'primary' ? onEngineInfo : onSecondaryEngineInfo;
+  const startStreamFn =
+    slot === 'primary' ? analyzeFenStream : analyzeSecondaryFenStream;
+
   let active = true;
-  const unInfo = await onEngineInfo((payload) => {
+  let streamGen: number | null = null;
+  let pendingRaw: { gen?: number; lines: AnalysisLine[] } | null = null;
+  let hasFlushedFirst = false;
+
+  const flush = () => {
+    if (!active || !pendingRaw) return;
+    if (
+      streamGen !== null &&
+      pendingRaw.gen !== undefined &&
+      pendingRaw.gen !== streamGen
+    ) {
+      pendingRaw = null;
+      return;
+    }
+    const raw = pendingRaw;
+    pendingRaw = null;
+    hasFlushedFirst = true;
+    const converted = analysisLinesToMultiPv(opts.pieces, opts.turn, raw.lines);
+    opts.onUpdate({ fen, ...converted });
+  };
+
+  await stopFn();
+
+  const flushTimer = window.setInterval(flush, 80);
+  const unInfo = await subscribeInfo((payload) => {
     if (!active) return;
+    if (payload.fen && payload.fen !== fen) return;
+    if (
+      streamGen !== null &&
+      payload.gen !== undefined &&
+      payload.gen !== streamGen
+    ) {
+      return;
+    }
     const lines = payload.lines.map((l, i) =>
       i === 0 && (l.hashfull == null || l.hashfull === 0) && payload.hashfull
         ? { ...l, hashfull: payload.hashfull ?? undefined }
         : l,
     );
-    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, lines));
+    pendingRaw = { gen: payload.gen, lines };
+    if (!hasFlushedFirst) {
+      flush();
+    }
+  });
+
+  let unError: (() => void) | undefined;
+  unError = await onEngineError((err) => {
+    if (!active || err.slot !== slot) return;
+    if (streamGen !== null && err.gen !== streamGen) return;
+    active = false;
+    window.clearInterval(flushTimer);
+    unInfo();
+    unError?.();
+    opts.onError?.(err.message || "引擎意外退出");
   });
 
   try {
-    await stopEngine();
     const mode = opts.mode ?? 'depth';
     const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
-    await analyzeFenStream({
+    streamGen = await startStreamFn({
       fen,
-      multipv: opts.multipv,
+      multipv: opts.multipv ?? (slot === 'primary' ? 3 : 1),
       ponder: false,
       thinktype,
       thinkdepth: opts.thinkdepth ?? 24,
       movetimeMs: opts.moveTimeMs ?? 3000,
     });
+    // Flush any early valid frame that arrived right before invoke resolved.
+    if (pendingRaw && !hasFlushedFirst) {
+      flush();
+    }
   } catch (err) {
     active = false;
+    window.clearInterval(flushTimer);
     unInfo();
+    unError();
     throw err;
   }
 
   return () => {
     active = false;
+    window.clearInterval(flushTimer);
     unInfo();
-    void stopEngine();
+    unError();
+    void stopFn();
   };
+}
+
+export async function startLiveAnalysis(opts: LiveAnalysisOpts): Promise<() => void> {
+  return startSlotLiveAnalysis('primary', opts);
 }
 
 export async function stopLiveAnalysis(): Promise<void> {
   await stopEngine();
 }
 
-export async function startSecondaryLiveAnalysis(opts: {
-  pieces: Piece[];
-  turn: Camp;
-  /** Same MultiPV count as the primary engine. */
-  multipv?: number;
-  /** Same search mode as the primary engine. */
-  mode?: 'depth' | 'movetime' | 'infinite';
-  /** Same depth cap as the primary engine. */
-  thinkdepth?: number;
-  /** Same time cap (ms) as the primary engine. */
-  moveTimeMs?: number;
-  onUpdate: (data: LiveAnalysis) => void;
-}): Promise<() => void> {
-  if (!isTauriRuntime()) {
-    throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
-  }
-  const fen = boardFen(opts.pieces, opts.turn);
-  let active = true;
-  const unInfo = await onSecondaryEngineInfo((payload) => {
-    if (!active) return;
-    opts.onUpdate(analysisLinesToMultiPv(opts.pieces, opts.turn, payload.lines));
-  });
-  try {
-    await stopSecondaryEngine();
-    const mode = opts.mode ?? 'depth';
-    const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
-    await analyzeSecondaryFenStream({
-      fen,
-      multipv: opts.multipv ?? 1,
-      ponder: false,
-      thinktype,
-      thinkdepth: opts.thinkdepth ?? 24,
-      movetimeMs: opts.moveTimeMs ?? 3000,
-    });
-  } catch (err) {
-    active = false;
-    unInfo();
-    throw err;
-  }
-  return () => {
-    active = false;
-    unInfo();
-    void stopSecondaryEngine();
-  };
+export async function startSecondaryLiveAnalysis(
+  opts: LiveAnalysisOpts,
+): Promise<() => void> {
+  return startSlotLiveAnalysis('secondary', opts);
 }
 
 export async function stopSecondaryLiveAnalysis(): Promise<void> {

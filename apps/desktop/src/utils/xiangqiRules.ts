@@ -36,6 +36,7 @@ export {
   playWoodClackSound,
   RED_ROAD_NUMERALS,
 };
+export type { SetupValidationResult };
 
 export function createInitialPieces(
   handicap: HandicapType = 'even',
@@ -201,6 +202,8 @@ export function calculateMaterialAndCaptures(pieces: Piece[]): {
     advantageSummary,
   };
 }
+
+export type MaterialStats = ReturnType<typeof calculateMaterialAndCaptures>;
 
 function isInsidePalace(camp: Camp, row: number, col: number): boolean {
   if (col < 3 || col > 5) return false;
@@ -641,29 +644,66 @@ export function hasAnyLegalMoves(
   return false;
 }
 
-// 标准现代简体象棋记谱法（如：炮二平五、马8进7、车一平二）
-export function formatChineseMoveNotation(piece: Piece, from: Position, to: Position): string {
+// 标准现代简体象棋记谱法（如：炮二平五、马8进7、前车进一）
+export function formatChineseMoveNotation(
+  piece: Piece,
+  from: Position,
+  to: Position,
+  boardPieces?: Piece[],
+): string {
   const isRed = piece.camp === 'red';
   const char = PIECE_LABELS[piece.camp][piece.type].simplified;
   const fromRoad = isRed ? RED_ROAD_NUMERALS[from.col] : String(from.col + 1);
   const toRoad = isRed ? RED_ROAD_NUMERALS[to.col] : String(to.col + 1);
 
+  let head = `${char}${fromRoad}`;
+  if (
+    boardPieces &&
+    piece.type !== 'general' &&
+    piece.type !== 'advisor' &&
+    piece.type !== 'elephant'
+  ) {
+    const sameCol = boardPieces.filter(
+      (p) => p.camp === piece.camp && p.type === piece.type && p.col === from.col,
+    );
+    if (sameCol.length >= 2) {
+      sameCol.sort((a, b) => (isRed ? a.row - b.row : b.row - a.row));
+      const idx = sameCol.findIndex((p) => p.row === from.row && p.col === from.col);
+      if (idx >= 0) {
+        let prefix = '';
+        if (sameCol.length === 2) {
+          prefix = idx === 0 ? '前' : '后';
+        } else if (sameCol.length === 3) {
+          prefix = idx === 0 ? '前' : idx === 1 ? '中' : '后';
+        } else {
+          prefix =
+            idx === 0
+              ? '前'
+              : idx === sameCol.length - 1
+              ? '后'
+              : ['一', '二', '三', '四', '五'][idx] || String(idx + 1);
+        }
+        head = `${prefix}${char}`;
+      }
+    }
+  }
+
   if (from.row === to.row) {
-    return `${char}${fromRoad}平${toRoad}`;
+    return `${head}平${toRoad}`;
   }
 
   const isForward = isRed ? to.row < from.row : to.row > from.row;
   const action = isForward ? '进' : '退';
 
   if (piece.type === 'horse' || piece.type === 'elephant' || piece.type === 'advisor') {
-    return `${char}${fromRoad}${action}${toRoad}`;
+    return `${head}${action}${toRoad}`;
   }
 
   const stepDiff = Math.abs(to.row - from.row);
   const stepStr = isRed
     ? ['一', '二', '三', '四', '五', '六', '七', '八', '九'][stepDiff - 1] || String(stepDiff)
     : String(stepDiff);
-  return `${char}${fromRoad}${action}${stepStr}`;
+  return `${head}${action}${stepStr}`;
 }
 
 export function evaluateBoardScore(pieces: Piece[]): number {
@@ -916,7 +956,10 @@ export function computeDrawRuleStatus(
   for (let i = 0; i < clampedPly; i++) {
     const m = moves[i];
     const nextTurn: Camp = m.piece.camp === 'red' ? 'black' : 'red';
-    checkDeliveries[i] = isCampInCheck(m.piecesSnapshot, nextTurn) !== null;
+    checkDeliveries[i] =
+      typeof m.inCheck === 'boolean'
+        ? m.inCheck
+        : isCampInCheck(m.piecesSnapshot, nextTurn) !== null;
   }
 
   let halfmoveNoCapture = 0;
@@ -1004,7 +1047,7 @@ export function replayCompactMoves(
     const moving = getPieceAt(current, step.from.row, step.from.col);
     if (!moving) break;
     const captured = getPieceAt(current, step.to.row, step.to.col);
-    const notation = formatChineseMoveNotation(moving, step.from, step.to);
+    const notation = formatChineseMoveNotation(moving, step.from, step.to, current);
 
     current = current
       .filter((p) => !(p.row === step.to.row && p.col === step.to.col))
@@ -1304,15 +1347,32 @@ export function matchPieceCandidatesForChineseToken(
     卒: 'soldier',
   };
 
-  // Handle "前车进一" / "后马进三" or standard "炮二平五"
-  let disambigPos: 'front' | 'back' | 'middle' | null = null;
+  // Handle "前车进一" / "后马进三" / "一兵平五" or standard "炮二平五"
+  let disambigPos: 'front' | 'back' | 'middle' | number | null = null;
   let typeChar = norm[0];
   let roadChar = norm[1];
   const actionChar = norm[2];
   const targetChar = norm[3];
 
-  if (norm[0] === '前' || norm[0] === '后' || norm[0] === '中') {
-    disambigPos = norm[0] === '前' ? 'front' : norm[0] === '后' ? 'back' : 'middle';
+  const multiPawnIdx: Record<string, number> = {
+    一: 0,
+    二: 1,
+    三: 2,
+    四: 3,
+    五: 4,
+  };
+  if (
+    (norm[0] === '前' || norm[0] === '后' || norm[0] === '中' || norm[0] in multiPawnIdx) &&
+    pieceTypeMap[norm[1]]
+  ) {
+    disambigPos =
+      norm[0] === '前'
+        ? 'front'
+        : norm[0] === '后'
+        ? 'back'
+        : norm[0] === '中'
+        ? 'middle'
+        : multiPawnIdx[norm[0]];
     typeChar = norm[1];
     roadChar = '';
   }
@@ -1325,12 +1385,12 @@ export function matchPieceCandidatesForChineseToken(
       ? RED_ROAD_NUMERALS.indexOf(roadChar)
       : BLACK_ROAD_NUMERALS.indexOf(roadChar)
     : -1;
-  if (!disambigPos && roadIndex < 0) return null;
+  if (disambigPos === null && roadIndex < 0) return null;
 
   const sameCampType = pieces.filter((p) => p.camp === camp && p.type === targetPieceType);
   let candidatePieces = sameCampType;
 
-  if (disambigPos) {
+  if (disambigPos !== null) {
     // Group by column with >= 2 pieces
     const colCounts = new Map<number, Piece[]>();
     for (const p of sameCampType) {
@@ -1344,7 +1404,11 @@ export function matchPieceCandidatesForChineseToken(
         arr.sort((a, b) => (isRed ? a.row - b.row : b.row - a.row));
         if (disambigPos === 'front') multiColPieces.push(arr[0]);
         else if (disambigPos === 'back') multiColPieces.push(arr[arr.length - 1]);
-        else if (arr.length >= 3) multiColPieces.push(arr[1]);
+        else if (disambigPos === 'middle') {
+          if (arr.length >= 3) multiColPieces.push(arr[1]);
+        } else if (typeof disambigPos === 'number' && arr[disambigPos]) {
+          multiColPieces.push(arr[disambigPos]);
+        }
       }
     }
     candidatePieces = multiColPieces;
@@ -1356,7 +1420,7 @@ export function matchPieceCandidatesForChineseToken(
     const legalTos = getLegalMovesForPiece(p, pieces, grid);
     for (const to of legalTos) {
       const stdNotation = formatChineseMoveNotation(p, { row: p.row, col: p.col }, to);
-      if (disambigPos) {
+      if (disambigPos !== null) {
         if (stdNotation.slice(2) === `${actionChar}${targetChar}`) {
           return { piece: p, to };
         }
@@ -1366,6 +1430,50 @@ export function matchPieceCandidatesForChineseToken(
     }
   }
   return null;
+}
+
+const ICCS_TOKEN_RE = /^[a-iA-I]\d-?[a-iA-I]\d$/;
+
+function parseIccsMoveCoords(token: string): { from: Position; to: Position } | null {
+  const compact = token.trim().replace(/-/g, '').toLowerCase();
+  if (compact.length !== 4) return null;
+  const fc = compact.charCodeAt(0) - 97;
+  const fr = Number.parseInt(compact[1], 10);
+  const tc = compact.charCodeAt(2) - 97;
+  const tr = Number.parseInt(compact[3], 10);
+  if (fc < 0 || fc > 8 || tc < 0 || tc > 8 || fr < 0 || fr > 9 || tr < 0 || tr > 9) {
+    return null;
+  }
+  return {
+    from: { row: 9 - fr, col: fc },
+    to: { row: 9 - tr, col: tc },
+  };
+}
+
+/** Resolve either ICCS (`h2e2` / `H2-E2`) or Chinese WXF (`炮二平五` / `前车进二`) move token. */
+export function resolvePgnMoveToken(
+  moveWord: string,
+  camp: Camp,
+  pieces: Piece[],
+  grid: (Piece | null)[],
+): { piece: Piece; to: Position } | null {
+  const cleanWord = moveWord.trim();
+  if (ICCS_TOKEN_RE.test(cleanWord)) {
+    const coords = parseIccsMoveCoords(cleanWord);
+    if (!coords) return null;
+    const moving = getPieceAt(pieces, coords.from.row, coords.from.col);
+    if (!moving || moving.camp !== camp) return null;
+    const legal = getSafeLegalMovesForPiece(moving, pieces, grid);
+    if (!legal.some((m) => m.row === coords.to.row && m.col === coords.to.col)) {
+      return null;
+    }
+    return { piece: moving, to: coords.to };
+  }
+  const norm = normalizePgnMoveToken(cleanWord);
+  if (!/^[前中后一二三四五帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) {
+    return null;
+  }
+  return matchPieceCandidatesForChineseToken(norm, camp, pieces, grid);
 }
 
 export function parsePgnTextToSession(
@@ -1450,11 +1558,13 @@ export function parsePgnTextToSession(
     const moveWord = inlineNag
       ? strippedNumPrefix.slice(0, -inlineNag.length)
       : strippedNumPrefix;
-    const norm = normalizePgnMoveToken(moveWord);
-    if (!/^[前中后帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) continue;
+    if (!/^[a-iA-I]\d-?[a-iA-I]\d$/.test(moveWord.trim())) {
+      const norm = normalizePgnMoveToken(moveWord);
+      if (!/^[前中后一二三四五帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) continue;
+    }
 
     const grid = buildBoardGrid(current);
-    const matched = matchPieceCandidatesForChineseToken(norm, currentTurn, current, grid);
+    const matched = resolvePgnMoveToken(moveWord, currentTurn, current, grid);
     if (!matched) {
       stopParsingMoves = true;
       continue;
@@ -1463,11 +1573,13 @@ export function parsePgnTextToSession(
     const { piece: moving, to } = matched;
     const from = { row: moving.row, col: moving.col };
     const captured = getPieceAt(current, to.row, to.col);
-    const notation = formatChineseMoveNotation(moving, from, to);
+    const notation = formatChineseMoveNotation(moving, from, to, current);
 
     current = current
       .filter((p) => !(p.row === to.row && p.col === to.col))
       .map((p) => (p.id === moving.id ? { ...p, row: to.row, col: to.col } : p));
+    const nextCamp: Camp = currentTurn === 'red' ? 'black' : 'red';
+    const inCheck = isCampInCheck(current, nextCamp) !== null;
 
     moves.push({
       ply: moves.length + 1,
@@ -1476,10 +1588,11 @@ export function parsePgnTextToSession(
       to,
       captured: captured ? { ...captured } : undefined,
       notation,
+      inCheck,
       ...(inlineNag ? { nag: inlineNag } : {}),
       piecesSnapshot: current.map((p) => ({ ...p })),
     });
-    currentTurn = currentTurn === 'red' ? 'black' : 'red';
+    currentTurn = nextCamp;
   }
 
   const rawResult = headerMap.result || '';

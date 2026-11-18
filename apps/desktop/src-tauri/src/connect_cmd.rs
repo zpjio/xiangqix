@@ -2,20 +2,21 @@
 //! Windows + `win32-capture`: real HWND capture / click. Otherwise MockCapture.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 use xq_connect_win::{
-    allocate_user_scheme_dir, builtin_platforms, classify_gray_frame, classify_image_bytes,
-    count_pieces, decode_image_bytes, default_user_schemes_root, delete_scheme_dir,
-    detect_connect_targets, evaluate_scheme_health, export_scheme_zip, filter_windows_for_platform,
-    find_platform_windows, geometry_from_a0_i9, import_scheme_zip, infer_opening_from_grid,
-    list_scheme_dirs, list_top_windows, load_scheme_pack, origin_from_a0_center, pick_lbutton_edge,
-    platform_by_id, save_manifest, screen_to_client_xy, window_info_for_hwnd, BoardGeometry,
-    ClassifyImageResult, ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage,
-    MockBoardInput, MockCapture, MoveGesture, PickPoll, SchemeHealthLevel, SchemeHealthReport,
-    SchemeManifest, Template, Win32BoardInput, Win32Capture, WindowInfo,
+    allocate_user_scheme_dir, builtin_platforms, classify_gray_frame,
+    classify_image_gray_with_scheme, count_pieces, decode_image_bytes, default_user_schemes_root,
+    delete_scheme_dir, detect_connect_targets, evaluate_scheme_health, export_scheme_zip,
+    filter_windows_for_platform, find_platform_windows, geometry_from_a0_i9, import_scheme_zip,
+    infer_opening_from_grid, list_scheme_dirs, list_top_windows, load_scheme_pack,
+    origin_from_a0_center, pick_lbutton_edge, platform_by_id, resolve_or_estimate_geometry,
+    save_manifest, screen_to_client_xy, window_info_for_hwnd, BoardGeometry, ClassifyImageResult,
+    ConnectEvent, ConnectSchemeMeta, ConnectSession, DynCapture, GrayImage, MockBoardInput,
+    MockCapture, MoveGesture, PickPoll, SchemeHealthLevel, SchemeHealthReport, SchemeManifest,
+    Template, Win32BoardInput, Win32Capture, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,29 +38,30 @@ struct PickArmed {
     a0_cy: Option<u32>,
 }
 
+#[derive(Clone)]
 pub struct ConnectState {
-    pub session: Mutex<Option<ConnectSession<DynCapture>>>,
-    pub schemes_root: Mutex<PathBuf>,
-    pub user_schemes_root: Mutex<PathBuf>,
-    pub capture_mode: Mutex<String>,
-    pick: Mutex<PickArmed>,
+    pub session: Arc<Mutex<Option<ConnectSession<DynCapture>>>>,
+    pub schemes_root: Arc<Mutex<PathBuf>>,
+    pub user_schemes_root: Arc<Mutex<PathBuf>>,
+    pub capture_mode: Arc<Mutex<String>>,
+    pick: Arc<Mutex<PickArmed>>,
 }
 
 impl Default for ConnectState {
     fn default() -> Self {
         Self {
-            session: Mutex::new(None),
-            schemes_root: Mutex::new(xq_connect_win::default_schemes_root()),
-            user_schemes_root: Mutex::new(default_user_schemes_root()),
-            capture_mode: Mutex::new("mock".into()),
-            pick: Mutex::new(PickArmed {
+            session: Arc::new(Mutex::new(None)),
+            schemes_root: Arc::new(Mutex::new(xq_connect_win::default_schemes_root())),
+            user_schemes_root: Arc::new(Mutex::new(default_user_schemes_root())),
+            capture_mode: Arc::new(Mutex::new("mock".into())),
+            pick: Arc::new(Mutex::new(PickArmed {
                 mode: PickMode::None,
                 wait_release: false,
                 cell_w: 32,
                 cell_h: 32,
                 a0_cx: None,
                 a0_cy: None,
-            }),
+            })),
         }
     }
 }
@@ -263,10 +265,7 @@ fn platform_short_label(platform: &str) -> String {
     platform_by_id(platform)
         .map(|p| {
             let d = p.display_name;
-            let cut = d
-                .find([' ', '(', '（'])
-                .unwrap_or(d.len())
-                .max(1);
+            let cut = d.find([' ', '(', '（']).unwrap_or(d.len()).max(1);
             d[..cut].to_string()
         })
         .unwrap_or_else(|| platform.to_string())
@@ -851,81 +850,86 @@ pub fn connect_calibrate(
 
 /// Capture → estimate board geometry → sample start templates → save user scheme.
 #[tauri::command]
-pub fn connect_auto_setup(
+pub async fn connect_auto_setup(
     state: State<'_, ConnectState>,
     args: ConnectAutoSetupArgs,
 ) -> Result<AutoSetupDto, String> {
-    ensure_session(&state)?;
-    let user_root = state
-        .user_schemes_root
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_session(&state)?;
+        let user_root = state
+            .user_schemes_root
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
 
-    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    let session = guard.as_mut().ok_or("no session")?;
+        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("no session")?;
 
-    let platform = args
-        .platform
-        .filter(|s| !s.is_empty())
-        .or_else(|| session.scheme.as_ref().map(|s| s.platform.clone()))
-        .unwrap_or_else(|| "custom".into());
-    let hint = args
-        .hint_cell
-        .or_else(|| platform_by_id(&platform).and_then(|p| p.default_cell))
-        .unwrap_or(32)
-        .max(12);
+        let platform = args
+            .platform
+            .filter(|s| !s.is_empty())
+            .or_else(|| session.scheme.as_ref().map(|s| s.platform.clone()))
+            .unwrap_or_else(|| "custom".into());
+        let hint = args
+            .hint_cell
+            .or_else(|| platform_by_id(&platform).and_then(|p| p.default_cell))
+            .unwrap_or(32)
+            .max(12);
 
-    if let Some(lock) = args.lock_client_size {
-        session.lock_client_size = lock;
-    }
-    if let Some(g) = args.move_gesture.as_deref() {
-        session.move_gesture = match g {
-            "drag" => MoveGesture::Drag,
-            _ => MoveGesture::Click,
-        };
-    }
+        if let Some(lock) = args.lock_client_size {
+            session.lock_client_size = lock;
+        }
+        if let Some(g) = args.move_gesture.as_deref() {
+            session.move_gesture = match g {
+                "drag" => MoveGesture::Drag,
+                _ => MoveGesture::Click,
+            };
+        }
 
-    let known_geo = if args.use_calibrated_geo.unwrap_or(false) {
-        Some(
-            session
-                .geometry
-                .ok_or_else(|| "请先点左下角红車完成定位".to_string())?,
-        )
-    } else {
-        None
-    };
-
-    // Peek one frame for auto-naming (auto_setup captures again).
-    let peek = session.capture_frame()?;
-    let name = args
-        .name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "{}-{}x{}",
-                platform_short_label(&platform),
-                peek.width,
-                peek.height
+        let known_geo = if args.use_calibrated_geo.unwrap_or(false) {
+            Some(
+                session
+                    .geometry
+                    .ok_or_else(|| "请先点左下角红車完成定位".to_string())?,
             )
-        });
-    let dir = allocate_user_scheme_dir(&user_root, &name)?;
+        } else {
+            None
+        };
 
-    let result = session.auto_setup(&dir, &name, &platform, hint, known_geo)?;
-    let loaded = load_scheme_pack(&dir)?;
-    Ok(AutoSetupDto {
-        scheme: scheme_to_dto(&dir, &loaded),
-        origin_x: result.origin_x,
-        origin_y: result.origin_y,
-        cell_w: result.cell_w,
-        cell_h: result.cell_h,
-        match_score: result.match_score,
-        health_level: result.health_level,
-        health_message: result.health_message,
-        opening_kind: result.opening_kind,
-        opening_message: result.opening_message,
-        side_to_move: result.side_to_move,
+        // Peek one frame for auto-naming (auto_setup captures again).
+        let peek = session.capture_frame()?;
+        let name = args
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}x{}",
+                    platform_short_label(&platform),
+                    peek.width,
+                    peek.height
+                )
+            });
+        let dir = allocate_user_scheme_dir(&user_root, &name)?;
+
+        let result = session.auto_setup(&dir, &name, &platform, hint, known_geo)?;
+        let loaded = load_scheme_pack(&dir)?;
+        Ok(AutoSetupDto {
+            scheme: scheme_to_dto(&dir, &loaded),
+            origin_x: result.origin_x,
+            origin_y: result.origin_y,
+            cell_w: result.cell_w,
+            cell_h: result.cell_h,
+            match_score: result.match_score,
+            health_level: result.health_level,
+            health_message: result.health_message,
+            opening_kind: result.opening_kind,
+            opening_message: result.opening_message,
+            side_to_move: result.side_to_move,
+        })
     })
+    .await
+    .map_err(|e| format!("自动校准任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -952,22 +956,32 @@ pub fn connect_stop(state: State<'_, ConnectState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn connect_poll(state: State<'_, ConnectState>) -> Result<Vec<ConnectEventDto>, String> {
-    ensure_session(&state)?;
-    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    let session = guard.as_mut().ok_or("no session")?;
-    Ok(session.poll().into_iter().map(to_dto).collect())
+pub async fn connect_poll(state: State<'_, ConnectState>) -> Result<Vec<ConnectEventDto>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_session(&state)?;
+        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("no session")?;
+        Ok(session.poll().into_iter().map(to_dto).collect())
+    })
+    .await
+    .map_err(|e| format!("连线轮询任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn connect_play_move(
+pub async fn connect_play_move(
     state: State<'_, ConnectState>,
     args: ConnectPlayArgs,
 ) -> Result<(), String> {
-    ensure_session(&state)?;
-    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    let session = guard.as_mut().ok_or("no session")?;
-    session.play_uci(&args.uci)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_session(&state)?;
+        let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("no session")?;
+        session.play_uci(&args.uci)
+    })
+    .await
+    .map_err(|e| format!("连线代走任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1067,24 +1081,19 @@ fn resolve_platform_id(state: &ConnectState, platform: Option<&str>) -> String {
 }
 
 fn classify_with_loaded_pack(
-    bytes: &[u8],
+    frame: &GrayImage,
     loaded: &xq_connect_win::LoadedScheme,
     side: char,
     geometry_override: Option<BoardGeometry>,
     default_cell: u32,
 ) -> Result<ClassifyImageDto, String> {
-    let frame = decode_image_bytes(bytes)?;
-    let geo = geometry_override.or(loaded.geometry).unwrap_or_else(|| {
-        // Fall back to a coarse fit when pack has no geometry.
-        let cell = default_cell.max(8);
-        BoardGeometry {
-            origin_x: 0,
-            origin_y: 0,
-            cell_w: cell.min((frame.width / 9).max(8)),
-            cell_h: cell.min((frame.height / 10).max(8)),
-        }
-    });
-    let result = classify_gray_frame(&frame, &loaded.templates, &geo, side, 80, 2)?;
+    let geo = resolve_or_estimate_geometry(
+        frame,
+        loaded.geometry.as_ref(),
+        geometry_override.as_ref(),
+        default_cell,
+    )?;
+    let result = classify_gray_frame(frame, &loaded.templates, &geo, side, 80, 2)?;
     Ok(result.into())
 }
 
@@ -1141,6 +1150,9 @@ fn classify_image_inner(
         return Err("请提供图片路径或剪贴板图片数据".into());
     };
 
+    // Decode screenshot into grayscale once, outside all scheme loops.
+    let frame = decode_image_bytes(&bytes)?;
+
     let default_cell = platform_by_id(&platform)
         .and_then(|p| p.default_cell)
         .unwrap_or(32);
@@ -1154,13 +1166,13 @@ fn classify_image_inner(
         if loaded.manifest.platform != platform || loaded.templates.is_empty() {
             continue;
         }
-        match classify_with_loaded_pack(&bytes, &loaded, side, geo, default_cell) {
+        match classify_with_loaded_pack(&frame, &loaded, side, geo, default_cell) {
             Ok(dto) => return Ok(dto),
             Err(e) => last_err = Some(e),
         }
     }
 
-    match classify_image_bytes(&bytes, root.as_path(), &platform, side, geo) {
+    match classify_image_gray_with_scheme(&frame, root.as_path(), &platform, side, geo) {
         Ok(result) => Ok(result.into()),
         Err(err) => {
             let guard = state.session.lock().map_err(|e| e.to_string())?;
@@ -1170,8 +1182,13 @@ fn classify_image_inner(
             if session.templates.is_empty() {
                 return Err(last_err.unwrap_or(err));
             }
-            let frame = decode_image_bytes(&bytes)?;
-            let geo = geo.or(session.geometry).ok_or_else(|| {
+            let geo = resolve_or_estimate_geometry(
+                &frame,
+                session.geometry.as_ref(),
+                geo.as_ref(),
+                default_cell,
+            )
+            .map_err(|_| {
                 format!(
                     "{}（会话亦无标定几何；请在识图对话框填写原点/格宽或先连线标定）",
                     last_err.as_deref().unwrap_or(&err)
@@ -1184,11 +1201,14 @@ fn classify_image_inner(
 }
 
 #[tauri::command]
-pub fn connect_classify_image(
+pub async fn connect_classify_image(
     state: State<'_, ConnectState>,
     args: ConnectClassifyImageArgs,
 ) -> Result<ClassifyImageDto, String> {
-    classify_image_inner(&state, args)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || classify_image_inner(&state, args))
+        .await
+        .map_err(|e| format!("识图任务失败：{e}"))?
 }
 
 /// Back-compat alias: same single classifier as `connect_classify_image`.
@@ -1250,38 +1270,68 @@ fn board_args_to_classify(
 }
 
 #[tauri::command]
-pub fn connect_classify_board_image(
+pub async fn connect_classify_board_image(
     state: State<'_, ConnectState>,
     args: ClassifyBoardImageArgs,
 ) -> Result<ClassifyBoardImageDto, String> {
-    let result = classify_image_inner(&state, board_args_to_classify(args)?)?;
-    Ok(ClassifyBoardImageDto {
-        fen: result.fen,
-        filled_cells: result.piece_count,
-        origin_x: result.origin_x,
-        origin_y: result.origin_y,
-        cell_w: result.cell_w,
-        cell_h: result.cell_h,
+    let state = state.inner().clone();
+    let classify_args = board_args_to_classify(args)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = classify_image_inner(&state, classify_args)?;
+        Ok(ClassifyBoardImageDto {
+            fen: result.fen,
+            filled_cells: result.piece_count,
+            origin_x: result.origin_x,
+            origin_y: result.origin_y,
+            cell_w: result.cell_w,
+            cell_h: result.cell_h,
+        })
     })
+    .await
+    .map_err(|e| format!("识图任务失败：{e}"))?
 }
 
 /// File dialog → classify. Returns `None` if user cancels.
 #[tauri::command]
-pub fn connect_pick_and_classify_board_image(
+pub async fn connect_pick_and_classify_board_image(
+    app: AppHandle,
     state: State<'_, ConnectState>,
     args: ClassifyBoardImageArgs,
 ) -> Result<Option<ClassifyBoardImageDto>, String> {
-    let picked = rfd::FileDialog::new()
-        .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
-        .set_title("选择棋盘截图")
-        .pick_file();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let picked = rfd::FileDialog::new()
+            .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
+            .set_title("选择棋盘截图")
+            .pick_file();
+        let _ = tx.send(picked);
+    })
+    .map_err(|e| format!("打开文件选择框失败：{e}"))?;
+
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| format!("等待文件选择失败：{e}"))?;
     let Some(path) = picked else {
         return Ok(None);
     };
     let mut args = args;
     args.path = Some(path.to_string_lossy().into_owned());
     args.image_base64 = None;
-    Ok(Some(connect_classify_board_image(state, args)?))
+    let classify_args = board_args_to_classify(args)?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = classify_image_inner(&state, classify_args)?;
+        Ok(Some(ClassifyBoardImageDto {
+            fen: result.fen,
+            filled_cells: result.piece_count,
+            origin_x: result.origin_x,
+            origin_y: result.origin_y,
+            cell_w: result.cell_w,
+            cell_h: result.cell_h,
+        }))
+    })
+    .await
+    .map_err(|e| format!("识图任务失败：{e}"))?
 }
 
 #[tauri::command]

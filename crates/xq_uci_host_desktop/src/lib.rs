@@ -3,14 +3,19 @@
 //! Does not bundle Pikafish. Point `EngineConfig::program` at a local binary
 //! (and usually place `pikafish.nnue` beside it or set EvalFile).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+pub use xq_uci_wire::EngineProtocol;
 use xq_uci_wire::{parse_line, BestMove, EngineLine, EngineOption, Info};
+
+const STDERR_RING_CAP: usize = 40;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -19,6 +24,8 @@ pub struct EngineConfig {
     pub args: Vec<String>,
     /// Auto-restart after unexpected exit (default true).
     pub auto_restart: bool,
+    /// Explicit protocol override (`None` = auto-detect UCI first, fallback UCCI).
+    pub protocol_preference: Option<EngineProtocol>,
 }
 
 impl EngineConfig {
@@ -28,6 +35,7 @@ impl EngineConfig {
             working_dir: None,
             args: Vec::new(),
             auto_restart: true,
+            protocol_preference: None,
         }
     }
 }
@@ -65,17 +73,50 @@ enum ReaderMsg {
     Exited(Option<i32>),
 }
 
+/// Lightweight write-only control handle decoupled from blocking stdout reads.
+#[derive(Clone)]
+pub struct EngineControl {
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+}
+
+impl EngineControl {
+    pub fn write_cmd(&self, cmd: &str) -> Result<(), HostError> {
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| HostError::Protocol("stdin lock poisoned".into()))?;
+        let stdin = guard.as_mut().ok_or(HostError::NotRunning)?;
+        writeln!(stdin, "{cmd}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    /// Immediately send `stop` without waiting for stdout/reader locks.
+    pub fn stop(&self) -> Result<(), HostError> {
+        match self.write_cmd("stop") {
+            Ok(()) | Err(HostError::NotRunning) => Ok(()),
+            Err(HostError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 /// Blocking UCI host suitable for desktop backends / tests.
 pub struct EngineHost {
     config: EngineConfig,
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     rx: Option<Receiver<ReaderMsg>>,
     reader: Option<JoinHandle<()>>,
-    /// Options advertised during the last `uci` handshake.
+    stderr_reader: Option<JoinHandle<()>>,
+    stderr_lines: Arc<Mutex<VecDeque<String>>>,
+    applied_options: Vec<(String, String)>,
+    /// Options advertised during the last `uci`/`ucci` handshake.
     pub options: Vec<EngineOption>,
     /// `id name` reported during the last handshake (e.g. "Pikafish 2024-09-06").
     engine_name: Option<String>,
+    /// Protocol negotiated for this running process (`Uci` or `Ucci`).
+    detected_protocol: EngineProtocol,
 }
 
 impl EngineHost {
@@ -83,20 +124,44 @@ impl EngineHost {
         let mut host = Self {
             config,
             child: None,
-            stdin: None,
+            stdin: Arc::new(Mutex::new(None)),
             rx: None,
             reader: None,
+            stderr_reader: None,
+            stderr_lines: Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAP))),
+            applied_options: Vec::new(),
             options: Vec::new(),
             engine_name: None,
+            detected_protocol: EngineProtocol::Uci,
         };
         host.spawn()?;
         host.handshake(Duration::from_secs(10))?;
         Ok(host)
     }
 
-    /// Engine display name captured from the UCI `id name` handshake line.
+    /// Return a lock-free-from-reads control handle sharing this host's stdin.
+    pub fn control(&self) -> EngineControl {
+        EngineControl {
+            stdin: Arc::clone(&self.stdin),
+        }
+    }
+
+    /// Recent stderr lines (up to 40) emitted by the engine process.
+    pub fn stderr_tail(&self) -> String {
+        let Ok(guard) = self.stderr_lines.lock() else {
+            return String::new();
+        };
+        guard.iter().cloned().collect::<Vec<_>>().join(" | ")
+    }
+
+    /// Engine display name captured from the UCI/UCCI `id name` handshake line.
     pub fn engine_name(&self) -> Option<&str> {
         self.engine_name.as_deref()
+    }
+
+    /// Negotiated protocol (`uci` or `ucci`) for this host.
+    pub fn protocol(&self) -> EngineProtocol {
+        self.detected_protocol
     }
 
     fn spawn(&mut self) -> Result<(), HostError> {
@@ -104,7 +169,7 @@ impl EngineHost {
         cmd.args(&self.config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if let Some(dir) = &self.config.working_dir {
             cmd.current_dir(dir);
         } else if let Some(parent) = self.config.program.parent() {
@@ -126,6 +191,35 @@ impl EngineHost {
             .stdin
             .take()
             .ok_or_else(|| HostError::Protocol("missing stdin".into()))?;
+        let stderr = child.stderr.take();
+
+        if let Ok(mut buf) = self.stderr_lines.lock() {
+            buf.clear();
+        }
+        let stderr_ring = Arc::clone(&self.stderr_lines);
+        let stderr_reader = stderr.map(|err_pipe| {
+            thread::spawn(move || {
+                let mut buf = BufReader::new(err_pipe);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match buf.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim_end_matches(['\r', '\n']).trim().to_string();
+                            if !trimmed.is_empty() {
+                                if let Ok(mut ring) = stderr_ring.lock() {
+                                    if ring.len() >= STDERR_RING_CAP {
+                                        ring.pop_front();
+                                    }
+                                    ring.push_back(trimmed);
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
 
         let (tx, rx): (Sender<ReaderMsg>, Receiver<ReaderMsg>) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -153,17 +247,46 @@ impl EngineHost {
         });
 
         self.child = Some(child);
-        self.stdin = Some(stdin);
+        if let Ok(mut guard) = self.stdin.lock() {
+            *guard = Some(stdin);
+        }
         self.rx = Some(rx);
         self.reader = Some(reader);
+        self.stderr_reader = stderr_reader;
         Ok(())
     }
 
     fn write_line(&mut self, cmd: &str) -> Result<(), HostError> {
-        let stdin = self.stdin.as_mut().ok_or(HostError::NotRunning)?;
-        writeln!(stdin, "{cmd}")?;
-        stdin.flush()?;
-        Ok(())
+        self.control().write_cmd(cmd)
+    }
+
+    fn capture_exit_code(&mut self, fallback: Option<i32>) -> Option<i32> {
+        if fallback.is_some() {
+            return fallback;
+        }
+        self.child
+            .as_mut()
+            .and_then(|c| {
+                c.wait_timeout_soft(Duration::from_millis(80))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|s| s.code())
+    }
+
+    fn format_exit_message(&self, code: Option<i32>, restarted: bool) -> String {
+        let tail = self.stderr_tail();
+        let mut msg = match code {
+            Some(c) => format!("engine exited (code {c})"),
+            None => "engine exited (None)".to_string(),
+        };
+        if restarted {
+            msg.push_str("; restarted");
+        }
+        if !tail.is_empty() {
+            msg.push_str(&format!(" | stderr: {tail}"));
+        }
+        msg
     }
 
     fn recv_until(
@@ -194,16 +317,25 @@ impl EngineHost {
                     }
                 }
                 Ok(ReaderMsg::Exited(code)) => {
+                    let real_code = self.capture_exit_code(code);
+                    let tail = self.stderr_tail();
                     self.clear_process();
                     if allow_restart {
                         self.spawn()?;
-                        // Handshake uses allow_restart=false so a crashing binary cannot recurse.
+                        // Handshake & replay use allow_restart=false so a crashing binary cannot recurse.
                         self.handshake(Duration::from_secs(10))?;
-                        return Err(HostError::Protocol(format!(
-                            "engine exited ({code:?}); restarted"
-                        )));
+                        self.replay_applied_options()?;
+                        let mut msg = format!("engine exited ({real_code:?}); restarted");
+                        if !tail.is_empty() {
+                            msg.push_str(&format!(" | stderr: {tail}"));
+                        }
+                        return Err(HostError::Protocol(msg));
                     }
-                    return Err(HostError::Protocol(format!("engine exited ({code:?})")));
+                    let mut msg = format!("engine exited ({real_code:?})");
+                    if !tail.is_empty() {
+                        msg.push_str(&format!(" | stderr: {tail}"));
+                    }
+                    return Err(HostError::Protocol(msg));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => return Err(HostError::Timeout),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -213,9 +345,17 @@ impl EngineHost {
         }
     }
 
-    fn handshake(&mut self, timeout: Duration) -> Result<(), HostError> {
+    fn handshake_single(
+        &mut self,
+        proto: EngineProtocol,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
         self.options.clear();
-        self.write_line("uci")?;
+        let init_cmd = match proto {
+            EngineProtocol::Uci => "uci",
+            EngineProtocol::Ucci => "ucci",
+        };
+        self.write_line(init_cmd)?;
         let deadline = Instant::now() + timeout;
         loop {
             let line = self.recv_until_inner(deadline, false, |_| true)?;
@@ -226,12 +366,120 @@ impl EngineHost {
                         self.engine_name = Some(value);
                     }
                 }
-                EngineLine::UciOk => break,
+                EngineLine::UciOk if proto == EngineProtocol::Uci => break,
+                EngineLine::UcciOk if proto == EngineProtocol::Ucci => break,
                 _ => {}
             }
         }
+        self.detected_protocol = proto;
+        if proto == EngineProtocol::Ucci
+            && self
+                .options
+                .iter()
+                .any(|o| o.name.eq_ignore_ascii_case("usemillisec"))
+        {
+            self.write_line("setoption usemillisec true")?;
+        }
+        self.wait_ready_for_protocol(deadline)?;
+        Ok(())
+    }
+
+    fn wait_ready_for_protocol(&mut self, deadline: Instant) -> Result<(), HostError> {
         self.write_line("isready")?;
-        self.recv_until_inner(deadline, false, |l| matches!(l, EngineLine::ReadyOk))?;
+        match self.detected_protocol {
+            EngineProtocol::Uci => {
+                self.recv_until_inner(deadline, false, |l| matches!(l, EngineLine::ReadyOk))?;
+                Ok(())
+            }
+            EngineProtocol::Ucci => {
+                // Legacy UCCI engines may not answer `isready` after `ucciok`.
+                let ready_deadline = (Instant::now() + Duration::from_millis(800)).min(deadline);
+                match self
+                    .recv_until_inner(ready_deadline, false, |l| matches!(l, EngineLine::ReadyOk))
+                {
+                    Ok(_) | Err(HostError::Timeout) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn handshake(&mut self, timeout: Duration) -> Result<(), HostError> {
+        if let Some(proto) = self.config.protocol_preference {
+            return self.handshake_single(proto, timeout);
+        }
+        let uci_timeout = timeout.min(Duration::from_millis(1500));
+        match self.handshake_single(EngineProtocol::Uci, uci_timeout) {
+            Ok(()) => Ok(()),
+            Err(HostError::Timeout | HostError::Protocol(_)) => {
+                if !self.is_running() {
+                    self.clear_process();
+                    self.spawn()?;
+                }
+                let ucci_timeout = timeout
+                    .saturating_sub(uci_timeout)
+                    .max(Duration::from_millis(2500));
+                self.handshake_single(EngineProtocol::Ucci, ucci_timeout)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn record_option(&mut self, name: &str, value: &str) {
+        if let Some((_, v)) = self
+            .applied_options
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        {
+            *v = value.to_string();
+        } else {
+            self.applied_options
+                .push((name.to_string(), value.to_string()));
+        }
+    }
+
+    fn format_set_option(&self, name: &str, value: &str) -> String {
+        match self.detected_protocol {
+            EngineProtocol::Uci => format!("setoption name {name} value {value}"),
+            EngineProtocol::Ucci => {
+                let candidate = match name.to_ascii_lowercase().as_str() {
+                    "hash" | "hashsize" => "hashsize",
+                    "threads" => "threads",
+                    "multipv" => "multipv",
+                    "evalfile" => "evalfile",
+                    "ponder" => "ponder",
+                    _ => name,
+                };
+                let resolved = self
+                    .options
+                    .iter()
+                    .find(|o| {
+                        o.name.eq_ignore_ascii_case(candidate) || o.name.eq_ignore_ascii_case(name)
+                    })
+                    .map(|o| o.name.as_str())
+                    .unwrap_or(candidate);
+                format!("setoption {resolved} {value}")
+            }
+        }
+    }
+
+    fn go_movetime_cmd(&self, movetime_ms: u64) -> String {
+        match self.detected_protocol {
+            EngineProtocol::Uci => format!("go movetime {movetime_ms}"),
+            EngineProtocol::Ucci => format!("go time {movetime_ms} movestogo 1"),
+        }
+    }
+
+    fn replay_applied_options(&mut self) -> Result<(), HostError> {
+        if self.applied_options.is_empty() {
+            return Ok(());
+        }
+        let cached = self.applied_options.clone();
+        for (name, value) in &cached {
+            let cmd = self.format_set_option(name, value);
+            self.write_line(&cmd)?;
+        }
+        self.wait_ready_for_protocol(Instant::now() + Duration::from_secs(5))?;
         Ok(())
     }
 
@@ -242,23 +490,25 @@ impl EngineHost {
         }
     }
 
-    /// Ensure process is alive; restart + handshake if needed.
+    /// Ensure process is alive; restart + handshake + replay cached options if needed.
     pub fn ensure_alive(&mut self) -> Result<(), HostError> {
         if self.is_running() {
             return Ok(());
         }
         self.clear_process();
         self.spawn()?;
-        self.handshake(Duration::from_secs(10))
+        self.handshake(Duration::from_secs(10))?;
+        self.replay_applied_options()
     }
 
     pub fn new_game(&mut self) -> Result<(), HostError> {
         self.ensure_alive()?;
-        self.write_line("ucinewgame")?;
-        self.write_line("isready")?;
-        self.recv_until(Instant::now() + Duration::from_secs(5), |l| {
-            matches!(l, EngineLine::ReadyOk)
-        })?;
+        let cmd = match self.detected_protocol {
+            EngineProtocol::Uci => "ucinewgame",
+            EngineProtocol::Ucci => "uccinewgame",
+        };
+        self.write_line(cmd)?;
+        self.wait_ready_for_protocol(Instant::now() + Duration::from_secs(5))?;
         Ok(())
     }
 
@@ -274,10 +524,12 @@ impl EngineHost {
 
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), HostError> {
         self.ensure_alive()?;
-        self.write_line(&format!("setoption name {name} value {value}"))
+        self.record_option(name, value);
+        let cmd = self.format_set_option(name, value);
+        self.write_line(&cmd)
     }
 
-    /// UCI thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
+    /// UCI/UCCI thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
     pub fn go_thinktype(
         &mut self,
         thinktype: u8,
@@ -290,7 +542,7 @@ impl EngineHost {
             1 => format!("go depth {thinkdepth}"),
             _ => {
                 let ms = thinktime_sec.saturating_mul(1000).max(50);
-                format!("go movetime {ms}")
+                self.go_movetime_cmd(ms)
             }
         };
         self.write_line(&cmd)?;
@@ -313,7 +565,8 @@ impl EngineHost {
         timeout: Duration,
     ) -> Result<(BestMove, Vec<Info>), HostError> {
         self.ensure_alive()?;
-        self.write_line(&format!("go movetime {movetime_ms}"))?;
+        let cmd = self.go_movetime_cmd(movetime_ms);
+        self.write_line(&cmd)?;
         self.collect_go(timeout)
     }
 
@@ -347,7 +600,8 @@ impl EngineHost {
     /// [`poll_line`] so `info` lines can be streamed until `bestmove`.
     pub fn go_movetime_start(&mut self, movetime_ms: u64) -> Result<(), HostError> {
         self.ensure_alive()?;
-        self.write_line(&format!("go movetime {movetime_ms}"))
+        let cmd = self.go_movetime_cmd(movetime_ms);
+        self.write_line(&cmd)
     }
 
     /// Non-blocking poll of one engine line (timeout).
@@ -356,8 +610,10 @@ impl EngineHost {
         match rx.recv_timeout(timeout) {
             Ok(ReaderMsg::Line(line)) => Ok(Some(parse_line(&line))),
             Ok(ReaderMsg::Exited(code)) => {
+                let real_code = self.capture_exit_code(code);
+                let msg = self.format_exit_message(real_code, false);
                 self.clear_process();
-                Err(HostError::Protocol(format!("engine exited ({code:?})")))
+                Err(HostError::Protocol(msg))
             }
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(HostError::NotRunning),
@@ -367,6 +623,41 @@ impl EngineHost {
     pub fn stop(&mut self) -> Result<(), HostError> {
         if self.is_running() {
             let _ = self.write_line("stop");
+        }
+        Ok(())
+    }
+
+    /// Stop an active search and drain trailing output; force-restarts if wedged.
+    pub fn stop_and_drain(&mut self, timeout: Duration) -> Result<(), HostError> {
+        if !self.is_running() {
+            return Ok(());
+        }
+        let _ = self.write_line("stop");
+        let deadline = Instant::now() + timeout;
+        let mut got_bestmove = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let slice = remaining.min(Duration::from_millis(25));
+            match self.poll_line(slice) {
+                Ok(Some(EngineLine::BestMove(_))) => {
+                    got_bestmove = true;
+                    break;
+                }
+                Ok(Some(_)) | Ok(None) => {}
+                Err(_) => {
+                    self.clear_process();
+                    return self.ensure_alive();
+                }
+            }
+        }
+        if !got_bestmove {
+            self.clear_process();
+            self.ensure_alive()?;
+        } else {
+            while let Ok(Some(_)) = self.poll_line(Duration::from_millis(5)) {}
         }
         Ok(())
     }
@@ -389,13 +680,18 @@ impl EngineHost {
     }
 
     fn clear_process(&mut self) {
-        self.stdin = None;
+        if let Ok(mut guard) = self.stdin.lock() {
+            *guard = None;
+        }
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
         self.rx = None;
         if let Some(h) = self.reader.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.stderr_reader.take() {
             let _ = h.join();
         }
     }
@@ -539,5 +835,165 @@ mod tests {
         cfg.auto_restart = true;
         let res = EngineHost::start(cfg);
         assert!(res.is_err(), "expected failing start without recursion");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_control_stop_unblocks_go() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo "id name MockUCI"; echo "uciok" ;;
+    isready) echo "readyok" ;;
+    go*) ;;
+    stop) echo "bestmove h2e2" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#;
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script.to_string()];
+        let mut host = EngineHost::start(cfg).expect("start mock");
+        let ctrl = host.control();
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            ctrl.stop().expect("stop via control");
+        });
+        let started = Instant::now();
+        let (bm, _) = host
+            .go_movetime_infos(10_000, Duration::from_secs(3))
+            .expect("go unblocked by stop");
+        let elapsed = started.elapsed();
+        t.join().expect("join");
+        assert_eq!(bm.mv, "h2e2");
+        assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
+        let _ = host.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_replays_applied_options() {
+        let log_path =
+            std::env::temp_dir().join(format!("xq_host_opt_replay_{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log_path);
+        let log_quoted = log_path.to_string_lossy().replace('\'', "'\"'\"'");
+        let script = format!(
+            r#"
+echo "---boot---" >> '{log_quoted}'
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo "id name MockReplay"; echo "uciok" ;;
+    isready) echo "readyok" ;;
+    setoption*) echo "$line" >> '{log_quoted}' ;;
+    quit) exit 0 ;;
+  esac
+done
+"#
+        );
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script];
+        let mut host = EngineHost::start(cfg).expect("start mock");
+        host.set_option("EvalFile", "/tmp/pikafish.nnue")
+            .expect("set eval");
+        host.set_option("Threads", "4").expect("set threads");
+        host.set_option("Hash", "256").expect("set hash");
+        host.set_option("Threads", "6").expect("update threads");
+        host.clear_process();
+        host.ensure_alive().expect("ensure_alive replays options");
+        // Allow reader/shell flush before reading log
+        thread::sleep(Duration::from_millis(40));
+        let content = std::fs::read_to_string(&log_path).expect("read replay log");
+        let _ = std::fs::remove_file(&log_path);
+        let boots: Vec<&str> = content.split("---boot---").collect();
+        assert!(
+            boots.len() >= 3,
+            "expected at least 2 boots in log: {content}"
+        );
+        let second_boot = boots[2];
+        assert!(second_boot.contains("setoption name EvalFile value /tmp/pikafish.nnue"));
+        assert!(second_boot.contains("setoption name Threads value 6"));
+        assert!(second_boot.contains("setoption name Hash value 256"));
+        let _ = host.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hang_on_stop_respawns_cleanly() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo "id name MockHang"; echo "uciok" ;;
+    isready) echo "readyok" ;;
+    go*) ;;
+    stop) ;; # intentionally hang on stop
+    quit) exit 0 ;;
+  esac
+done
+"#;
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script.to_string()];
+        let mut host = EngineHost::start(cfg).expect("start mock");
+        host.set_option("Threads", "2").expect("set threads");
+        host.go_infinite().expect("go infinite");
+        host.stop_and_drain(Duration::from_millis(200))
+            .expect("circuit breaker respawns cleanly");
+        assert!(host.is_running(), "expected fresh process after hang");
+        let _ = host.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ucci_auto_detect_and_option_mapping() {
+        let log_path =
+            std::env::temp_dir().join(format!("xq_host_ucci_{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log_path);
+        let log_quoted = log_path.to_string_lossy().replace('\'', "'\"'\"'");
+        let script = format!(
+            r#"
+while IFS= read -r line; do
+  echo "$line" >> '{log_quoted}'
+  case "$line" in
+    uci) ;; # ignore UCI to exercise auto-fallback to UCCI
+    ucci)
+      echo "id name MockCyclone UCCI"
+      echo "option hashsize type spin min 16 max 4096 default 256"
+      echo "option usemillisec type check default false"
+      echo "option threads type spin min 1 max 64 default 1"
+      echo "ucciok"
+      ;;
+    isready) echo "readyok" ;;
+    go*)
+      echo "info depth 10 score 68 pv h2e2 h9g7"
+      echo "nobestmove"
+      ;;
+    quit) exit 0 ;;
+  esac
+done
+"#
+        );
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script];
+        let mut host = EngineHost::start(cfg).expect("start UCCI mock");
+        assert_eq!(host.protocol(), EngineProtocol::Ucci);
+        assert_eq!(host.engine_name(), Some("MockCyclone UCCI"));
+        host.set_option("Hash", "128")
+            .expect("map Hash to hashsize");
+        host.set_option("Threads", "4").expect("set threads");
+        host.new_game().expect("uccinewgame");
+        host.position_fen(START, &[]).expect("position");
+        let (bm, infos) = host
+            .go_movetime_infos(150, Duration::from_secs(3))
+            .expect("go time");
+        assert_eq!(bm.mv, "(none)");
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].pv, vec!["h2e2", "h9g7"]);
+        let _ = host.quit();
+        let content = std::fs::read_to_string(&log_path).expect("read ucci log");
+        let _ = std::fs::remove_file(&log_path);
+        assert!(content.contains("setoption usemillisec true"), "{content}");
+        assert!(content.contains("setoption hashsize 128"), "{content}");
+        assert!(content.contains("setoption threads 4"), "{content}");
+        assert!(content.contains("uccinewgame"), "{content}");
+        assert!(content.contains("go time 150 movestogo 1"), "{content}");
     }
 }

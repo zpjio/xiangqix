@@ -78,9 +78,12 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int tab = 0;
   final history = <String>[];
+  final bookmarks = <MobileBookmark>[];
   String fen = startFen;
   String analysis = '未分析';
   bool analyzing = false;
+  (int, int)? selectedSquare;
+  List<String> _legalMoves = legalMovesUci(startFen);
 
   @override
   void initState() {
@@ -90,12 +93,85 @@ class _HomeShellState extends State<HomeShell> {
       setState(() {
         history
           ..clear()
+          ..addAll(items.take(maxHistoryItems));
+      });
+    });
+    loadBookmarks().then((items) {
+      if (!mounted) return;
+      setState(() {
+        bookmarks
+          ..clear()
           ..addAll(items);
       });
     });
   }
 
   Future<void> _persist() => saveHistory(history);
+
+  void _applyFen(String nextFen, {bool recordHistory = true}) {
+    setState(() {
+      fen = nextFen;
+      selectedSquare = null;
+      _legalMoves = legalMovesUci(nextFen);
+      analysis = '未分析';
+      if (recordHistory) {
+        history.remove(nextFen);
+        history.insert(0, nextFen);
+        if (history.length > maxHistoryItems) {
+          history.removeRange(maxHistoryItems, history.length);
+        }
+      }
+    });
+    if (recordHistory) _persist();
+  }
+
+  String _rcToSq(int row, int col) =>
+      '${String.fromCharCode(97 + col)}${9 - row}';
+
+  void _onTapSquare(int row, int col) {
+    final tappedSq = _rcToSq(row, col);
+    final sel = selectedSquare;
+    if (sel != null) {
+      final uci = '${_rcToSq(sel.$1, sel.$2)}$tappedSq';
+      if (_legalMoves.contains(uci)) {
+        final next = applyMoveUci(fen, uci);
+        if (next != null) {
+          _applyFen(next);
+          return;
+        }
+      }
+    }
+    final grid = parseBoard(fen);
+    final p = grid[row][col];
+    final parts = fen.trim().split(RegExp(r'\s+'));
+    final redToMove = parts.length < 2 || parts[1].toLowerCase() != 'b';
+    final isRedPiece = p != '.' && p == p.toUpperCase();
+    if (p != '.' && isRedPiece == redToMove) {
+      setState(() {
+        selectedSquare = sel == (row, col) ? null : (row, col);
+      });
+    } else {
+      setState(() => selectedSquare = null);
+    }
+  }
+
+  List<(int, int)> _selectedLegalTargets() {
+    final sel = selectedSquare;
+    if (sel == null) return const [];
+    final fromSq = _rcToSq(sel.$1, sel.$2);
+    final out = <(int, int)>[];
+    for (final mv in _legalMoves) {
+      if (mv.length >= 4 && mv.startsWith(fromSq)) {
+        final c = mv.codeUnitAt(2) - 97;
+        final rank = mv.codeUnitAt(3) - 48;
+        final r = 9 - rank;
+        if (r >= 0 && r < 10 && c >= 0 && c < 9) {
+          out.add((r, c));
+        }
+      }
+    }
+    return out;
+  }
 
   Future<void> _analyze() async {
     setState(() {
@@ -112,8 +188,19 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
+  Future<void> _toggleBookmark() async {
+    final updated = await togglePositionBookmark(fen);
+    if (!mounted) return;
+    setState(() {
+      bookmarks
+        ..clear()
+        ..addAll(updated);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isBookmarked = bookmarks.any((b) => b.fen == fen);
     return Scaffold(
       appBar: AppBar(title: const Text('象棋X')),
       body: IndexedStack(
@@ -123,22 +210,21 @@ class _HomeShellState extends State<HomeShell> {
             fen: fen,
             analysis: analysis,
             analyzing: analyzing,
-            onFen: (f) {
-              setState(() {
-                fen = f;
-                history.insert(0, f);
-                if (history.length > 30) history.removeLast();
-              });
-              _persist();
-            },
-            onAnalyze: () => _analyze(),
+            selectedSquare: selectedSquare,
+            legalTargets: _selectedLegalTargets(),
+            isBookmarked: isBookmarked,
+            onTapSquare: _onTapSquare,
+            onFen: (f) => _applyFen(f),
+            onAnalyze: _analyze,
+            onToggleBookmark: _toggleBookmark,
           ),
           HistoryScreen(
             items: history,
-            onOpen: (f) => setState(() {
-              fen = f;
-              tab = 0;
-            }),
+            bookmarks: bookmarks,
+            onOpen: (f) {
+              _applyFen(f, recordHistory: false);
+              setState(() => tab = 0);
+            },
             onClear: () {
               setState(history.clear);
               _persist();
@@ -164,15 +250,25 @@ class BoardScreen extends StatelessWidget {
     required this.fen,
     required this.analysis,
     required this.analyzing,
+    required this.selectedSquare,
+    required this.legalTargets,
+    required this.isBookmarked,
+    required this.onTapSquare,
     required this.onFen,
     required this.onAnalyze,
+    required this.onToggleBookmark,
   });
 
   final String fen;
   final String analysis;
   final bool analyzing;
+  final (int, int)? selectedSquare;
+  final List<(int, int)> legalTargets;
+  final bool isBookmarked;
+  final void Function(int row, int col) onTapSquare;
   final ValueChanged<String> onFen;
   final VoidCallback onAnalyze;
+  final VoidCallback onToggleBookmark;
 
   @override
   Widget build(BuildContext context) {
@@ -194,20 +290,35 @@ class BoardScreen extends StatelessWidget {
                   child: SizedBox(
                     width: width,
                     height: height,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xFFD4B07A), Color(0xFFC49A5C)],
+                    child: GestureDetector(
+                      onTapUp: (details) {
+                        final col =
+                            (details.localPosition.dx / (width / 9)).floor().clamp(0, 8);
+                        final row =
+                            (details.localPosition.dy / (height / 10)).floor().clamp(0, 9);
+                        onTapSquare(row, col);
+                      },
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFFD4B07A), Color(0xFFC49A5C)],
+                          ),
+                          borderRadius: BorderRadius.circular(2),
+                          border: Border.all(
+                            color: const Color(0xFF2A1C10),
+                            width: 3,
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(2),
-                        border: Border.all(
-                          color: const Color(0xFF2A1C10),
-                          width: 3,
+                        child: CustomPaint(
+                          painter: MiniBoardPainter(
+                            fen,
+                            selectedSquare: selectedSquare,
+                            legalTargets: legalTargets,
+                          ),
                         ),
                       ),
-                      child: CustomPaint(painter: MiniBoardPainter(fen)),
                     ),
                   ),
                 );
@@ -224,6 +335,14 @@ class BoardScreen extends StatelessWidget {
               FilledButton(
                 onPressed: analyzing ? null : onAnalyze,
                 child: Text(analyzing ? '分析中…' : '短时分析'),
+              ),
+              OutlinedButton.icon(
+                onPressed: onToggleBookmark,
+                icon: Icon(
+                  isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                  size: 18,
+                ),
+                label: Text(isBookmarked ? '已收藏' : '收藏局面'),
               ),
               OutlinedButton(
                 onPressed: () async {
@@ -281,46 +400,98 @@ class BoardScreen extends StatelessWidget {
   }
 }
 
-class HistoryScreen extends StatelessWidget {
+class HistoryScreen extends StatefulWidget {
   const HistoryScreen({
     super.key,
     required this.items,
+    required this.bookmarks,
     required this.onOpen,
     required this.onClear,
   });
 
   final List<String> items;
+  final List<MobileBookmark> bookmarks;
   final ValueChanged<String> onOpen;
   final VoidCallback onClear;
 
   @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  bool showBookmarks = false;
+
+  @override
   Widget build(BuildContext context) {
-    if (items.isEmpty) {
-      return const Center(child: Text('暂无历史局面'));
-    }
     return Column(
       children: [
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(onPressed: onClear, child: const Text('清空')),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text('历史 (${widget.items.length})'),
+                selected: !showBookmarks,
+                onSelected: (_) => setState(() => showBookmarks = false),
+              ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                label: Text('收藏 (${widget.bookmarks.length})'),
+                selected: showBookmarks,
+                onSelected: (_) => setState(() => showBookmarks = true),
+              ),
+              const Spacer(),
+              if (!showBookmarks && widget.items.isNotEmpty)
+                TextButton(onPressed: widget.onClear, child: const Text('清空')),
+            ],
+          ),
         ),
         Expanded(
-          child: ListView.separated(
-            itemCount: items.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (ctx, i) {
-              final f = items[i];
-              return ListTile(
-                title: Text(
-                  f.split(' ').first,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(f, maxLines: 2, overflow: TextOverflow.ellipsis),
-                onTap: () => onOpen(f),
-              );
-            },
-          ),
+          child: showBookmarks
+              ? widget.bookmarks.isEmpty
+                  ? const Center(child: Text('暂无收藏局面'))
+                  : ListView.separated(
+                      itemCount: widget.bookmarks.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (ctx, i) {
+                        final bm = widget.bookmarks[i];
+                        return ListTile(
+                          title: Text(
+                            bm.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            bm.fen,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => widget.onOpen(bm.fen),
+                        );
+                      },
+                    )
+              : widget.items.isEmpty
+                  ? const Center(child: Text('暂无历史局面'))
+                  : ListView.separated(
+                      itemCount: widget.items.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (ctx, i) {
+                        final f = widget.items[i];
+                        return ListTile(
+                          title: Text(
+                            f.split(' ').first,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            f,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => widget.onOpen(f),
+                        );
+                      },
+                    ),
         ),
       ],
     );
@@ -348,8 +519,15 @@ const _blackLabels = {
 };
 
 class MiniBoardPainter extends CustomPainter {
-  MiniBoardPainter(this.fen);
+  MiniBoardPainter(
+    this.fen, {
+    this.selectedSquare,
+    this.legalTargets = const [],
+  });
+
   final String fen;
+  final (int, int)? selectedSquare;
+  final List<(int, int)> legalTargets;
 
   Offset _pt(double cellW, double cellH, int file, int rank) =>
       Offset((file + 0.5) * cellW, (9 - rank + 0.5) * cellH);
@@ -438,12 +616,29 @@ class MiniBoardPainter extends CustomPainter {
           canvas,
           Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
         );
+        if (selectedSquare == (ri, file)) {
+          final selPaint = Paint()
+            ..color = const Color(0xFFD97706)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.4;
+          canvas.drawCircle(center, radius * 1.12, selPaint);
+        }
         file += 1;
+      }
+    }
+
+    if (legalTargets.isNotEmpty) {
+      final targetPaint = Paint()
+        ..color = const Color(0xFF16A34A).withValues(alpha: 0.72);
+      for (final (tr, tc) in legalTargets) {
+        canvas.drawCircle(p(tc, 9 - tr), cellW * 0.14, targetPaint);
       }
     }
   }
 
   @override
   bool shouldRepaint(covariant MiniBoardPainter oldDelegate) =>
-      oldDelegate.fen != fen;
+      oldDelegate.fen != fen ||
+      oldDelegate.selectedSquare != selectedSquare ||
+      oldDelegate.legalTargets.length != legalTargets.length;
 }

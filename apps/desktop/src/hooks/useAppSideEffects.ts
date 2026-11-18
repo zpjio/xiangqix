@@ -1,0 +1,177 @@
+import { useEffect } from 'react';
+import { exportPgn } from '../engineBridge';
+import type { GameReviewProfile } from '../gameReview';
+import { isTauriRuntime } from '../hostEngine';
+import { applyUiScale, applyUiTheme, loadPrefs, savePrefs, type EngineProtocolPref, type EngineProfilePref } from '../prefs';
+import { movesToUciList, resultToPgnToken, startFenFromSession } from '../sessionLoad';
+import type {
+  ActiveModalId,
+  AppTheme,
+  BoardTheme,
+  Camp,
+  ChessClockPresetId,
+  EngineSearchMode,
+  FontScale,
+  GameMetadata,
+  ImpactEffect,
+  MoveRecord,
+  MoveTreeState,
+  Piece,
+  PieceCraftStyle,
+  Position,
+  WorkspaceMode,
+} from '../types/xiangqi';
+import { countTreeVariations, formatMoveTreeToPgn } from '../utils/moveTree';
+import { formatGameToPgn, getSafeLegalMovesForPiece } from '../utils/xiangqiRules';
+
+export interface UseAppSideEffectsArgs {
+  appTheme: AppTheme;
+  fontScale: FontScale;
+  soundEnabled: boolean;
+  boardTheme: BoardTheme;
+  craftStyle: PieceCraftStyle;
+  useTraditionalChar: boolean;
+  showBoardCoordinates: boolean;
+  multiPvCount: number;
+  engineDepth: 18 | 24 | 30;
+  engineSearchMode: EngineSearchMode;
+  engineMoveTimeMs: 3000 | 5000;
+  engineThreads: string;
+  engineHashMb: string;
+  secondaryEnginePath: string;
+  engineProtocol: EngineProtocolPref;
+  secondaryEngineProtocol: EngineProtocolPref;
+  splitDualResources: boolean;
+  engineProfiles: EngineProfilePref[];
+  threatRadarEnabled: boolean;
+  flipped: boolean;
+  sidebarCollapsed: boolean;
+  gameReviewProfile: GameReviewProfile;
+  clockPresetId: ChessClockPresetId;
+  cloudBookEnabled: boolean;
+  cloudBookEndpoint: string;
+  impactEffect: ImpactEffect | null;
+  setImpactEffect: React.Dispatch<React.SetStateAction<ImpactEffect | null>>;
+  importBannerMessage: string | null;
+  setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
+  pieces: Piece[];
+  selectedPieceId: string | null;
+  workspace: WorkspaceMode;
+  isBotThinking: boolean;
+  turn: Camp;
+  setLegalTargets: React.Dispatch<React.SetStateAction<Position[]>>;
+  activeModal: ActiveModalId;
+  studyMoveTree: MoveTreeState;
+  activeMovesList: MoveRecord[];
+  metadata: GameMetadata;
+  sessionStartPieces: Piece[];
+  sessionStartTurn: Camp;
+  setExportedPgn: React.Dispatch<React.SetStateAction<string>>;
+}
+
+export function useAppSideEffects(args: UseAppSideEffectsArgs) {
+  const {
+    appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
+    multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
+    secondaryEnginePath, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
+    threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
+    cloudBookEnabled, cloudBookEndpoint, impactEffect, setImpactEffect,
+    importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
+    setLegalTargets, activeModal, studyMoveTree, activeMovesList, metadata, sessionStartPieces,
+    sessionStartTurn, setExportedPgn,
+  } = args;
+
+  useEffect(() => {
+    const html = document.documentElement;
+    html.setAttribute('data-theme', appTheme);
+    html.setAttribute('data-font-scale', fontScale);
+    if (appTheme === 'dark') html.classList.add('dark');
+    else html.classList.remove('dark');
+    applyUiTheme(appTheme);
+    applyUiScale(fontScale);
+    savePrefs({
+      ...loadPrefs(),
+      uiTheme: appTheme,
+      uiScale: fontScale,
+      soundEnabled,
+      boardTheme,
+      craftStyle,
+      useTraditionalChar,
+      showBoardCoordinates,
+      multipv: multiPvCount,
+      engineDepthPreset: engineDepth,
+      engineSearchMode,
+      engineMoveTimeMs,
+      threads: engineThreads,
+      hashMb: engineHashMb,
+      secondaryEnginePath,
+      engineProtocol,
+      secondaryEngineProtocol,
+      splitDualResources,
+      engineProfiles,
+      threatRadar: threatRadarEnabled,
+      flipped,
+      sidebarOpen: !sidebarCollapsed,
+      gameReviewProfile,
+      clockPresetId,
+      cloudBookEnabled,
+      cloudBookEndpoint,
+    });
+  }, [
+    appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
+    multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
+    secondaryEnginePath, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
+    threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
+    cloudBookEnabled, cloudBookEndpoint,
+  ]);
+
+  useEffect(() => {
+    if (!impactEffect) return;
+    const t = window.setTimeout(() => setImpactEffect((prev) => (prev?.id === impactEffect.id ? null : prev)), 750);
+    return () => window.clearTimeout(t);
+  }, [impactEffect, setImpactEffect]);
+
+  useEffect(() => {
+    if (!importBannerMessage) return;
+    const t = window.setTimeout(() => setImportBannerMessage(null), 4800);
+    return () => window.clearTimeout(t);
+  }, [importBannerMessage, setImportBannerMessage]);
+
+  useEffect(() => {
+    const selected = pieces.find((p) => p.id === selectedPieceId) || null;
+    if (!selected || workspace === 'setup' || isBotThinking || selected.camp !== turn) {
+      setLegalTargets([]);
+      return;
+    }
+    setLegalTargets(getSafeLegalMovesForPiece(selected, pieces));
+  }, [selectedPieceId, pieces, turn, workspace, isBotThinking, setLegalTargets]);
+
+  useEffect(() => {
+    if (activeModal !== 'fen-pgn') return;
+    let cancelled = false;
+    void (async () => {
+      const startFen = startFenFromSession(activeMovesList, sessionStartPieces, sessionStartTurn);
+      if (workspace === 'study' && countTreeVariations(studyMoveTree) > 0) {
+        if (!cancelled) setExportedPgn(formatMoveTreeToPgn(metadata, studyMoveTree, startFen, true, true));
+        return;
+      }
+      const ucis = movesToUciList(activeMovesList);
+      if (isTauriRuntime() && (ucis.length > 0 || activeMovesList.length === 0)) {
+        const text = await exportPgn(
+          ucis,
+          resultToPgnToken(metadata.result),
+          { Event: metadata.event, Date: metadata.date, Red: metadata.redPlayer, Black: metadata.blackPlayer, Opening: metadata.opening, FEN: startFen },
+          activeMovesList.map((m) => (typeof m.evalScore === 'number' && Number.isFinite(m.evalScore) ? Math.round(m.evalScore * 100) : null)),
+        );
+        if (!cancelled && text) {
+          setExportedPgn(text);
+          return;
+        }
+      }
+      if (!cancelled) setExportedPgn(formatGameToPgn(metadata, activeMovesList, startFen));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModal, workspace, studyMoveTree, activeMovesList, metadata, sessionStartPieces, sessionStartTurn, setExportedPgn]);
+}

@@ -7,6 +7,8 @@ members = [
     "crates/xq_uci_host_desktop",
     "crates/xq_cloudbook",
     "crates/xq_connect_win",
+    "crates/xq_storage",
+    "crates/xq_ffi_mobile",
 ]
 exclude = [
     "apps/desktop/src-tauri",

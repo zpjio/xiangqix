@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xiangqix_mobile/history_store.dart';
 import 'package:xiangqix_mobile/lite_engine.dart';
 
 void main() {
@@ -12,11 +13,35 @@ void main() {
   test('suggestMove returns uci-like string', () {
     final mv = suggestMove(start);
     expect(mv.length, greaterThanOrEqualTo(4));
+    expect(legalMovesUci(start), contains(mv));
   });
 
   test('analyzeLite completes', () async {
     final r = await analyzeLite(start);
     expect(r.source, 'dart-lite');
     expect(r.bestmove.isNotEmpty, isTrue);
+  });
+
+  test('pure dart rules enforce check escape and ban flying generals', () {
+    // Red is in check along e-file from Black rook at e5.
+    const checkFen = '4k4/9/9/9/4r4/9/9/9/9/4K4 w - - 0 1';
+    final escapes = legalMovesUci(checkFen);
+    expect(escapes, everyElement(anyOf('e0d0', 'e0f0', 'e0e1')));
+    final best = suggestMove(checkFen);
+    expect(escapes, contains(best));
+
+    // Flying generals: Red king at e0 cannot step into facing d0 if d9 has Black king.
+    const facingTestFen = '3k5/9/9/9/9/9/9/9/9/4K4 w - - 0 1';
+    final moves = legalMovesUci(facingTestFen);
+    expect(moves, isNot(contains('e0d0')));
+  });
+
+  test('suggestMove captures undefended rook cleanly', () {
+    const winRook = 'r3k4/9/9/9/9/9/9/9/9/R2K5 w - - 0 1';
+    expect(suggestMove(winRook), 'a0a9');
+  });
+
+  test('history store cap matches 50 items', () {
+    expect(maxHistoryItems, 50);
   });
 }

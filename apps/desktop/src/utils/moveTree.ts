@@ -19,9 +19,10 @@ import {
   createInitialPieces,
   formatChineseMoveNotation,
   getPieceAt,
-  matchPieceCandidatesForChineseToken,
+  isCampInCheck,
   normalizePgnMoveToken,
   parseFenToPieces,
+  resolvePgnMoveToken,
 } from './xiangqiRules';
 
 export const MOVE_TREE_ROOT_ID = 'root';
@@ -1504,12 +1505,14 @@ export function parsePgnTextToMoveTreeSession(
       const moveWord = inlineNag
         ? strippedNumPrefix.slice(0, -inlineNag.length)
         : strippedNumPrefix;
-      const norm = normalizePgnMoveToken(moveWord);
-      if (!/^[前中后帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) continue;
+      if (!/^[a-iA-I]\d-?[a-iA-I]\d$/.test(moveWord.trim())) {
+        const norm = normalizePgnMoveToken(moveWord);
+        if (!/^[前中后一二三四五帅将仕士相象马车炮兵卒][^\s]{2,3}$/.test(norm)) continue;
+      }
 
       const grid = buildBoardGrid(cursor.currentPieces);
-      const matched = matchPieceCandidatesForChineseToken(
-        norm,
+      const matched = resolvePgnMoveToken(
+        moveWord,
         cursor.currentTurn,
         cursor.currentPieces,
         grid
@@ -1522,7 +1525,7 @@ export function parsePgnTextToMoveTreeSession(
       const { piece: moving, to } = matched;
       const from = { row: moving.row, col: moving.col };
       const captured = getPieceAt(cursor.currentPieces, to.row, to.col);
-      const notation = formatChineseMoveNotation(moving, from, to);
+      const notation = formatChineseMoveNotation(moving, from, to, cursor.currentPieces);
 
       const piecesBefore = cursor.currentPieces.map((p) => ({ ...p }));
       const turnBefore = cursor.currentTurn;
@@ -1532,6 +1535,8 @@ export function parsePgnTextToMoveTreeSession(
       const nextPieces = cursor.currentPieces
         .filter((p) => !(p.row === to.row && p.col === to.col))
         .map((p) => (p.id === moving.id ? { ...p, row: to.row, col: to.col } : p));
+      const nextCamp: Camp = cursor.currentTurn === 'red' ? 'black' : 'red';
+      const inCheck = isCampInCheck(nextPieces, nextCamp) !== null;
 
       const nextPly = cursor.currentPly + 1;
       const moveRecord: MoveRecord = {
@@ -1541,6 +1546,7 @@ export function parsePgnTextToMoveTreeSession(
         to,
         captured: captured ? { ...captured } : undefined,
         notation,
+        inCheck,
         ...(inlineNag ? { nag: inlineNag } : {}),
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
@@ -1756,18 +1762,18 @@ export function insertPvLineIntoTree(
     } else {
       const rawToken = pvNotations[i];
       if (!rawToken) break;
-      const norm = normalizePgnMoveToken(rawToken);
       const grid = buildBoardGrid(currPieces);
-      const matched = matchPieceCandidatesForChineseToken(norm, currTurn, currPieces, grid);
+      const matched = resolvePgnMoveToken(rawToken, currTurn, currPieces, grid);
       if (!matched) break;
       fromPos = { row: matched.piece.row, col: matched.piece.col };
       toPos = matched.to;
     }
 
+    if (!fromPos || !toPos) break;
     const moving = getPieceAt(currPieces, fromPos.row, fromPos.col);
     if (!moving || moving.camp !== currTurn) break;
     const captured = getPieceAt(currPieces, toPos.row, toPos.col);
-    const notation = formatChineseMoveNotation(moving, fromPos, toPos);
+    const notation = formatChineseMoveNotation(moving, fromPos, toPos, currPieces);
     const afterPieces = currPieces
       .filter((p) => !(p.row === toPos!.row && p.col === toPos!.col))
       .map((p) => (p.id === moving.id ? { ...p, row: toPos!.row, col: toPos!.col } : p));

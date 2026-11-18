@@ -9,9 +9,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::engine_cmd::{configured_program, EngineConfigDto, EngineState};
+use crate::engine_cmd::{EngineConfigArgs, EngineConfigDto, EngineState, SlotId};
 use std::sync::Arc;
-use xq_uci_host_desktop::{engine_dir, resolve_engine};
+use xq_uci_host_desktop::engine_dir;
 
 /// Pinned official release (update deliberately; verify SHA-256).
 const PIKAFISH_TAG: &str = "Pikafish-2026-09-06";
@@ -515,35 +515,15 @@ fn apply_config(
     path: &Path,
     eval_file: Option<&Path>,
 ) -> Result<EngineConfigDto, String> {
-    *state.program.lock().map_err(|e| e.to_string())? = Some(path.to_path_buf());
-    *state.working_dir.lock().map_err(|e| e.to_string())? = Some(engine_dir(path));
-    *state.eval_file.lock().map_err(|e| e.to_string())? =
-        eval_file.map(|p| p.display().to_string());
-    state
-        .stream_gen
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    {
-        let mut guard = state.host.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = guard.take() {
-            let _ = old.quit();
-        }
-    }
-    let explicit = configured_program(state);
-    let resolved = resolve_engine(explicit.as_deref()).map(|p| p.display().to_string());
-    let engine_name = state.engine_name.lock().map_err(|e| e.to_string())?.clone();
-    Ok(EngineConfigDto {
-        path: Some(path.display().to_string()),
-        working_dir: state
-            .working_dir
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .map(|p| p.display().to_string()),
-        eval_file: state.eval_file.lock().map_err(|e| e.to_string())?.clone(),
-        available: resolved.is_some(),
-        resolved,
-        engine_name,
-    })
+    state.configure_slot_sync(
+        SlotId::Primary,
+        EngineConfigArgs {
+            path: path.display().to_string(),
+            working_dir: Some(engine_dir(path).display().to_string()),
+            eval_file: eval_file.map(|p| p.display().to_string()),
+            protocol: None,
+        },
+    )
 }
 
 fn install_recommended_sync(

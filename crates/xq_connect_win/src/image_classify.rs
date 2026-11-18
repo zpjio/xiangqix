@@ -138,6 +138,31 @@ fn resolve_geometry(
     })
 }
 
+/// Resolve explicit/scheme board geometry, or try auto-estimating the grid from the frame
+/// before falling back to centered cell estimation.
+pub fn resolve_or_estimate_geometry(
+    frame: &GrayImage,
+    scheme_geo: Option<&BoardGeometry>,
+    override_geo: Option<&BoardGeometry>,
+    default_cell: u32,
+) -> Result<BoardGeometry, String> {
+    if let Some(g) = override_geo {
+        if g.cell_w == 0 || g.cell_h == 0 {
+            return Err("格宽无效".into());
+        }
+        return Ok(*g);
+    }
+    if let Some(g) = scheme_geo {
+        if g.cell_w > 0 && g.cell_h > 0 {
+            return Ok(*g);
+        }
+    }
+    if let Ok(estimated) = crate::estimate_board_geometry(frame, default_cell.max(12)) {
+        return Ok(estimated);
+    }
+    resolve_geometry(frame, None, None, default_cell)
+}
+
 fn count_pieces(grid: &[[char; 9]; 10]) -> (u32, u32) {
     let mut pieces = 0u32;
     let mut empty = 0u32;
@@ -199,9 +224,9 @@ pub fn classify_gray_frame(
     })
 }
 
-/// Load scheme for `platform_id` under `schemes_root` and classify image bytes.
-pub fn classify_image_bytes(
-    bytes: &[u8],
+/// Load scheme for `platform_id` under `schemes_root` and classify an already-decoded gray frame.
+pub fn classify_image_gray_with_scheme(
+    frame: &GrayImage,
     schemes_root: &Path,
     platform_id: &str,
     side: char,
@@ -213,15 +238,26 @@ pub fn classify_image_bytes(
         return Err(format!("未找到方案目录 {}", dir.display()));
     }
     let loaded = load_scheme_pack(&dir)?;
-    let frame = gray_image_from_bytes(bytes)?;
     let default_cell = platform.default_cell.unwrap_or(32);
-    let geo = resolve_geometry(
-        &frame,
+    let geo = resolve_or_estimate_geometry(
+        frame,
         loaded.geometry.as_ref(),
         geometry_override.as_ref(),
         default_cell,
     )?;
-    classify_gray_frame(&frame, &loaded.templates, &geo, side, 80, 2)
+    classify_gray_frame(frame, &loaded.templates, &geo, side, 80, 2)
+}
+
+/// Load scheme for `platform_id` under `schemes_root` and classify image bytes.
+pub fn classify_image_bytes(
+    bytes: &[u8],
+    schemes_root: &Path,
+    platform_id: &str,
+    side: char,
+    geometry_override: Option<BoardGeometry>,
+) -> Result<ClassifyImageResult, String> {
+    let frame = gray_image_from_bytes(bytes)?;
+    classify_image_gray_with_scheme(&frame, schemes_root, platform_id, side, geometry_override)
 }
 
 /// Classify an image file on disk.

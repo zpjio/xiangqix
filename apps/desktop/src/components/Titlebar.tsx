@@ -22,6 +22,7 @@ interface TitlebarProps {
   appTheme: AppTheme;
   soundEnabled: boolean;
   isConnected?: boolean;
+  unreadConnectCount?: number;
   libraryCount?: number;
   onChangeWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (modal: ActiveModalId) => void;
@@ -34,6 +35,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   appTheme,
   soundEnabled,
   isConnected = false,
+  unreadConnectCount = 0,
   libraryCount = 0,
   onChangeWorkspace,
   onOpenModal,
@@ -127,7 +129,13 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           ) : (
             <Link2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
           )}
-          <span>{isConnected ? '连线中' : '连线'}</span>
+          <span>
+            {isConnected
+              ? unreadConnectCount > 0
+                ? `连线中 (${unreadConnectCount})`
+                : '连线中'
+              : '连线'}
+          </span>
         </button>
 
         <span

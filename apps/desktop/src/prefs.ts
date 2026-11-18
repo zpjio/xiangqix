@@ -22,6 +22,15 @@ export type UiScale = FontScale;
 export type UiTheme = AppTheme;
 export type ThinkMode = "infinite" | "movetime" | "depth";
 export type ReviewSpeed = "slow" | "normal" | "fast";
+export type EngineProtocolPref = "auto" | "uci" | "ucci";
+
+export type EngineProfilePref = {
+  id: string;
+  name: string;
+  path: string;
+  protocol: EngineProtocolPref;
+  evalFile?: string;
+};
 
 export type DesktopPrefs = {
   multipv: number;
@@ -53,8 +62,12 @@ export type DesktopPrefs = {
   engineDepthPreset: 18 | 24 | 30;
   engineSearchMode: EngineSearchMode;
   engineMoveTimeMs: 3000 | 5000;
-  /** User-picked second UCI binary. Absent or empty means no second engine. */
+  /** User-picked second UCI/UCCI binary. Absent or empty means no second engine. */
   secondaryEnginePath: string;
+  engineProtocol: EngineProtocolPref;
+  secondaryEngineProtocol: EngineProtocolPref;
+  splitDualResources: boolean;
+  engineProfiles: EngineProfilePref[];
   clockPresetId: ChessClockPresetId;
   showBoardCoordinates: boolean;
   cloudBookEnabled: boolean;
@@ -92,11 +105,34 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   engineSearchMode: "depth",
   engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
+  engineProtocol: "auto",
+  secondaryEngineProtocol: "auto",
+  splitDualResources: true,
+  engineProfiles: [],
   clockPresetId: "none",
   showBoardCoordinates: true,
   cloudBookEnabled: false,
   cloudBookEndpoint: "https://www.chessdb.cn/chessdb.php",
 };
+
+function parseProtocolPref(v: unknown): EngineProtocolPref {
+  if (v === "uci" || v === "ucci" || v === "auto") return v;
+  return "auto";
+}
+
+function parseEngineProfiles(v: unknown): EngineProfilePref[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((item): item is EngineProfilePref => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      id: String(item.id || ""),
+      name: String(item.name || "本地引擎"),
+      path: String(item.path || ""),
+      protocol: parseProtocolPref(item.protocol),
+      evalFile: typeof item.evalFile === "string" && item.evalFile.trim() ? item.evalFile.trim() : undefined,
+    }))
+    .filter((item) => item.id && item.path);
+}
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
   if (v === "shallow" || v === "standard") return v;
@@ -208,6 +244,13 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.secondaryEnginePath === "string"
           ? parsed.secondaryEnginePath
           : "",
+      engineProtocol: parseProtocolPref(parsed.engineProtocol),
+      secondaryEngineProtocol: parseProtocolPref(parsed.secondaryEngineProtocol),
+      splitDualResources:
+        typeof parsed.splitDualResources === "boolean"
+          ? parsed.splitDualResources
+          : DEFAULT_PREFS.splitDualResources,
+      engineProfiles: parseEngineProfiles(parsed.engineProfiles),
       clockPresetId: parseClockPresetId(parsed.clockPresetId),
       showBoardCoordinates:
         typeof parsed.showBoardCoordinates === "boolean"

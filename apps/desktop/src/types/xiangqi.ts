@@ -44,6 +44,7 @@ export interface MoveRecord {
   bestTo?: Position;
   comment?: string;
   annotations?: BoardAnnotationSnapshot; // 随步保存的棋盘画线与标点标注
+  inCheck?: boolean; // 走后是否造成对方受将（用于 O(1) 和棋/长将计算）
   piecesSnapshot: Piece[];
 }
 
@@ -260,6 +261,9 @@ export interface LibraryGameItem {
   updatedAt?: string;
   deletedAt?: string | null;
   syncStatus?: SyncStatus;
+  reviewJson?: string;
+  uuid?: string;
+  revision?: number;
 }
 
 export interface MistakeCardItem {

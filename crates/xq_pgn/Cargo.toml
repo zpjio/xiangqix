@@ -6,4 +6,5 @@ license.workspace = true
 description = "Minimal Xiangqi PGN / ICCS move-list helpers for XiangqiX"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 xq_rules = { path = "../xq_rules" }
