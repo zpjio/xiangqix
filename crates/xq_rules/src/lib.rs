@@ -125,7 +125,7 @@ pub struct Move {
 
 impl Move {
     pub fn from_uci(s: &str) -> Option<Self> {
-        if !s.is_ascii() || s.len() < 4 {
+        if !s.is_ascii() || s.len() != 4 {
             return None;
         }
         Some(Self {
@@ -182,6 +182,9 @@ impl Position {
     }
 
     pub fn from_fen(fen: &str) -> Result<Self, String> {
+        if fen.contains(['\r', '\n', '\0']) {
+            return Err("invalid fen: unexpected control character".into());
+        }
         let mut parts = fen.split_whitespace();
         let board = parts.next().ok_or("missing board")?;
         let stm = parts.next().unwrap_or("w");
@@ -197,6 +200,9 @@ impl Position {
             .unwrap_or("1")
             .parse::<u32>()
             .map_err(|_| "bad fullmove")?;
+        if parts.next().is_some() {
+            return Err("invalid fen: trailing tokens".into());
+        }
 
         let mut pos = Self::empty();
         pos.halfmove_clock = half;
@@ -1563,5 +1569,24 @@ mod tests {
         assert!(insuff.has_insufficient_material());
         let with_pawn = Position::from_fen("4k4/9/9/9/4P4/9/9/9/9/4K4 w - - 0 1").unwrap();
         assert!(!with_pawn.has_insufficient_material());
+    }
+
+    #[test]
+    fn from_fen_rejects_newline_injection_and_trailing_tokens() {
+        let injected = format!("{START_FEN}\nsetoption name Debug Log File value /tmp/pwn");
+        assert!(Position::from_fen(&injected).is_err());
+
+        let trailing = format!("{START_FEN} moves h2e2");
+        assert!(Position::from_fen(&trailing).is_err());
+    }
+
+    #[test]
+    fn move_from_uci_requires_exact_four_chars() {
+        assert_eq!(
+            Move::from_uci("h2e2").map(|m| m.to_uci()).as_deref(),
+            Some("h2e2")
+        );
+        assert!(Move::from_uci("h2e2foo").is_none());
+        assert!(Move::from_uci("h2e").is_none());
     }
 }

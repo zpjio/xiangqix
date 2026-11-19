@@ -40,74 +40,8 @@ pub struct Game {
 
 impl Game {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut game = Game::default();
-        let mut body = String::new();
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if line.starts_with('[') {
-                let inner = line.trim_start_matches('[').trim_end_matches(']').trim();
-                let mut parts = inner.splitn(2, char::is_whitespace);
-                let key = parts.next().unwrap_or("").to_string();
-                let mut val = parts.next().unwrap_or("").trim().to_string();
-                if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-                    val = val[1..val.len() - 1].to_string();
-                }
-                if key == "Result" {
-                    game.result = Some(val.clone());
-                }
-                game.headers.insert(key, val);
-            } else {
-                body.push_str(line);
-                body.push(' ');
-            }
-        }
-        // Strip brace comments and parenthetical RAV variations; capture mainline {%eval …}.
-        let (body_clean, evals) = strip_variations_and_comments(&body);
-        let mut eval_iter = evals.into_iter();
-        let mut pos = game
-            .headers
-            .get("FEN")
-            .and_then(|f| Position::from_fen(f).ok())
-            .unwrap_or_else(Position::start);
-        for tok in body_clean.split_whitespace() {
-            let t = tok.trim_matches(|c| c == ';' || c == ',');
-            if t.is_empty() {
-                continue;
-            }
-            if matches!(t, "1-0" | "0-1" | "1/2-1/2" | "*") {
-                game.result = Some(t.to_string());
-                continue;
-            }
-            // skip move numbers: 1. 1...
-            if t.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                continue;
-            }
-            let after_num = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-            let core = after_num.trim_end_matches(['!', '?']);
-            if core.is_empty() || core.starts_with('$') {
-                continue;
-            }
-            // Accept hyphenated ICCS (H2-E2) or Chinese WXF notation (`炮二平五`).
-            let normalized = normalize_move_token(core);
-            if let Some(mv) = Move::from_uci(&normalized) {
-                game.moves.push(normalized);
-                let _ = pos.apply(mv);
-                game.evals_cp.push(eval_iter.next().flatten());
-            } else if let Some(mv) = pos.parse_wxf_move(core) {
-                game.moves.push(mv.to_uci());
-                let _ = pos.apply(mv);
-                game.evals_cp.push(eval_iter.next().flatten());
-            }
-        }
-        // Drop trailing unpaired eval markers.
-        game.evals_cp.truncate(game.moves.len());
-        while game.evals_cp.len() < game.moves.len() {
-            game.evals_cp.push(None);
-        }
-        Ok(game)
+        let tree = MoveTree::parse(text)?;
+        Ok(tree.to_game())
     }
 
     /// Split a multi-game PGN by starting a new game when a tag block follows movetext.
@@ -267,61 +201,6 @@ pub(crate) fn normalize_move_token(tok: &str) -> String {
     // H2-E2 / h2-e2 → h2e2
     let compact: String = lower.chars().filter(|c| *c != '-').collect();
     compact
-}
-
-/// Remove nested `(...)` RAV variations and `{…}` comments; return cleaned
-/// mainline text + ordered `%eval` values from the mainline.
-fn strip_variations_and_comments(body: &str) -> (String, Vec<Option<i32>>) {
-    let mut out = String::with_capacity(body.len());
-    let mut evals = Vec::new();
-    let mut chars = body.chars().peekable();
-    let mut paren_depth: usize = 0;
-    while let Some(c) = chars.next() {
-        if c == '{' {
-            let mut inner = String::new();
-            for c2 in chars.by_ref() {
-                if c2 == '}' {
-                    break;
-                }
-                inner.push(c2);
-            }
-            if paren_depth == 0 {
-                evals.push(parse_eval_comment(&inner));
-                out.push(' ');
-            }
-        } else if c == '(' {
-            paren_depth += 1;
-            if paren_depth == 1 {
-                out.push(' ');
-            }
-        } else if c == ')' {
-            if paren_depth > 0 {
-                paren_depth -= 1;
-                if paren_depth == 0 {
-                    out.push(' ');
-                }
-            }
-        } else if paren_depth == 0 {
-            out.push(c);
-        }
-    }
-    (out, evals)
-}
-
-fn parse_eval_comment(inner: &str) -> Option<i32> {
-    let trimmed = inner.trim();
-    let rest = trimmed
-        .strip_prefix("%eval")
-        .or_else(|| trimmed.strip_prefix("%Eval"))?;
-    let token = rest.split_whitespace().next()?;
-    if let Some(mate) = token.strip_prefix('#') {
-        let n: i32 = mate.parse().ok()?;
-        let ply = n.unsigned_abs() as i32;
-        let sign = if n >= 0 { 1 } else { -1 };
-        return Some(sign * (100_000 - ply));
-    }
-    let pawns: f64 = token.parse().ok()?;
-    Some((pawns * 100.0).round() as i32)
 }
 
 pub(crate) fn format_eval_cp(cp: i32) -> String {
@@ -604,5 +483,45 @@ mod tests {
         let first_main = &trees[1].nodes[trees[1].nodes[trees[1].root_id].children[0]];
         assert_eq!(first_main.nags, vec![1]);
         assert!(first_main.comment.as_deref().unwrap().contains("中炮"));
+    }
+
+    #[test]
+    fn game_parse_aligns_sparse_eval_comments_and_bracketed_evals_without_shifting() {
+        // Only the 3rd ply carries an eval comment; earlier moves must stay None.
+        let pgn = r#"
+[Event "Sparse Eval"]
+[Result "*"]
+
+1. h2e2 h9g7 2. h0g2 {%eval +1.50} *
+"#;
+        let g = Game::parse(pgn).unwrap();
+        assert_eq!(g.moves, vec!["h2e2", "h9g7", "h0g2"]);
+        assert_eq!(g.evals_cp, vec![None, None, Some(150)]);
+
+        // Bracketed [%eval ...] exported by MoveTree must also roundtrip via Game::parse.
+        let tree = MoveTree::parse(
+            r#"
+[Event "Bracket Eval"]
+[Result "*"]
+
+1. h2e2 {开局 [%eval +0.35]} h9g7 2. h0g2 *
+"#,
+        )
+        .unwrap();
+        let g2 = Game::parse(&tree.export(PgnDialect::Iccs)).unwrap();
+        assert_eq!(g2.evals_cp, vec![Some(35), None, None]);
+    }
+
+    #[test]
+    fn game_parse_filters_illegal_and_prefix_corrupted_moves() {
+        let pgn = r#"
+[Event "Malformed Moves"]
+[Result "*"]
+
+1. h2e2foo a0i9 h9g7 *
+"#;
+        let g = Game::parse(pgn).unwrap();
+        // h2e2foo (non-4 char UCI) and a0i9 (illegal rook teleport) are rejected.
+        assert!(g.moves.is_empty());
     }
 }

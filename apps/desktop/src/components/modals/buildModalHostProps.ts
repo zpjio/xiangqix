@@ -156,6 +156,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onApplyFen: a.lib.handleApplyFen,
     onApplyPgn: a.lib.handleApplyPgn,
     onApplyParsedImportSession: a.lib.handleApplyParsedImportSession,
+    onExportLibraryBackup: a.lib.handleExportLibraryBackup,
     onRestoreLibraryBackup: a.lib.handleRestoreLibraryBackup,
     onBatchImportLibraryFiles: a.lib.handleBatchImportLibraryFiles,
     onCreateLibraryFolder: a.lib.handleCreateLibraryFolder,

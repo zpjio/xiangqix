@@ -34,6 +34,20 @@ use crate::link::{
     LinkStatusSnapshot, VisionControlMsg,
 };
 
+const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_zip_entry_capped<R: Read>(entry: R, name: &str) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    entry
+        .take(MAX_ZIP_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+        return Err(format!("{name} 超出最大限制（16 MiB）"));
+    }
+    Ok(buf)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetCandidateWindowDto {
@@ -147,7 +161,7 @@ fn probe_window_board_score(window_id: u64) -> Option<f32> {
 }
 
 #[tauri::command]
-pub fn link_start(
+pub async fn link_start(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     engine_state: State<'_, Arc<EngineState>>,
@@ -155,19 +169,31 @@ pub fn link_start(
     args: LinkStartArgs,
     on_event: Channel<LinkEvent>,
 ) -> Result<LinkStatusSnapshot, String> {
-    link_state.start(
-        app,
-        Arc::clone(engine_state.inner()),
-        games_state.inner().clone(),
-        args.spec,
-        args.profile_id,
-        on_event,
-    )
+    let link_state = link_state.inner().clone();
+    let engine_state = Arc::clone(engine_state.inner());
+    let games_state = games_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        link_state.start(
+            app,
+            engine_state,
+            games_state,
+            args.spec,
+            args.profile_id,
+            on_event,
+        )
+    })
+    .await
+    .map_err(|e| format!("启动连线任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_stop(app: AppHandle, link_state: State<'_, LinkState>) -> Result<(), String> {
-    link_state.stop(&app);
+pub async fn link_stop(app: AppHandle, link_state: State<'_, LinkState>) -> Result<(), String> {
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        link_state.stop(&app);
+    })
+    .await
+    .map_err(|e| format!("停止连线任务失败：{e}"))?;
     Ok(())
 }
 
@@ -326,9 +352,8 @@ pub fn link_save_profile(
     profile.schema_version = 1;
     profile.brand = "xiangqix.com".to_string();
     let dir = LinkState::profiles_dir(&app)?.join(&id);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
-    fs::write(dir.join("profile.json"), json).map_err(|e| e.to_string())?;
+    crate::download::atomic_write_bytes(&dir.join("profile.json"), json.as_bytes())?;
     Ok(profile)
 }
 
@@ -342,7 +367,7 @@ pub fn link_delete_profile(app: AppHandle, profile_id: String) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn link_export_profile_zip(
+pub async fn link_export_profile_zip(
     app: AppHandle,
     profile_id: String,
 ) -> Result<Option<String>, String> {
@@ -351,111 +376,133 @@ pub fn link_export_profile_zip(
     if !dir.is_dir() {
         return Err("方案不存在".into());
     }
-    let Some(dest) = rfd::FileDialog::new()
+    let Some(dest_handle) = rfd::AsyncFileDialog::new()
         .add_filter("XiangqiX Profile", &["zip"])
         .set_file_name(format!("xiangqix-link-{id}.zip"))
         .save_file()
+        .await
     else {
         return Ok(None);
     };
-    let file = File::create(&dest).map_err(|e| e.to_string())?;
-    let mut writer = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default();
-    for rel in ["profile.json", "templates/templates.json"] {
-        let p = dir.join(rel);
-        if p.is_file() {
-            let bytes = fs::read(&p).map_err(|e| e.to_string())?;
-            writer.start_file(rel, opts).map_err(|e| e.to_string())?;
-            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+    let dest = dest_handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = File::create(&dest).map_err(|e| e.to_string())?;
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        for rel in ["profile.json", "templates/templates.json"] {
+            let p = dir.join(rel);
+            if p.is_file() {
+                let bytes = fs::read(&p).map_err(|e| e.to_string())?;
+                writer.start_file(rel, opts).map_err(|e| e.to_string())?;
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
         }
-    }
-    writer.finish().map_err(|e| e.to_string())?;
-    Ok(Some(dest.display().to_string()))
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok(Some(dest.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("导出方案任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_import_profile_zip(app: AppHandle) -> Result<Option<ProfileSummaryDto>, String> {
-    let Some(src) = rfd::FileDialog::new()
+pub async fn link_import_profile_zip(app: AppHandle) -> Result<Option<ProfileSummaryDto>, String> {
+    let Some(src_handle) = rfd::AsyncFileDialog::new()
         .add_filter("XiangqiX Profile", &["zip"])
         .pick_file()
+        .await
     else {
         return Ok(None);
     };
-    let file = File::open(&src).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let mut prof_text = String::new();
-    archive
-        .by_name("profile.json")
-        .map_err(|_| "压缩包中缺少 profile.json".to_string())?
-        .read_to_string(&mut prof_text)
-        .map_err(|e| e.to_string())?;
-    let prof: TargetProfile = serde_json::from_str(&prof_text).map_err(|e| e.to_string())?;
-    let saved = link_save_profile(app.clone(), prof)?;
-    let dir = LinkState::profiles_dir(&app)?.join(&saved.id);
-    if let Ok(mut tpl_entry) = archive.by_name("templates/templates.json") {
-        let mut tpl_bytes = Vec::new();
-        tpl_entry
-            .read_to_end(&mut tpl_bytes)
-            .map_err(|e| e.to_string())?;
-        let tdir = dir.join("templates");
-        fs::create_dir_all(&tdir).map_err(|e| e.to_string())?;
-        fs::write(tdir.join("templates.json"), tpl_bytes).map_err(|e| e.to_string())?;
-    }
-    Ok(Some(ProfileSummaryDto {
-        has_templates: dir.join("templates").join("templates.json").is_file(),
-        id: saved.id,
-        name: saved.name,
-        app_name: saved.app_name,
-        orientation: saved.orientation,
-    }))
+    let src = src_handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = File::open(&src).map_err(|e| e.to_string())?;
+        let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let prof_bytes = {
+            let entry = archive
+                .by_name("profile.json")
+                .map_err(|_| "压缩包中缺少 profile.json".to_string())?;
+            read_zip_entry_capped(entry, "profile.json")?
+        };
+        let prof_text =
+            String::from_utf8(prof_bytes).map_err(|e| format!("profile.json 编码无效：{e}"))?;
+        let prof: TargetProfile = serde_json::from_str(&prof_text).map_err(|e| e.to_string())?;
+        let saved = link_save_profile(app.clone(), prof)?;
+        let dir = LinkState::profiles_dir(&app)?.join(&saved.id);
+        let tpl_bytes = match archive.by_name("templates/templates.json") {
+            Ok(tpl_entry) => Some(read_zip_entry_capped(
+                tpl_entry,
+                "templates/templates.json",
+            )?),
+            Err(_) => None,
+        };
+        if let Some(tpl_bytes) = tpl_bytes {
+            let tdir = dir.join("templates");
+            crate::download::atomic_write_bytes(&tdir.join("templates.json"), &tpl_bytes)?;
+        }
+        Ok(Some(ProfileSummaryDto {
+            has_templates: dir.join("templates").join("templates.json").is_file(),
+            id: saved.id,
+            name: saved.name,
+            app_name: saved.app_name,
+            orientation: saved.orientation,
+        }))
+    })
+    .await
+    .map_err(|e| format!("导入方案任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_capture_templates_from_fen(
+pub async fn link_capture_templates_from_fen(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     profile_id: String,
     fen: String,
     orientation: Orientation,
 ) -> Result<(), String> {
-    let snap = link_state
-        .last_snapshot()
-        .ok_or_else(|| "尚未获取到连线画面帧，请先启动连线".to_string())?;
-    let geom = snap
-        .geometry
-        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
-        .ok_or_else(|| "当前帧未检测到棋盘网格".to_string())?;
-    let pos = Position::from_fen(&fen)?;
-    let bank = TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos)
-        .map_err(|e| e.to_string())?;
-    let id = sanitize_id(&profile_id);
-    let prof_dir = LinkState::profiles_dir(&app)?.join(&id);
-    let tpl_dir = prof_dir.join("templates");
-    bank.save_dir(&tpl_dir).map_err(|e| e.to_string())?;
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snap = link_state
+            .last_snapshot()
+            .ok_or_else(|| "尚未获取到连线画面帧，请先启动连线".to_string())?;
+        let geom = snap
+            .geometry
+            .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+            .ok_or_else(|| "当前帧未检测到棋盘网格".to_string())?;
+        let pos = Position::from_fen(&fen)?;
+        let bank = TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos)
+            .map_err(|e| e.to_string())?;
+        let id = sanitize_id(&profile_id);
+        let prof_dir = LinkState::profiles_dir(&app)?.join(&id);
+        let tpl_dir = prof_dir.join("templates");
+        bank.save_dir(&tpl_dir).map_err(|e| e.to_string())?;
 
-    let mut prof = load_profile(&app, &id).unwrap_or_else(|_| {
-        let display_name = if profile_id.trim().is_empty() {
-            id.clone()
-        } else {
-            profile_id.trim().to_string()
-        };
-        TargetProfile::new(id.clone(), display_name)
-    });
-    prof.orientation = Some(orientation);
-    prof.geometry = Some(geom);
-    let _ = link_save_profile(app, prof);
+        let mut prof = load_profile(&app, &id).unwrap_or_else(|_| {
+            let display_name = if profile_id.trim().is_empty() {
+                id.clone()
+            } else {
+                profile_id.trim().to_string()
+            };
+            TargetProfile::new(id.clone(), display_name)
+        });
+        prof.orientation = Some(orientation);
+        prof.geometry = Some(geom);
+        let _ = link_save_profile(app, prof);
 
-    link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
-    link_state.notify_vision(VisionControlMsg::Templates(bank));
-    Ok(())
+        link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+        link_state.notify_vision(VisionControlMsg::Templates(bank));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("采样子棋模板失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_pick_board_image() -> Result<Option<String>, String> {
-    let picked = rfd::FileDialog::new()
+pub async fn link_pick_board_image() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
         .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
-        .pick_file();
-    Ok(picked.map(|p| p.display().to_string()))
+        .pick_file()
+        .await;
+    Ok(picked.map(|p| p.path().display().to_string()))
 }
 
 #[tauri::command]
@@ -496,68 +543,77 @@ pub async fn link_recognize_image(
 }
 
 #[tauri::command]
-pub fn link_export_dataset(
+pub async fn link_export_dataset(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     fen: String,
     orientation: Orientation,
 ) -> Result<String, String> {
-    let snap = link_state
-        .last_snapshot()
-        .ok_or_else(|| "暂无可用画面帧".to_string())?;
-    let geom = snap
-        .geometry
-        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
-        .ok_or_else(|| "当前画面未识别到棋盘几何".to_string())?;
-    let pos = Position::from_fen(&fen)?;
-    let dir = LinkState::datasets_dir(&app)?.join("manual_export");
-    let stem = format!("manual_{}", now_ms());
-    export_sample(
-        &dir,
-        &stem,
-        &snap.frame,
-        &pos,
-        &geom,
-        orientation,
-        &AutoLabelMeta {
-            source: "screen".to_string(),
-            theme: "user_session".to_string(),
-            backend: snap.backend,
-            device: None,
-            lighting: None,
-            perspective_deg: 0.0,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{stem}.png")).display().to_string())
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snap = link_state
+            .last_snapshot()
+            .ok_or_else(|| "暂无可用画面帧".to_string())?;
+        let geom = snap
+            .geometry
+            .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+            .ok_or_else(|| "当前画面未识别到棋盘几何".to_string())?;
+        let pos = Position::from_fen(&fen)?;
+        let dir = LinkState::datasets_dir(&app)?.join("manual_export");
+        let stem = format!("manual_{}", now_ms());
+        export_sample(
+            &dir,
+            &stem,
+            &snap.frame,
+            &pos,
+            &geom,
+            orientation,
+            &AutoLabelMeta {
+                source: "screen".to_string(),
+                theme: "user_session".to_string(),
+                backend: snap.backend,
+                device: None,
+                lighting: None,
+                perspective_deg: 0.0,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(dir.join(format!("{stem}.png")).display().to_string())
+    })
+    .await
+    .map_err(|e| format!("导出数据集样本失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_list_books(app: AppHandle) -> Result<Vec<BookSummaryDto>, String> {
-    let dir = LinkState::books_dir(&app)?;
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-        let p = entry.path();
-        if p.is_file()
-            && p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
-        {
-            if let Ok(book) = xq_book::LocalBook::open(&p) {
-                let entries = book.entry_count().unwrap_or(0);
-                out.push(BookSummaryDto {
-                    name: book.name().to_string(),
-                    path: p.display().to_string(),
-                    entries,
-                });
+pub async fn link_list_books(app: AppHandle) -> Result<Vec<BookSummaryDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = LinkState::books_dir(&app)?;
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
+            {
+                if let Ok(book) = xq_book::LocalBook::open(&p) {
+                    let entries = book.entry_count().unwrap_or(0);
+                    out.push(BookSummaryDto {
+                        name: book.name().to_string(),
+                        path: p.display().to_string(),
+                        entries,
+                    });
+                }
             }
         }
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("读取本地开局库失败：{e}"))?
 }
 
 #[tauri::command]
@@ -566,12 +622,14 @@ pub async fn link_build_book_from_pgn(
     book_name: Option<String>,
     max_ply: Option<u32>,
 ) -> Result<Option<xq_book::BuildStats>, String> {
-    let Some(pgn_path) = rfd::FileDialog::new()
+    let Some(pgn_handle) = rfd::AsyncFileDialog::new()
         .add_filter("PGN 棋谱文件", &["pgn", "txt"])
         .pick_file()
+        .await
     else {
         return Ok(None);
     };
+    let pgn_path = pgn_handle.path().to_path_buf();
     let name = sanitize_id(
         book_name
             .as_deref()

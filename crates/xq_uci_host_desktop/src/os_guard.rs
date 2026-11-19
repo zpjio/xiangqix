@@ -43,6 +43,69 @@ pub fn configure_command_before_spawn(cmd: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 pub fn configure_command_before_spawn(_cmd: &mut Command) {}
 
+/// Spawn an engine child process with OS-level lifecycle guards and cross-process
+/// handle/thread safety.
+///
+/// - On Linux, `PR_SET_PDEATHSIG` binds to the *spawning thread* rather than the
+///   calling process (`man 2 prctl`). Invoking `spawn()` inside short-lived worker
+///   threads (such as Tokio `spawn_blocking`) would send `SIGTERM` to the engine as
+///   soon as the worker thread idles out (~10s). Routing all spawns through a single
+///   process-lifetime spawner thread guarantees `PR_SET_PDEATHSIG` fires only when
+///   the host process itself terminates.
+/// - On Windows/macOS, serializing `spawn()` avoids concurrent handle inheritance
+///   races across multiple engine slots (`CreateProcess` with `bInheritHandles`).
+#[cfg(target_os = "linux")]
+pub fn spawn_guarded(cmd: Command) -> std::io::Result<Child> {
+    use std::sync::{mpsc, OnceLock};
+
+    type SpawnReq = (Command, mpsc::SyncSender<std::io::Result<Child>>);
+    static SPAWNER: OnceLock<mpsc::Sender<SpawnReq>> = OnceLock::new();
+
+    let tx = SPAWNER.get_or_init(|| {
+        let (req_tx, req_rx) = mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("xq-uci-spawner".to_string())
+            .spawn(move || {
+                while let Ok((mut cmd, reply_tx)) = req_rx.recv() {
+                    configure_command_before_spawn(&mut cmd);
+                    let _ = reply_tx.send(cmd.spawn());
+                }
+            })
+            .expect("failed to spawn xq-uci-spawner thread");
+        req_tx
+    });
+
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send((cmd, reply_tx)).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "engine spawner thread stopped",
+        )
+    })?;
+    reply_rx.recv().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "engine spawner thread dropped response",
+        )
+    })?
+}
+
+/// Spawn an engine child process with OS-level lifecycle guards and serialized
+/// handle creation across engine slots.
+#[cfg(not(target_os = "linux"))]
+pub fn spawn_guarded(mut cmd: Command) -> std::io::Result<Child> {
+    use std::sync::{Mutex, OnceLock};
+
+    static SPAWN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let lock = SPAWN_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    configure_command_before_spawn(&mut cmd);
+    let child = cmd.spawn()?;
+    bind_child_after_spawn(&child);
+    Ok(child)
+}
+
 /// Bind spawned engine child to a kill-on-close Windows JobObject.
 #[cfg(windows)]
 pub fn bind_child_after_spawn(child: &Child) {

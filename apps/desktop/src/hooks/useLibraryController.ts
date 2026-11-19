@@ -3,14 +3,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { accuracyFromQualities, INITIAL_FEN } from '../constants/xiangqiConstants';
 import {
   gamesDelete,
+  gamesExportPgn,
   gamesGet,
   gamesList,
   gamesListSummaries,
   gamesSetPinned,
   gamesUpsert,
+  gamesUpsertBatch,
   isTauriRuntime,
+  libraryDeleteFolder,
+  libraryListFolders,
   libraryMigrateLocalCache,
+  libraryReplaceFolders,
+  libraryReplaceMistakeCards,
+  libraryUpsertFolder,
   parsePgn,
+  type GameRecord,
 } from '../engineBridge';
 import { campFromFen } from '../fenAdapter';
 import { parseReviewJson, runtimeFromSnapshot, serializeReview, snapshotFromRuntime, type GameReviewRuntime } from '../gameReview';
@@ -24,6 +32,7 @@ import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
   LibraryGameItem,
+  MistakeCardItem,
   MistakeDrillState,
   MoveQuality,
   MoveRecord,
@@ -33,7 +42,7 @@ import type {
   PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { parseImportedGameFile } from '../utils/fileImportExport';
+import { downloadLibraryBackupJson, parseImportedGameFile } from '../utils/fileImportExport';
 import {
   gameRecordToLibraryItem,
   gameSummaryToLibraryItem,
@@ -111,6 +120,9 @@ export interface UseLibraryControllerParams {
   rememberSessionStart: (pieces: Piece[], turn: Camp) => void;
   applyStudyMoveTree: (tree: MoveTreeState, basePieces?: Piece[], baseTurn?: Camp) => void;
   getSampleSession: () => ReturnType<typeof createSampleSessionMoves>;
+  getMistakeCards?: () => MistakeCardItem[];
+  applyMistakeCards?: (cards: MistakeCardItem[]) => void;
+  refreshMistakeCards?: () => Promise<void>;
 }
 
 export function useLibraryController(p: UseLibraryControllerParams) {
@@ -147,6 +159,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     rememberSessionStart,
     applyStudyMoveTree,
     getSampleSession,
+    getMistakeCards,
+    applyMistakeCards,
+    refreshMistakeCards,
   } = p;
 
   const [sqliteGames, setSqliteGames] = useState<LibraryGameItem[]>([]);
@@ -168,7 +183,34 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   const [pendingDroppedBackup, setPendingDroppedBackup] = useState<{
     fileName: string;
     games: LibraryGameItem[];
+    folders?: LibraryFolder[];
+    mistakeCards?: MistakeCardItem[];
   } | null>(null);
+
+  const refreshFoldersFromSqlite = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const rows = await libraryListFolders();
+      const migrated =
+        typeof window !== 'undefined' &&
+        window.localStorage.getItem('xiangqix_sqlite_v4_migrated') === '1';
+      if (rows.length > 0 || migrated) {
+        setLibraryFolders(
+          rows.map((r) => ({
+            id: r.id,
+            name: r.name,
+            kind: 'custom',
+            parentId: null,
+            createdAt: new Date((r.createdAt || 0) * 1000).toISOString(),
+            updatedAt: new Date((r.updatedAt || 0) * 1000).toISOString(),
+            syncStatus: 'synced',
+          })),
+        );
+      }
+    } catch {
+      /* keep current folders on transient failure */
+    }
+  }, []);
 
   const refreshLibrary = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -187,34 +229,35 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     } catch {
       setSqliteGames([]);
     }
-  }, []);
-
-  useEffect(() => {
-    void refreshLibrary();
-  }, [refreshLibrary]);
+    await refreshFoldersFromSqlite();
+    if (refreshMistakeCards) {
+      await refreshMistakeCards();
+    }
+  }, [refreshFoldersFromSqlite, refreshMistakeCards]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const folders = readStoredFolders();
-    const mistakeCards = readStoredMistakeCards();
-    if (folders.length === 0 && mistakeCards.length === 0) return;
     const markerKey = 'xiangqix_sqlite_v4_migrated';
-    if (typeof window !== 'undefined' && window.localStorage.getItem(markerKey) === '1') {
-      return;
-    }
     void (async () => {
-      const ok = await libraryMigrateLocalCache({
-        folders: folders.map((f) => ({ id: f.id, name: f.name })),
-        mistakeCards: mistakeCards.map((c) => ({
-          id: c.id,
-          payloadJson: JSON.stringify(c),
-        })),
-      });
-      if (ok && typeof window !== 'undefined') {
-        window.localStorage.setItem(markerKey, '1');
+      const alreadyMigrated =
+        typeof window !== 'undefined' && window.localStorage.getItem(markerKey) === '1';
+      if (!alreadyMigrated) {
+        const folders = readStoredFolders();
+        const mistakeCards = readStoredMistakeCards();
+        const ok = await libraryMigrateLocalCache({
+          folders: folders.map((f) => ({ id: f.id, name: f.name })),
+          mistakeCards: mistakeCards.map((c) => ({
+            id: c.id,
+            payloadJson: JSON.stringify(c),
+          })),
+        });
+        if (ok && typeof window !== 'undefined') {
+          window.localStorage.setItem(markerKey, '1');
+        }
       }
+      await refreshLibrary();
     })();
-  }, []);
+  }, [refreshLibrary]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -500,13 +543,100 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     ],
   );
 
+  const fetchAllSqliteGames = useCallback(async (): Promise<GameRecord[]> => {
+    if (!isTauriRuntime()) return [];
+    const out: GameRecord[] = [];
+    let offset = 0;
+    const pageSize = 500;
+    for (;;) {
+      const page = await gamesList({ limit: pageSize, offset });
+      if (!page.length) break;
+      out.push(...page);
+      if (page.length < pageSize) break;
+      offset += page.length;
+    }
+    return out;
+  }, []);
+
+  const handleExportLibraryBackup = useCallback(async (): Promise<{
+    gameCount: number;
+    folderCount: number;
+    mistakeCount: number;
+  }> => {
+    const cardsSnapshot = getMistakeCards ? getMistakeCards() : readStoredMistakeCards();
+    const foldersSnapshot = libraryFolders.filter((f) => f.kind === 'custom');
+    if (!isTauriRuntime()) {
+      downloadLibraryBackupJson(libraryGames, foldersSnapshot, cardsSnapshot);
+      return {
+        gameCount: libraryGames.length,
+        folderCount: foldersSnapshot.length,
+        mistakeCount: cardsSnapshot.length,
+      };
+    }
+    const fullRecords = await fetchAllSqliteGames();
+    const fullUserGames = fullRecords.map(gameRecordToLibraryItem);
+    const exportGames = [...fullUserGames, ...builtinLibraryGames];
+    downloadLibraryBackupJson(exportGames, foldersSnapshot, cardsSnapshot);
+    return {
+      gameCount: exportGames.length,
+      folderCount: foldersSnapshot.length,
+      mistakeCount: cardsSnapshot.length,
+    };
+  }, [builtinLibraryGames, fetchAllSqliteGames, getMistakeCards, libraryFolders, libraryGames]);
+
   const handleRestoreLibraryBackup = useCallback(
     async (
       incoming: LibraryGameItem[],
       strategy: LibraryBackupImportStrategy,
+      incomingFolders?: LibraryFolder[],
+      incomingMistakeCards?: MistakeCardItem[],
     ): Promise<{ addedCount: number; updatedCount: number }> => {
       let addedCount = 0;
       let updatedCount = 0;
+
+      const computeNextFolders = (prev: LibraryFolder[]): LibraryFolder[] => {
+        if (incomingFolders === undefined) return prev;
+        if (strategy === 'replace') {
+          return incomingFolders.filter((f) => f.kind === 'custom');
+        }
+        const byId = new Map(prev.map((f) => [f.id, f]));
+        for (const f of incomingFolders) {
+          if (f.kind !== 'custom') continue;
+          byId.set(f.id, f);
+        }
+        return Array.from(byId.values());
+      };
+
+      const computeNextMistakeCards = (prev: MistakeCardItem[]): MistakeCardItem[] => {
+        if (incomingMistakeCards === undefined) return prev;
+        if (strategy === 'replace') {
+          return incomingMistakeCards;
+        }
+        const byId = new Map(prev.map((c) => [c.id, c]));
+        for (const c of incomingMistakeCards) {
+          const cur = byId.get(c.id);
+          if (!cur || c.updatedAt >= cur.updatedAt) {
+            byId.set(c.id, c);
+          }
+        }
+        return Array.from(byId.values());
+      };
+
+      const nextFolders = computeNextFolders(libraryFolders);
+      if (incomingFolders !== undefined) {
+        setLibraryFolders(nextFolders);
+      }
+
+      if (incomingMistakeCards !== undefined && applyMistakeCards) {
+        const curCards = getMistakeCards ? getMistakeCards() : readStoredMistakeCards();
+        const nextCards = computeNextMistakeCards(curCards);
+        applyMistakeCards(nextCards);
+        if (isTauriRuntime()) {
+          await libraryReplaceMistakeCards(
+            nextCards.map((c) => ({ id: c.id, payloadJson: JSON.stringify(c) })),
+          );
+        }
+      }
 
       if (!isTauriRuntime()) {
         setLocalFallbackUserGames((prev) => {
@@ -537,8 +667,15 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         return { addedCount, updatedCount };
       }
 
-      const current = await gamesList({ limit: 1000 });
+      if (incomingFolders !== undefined) {
+        await libraryReplaceFolders(
+          nextFolders.filter((f) => f.kind === 'custom').map((f) => ({ id: f.id, name: f.name })),
+        );
+      }
+
+      const current = await fetchAllSqliteGames();
       const builtinOverrides = strategy === 'replace' ? {} : readBuiltinLibraryOverrides();
+      const payloadsToUpsert: ReturnType<typeof libraryItemToUpsertPayload>[] = [];
 
       if (strategy === 'replace') {
         for (const rec of current) await gamesDelete(rec.id);
@@ -553,8 +690,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             updatedCount++;
             continue;
           }
-          const saved = await gamesUpsert(libraryItemToUpsertPayload(item, null));
-          if (saved) addedCount++;
+          payloadsToUpsert.push(libraryItemToUpsertPayload(item, null));
         }
       } else {
         const keyOf = (g: {
@@ -586,12 +722,27 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             plyCount: item.movesData?.length ?? item.pliesCount,
           });
           const match = byKey.get(key);
-          const saved = await gamesUpsert(libraryItemToUpsertPayload(item, match ? match.id : null));
-          if (!saved) continue;
+          payloadsToUpsert.push(libraryItemToUpsertPayload(item, match ? match.id : null));
           if (match) updatedCount++;
           else addedCount++;
         }
       }
+
+      if (payloadsToUpsert.length > 0) {
+        const batchRes = await gamesUpsertBatch(payloadsToUpsert);
+        if (batchRes) {
+          if (strategy === 'replace') {
+            addedCount += batchRes.length;
+          }
+        } else {
+          let okCount = 0;
+          for (const pld of payloadsToUpsert) {
+            if (await gamesUpsert(pld)) okCount++;
+          }
+          if (strategy === 'replace') addedCount += okCount;
+        }
+      }
+
       writeBuiltinLibraryOverrides(builtinOverrides);
       setBuiltinRev((r) => r + 1);
       await refreshLibrary();
@@ -602,7 +753,14 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       );
       return { addedCount, updatedCount };
     },
-    [refreshLibrary, setImportBannerMessage],
+    [
+      applyMistakeCards,
+      fetchAllSqliteGames,
+      getMistakeCards,
+      libraryFolders,
+      refreshLibrary,
+      setImportBannerMessage,
+    ],
   );
 
   const handleBatchImportLibraryFiles = useCallback(
@@ -610,8 +768,12 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       const outcome = await extractBatchLibraryGamesFromFiles(files, libraryGames, targetFolderId);
       if (outcome.addedGames.length > 0) {
         if (isTauriRuntime()) {
-          for (const item of outcome.addedGames) {
-            await gamesUpsert(libraryItemToUpsertPayload(item, null));
+          const payloads = outcome.addedGames.map((item) => libraryItemToUpsertPayload(item, null));
+          const batchRes = await gamesUpsertBatch(payloads);
+          if (!batchRes) {
+            for (const pld of payloads) {
+              await gamesUpsert(pld);
+            }
           }
           await refreshLibrary();
         } else {
@@ -643,6 +805,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       syncStatus: 'local-only',
     };
     setLibraryFolders((prev) => [...prev, created]);
+    if (isTauriRuntime()) {
+      void libraryUpsertFolder(created.id, created.name);
+    }
     return created;
   }, []);
 
@@ -653,6 +818,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     setLibraryFolders((prev) =>
       prev.map((f) => (f.id === folderId ? { ...f, name: clean, updatedAt: nowIso } : f)),
     );
+    if (isTauriRuntime()) {
+      void libraryUpsertFolder(folderId, clean);
+    }
   }, []);
 
   const handleDeleteLibraryFolder = useCallback(
@@ -683,21 +851,26 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       );
       if (isTauriRuntime()) {
         const affected = sqliteGames.filter((g) => g.folderIds?.includes(folderId));
-        if (affected.length > 0) {
-          void (async () => {
-            for (const g of affected) {
-              const updated: LibraryGameItem = {
-                ...g,
-                folderIds: (g.folderIds || []).filter((id) => id !== folderId),
-              };
-              const numId = Number(g.id);
-              if (Number.isFinite(numId) && numId > 0) {
-                await gamesUpsert(libraryItemToUpsertPayload(updated, numId));
-              }
+        void (async () => {
+          await libraryDeleteFolder(folderId);
+          if (affected.length > 0) {
+            const payloads = affected
+              .map((g) => {
+                const numId = Number(g.id);
+                if (!Number.isFinite(numId) || numId <= 0) return null;
+                const updated: LibraryGameItem = {
+                  ...g,
+                  folderIds: (g.folderIds || []).filter((id) => id !== folderId),
+                };
+                return libraryItemToUpsertPayload(updated, numId);
+              })
+              .filter((x): x is ReturnType<typeof libraryItemToUpsertPayload> => x !== null);
+            if (payloads.length > 0) {
+              await gamesUpsertBatch(payloads);
             }
-            await refreshLibrary();
-          })();
-        }
+          }
+          await refreshLibrary();
+        })();
       }
     },
     [sqliteGames, refreshLibrary],
@@ -762,28 +935,48 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   );
 
   const handleExportLibraryGame = useCallback(
-    (game: LibraryGameItem) => {
-      let baseFenStr = game.baseFen || game.fen || INITIAL_FEN;
+    async (game: LibraryGameItem) => {
+      let effectiveGame = game;
+      if (isTauriRuntime() && /^\d+$/.test(game.id) && !game.moveTree) {
+        const rec = await gamesGet(Number(game.id));
+        if (rec) {
+          const hydrated = gameRecordToLibraryItem(rec);
+          if (hydrated.moveTree) {
+            effectiveGame = hydrated;
+          } else if (rec.treeJson && rec.treeJson.trim().length > 0) {
+            const exportedText = await gamesExportPgn([rec.id]);
+            if (exportedText) {
+              const fileName = sanitizeExportFilename(
+                `${game.redPlayer}_vs_${game.blackPlayer}_${game.opening || 'xiangqi'}`,
+              );
+              downloadTextFile(`${fileName}.pgn`, exportedText);
+              return;
+            }
+          }
+        }
+      }
+
+      let baseFenStr = effectiveGame.baseFen || effectiveGame.fen || INITIAL_FEN;
       let exportMovesList: MoveRecord[] = [];
       let basePieces = createInitialPieces('even');
       let baseTurn: Camp = 'red';
-      if (game.movesData && game.movesData.length > 0) {
-        const parsedBase = parseFenToPieces(game.baseFen || INITIAL_FEN);
+      if (effectiveGame.movesData && effectiveGame.movesData.length > 0) {
+        const parsedBase = parseFenToPieces(effectiveGame.baseFen || INITIAL_FEN);
         basePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
         baseTurn = parsedBase ? parsedBase.turn : 'red';
         baseFenStr = piecesToFen(basePieces, baseTurn);
-        exportMovesList = replayCompactMoves(basePieces, game.movesData, baseTurn).moves;
-      } else if (!game.fen) {
+        exportMovesList = replayCompactMoves(basePieces, effectiveGame.movesData, baseTurn).moves;
+      } else if (!effectiveGame.fen) {
         const sampleSession = getSampleSession();
         basePieces = sampleSession.initialPieces;
         baseFenStr = piecesToFen(sampleSession.initialPieces, 'red');
         exportMovesList = sampleSession.moves;
       }
-      const pgnContent = game.moveTree
+      const pgnContent = effectiveGame.moveTree
         ? formatMoveTreeToPgn(
-            game,
+            effectiveGame,
             hydrateMoveTreeFromCompact(
-              game.moveTree,
+              effectiveGame.moveTree,
               basePieces,
               baseTurn,
               exportMovesList,
@@ -793,9 +986,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             true,
             true,
           )
-        : formatGameToPgn(game, exportMovesList, baseFenStr, true);
+        : formatGameToPgn(effectiveGame, exportMovesList, baseFenStr, true);
       const fileName = sanitizeExportFilename(
-        `${game.redPlayer}_vs_${game.blackPlayer}_${game.opening || 'xiangqi'}`,
+        `${effectiveGame.redPlayer}_vs_${effectiveGame.blackPlayer}_${effectiveGame.opening || 'xiangqi'}`,
       );
       downloadTextFile(`${fileName}.pgn`, pgnContent);
     },
@@ -1323,7 +1516,12 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       if (outcome.kind === 'session') {
         handleApplyParsedImportSession(outcome.session);
       } else if (outcome.kind === 'library-backup') {
-        setPendingDroppedBackup({ fileName: outcome.fileName, games: outcome.games });
+        setPendingDroppedBackup({
+          fileName: outcome.fileName,
+          games: outcome.games,
+          ...(outcome.folders !== undefined ? { folders: outcome.folders } : {}),
+          ...(outcome.mistakeCards !== undefined ? { mistakeCards: outcome.mistakeCards } : {}),
+        });
       } else {
         setImportBannerMessage(outcome.error);
       }
@@ -1343,6 +1541,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     handleApplyFen,
     handleApplyPgn,
     handleApplyParsedImportSession,
+    handleExportLibraryBackup,
     handleRestoreLibraryBackup,
     handleBatchImportLibraryFiles,
     handleCreateLibraryFolder,

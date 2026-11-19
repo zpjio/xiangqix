@@ -181,15 +181,62 @@ impl FrameSource for X11CaptureSource {
             .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?
             .reply()
             .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?;
+        if geom.width == 0 || geom.height == 0 {
+            return Err(CaptureError::SourceUnavailable(
+                "目标窗口或显示区域尺寸为 0".into(),
+            ));
+        }
+
+        let (clip_x, clip_y, clip_w, clip_h, sx, sy) = if self.kind == SourceKind::Window {
+            let root_geom = self
+                .conn
+                .get_geometry(self.root)
+                .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?
+                .reply()
+                .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?;
+            let (wx, wy) = self
+                .conn
+                .translate_coordinates(self.drawable, self.root, 0, 0)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| (r.dst_x as i32, r.dst_y as i32))
+                .unwrap_or((geom.x as i32, geom.y as i32));
+            let ww = geom.width as i32;
+            let wh = geom.height as i32;
+            let rw = root_geom.width as i32;
+            let rh = root_geom.height as i32;
+            let rx0 = wx.max(0);
+            let ry0 = wy.max(0);
+            let rx1 = (wx + ww).min(rw);
+            let ry1 = (wy + wh).min(rh);
+            let cw = rx1 - rx0;
+            let ch = ry1 - ry0;
+            if cw <= 0 || ch <= 0 {
+                return Err(CaptureError::SourceUnavailable(
+                    "目标窗口当前位于屏幕可视区域之外".into(),
+                ));
+            }
+            (
+                (rx0 - wx) as i16,
+                (ry0 - wy) as i16,
+                cw as u16,
+                ch as u16,
+                rx0 as f64,
+                ry0 as f64,
+            )
+        } else {
+            (0i16, 0i16, geom.width, geom.height, 0.0, 0.0)
+        };
+
         let img = self
             .conn
             .get_image(
                 ImageFormat::Z_PIXMAP,
                 self.drawable,
-                0,
-                0,
-                geom.width,
-                geom.height,
+                clip_x,
+                clip_y,
+                clip_w,
+                clip_h,
                 !0,
             )
             .map_err(|e| CaptureError::Platform(e.to_string()))?
@@ -201,18 +248,8 @@ impl FrameSource for X11CaptureSource {
             px.swap(0, 2); // BGRX -> RGBA
             px[3] = 255;
         }
-        let frame = RgbaFrame::new(geom.width as u32, geom.height as u32, data)
+        let frame = RgbaFrame::new(clip_w as u32, clip_h as u32, data)
             .map_err(|e| CaptureError::Platform(e.to_string()))?;
-        let (sx, sy) = if self.kind == SourceKind::Window {
-            self.conn
-                .translate_coordinates(self.drawable, self.root, 0, 0)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map(|r| (r.dst_x as f64, r.dst_y as f64))
-                .unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        };
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
         Ok(CapturedFrame {
@@ -221,8 +258,8 @@ impl FrameSource for X11CaptureSource {
             screen_rect: ScreenRect {
                 x: sx,
                 y: sy,
-                width: geom.width as f64,
-                height: geom.height as f64,
+                width: clip_w as f64,
+                height: clip_h as f64,
             },
             dpi_scale: 1.0,
         })

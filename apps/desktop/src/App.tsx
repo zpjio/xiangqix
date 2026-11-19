@@ -23,7 +23,7 @@ import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
-import { getXqWasmStatus } from './wasm/xqCoreWasm';
+import { subscribeXqWasmStatus } from './wasm/xqCoreWasm';
 import { loadPrefs } from './prefs';
 import { useEngineScheduler } from './state/engineScheduler';
 import { saveStudySnapshot, type StudySnapshot } from './studySession';
@@ -38,6 +38,7 @@ import type {
   GameMetadata,
   GameTerminalState,
   ImpactEffect,
+  MistakeCardItem,
   MistakeDrillState,
   MultiPVArrow,
   PieceCraftStyle,
@@ -98,11 +99,9 @@ export default function App() {
   const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const st = getXqWasmStatus();
+    return subscribeXqWasmStatus((st) => {
       setWasmFallbackHint(st.ready ? null : st.lastError);
-    }, 1500);
-    return () => window.clearInterval(timer);
+    });
   }, []);
 
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
@@ -130,6 +129,7 @@ export default function App() {
 
   // 3. 分域控制器 hooks
   const engineScheduler = useEngineScheduler();
+  const [linkActiveForEngine, setLinkActiveForEngine] = useState(false);
   const eng = useEngineController({
     initialPrefs,
     workspace,
@@ -138,6 +138,7 @@ export default function App() {
     turn: sess.turn,
     deferredPieces,
     deferredTurn,
+    linkActive: linkActiveForEngine,
     setMainMoves: sess.setMainMoves,
     setVariationMoves: sess.setVariationMoves,
     setStudyMoveTree: sess.setStudyMoveTree,
@@ -212,6 +213,24 @@ export default function App() {
   void spoilerPlaceholder;
   const setMistakeDrillRef = useRef<React.Dispatch<React.SetStateAction<MistakeDrillState | null>>>(() => {});
   const setLectureMaskRef = useRef<React.Dispatch<React.SetStateAction<boolean>>>(setSpoilerPlaceholder);
+  const mistakeCardsBridgeRef = useRef<{
+    cards: MistakeCardItem[];
+    setCards: React.Dispatch<React.SetStateAction<MistakeCardItem[]>>;
+    refresh: () => Promise<void>;
+  }>({
+    cards: [],
+    setCards: () => {},
+    refresh: async () => {},
+  });
+  const getMistakeCardsBridge = useCallback(() => mistakeCardsBridgeRef.current.cards, []);
+  const applyMistakeCardsBridge = useCallback(
+    (cards: MistakeCardItem[]) => mistakeCardsBridgeRef.current.setCards(cards),
+    [],
+  );
+  const refreshMistakeCardsBridge = useCallback(
+    () => mistakeCardsBridgeRef.current.refresh(),
+    [],
+  );
 
   const lib = useLibraryController({
     workspace,
@@ -246,6 +265,9 @@ export default function App() {
     rememberSessionStart: sess.rememberSessionStart,
     applyStudyMoveTree: sess.applyStudyMoveTree,
     getSampleSession: sess.getSampleSession,
+    getMistakeCards: getMistakeCardsBridge,
+    applyMistakeCards: applyMistakeCardsBridge,
+    refreshMistakeCards: refreshMistakeCardsBridge,
   });
 
   const opening = useOpeningAndMistakesController({
@@ -279,6 +301,11 @@ export default function App() {
 
   setMistakeDrillRef.current = opening.setMistakeDrillState;
   setLectureMaskRef.current = opening.setLectureSpoilerMask;
+  mistakeCardsBridgeRef.current = {
+    cards: opening.mistakeCards,
+    setCards: opening.setMistakeCards,
+    refresh: opening.refreshMistakeCards,
+  };
   matchedOpeningNameRef.current =
     opening.matchedOpeningNode?.openingName || opening.lastMatchedOpeningInfo?.openingName;
 
@@ -386,8 +413,11 @@ export default function App() {
     setFlipped: sess.setFlipped,
     setStatusMessage,
     setWorkspace,
-    setIsAnalyzing: eng.setIsAnalyzing,
   });
+
+  useEffect(() => {
+    setLinkActiveForEngine(link.uiState.active);
+  }, [link.uiState.active]);
 
   // 4. 全局副作用与持久化
   useAppSideEffects({
@@ -738,7 +768,12 @@ export default function App() {
 
       <StatusBar
         workspace={workspace}
-        isAnalyzing={workspace === 'study' && eng.engineStatus === 'ready' && eng.isAnalyzing}
+        isAnalyzing={
+          workspace === 'study' &&
+          eng.engineStatus === 'ready' &&
+          eng.isAnalyzing &&
+          !link.uiState.active
+        }
         compareMode={eng.compareMode && eng.bothEnginesReady}
         primaryEngineName={eng.engineLabel || '主引擎'}
         secondaryEngineName={eng.compareMode ? eng.secondaryEngineName : ''}

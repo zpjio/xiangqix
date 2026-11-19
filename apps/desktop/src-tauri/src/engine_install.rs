@@ -258,9 +258,6 @@ fn probe_install(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, String> {
     let dir = install_dir(&app)?;
     let probed = probe_install(&dir);
-    if let Some((bin, _)) = &probed {
-        let _ = ensure_executable(bin);
-    }
     Ok(EngineInstallStatus {
         tag: PIKAFISH_TAG.to_string(),
         installed: probed.is_some(),
@@ -290,6 +287,10 @@ fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "x86_64")),
+    allow(dead_code)
+)]
 fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
     let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
     Some(u32::from_le_bytes(bytes))
@@ -303,6 +304,10 @@ fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
 /// `getsectiondata(..., "__DATA", "_i_<isa>", ...)`, expecting them in `__DATA`
 /// as `S_REGULAR` (`0x0`). Patch the `x86_64` slice's `_i_*` sections only when
 /// needed; leave `arm64` untouched.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "x86_64")),
+    allow(dead_code)
+)]
 fn patch_macho_x86_64_slice_bytes(buf: &mut [u8], offset: usize, size: usize) -> bool {
     const MH_MAGIC_64: u32 = 0xfeed_facf;
     const CPU_TYPE_X86_64: u32 = 0x0100_0007;
@@ -391,6 +396,10 @@ fn patch_macho_x86_64_slice_bytes(buf: &mut [u8], offset: usize, size: usize) ->
     changed
 }
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "x86_64")),
+    allow(dead_code)
+)]
 fn patch_macho_in_memory(buf: &mut [u8]) -> bool {
     const FAT_MAGIC_BE: u32 = 0xcafe_babe;
     const MH_MAGIC_64_LE: u32 = 0xfeed_facf;
@@ -433,24 +442,40 @@ fn patch_macho_in_memory(buf: &mut [u8]) -> bool {
     false
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 fn patch_macos_x86_64_universal_macho(path: &Path) -> Result<(), String> {
     let mut data = fs::read(path).map_err(|e| format!("读取引擎文件失败：{e}"))?;
-    if !patch_macho_in_memory(&mut data) {
-        return Ok(());
+    let changed = patch_macho_in_memory(&mut data);
+    if changed {
+        let tmp = path.with_extension("patched.tmp");
+        fs::write(&tmp, &data).map_err(|e| format!("写入修补后引擎失败：{e}"))?;
+        fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("替换修补后引擎失败：{e}")
+        })?;
     }
-    let tmp = path.with_extension("patched.tmp");
-    fs::write(&tmp, &data).map_err(|e| format!("写入修补后引擎失败：{e}"))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("替换修补后引擎失败：{e}")
-    })
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .arg("-cr")
+        .arg(path)
+        .status();
+    // Always re-sign on x86_64 macOS (even if already patched earlier) so an unsigned
+    // patched binary cannot be killed with SIGKILL (Code Signature Invalid).
+    let out = std::process::Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("重签修补后引擎失败：{e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("codesign 重签引擎失败：{}", stderr.trim()));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
 fn ensure_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     patch_macos_x86_64_universal_macho(path)?;
     let mut perms = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
     perms.set_mode(perms.mode() | 0o755);

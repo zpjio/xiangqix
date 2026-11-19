@@ -87,6 +87,14 @@ function safeParseCompactMoveTree(raw: string | undefined): CompactMoveTree | un
   return undefined;
 }
 
+function normalizeTimestampIso(raw: number | undefined): string | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return undefined;
+  }
+  const ms = raw < 1e11 ? raw * 1000 : raw;
+  return new Date(ms).toISOString();
+}
+
 export function gameSummaryToLibraryItem(rec: GameSummaryRecord): LibraryGameItem {
   return gameRecordToLibraryItem({ ...rec, reviewJson: '', treeJson: '' });
 }
@@ -126,19 +134,24 @@ export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
     rawCategory || (rec.source === 'history' ? 'recent' : 'user');
 
   const baseFenStr = rec.startFen || INITIAL_FEN;
-  const parsedBase = parseFenToPieces(baseFenStr);
-  let finalFen = rec.startFen || INITIAL_FEN;
-  let finalPieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
-  if (movesData.length > 0 && parsedBase) {
-    const replayed = replayCompactMoves(parsedBase.pieces, movesData, parsedBase.turn);
-    finalPieces = replayed.finalPieces;
-    finalFen = piecesToFen(replayed.finalPieces, replayed.finalTurn);
-  }
-
+  const storedFinalFen = headers['X-XiangqiX-FinalFen'];
   const storedMaterial = safeParseJson<LibraryGameItem['materialSignature']>(
     headers['X-XiangqiX-Material'],
   );
-  const materialSignature = storedMaterial || computeMaterialSignature(finalPieces);
+  let finalFen = storedFinalFen || baseFenStr;
+  let materialSignature = storedMaterial;
+  if (!storedFinalFen || !materialSignature) {
+    const parsedBase = parseFenToPieces(baseFenStr);
+    let finalPieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
+    if (movesData.length > 0 && parsedBase) {
+      const replayed = replayCompactMoves(parsedBase.pieces, movesData, parsedBase.turn);
+      finalPieces = replayed.finalPieces;
+      if (!storedFinalFen) {
+        finalFen = piecesToFen(replayed.finalPieces, replayed.finalTurn);
+      }
+    }
+    materialSignature = materialSignature || computeMaterialSignature(finalPieces);
+  }
 
   let accuracyRed = 0;
   let accuracyBlack = 0;
@@ -181,7 +194,7 @@ export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
     tags: Array.isArray(tags) ? tags : undefined,
     materialSignature,
     fingerprint: headers['X-XiangqiX-Fingerprint'],
-    updatedAt: rec.updatedAt ? new Date(rec.updatedAt).toISOString() : undefined,
+    updatedAt: normalizeTimestampIso(rec.updatedAt),
     syncStatus: 'local-only',
     ...(rec.uuid ? { uuid: rec.uuid } : {}),
     ...(typeof rec.revision === 'number' ? { revision: rec.revision } : {}),
@@ -224,13 +237,13 @@ export function positionHitDtoToLibraryItem(hit: PositionSearchHitDto): LibraryG
     accuracyBlack: Number.isFinite(hdrBlack) && hdrBlack > 0 ? hdrBlack : 0,
     isFavorite: Boolean(hit.pinned),
     category,
-    fen: hit.startFen || INITIAL_FEN,
+    fen: headers['X-XiangqiX-FinalFen'] || hit.startFen || INITIAL_FEN,
     baseFen: hit.startFen || INITIAL_FEN,
     folderIds: Array.isArray(folderIds) ? folderIds : undefined,
     tags: Array.isArray(tags) ? tags : undefined,
     materialSignature,
     fingerprint: headers['X-XiangqiX-Fingerprint'],
-    updatedAt: hit.updatedAt ? new Date(hit.updatedAt).toISOString() : undefined,
+    updatedAt: normalizeTimestampIso(hit.updatedAt),
     syncStatus: 'local-only',
   };
 }
@@ -256,8 +269,8 @@ export function libraryItemToUpsertPayload(
   if (moves.length > 0) {
     headers['X-XiangqiX-MovesData'] = JSON.stringify(moves);
   }
-  if (item.moveTree) {
-    headers['X-XiangqiX-MoveTree'] = JSON.stringify(item.moveTree);
+  if (item.fen) {
+    headers['X-XiangqiX-FinalFen'] = item.fen;
   }
   if (item.materialSignature) {
     headers['X-XiangqiX-Material'] = JSON.stringify(item.materialSignature);

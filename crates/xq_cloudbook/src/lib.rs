@@ -29,7 +29,25 @@ pub fn query_board(fen: &str) -> Result<CloudQueryResult, String> {
 }
 
 pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String> {
-    let url = format!("{base}?action=queryall&board={}", urlencoding_fen(fen));
+    if base.chars().any(|c| c.is_control()) {
+        return Err("无效的云库地址".into());
+    }
+    let trimmed = base.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("无效的云库地址".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("云库地址仅支持 http:// 或 https:// 协议".into());
+    }
+    if fen.chars().any(|c| c.is_control()) {
+        return Err("无效的 FEN 参数".into());
+    }
+    let sep = if trimmed.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{trimmed}{sep}action=queryall&board={}",
+        urlencoding_fen(fen)
+    );
     let raw = ureq::get(&url)
         .timeout(std::time::Duration::from_secs(3))
         .call()
@@ -56,7 +74,16 @@ pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String>
 }
 
 fn urlencoding_fen(fen: &str) -> String {
-    fen.replace(' ', "%20")
+    let mut out = String::with_capacity(fen.len());
+    for byte in fen.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 fn looks_like_uci(token: &str) -> bool {
@@ -117,8 +144,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encode_spaces() {
-        assert!(urlencoding_fen("a b").contains("%20"));
+    fn encode_rfc3986_and_spaces() {
+        assert_eq!(urlencoding_fen("a b"), "a%20b");
+        assert_eq!(
+            urlencoding_fen("rnbakabnr/9/1c5c1/p1p1p1p1p w - - 0 1"),
+            "rnbakabnr%2F9%2F1c5c1%2Fp1p1p1p1p%20w%20-%20-%200%201"
+        );
+        assert_eq!(urlencoding_fen("a&b=c?d"), "a%26b%3Dc%3Fd");
+    }
+
+    #[test]
+    fn query_rejects_invalid_scheme_or_control_chars() {
+        assert!(query_board_at("file:///etc/passwd", "a b").is_err());
+        assert!(query_board_at("ftp://example.com", "a b").is_err());
+        assert!(query_board_at("http://example.com\r\n", "a b").is_err());
+        assert!(query_board_at("http://example.com/\nfoo", "a b").is_err());
+        assert!(query_board_at("http://example.com", "a b\n").is_err());
     }
 
     #[test]

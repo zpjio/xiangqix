@@ -823,6 +823,24 @@ export async function gamesOpeningStats(
   }
 }
 
+export type FolderRecord = {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+  deviceId: string;
+};
+
+export type MistakeCardRecord = {
+  id: string;
+  payloadJson: string;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+  deviceId: string;
+};
+
 export async function libraryMigrateLocalCache(payload: {
   folders: { id: string; name: string }[];
   mistakeCards: { id: string; payloadJson: string }[];
@@ -832,6 +850,75 @@ export async function libraryMigrateLocalCache(payload: {
     await invoke("library_migrate_local_cache", { payload });
     return true;
   } catch {
+    return false;
+  }
+}
+
+export async function libraryListFolders(): Promise<FolderRecord[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<FolderRecord[]>("library_list_folders");
+  } catch {
+    return [];
+  }
+}
+
+export async function libraryListMistakeCards(): Promise<MistakeCardRecord[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<MistakeCardRecord[]>("library_list_mistake_cards");
+  } catch {
+    return [];
+  }
+}
+
+export async function libraryUpsertFolder(
+  id: string,
+  name: string,
+): Promise<FolderRecord | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<FolderRecord>("library_upsert_folder", {
+      folder: { id, name },
+    });
+  } catch (e) {
+    console.warn("library_upsert_folder", e);
+    return null;
+  }
+}
+
+export async function libraryDeleteFolder(id: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("library_delete_folder", { id });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function libraryReplaceFolders(
+  folders: { id: string; name: string }[],
+): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("library_replace_folders", { folders });
+    return true;
+  } catch (e) {
+    console.warn("library_replace_folders", e);
+    return false;
+  }
+}
+
+export async function libraryReplaceMistakeCards(
+  cards: { id: string; payloadJson: string }[],
+): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    await invoke("library_replace_mistake_cards", { cards });
+    return true;
+  } catch (e) {
+    console.warn("library_replace_mistake_cards", e);
     return false;
   }
 }
@@ -864,6 +951,18 @@ export async function gamesUpsert(
     return await invoke<GameRecord>("games_upsert", { game });
   } catch (e) {
     console.warn("games_upsert", e);
+    return null;
+  }
+}
+
+export async function gamesUpsertBatch(
+  games: GameUpsertPayload[],
+): Promise<GameRecord[] | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<GameRecord[]>("games_upsert_batch", { games });
+  } catch (e) {
+    console.warn("games_upsert_batch", e);
     return null;
   }
 }
@@ -1016,6 +1115,10 @@ export type SyncApplySummary = {
   conflictsPreserved: number;
   upsertedBookmarks: number;
   deletedBookmarks: number;
+  upsertedFolders?: number;
+  deletedFolders?: number;
+  upsertedMistakeCards?: number;
+  deletedMistakeCards?: number;
 };
 
 const WEB_BOOKMARKS_KEY = "xiangqix.bookmarks.v1";

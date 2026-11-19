@@ -10,7 +10,7 @@ use xq_pgn::{Game, MoveTree, PgnDialect};
 use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
 pub const HISTORY_CAP: usize = 200;
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +374,21 @@ impl StorageDb {
                 r#"
                 PRAGMA journal_mode = WAL;
                 PRAGMA foreign_keys = ON;
+                "#,
+            )
+            .map_err(|e| e.to_string())?;
+
+        let current_ver: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if current_ver >= SCHEMA_VERSION {
+            return Ok(());
+        }
+
+        self.conn
+            .execute_batch(
+                r#"
                 CREATE TABLE IF NOT EXISTS games (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source TEXT NOT NULL CHECK(source IN ('history','library')),
@@ -549,7 +564,12 @@ impl StorageDb {
             })?;
         }
 
-        let _ = self.backfill_folder_links_from_headers();
+        if current_ver < 5 {
+            self.with_savepoint("sp_rebuild_folder_links", || {
+                let _ = self.conn.execute("DELETE FROM game_folder_links", []);
+                self.backfill_folder_links_from_headers()
+            })?;
+        }
 
         self.conn
             .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
@@ -741,7 +761,8 @@ impl StorageDb {
         }
         sql.push_str(" ORDER BY pinned DESC, updated_at DESC");
         let limit = f.limit.unwrap_or(200).clamp(1, 2000);
-        sql.push_str(&format!(" LIMIT {limit}"));
+        let offset = f.offset.unwrap_or(0).max(0);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
 
         let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
@@ -850,17 +871,8 @@ impl StorageDb {
 
         if let Some(fid) = folder_scope {
             sql.push_str(
-                r#"
-              AND (
-                EXISTS (
-                  SELECT 1 FROM game_folder_links gl
-                  WHERE gl.game_id = g.id AND gl.folder_id = ?
-                )
-                OR headers_json LIKE '%' || ? || '%'
-              )
-            "#,
+                " AND EXISTS (SELECT 1 FROM game_folder_links gl WHERE gl.game_id = g.id AND gl.folder_id = ?3)",
             );
-            args.push(Box::new(fid.to_string()));
             args.push(Box::new(fid.to_string()));
         }
 
@@ -957,6 +969,203 @@ impl StorageDb {
             .map_err(|e| e.to_string())
     }
 
+    pub fn upsert_folder(&self, id: &str, name: &str) -> Result<FolderRecord, String> {
+        let clean_id = id.trim();
+        let clean_name = name.trim();
+        if clean_id.is_empty() || clean_name.is_empty() {
+            return Err("专题 id 与名称不能为空".into());
+        }
+        self.with_savepoint("sp_upsert_folder", || {
+            let device_id = self.ensure_device_id()?;
+            let ts = now_secs();
+            let rev = self.next_revision()?;
+            self.conn
+                .execute(
+                    r#"
+                    INSERT INTO folders (id, name, created_at, updated_at, deleted_at, revision, device_id)
+                    VALUES (?1, ?2, ?3, ?3, NULL, ?4, ?5)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        updated_at = excluded.updated_at,
+                        deleted_at = NULL,
+                        revision = excluded.revision,
+                        device_id = excluded.device_id
+                    "#,
+                    params![clean_id, clean_name, ts, rev, device_id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .query_row(
+                    "SELECT id, name, created_at, updated_at, revision, device_id FROM folders WHERE id = ?1",
+                    params![clean_id],
+                    |r| {
+                        Ok(FolderRecord {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            created_at: r.get(2)?,
+                            updated_at: r.get(3)?,
+                            revision: r.get(4)?,
+                            device_id: r.get(5)?,
+                        })
+                    },
+                )
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn delete_folder(&self, id: &str) -> Result<(), String> {
+        let clean_id = id.trim();
+        if clean_id.is_empty() {
+            return Ok(());
+        }
+        self.with_savepoint("sp_delete_folder", || {
+            let ts = now_secs();
+            let rev = self.next_revision()?;
+            let device_id = self.ensure_device_id()?;
+            self.conn
+                .execute(
+                    "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                    params![ts, rev, device_id, clean_id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute(
+                    "DELETE FROM game_folder_links WHERE folder_id = ?1",
+                    params![clean_id],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    pub fn replace_folders(&self, folders: &[FolderUpsert]) -> Result<(), String> {
+        self.with_savepoint("sp_replace_folders", || {
+            let device_id = self.ensure_device_id()?;
+            let ts = now_secs();
+            let keep: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+            let existing_active: Vec<(String, String)> = {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id, name FROM folders WHERE deleted_at IS NULL")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            };
+            let active_map: HashMap<String, String> = existing_active.into_iter().collect();
+
+            for old_id in active_map.keys() {
+                if !keep.contains(old_id.as_str()) {
+                    let rev = self.next_revision()?;
+                    self.conn
+                        .execute(
+                            "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                            params![ts, rev, device_id, old_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    self.conn
+                        .execute(
+                            "DELETE FROM game_folder_links WHERE folder_id = ?1",
+                            params![old_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+
+            for f in folders {
+                let id = f.id.trim();
+                let name = f.name.trim();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                if active_map.get(id).is_some_and(|cur| cur == name) {
+                    continue;
+                }
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        r#"
+                        INSERT INTO folders (id, name, created_at, updated_at, deleted_at, revision, device_id)
+                        VALUES (?1, ?2, ?3, ?3, NULL, ?4, ?5)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name = excluded.name,
+                            updated_at = excluded.updated_at,
+                            deleted_at = NULL,
+                            revision = excluded.revision,
+                            device_id = excluded.device_id
+                        "#,
+                        params![id, name, ts, rev, device_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn replace_mistake_cards(&self, cards: &[MistakeCardUpsert]) -> Result<(), String> {
+        self.with_savepoint("sp_replace_mistake_cards", || {
+            let device_id = self.ensure_device_id()?;
+            let ts = now_secs();
+            let keep: HashSet<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+            let existing_active: Vec<(String, String)> = {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id, payload_json FROM mistake_cards WHERE deleted_at IS NULL")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            };
+            let active_map: HashMap<String, String> = existing_active.into_iter().collect();
+
+            for old_id in active_map.keys() {
+                if !keep.contains(old_id.as_str()) {
+                    let rev = self.next_revision()?;
+                    self.conn
+                        .execute(
+                            "UPDATE mistake_cards SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                            params![ts, rev, device_id, old_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+
+            for card in cards {
+                let id = card.id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                if active_map
+                    .get(id)
+                    .is_some_and(|cur| cur == &card.payload_json)
+                {
+                    continue;
+                }
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        r#"
+                        INSERT INTO mistake_cards (id, payload_json, created_at, updated_at, deleted_at, revision, device_id)
+                        VALUES (?1, ?2, ?3, ?3, NULL, ?4, ?5)
+                        ON CONFLICT(id) DO UPDATE SET
+                            payload_json = excluded.payload_json,
+                            updated_at = excluded.updated_at,
+                            deleted_at = NULL,
+                            revision = excluded.revision,
+                            device_id = excluded.device_id
+                        "#,
+                        params![id, card.payload_json, ts, rev, device_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn migrate_local_library_cache(
         &self,
         payload: &LocalLibraryMigratePayload,
@@ -1011,6 +1220,36 @@ impl StorageDb {
         })
     }
 
+    fn sync_game_folder_links(&self, game_id: i64, headers_raw: &str) -> Result<(), String> {
+        self.remove_game_folder_links(game_id)?;
+        let headers = parse_headers_json(headers_raw);
+        let folder_ids = headers
+            .get("X-XiangqiX-Folders")
+            .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+            .unwrap_or_default();
+        for fid in folder_ids {
+            let trimmed = fid.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let _ = self.conn.execute(
+                "INSERT OR IGNORE INTO game_folder_links (game_id, folder_id) VALUES (?1, ?2)",
+                params![game_id, trimmed],
+            );
+        }
+        Ok(())
+    }
+
+    fn remove_game_folder_links(&self, game_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM game_folder_links WHERE game_id = ?1",
+                params![game_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     fn backfill_folder_links_from_headers(&self) -> Result<(), String> {
         let rows: Vec<(i64, String)> = {
             let mut stmt = self
@@ -1025,17 +1264,7 @@ impl StorageDb {
                 .map_err(|e| e.to_string())?
         };
         for (game_id, headers_raw) in rows {
-            let headers = parse_headers_json(&headers_raw);
-            let folder_ids = headers
-                .get("X-XiangqiX-Folders")
-                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                .unwrap_or_default();
-            for fid in folder_ids {
-                let _ = self.conn.execute(
-                    "INSERT OR IGNORE INTO game_folder_links (game_id, folder_id) VALUES (?1, ?2)",
-                    params![game_id, fid],
-                );
-            }
+            self.sync_game_folder_links(game_id, &headers_raw)?;
         }
         Ok(())
     }
@@ -1052,6 +1281,16 @@ impl StorageDb {
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("对局不存在：{id}"))
+    }
+
+    pub fn upsert_games_batch(&self, games: Vec<GameUpsert>) -> Result<Vec<GameRecord>, String> {
+        self.with_savepoint("sp_upsert_games_batch", || {
+            let mut out = Vec::with_capacity(games.len());
+            for g in games {
+                out.push(self.upsert_game(g)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn upsert_game(&self, game: GameUpsert) -> Result<GameRecord, String> {
@@ -1101,175 +1340,184 @@ impl StorageDb {
             &start_fen,
         );
         let headers_json = headers_to_json(&headers);
-        let device_id = self.ensure_device_id()?;
-        let rev = self.next_revision()?;
 
-        let id = if let Some(existing) = game.id {
-            let ts = now_secs();
-            let existing_meta: Option<(String, Option<String>)> = self
-                .conn
-                .query_row(
-                    "SELECT review_json, tree_json FROM games WHERE id = ?1 AND deleted_at IS NULL",
-                    params![existing],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let Some((prev_review, prev_tree)) = existing_meta else {
-                return Err(format!("对局不存在：{existing}"));
-            };
-            let review_json = game.review_json.unwrap_or(prev_review);
-            let tree_json = match game.tree_json {
-                Some(t) => Some(t),
-                None => prev_tree,
-            };
-            let n = if let Some(pinned) = game.pinned {
-                self.conn
-                    .execute(
-                        r#"
-                        UPDATE games SET
-                            source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
-                            red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
-                            start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13,
-                            review_json = ?14, tree_json = ?15, revision = ?16, device_id = ?17
-                        WHERE id = ?18 AND deleted_at IS NULL
-                        "#,
-                        params![
-                            game.source,
-                            origin,
-                            if pinned { 1 } else { 0 },
-                            ts,
-                            red,
-                            black,
-                            event,
-                            date,
-                            result,
-                            start_fen,
-                            moves_uci,
-                            ply_count,
-                            headers_json,
-                            review_json,
-                            tree_json,
-                            rev,
-                            device_id,
-                            existing,
-                        ],
+        self.with_savepoint("sp_upsert_game", || {
+            let device_id = self.ensure_device_id()?;
+            let rev = self.next_revision()?;
+
+            let id = if let Some(existing) = game.id {
+                let ts = now_secs();
+                let existing_meta: Option<(String, Option<String>)> = self
+                    .conn
+                    .query_row(
+                        "SELECT review_json, tree_json FROM games WHERE id = ?1 AND deleted_at IS NULL",
+                        params![existing],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
-                    .map_err(|e| e.to_string())?
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                let Some((prev_review, prev_tree)) = existing_meta else {
+                    return Err(format!("对局不存在：{existing}"));
+                };
+                let review_json = game.review_json.unwrap_or(prev_review);
+                let tree_json = match game.tree_json {
+                    Some(t) => Some(t),
+                    None => prev_tree,
+                };
+                let n = if let Some(pinned) = game.pinned {
+                    self.conn
+                        .execute(
+                            r#"
+                            UPDATE games SET
+                                source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
+                                red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
+                                start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13,
+                                review_json = ?14, tree_json = ?15, revision = ?16, device_id = ?17
+                            WHERE id = ?18 AND deleted_at IS NULL
+                            "#,
+                            params![
+                                game.source,
+                                origin,
+                                if pinned { 1 } else { 0 },
+                                ts,
+                                red,
+                                black,
+                                event,
+                                date,
+                                result,
+                                start_fen,
+                                moves_uci,
+                                ply_count,
+                                headers_json,
+                                review_json,
+                                tree_json,
+                                rev,
+                                device_id,
+                                existing,
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?
+                } else {
+                    self.conn
+                        .execute(
+                            r#"
+                            UPDATE games SET
+                                source = ?1, origin = ?2, updated_at = ?3,
+                                red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
+                                start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12,
+                                review_json = ?13, tree_json = ?14, revision = ?15, device_id = ?16
+                            WHERE id = ?17 AND deleted_at IS NULL
+                            "#,
+                            params![
+                                game.source,
+                                origin,
+                                ts,
+                                red,
+                                black,
+                                event,
+                                date,
+                                result,
+                                start_fen,
+                                moves_uci,
+                                ply_count,
+                                headers_json,
+                                review_json,
+                                tree_json,
+                                rev,
+                                device_id,
+                                existing,
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?
+                };
+                if n == 0 {
+                    return Err(format!("对局不存在：{existing}"));
+                }
+                self.reindex_game_positions(
+                    existing,
+                    &start_fen,
+                    &moves_uci,
+                    tree_json.as_deref(),
+                    &headers_json,
+                )?;
+                self.sync_game_folder_links(existing, &headers_json)?;
+                existing
             } else {
-                self.conn
-                    .execute(
-                        r#"
-                        UPDATE games SET
-                            source = ?1, origin = ?2, updated_at = ?3,
-                            red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
-                            start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12,
-                            review_json = ?13, tree_json = ?14, revision = ?15, device_id = ?16
-                        WHERE id = ?17 AND deleted_at IS NULL
-                        "#,
-                        params![
-                            game.source,
-                            origin,
-                            ts,
-                            red,
-                            black,
-                            event,
-                            date,
-                            result,
-                            start_fen,
-                            moves_uci,
-                            ply_count,
-                            headers_json,
-                            review_json,
-                            tree_json,
-                            rev,
-                            device_id,
-                            existing,
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?
+                let uuid = match game.uuid.filter(|s| !s.trim().is_empty()) {
+                    Some(u) => u,
+                    None => generate_uuid_v4(&self.conn)?,
+                };
+                let review_json = game.review_json.unwrap_or_default();
+                let tree_json = game.tree_json.as_deref();
+                let id = self.insert_game_row(&NewGameRow {
+                    uuid: &uuid,
+                    revision: rev,
+                    device_id: &device_id,
+                    source: &game.source,
+                    origin: &origin,
+                    pinned: game.pinned.unwrap_or(false),
+                    red: &red,
+                    black: &black,
+                    event: &event,
+                    date: &date,
+                    result: &result,
+                    start_fen: &start_fen,
+                    moves_uci: &moves_uci,
+                    ply_count,
+                    headers_json: &headers_json,
+                    review_json: &review_json,
+                    tree_json,
+                })?;
+                if game.source == "history" {
+                    self.prune_history()?;
+                }
+                id
             };
-            if n == 0 {
-                return Err(format!("对局不存在：{existing}"));
-            }
-            self.reindex_game_positions(
-                existing,
-                &start_fen,
-                &moves_uci,
-                tree_json.as_deref(),
-                &headers_json,
-            )?;
-            existing
-        } else {
-            let uuid = match game.uuid.filter(|s| !s.trim().is_empty()) {
-                Some(u) => u,
-                None => generate_uuid_v4(&self.conn)?,
-            };
-            let review_json = game.review_json.unwrap_or_default();
-            let tree_json = game.tree_json.as_deref();
-            let id = self.insert_game_row(&NewGameRow {
-                uuid: &uuid,
-                revision: rev,
-                device_id: &device_id,
-                source: &game.source,
-                origin: &origin,
-                pinned: game.pinned.unwrap_or(false),
-                red: &red,
-                black: &black,
-                event: &event,
-                date: &date,
-                result: &result,
-                start_fen: &start_fen,
-                moves_uci: &moves_uci,
-                ply_count,
-                headers_json: &headers_json,
-                review_json: &review_json,
-                tree_json,
-            })?;
-            if game.source == "history" {
-                self.prune_history()?;
-            }
-            id
-        };
 
-        self.get_game(id)
+            self.get_game(id)
+        })
     }
 
     pub fn delete_game(&self, id: i64) -> Result<(), String> {
-        let ts = now_secs();
-        let rev = self.next_revision()?;
-        let n = self
-            .conn
-            .execute(
-                "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-                params![ts, rev, id],
-            )
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err(format!("对局不存在：{id}"));
-        }
-        self.remove_game_positions(id)?;
-        Ok(())
+        self.with_savepoint("sp_delete_game", || {
+            let ts = now_secs();
+            let rev = self.next_revision()?;
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![ts, rev, id],
+                )
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err(format!("对局不存在：{id}"));
+            }
+            self.remove_game_positions(id)?;
+            self.remove_game_folder_links(id)?;
+            Ok(())
+        })
     }
 
     pub fn set_game_pinned(&self, id: i64, pinned: bool) -> Result<GameRecord, String> {
-        let ts = now_secs();
-        let rev = self.next_revision()?;
-        let device_id = self.ensure_device_id()?;
-        let n = self
-            .conn
-            .execute(
-                "UPDATE games SET pinned = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5 AND deleted_at IS NULL",
-                params![if pinned { 1 } else { 0 }, ts, rev, device_id, id],
-            )
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err(format!("对局不存在：{id}"));
-        }
-        if !pinned {
-            self.prune_history()?;
-        }
-        self.get_game(id)
+        self.with_savepoint("sp_set_game_pinned", || {
+            let ts = now_secs();
+            let rev = self.next_revision()?;
+            let device_id = self.ensure_device_id()?;
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE games SET pinned = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5 AND deleted_at IS NULL",
+                    params![if pinned { 1 } else { 0 }, ts, rev, device_id, id],
+                )
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err(format!("对局不存在：{id}"));
+            }
+            if !pinned {
+                self.prune_history()?;
+            }
+            self.get_game(id)
+        })
     }
 
     fn with_savepoint<T, F>(&self, name: &str, f: F) -> Result<T, String>
@@ -1653,6 +1901,56 @@ impl StorageDb {
                 deleted_mistake_cards: 0,
             };
 
+            for folder in &cs.folders {
+                let local_updated: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT updated_at FROM folders WHERE id = ?1",
+                        params![folder.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(prev_ts) = local_updated {
+                    if folder.updated_at < prev_ts {
+                        continue;
+                    }
+                }
+                let rev = self.next_revision()?;
+                self.conn
+                    .execute(
+                        r#"
+                        INSERT INTO folders (id, name, created_at, updated_at, deleted_at, revision, device_id)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name = excluded.name,
+                            updated_at = excluded.updated_at,
+                            deleted_at = excluded.deleted_at,
+                            revision = excluded.revision,
+                            device_id = excluded.device_id
+                        "#,
+                        params![
+                            folder.id,
+                            folder.name,
+                            folder.created_at,
+                            folder.updated_at,
+                            folder.deleted_at,
+                            rev,
+                            folder.device_id,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if folder.deleted_at.is_some() {
+                    let _ = self.conn.execute(
+                        "DELETE FROM game_folder_links WHERE folder_id = ?1",
+                        params![folder.id],
+                    );
+                    summary.deleted_folders += 1;
+                } else {
+                    summary.upserted_folders += 1;
+                }
+            }
+
             for g in &cs.games {
             let existing: Option<(i64, SyncGameEntry)> = self
                 .conn
@@ -1710,6 +2008,7 @@ impl StorageDb {
                                 )
                                 .map_err(|e| e.to_string())?;
                             self.remove_game_positions(local_id)?;
+                            self.remove_game_folder_links(local_id)?;
                             summary.deleted_games += 1;
                         }
                     } else if local.deleted_at.is_none()
@@ -1800,52 +2099,6 @@ impl StorageDb {
                     summary.deleted_bookmarks += 1;
                 } else {
                     summary.upserted_bookmarks += 1;
-                }
-            }
-
-            for folder in &cs.folders {
-                let local_updated: Option<i64> = self
-                    .conn
-                    .query_row(
-                        "SELECT updated_at FROM folders WHERE id = ?1",
-                        params![folder.id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                if let Some(prev_ts) = local_updated {
-                    if folder.updated_at < prev_ts {
-                        continue;
-                    }
-                }
-                let rev = self.next_revision()?;
-                self.conn
-                    .execute(
-                        r#"
-                        INSERT INTO folders (id, name, created_at, updated_at, deleted_at, revision, device_id)
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                        ON CONFLICT(id) DO UPDATE SET
-                            name = excluded.name,
-                            updated_at = excluded.updated_at,
-                            deleted_at = excluded.deleted_at,
-                            revision = excluded.revision,
-                            device_id = excluded.device_id
-                        "#,
-                        params![
-                            folder.id,
-                            folder.name,
-                            folder.created_at,
-                            folder.updated_at,
-                            folder.deleted_at,
-                            rev,
-                            folder.device_id,
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
-                if folder.deleted_at.is_some() {
-                    summary.deleted_folders += 1;
-                } else {
-                    summary.upserted_folders += 1;
                 }
             }
 
@@ -1941,6 +2194,7 @@ impl StorageDb {
             row.tree_json,
             row.headers_json,
         )?;
+        self.sync_game_folder_links(id, row.headers_json)?;
         Ok(id)
     }
 
@@ -1986,6 +2240,7 @@ impl StorageDb {
         if g.deleted_at.is_none() {
             let id = self.conn.last_insert_rowid();
             self.reindex_game_positions(id, &g.start_fen, &g.moves_uci, tree_opt, &g.headers_json)?;
+            self.sync_game_folder_links(id, &g.headers_json)?;
         }
         Ok(())
     }
@@ -2035,6 +2290,7 @@ impl StorageDb {
             tree_opt,
             &g.headers_json,
         )?;
+        self.sync_game_folder_links(local_id, &g.headers_json)?;
         Ok(())
     }
 
@@ -2061,6 +2317,7 @@ impl StorageDb {
                     )
                     .map_err(|e| e.to_string())?;
                 self.remove_game_positions(id)?;
+                self.remove_game_folder_links(id)?;
             }
         }
         Ok(())
@@ -2861,10 +3118,7 @@ mod tests {
     #[test]
     fn open_in_memory_stamps_sync_meta_origin() {
         let db = StorageDb::open_in_memory().unwrap();
-        assert_eq!(
-            db.origin_mark().unwrap().as_deref(),
-            Some("xiangqix.com")
-        );
+        assert_eq!(db.origin_mark().unwrap().as_deref(), Some("xiangqix.com"));
     }
 
     #[test]
@@ -3162,5 +3416,122 @@ mod tests {
         assert_eq!(after_del.len(), 1);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn folder_links_and_v4_entities_stay_in_sync_on_upsert_delete_and_batch() {
+        let db = StorageDb::open_in_memory().unwrap();
+        db.upsert_folder("f1", "中炮研究").unwrap();
+        db.upsert_folder("f2", "飞相研究").unwrap();
+
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("X-XiangqiX-Folders".into(), r#"["f1"]"#.into());
+        let saved = db
+            .upsert_games_batch(vec![
+                GameUpsert {
+                    id: None,
+                    uuid: None,
+                    source: "library".into(),
+                    origin: "user".into(),
+                    pinned: Some(false),
+                    red: Some("甲".into()),
+                    black: Some("乙".into()),
+                    event: Some("测试1".into()),
+                    date: None,
+                    result: Some("1-0".into()),
+                    start_fen: None,
+                    moves_uci: vec!["h2e2".into(), "h9g7".into()],
+                    headers: Some(hdrs),
+                    review_json: None,
+                    tree_json: None,
+                },
+                GameUpsert {
+                    id: None,
+                    uuid: None,
+                    source: "library".into(),
+                    origin: "user".into(),
+                    pinned: Some(false),
+                    red: Some("丙".into()),
+                    black: Some("丁".into()),
+                    event: Some("测试2".into()),
+                    date: None,
+                    result: Some("0-1".into()),
+                    start_fen: None,
+                    moves_uci: vec!["b2e2".into(), "b9c7".into()],
+                    headers: None,
+                    review_json: None,
+                    tree_json: None,
+                },
+            ])
+            .unwrap();
+        assert_eq!(saved.len(), 2);
+
+        // Pagination offset works for full list_games
+        let page2 = db
+            .list_games(Some(GamesListFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            }))
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+
+        // Opening stats filtered by folder f1 matches the linked game
+        let stats_f1 = db
+            .opening_stats_for_position(START_FEN, Some("f1"))
+            .unwrap();
+        assert_eq!(stats_f1.len(), 1);
+        assert_eq!(stats_f1[0].count, 1);
+
+        // Updating the game to move it from f1 -> f2 removes stale link to f1!
+        let mut next_hdrs = BTreeMap::new();
+        next_hdrs.insert("X-XiangqiX-Folders".into(), r#"["f2"]"#.into());
+        db.upsert_game(GameUpsert {
+            id: Some(saved[0].id),
+            uuid: None,
+            source: "library".into(),
+            origin: "user".into(),
+            pinned: None,
+            red: None,
+            black: None,
+            event: None,
+            date: None,
+            result: None,
+            start_fen: None,
+            moves_uci: vec!["h2e2".into(), "h9g7".into()],
+            headers: Some(next_hdrs),
+            review_json: None,
+            tree_json: None,
+        })
+        .unwrap();
+        assert!(db
+            .opening_stats_for_position(START_FEN, Some("f1"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.opening_stats_for_position(START_FEN, Some("f2"))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // replace_folders + replace_mistake_cards handle upserts & soft deletes
+        db.replace_folders(&[FolderUpsert {
+            id: "f2".into(),
+            name: "飞相研究改名".into(),
+        }])
+        .unwrap();
+        let active_folders = db.list_folders().unwrap();
+        assert_eq!(active_folders.len(), 1);
+        assert_eq!(active_folders[0].name, "飞相研究改名");
+
+        db.replace_mistake_cards(&[MistakeCardUpsert {
+            id: "mc1".into(),
+            payload_json: r#"{"id":"mc1"}"#.into(),
+        }])
+        .unwrap();
+        assert_eq!(db.list_mistake_cards().unwrap().len(), 1);
+        db.replace_mistake_cards(&[]).unwrap();
+        assert!(db.list_mistake_cards().unwrap().is_empty());
     }
 }

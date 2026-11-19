@@ -137,11 +137,8 @@ pub fn load_lock(app: &AppHandle) -> Result<ModelLockFile, String> {
 
 fn save_lock(app: &AppHandle, lock: &ModelLockFile) -> Result<(), String> {
     let path = lock_path(app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(lock).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    crate::download::atomic_write_bytes(&path, json.as_bytes())
 }
 
 pub fn resolve_active_model(app: &AppHandle) -> Option<(String, PathBuf, usize)> {
@@ -307,12 +304,25 @@ pub async fn model_list_catalog(
     Ok(out)
 }
 
+fn validate_model_id(model_id: &str) -> Result<(), String> {
+    if model_id.is_empty()
+        || model_id.len() > 64
+        || !model_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("非法模型标识：{model_id}"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn model_install(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     model_id: String,
 ) -> Result<ModelCatalogItemDto, String> {
+    validate_model_id(&model_id)?;
     let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
     let app2 = app.clone();
     let id2 = model_id.clone();
@@ -325,7 +335,9 @@ pub async fn model_install(
             .find(|m| m.id == id2)
             .ok_or_else(|| format!("清单中未找到模型 {id2}"))?;
 
-        let root = models_root(&app2)?.join(&entry.id);
+        let root_dir = models_root(&app2)?;
+        validate_model_id(&entry.id)?;
+        let root = root_dir.join(&entry.id);
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let tmp_path = root.join("model.onnx.download");
         let final_path = root.join("model.onnx");
@@ -412,41 +424,59 @@ pub async fn model_install(
 }
 
 #[tauri::command]
-pub fn model_uninstall(
+pub async fn model_uninstall(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     model_id: String,
 ) -> Result<(), String> {
-    let dir = models_root(&app)?.join(&model_id);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    let mut lock = load_lock(&app)?;
-    lock.installed.retain(|r| r.id != model_id);
-    if lock.active_model_id.as_deref() == Some(model_id.as_str()) {
-        lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
-    }
-    save_lock(&app, &lock)?;
-    link_state.reload_active_detector(&app);
-    Ok(())
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_model_id(&model_id)?;
+        let root = models_root(&app)?;
+        let dir = root.join(&model_id);
+        if dir.parent() != Some(root.as_path()) {
+            return Err(format!("非法模型路径：{model_id}"));
+        }
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
+        let mut lock = load_lock(&app)?;
+        lock.installed.retain(|r| r.id != model_id);
+        if lock.active_model_id.as_deref() == Some(model_id.as_str()) {
+            lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
+        }
+        save_lock(&app, &lock)?;
+        link_state.reload_active_detector(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("卸载模型任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn model_set_active(
+pub async fn model_set_active(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     model_id: Option<String>,
 ) -> Result<(), String> {
-    let mut lock = load_lock(&app)?;
-    if let Some(id) = &model_id {
-        if !lock.installed.iter().any(|r| &r.id == id) {
-            return Err(format!("模型 {id} 尚未安装"));
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(id) = &model_id {
+            validate_model_id(id)?;
         }
-    }
-    lock.active_model_id = model_id;
-    save_lock(&app, &lock)?;
-    link_state.reload_active_detector(&app);
-    Ok(())
+        let mut lock = load_lock(&app)?;
+        if let Some(id) = &model_id {
+            if !lock.installed.iter().any(|r| &r.id == id) {
+                return Err(format!("模型 {id} 尚未安装"));
+            }
+        }
+        lock.active_model_id = model_id;
+        save_lock(&app, &lock)?;
+        link_state.reload_active_detector(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("切换模型任务失败：{e}"))?
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {

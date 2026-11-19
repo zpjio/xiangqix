@@ -110,54 +110,79 @@ impl PointerDriver for WinPointerDriver {
         expected_window_id: Option<u64>,
         abort_flag: &AtomicBool,
     ) -> Result<(), InputError> {
-        if let Some(hwnd) = expected_window_id {
-            let fg = unsafe { GetForegroundWindow() };
-            if fg as u64 != hwnd {
-                return Err(InputError::TargetNotForeground);
-            }
-        }
+        check_foreground_window(expected_window_id)?;
         let mut expected_cursor = self.cursor();
-        for action in &plan.actions {
-            if abort_flag.load(Ordering::Relaxed) {
-                return Err(InputError::Aborted);
-            }
-            if let (Some(exp), Some(actual)) = (expected_cursor, self.cursor()) {
-                let d = ((exp.x - actual.x).powi(2) + (exp.y - actual.y).powi(2)).sqrt();
-                if d > DRIFT_THRESHOLD_PX {
-                    return Err(InputError::UserIntervened);
+        let mut pressed: Option<MouseButton> = None;
+
+        let res = (|| -> Result<(), InputError> {
+            for action in &plan.actions {
+                if abort_flag.load(Ordering::Relaxed) {
+                    return Err(InputError::Aborted);
+                }
+                check_foreground_window(expected_window_id)?;
+                if let (Some(exp), Some(actual)) = (expected_cursor, self.cursor()) {
+                    let d = ((exp.x - actual.x).powi(2) + (exp.y - actual.y).powi(2)).sqrt();
+                    if d > DRIFT_THRESHOLD_PX {
+                        return Err(InputError::UserIntervened);
+                    }
+                }
+                match *action {
+                    InputAction::MoveTo {
+                        pos,
+                        step_delay_ms,
+                        dragging: _,
+                    } => {
+                        send_move(pos)?;
+                        expected_cursor = Some(pos);
+                        thread::sleep(Duration::from_millis(step_delay_ms as u64));
+                    }
+                    InputAction::MouseDown(btn) => {
+                        let flag = match btn {
+                            MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
+                            MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
+                        };
+                        send_flags(0, 0, flag)?;
+                        pressed = Some(btn);
+                    }
+                    InputAction::MouseUp(btn) => {
+                        let flag = match btn {
+                            MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                            MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                        };
+                        send_flags(0, 0, flag)?;
+                        if pressed == Some(btn) {
+                            pressed = None;
+                        }
+                    }
+                    InputAction::WaitMs(ms) => {
+                        thread::sleep(Duration::from_millis(ms as u64));
+                    }
                 }
             }
-            match *action {
-                InputAction::MoveTo {
-                    pos,
-                    step_delay_ms,
-                    dragging: _,
-                } => {
-                    send_move(pos)?;
-                    expected_cursor = Some(pos);
-                    thread::sleep(Duration::from_millis(step_delay_ms as u64));
-                }
-                InputAction::MouseDown(btn) => {
-                    let flag = match btn {
-                        MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
-                        MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
-                    };
-                    send_flags(0, 0, flag)?;
-                }
-                InputAction::MouseUp(btn) => {
-                    let flag = match btn {
-                        MouseButton::Left => MOUSEEVENTF_LEFTUP,
-                        MouseButton::Right => MOUSEEVENTF_RIGHTUP,
-                    };
-                    send_flags(0, 0, flag)?;
-                }
-                InputAction::WaitMs(ms) => {
-                    thread::sleep(Duration::from_millis(ms as u64));
-                }
+            Ok(())
+        })();
+
+        if res.is_err() {
+            if let Some(btn) = pressed.take() {
+                let up_flag = match btn {
+                    MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                    MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                };
+                let _ = send_flags(0, 0, up_flag);
             }
         }
-        Ok(())
+        res
     }
+}
+
+fn check_foreground_window(expected_window_id: Option<u64>) -> Result<(), InputError> {
+    if let Some(hwnd) = expected_window_id {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg as u64 != hwnd {
+            return Err(InputError::TargetNotForeground);
+        }
+    }
+    Ok(())
 }
 
 fn send_move(pos: ScreenPx) -> Result<(), InputError> {

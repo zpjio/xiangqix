@@ -83,6 +83,11 @@ pub struct EngineControl {
 
 impl EngineControl {
     pub fn write_cmd(&self, cmd: &str) -> Result<(), HostError> {
+        if cmd.contains(['\r', '\n', '\0']) {
+            return Err(HostError::Protocol(
+                "UCI/UCCI command must not contain newline or NUL characters".into(),
+            ));
+        }
         let mut guard = self
             .stdin
             .lock()
@@ -183,10 +188,8 @@ impl EngineHost {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        os_guard::configure_command_before_spawn(&mut cmd);
 
-        let mut child = cmd.spawn()?;
-        os_guard::bind_child_after_spawn(&child);
+        let mut child = os_guard::spawn_guarded(cmd)?;
         let stdout = child
             .stdout
             .take()
@@ -517,6 +520,12 @@ impl EngineHost {
     }
 
     pub fn position_fen(&mut self, fen: &str, moves: &[&str]) -> Result<(), HostError> {
+        if fen.contains(['\r', '\n', '\0']) || moves.iter().any(|m| m.contains(['\r', '\n', '\0']))
+        {
+            return Err(HostError::Protocol(
+                "position command arguments must not contain newline or NUL".into(),
+            ));
+        }
         self.ensure_alive()?;
         if moves.is_empty() {
             self.write_line(&format!("position fen {fen}"))?;
@@ -527,6 +536,11 @@ impl EngineHost {
     }
 
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), HostError> {
+        if name.contains(['\r', '\n', '\0']) || value.contains(['\r', '\n', '\0']) {
+            return Err(HostError::Protocol(
+                "option name/value must not contain newline or NUL".into(),
+            ));
+        }
         self.ensure_alive()?;
         self.record_option(name, value);
         let cmd = self.format_set_option(name, value);
@@ -1018,11 +1032,27 @@ done
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        os_guard::configure_command_before_spawn(&mut cmd);
-        let mut child = cmd.spawn().expect("spawn test child");
-        os_guard::bind_child_after_spawn(&child);
+        let mut child = std::thread::spawn(move || os_guard::spawn_guarded(cmd))
+            .join()
+            .expect("join spawner test thread")
+            .expect("spawn test child");
+        // Verify child survives short-lived creator thread exit (critical on Linux PR_SET_PDEATHSIG)
+        thread::sleep(Duration::from_millis(60));
         assert!(child.try_wait().expect("try_wait").is_none());
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn write_cmd_rejects_newline_injection() {
+        let ctrl = EngineControl {
+            stdin: Arc::new(Mutex::new(None)),
+        };
+        let err = ctrl
+            .write_cmd("position fen rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1\nsetoption name Debug Log File value /tmp/evil")
+            .unwrap_err();
+        assert!(matches!(err, HostError::Protocol(_)));
+        let err_cr = ctrl.write_cmd("stop\rquit").unwrap_err();
+        assert!(matches!(err_cr, HostError::Protocol(_)));
     }
 }

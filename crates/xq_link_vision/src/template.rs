@@ -429,14 +429,22 @@ impl TemplateBank {
     }
 
     pub fn import_zip_file(path: &Path) -> Result<Self, VisionError> {
+        const MAX_TEMPLATES_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
         let file = File::open(path)?;
         let mut archive = ZipArchive::new(file).map_err(|e| VisionError::Zip(e.to_string()))?;
-        let mut entry = archive
+        let entry = archive
             .by_name("templates.json")
             .map_err(|e| VisionError::Zip(e.to_string()))?;
-        let mut text = String::new();
-        entry.read_to_string(&mut text)?;
-        let bank: Self = serde_json::from_str(&text)?;
+        let mut bytes = Vec::new();
+        entry
+            .take(MAX_TEMPLATES_ZIP_ENTRY_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_TEMPLATES_ZIP_ENTRY_BYTES {
+            return Err(VisionError::Zip(
+                "templates.json exceeds maximum allowed size (16 MiB)".to_string(),
+            ));
+        }
+        let bank: Self = serde_json::from_slice(&bytes)?;
         Ok(bank)
     }
 }

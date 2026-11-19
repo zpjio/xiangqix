@@ -104,7 +104,22 @@ pub fn app_open_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn app_check_update(app: AppHandle) -> UpdateCheckDto {
+pub async fn app_check_update(app: AppHandle) -> UpdateCheckDto {
+    let current = current_version(&app);
+    tauri::async_runtime::spawn_blocking(move || check_update_sync(app))
+        .await
+        .unwrap_or_else(|e| UpdateCheckDto {
+            current,
+            latest: None,
+            has_update: false,
+            download_url: None,
+            notes: None,
+            status: "error".into(),
+            message: format!("更新检查任务失败：{e}"),
+        })
+}
+
+fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
     let current = current_version(&app);
     let Some(manifest_url) = trim_url(UPDATE_MANIFEST_URL) else {
         return UpdateCheckDto {

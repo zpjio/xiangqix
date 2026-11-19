@@ -12,6 +12,7 @@ const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 const SRCCOPY: u32 = 0x00CC_0020;
 const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
+const MONITORINFOF_PRIMARY: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -20,6 +21,28 @@ struct RECT {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MONITORINFOEXW {
+    cb_size: u32,
+    rc_monitor: RECT,
+    rc_work: RECT,
+    dw_flags: u32,
+    sz_device: [u16; 32],
+}
+
+impl Default for MONITORINFOEXW {
+    fn default() -> Self {
+        Self {
+            cb_size: std::mem::size_of::<Self>() as u32,
+            rc_monitor: RECT::default(),
+            rc_work: RECT::default(),
+            dw_flags: 0,
+            sz_device: [0; 32],
+        }
+    }
 }
 
 #[repr(C)]
@@ -58,6 +81,13 @@ extern "system" {
         lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
         l_param: isize,
     ) -> i32;
+    fn EnumDisplayMonitors(
+        hdc: isize,
+        lprc_clip: *const RECT,
+        lpfn_enum: unsafe extern "system" fn(isize, isize, *mut RECT, isize) -> i32,
+        dw_data: isize,
+    ) -> i32;
+    fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MONITORINFOEXW) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn IsWindow(hwnd: isize) -> i32;
@@ -169,6 +199,36 @@ unsafe extern "system" fn enum_windows_cb(hwnd: isize, l_param: isize) -> i32 {
     1
 }
 
+unsafe extern "system" fn enum_monitors_cb(
+    h_monitor: isize,
+    _hdc: isize,
+    _lprc: *mut RECT,
+    l_param: isize,
+) -> i32 {
+    let mut info = MONITORINFOEXW::default();
+    if GetMonitorInfoW(h_monitor, &mut info) != 0 {
+        let out = &mut *(l_param as *mut Vec<(isize, String, RECT, bool)>);
+        let len = info
+            .sz_device
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.sz_device.len());
+        let dev = String::from_utf16_lossy(&info.sz_device[..len]);
+        let is_primary = (info.dw_flags & MONITORINFOF_PRIMARY) != 0;
+        out.push((h_monitor, dev, info.rc_monitor, is_primary));
+    }
+    1
+}
+
+fn enumerate_monitors() -> Vec<(isize, String, RECT, bool)> {
+    let mut out = Vec::new();
+    let ptr = (&mut out as *mut Vec<(isize, String, RECT, bool)>) as isize;
+    unsafe {
+        EnumDisplayMonitors(0, std::ptr::null(), enum_monitors_cb, ptr);
+    }
+    out
+}
+
 pub struct WinEnumerator;
 
 impl WindowEnumerator for WinEnumerator {
@@ -184,20 +244,53 @@ impl WindowEnumerator for WinEnumerator {
     }
 
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>, CaptureError> {
-        let w = unsafe { GetSystemMetrics(0) }.max(1) as f64;
-        let h = unsafe { GetSystemMetrics(1) }.max(1) as f64;
-        Ok(vec![MonitorInfo {
-            id: 0,
-            name: format!("主显示器 ({}×{})", w as u32, h as u32),
-            bounds: ScreenRect {
-                x: 0.0,
-                y: 0.0,
-                width: w,
-                height: h,
-            },
-            dpi_scale: 1.0,
-            is_primary: true,
-        }])
+        let raw = enumerate_monitors();
+        if raw.is_empty() {
+            let w = unsafe { GetSystemMetrics(0) }.max(1) as f64;
+            let h = unsafe { GetSystemMetrics(1) }.max(1) as f64;
+            return Ok(vec![MonitorInfo {
+                id: 0,
+                name: format!("主显示器 ({}×{})", w as u32, h as u32),
+                bounds: ScreenRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: w,
+                    height: h,
+                },
+                dpi_scale: 1.0,
+                is_primary: true,
+            }]);
+        }
+        Ok(raw
+            .into_iter()
+            .map(|(hmon, dev, rc, is_primary)| {
+                let w = (rc.right - rc.left).max(1) as f64;
+                let h = (rc.bottom - rc.top).max(1) as f64;
+                let label = dev.trim_start_matches("\\\\.\\");
+                let prefix = if is_primary {
+                    "主显示器"
+                } else {
+                    "显示器"
+                };
+                let name = if label.is_empty() {
+                    format!("{prefix} ({}×{})", w as u32, h as u32)
+                } else {
+                    format!("{prefix} {label} ({}×{})", w as u32, h as u32)
+                };
+                MonitorInfo {
+                    id: hmon as usize as u64,
+                    name,
+                    bounds: ScreenRect {
+                        x: rc.left as f64,
+                        y: rc.top as f64,
+                        width: w,
+                        height: h,
+                    },
+                    dpi_scale: 1.0,
+                    is_primary,
+                }
+            })
+            .collect())
     }
 }
 
@@ -304,18 +397,76 @@ impl FrameSource for WinWindowSource {
 }
 
 pub struct WinMonitorSource {
+    hmonitor: isize,
+    rect: RECT,
     last_info: SourceInfo,
 }
 
 impl WinMonitorSource {
     pub fn open(monitor_id: u64) -> Result<Self, CaptureError> {
-        let w = unsafe { GetSystemMetrics(78) }.max(1) as u32;
-        let h = unsafe { GetSystemMetrics(79) }.max(1) as u32;
+        let monitors = enumerate_monitors();
+        if monitors.is_empty() {
+            if monitor_id != 0 {
+                return Err(CaptureError::SourceUnavailable(
+                    "目标显示器不存在或已断开".into(),
+                ));
+            }
+            let vx = unsafe { GetSystemMetrics(76) };
+            let vy = unsafe { GetSystemMetrics(77) };
+            let w = unsafe { GetSystemMetrics(78) }.max(1);
+            let h = unsafe { GetSystemMetrics(79) }.max(1);
+            return Ok(Self {
+                hmonitor: 0,
+                rect: RECT {
+                    left: vx,
+                    top: vy,
+                    right: vx + w,
+                    bottom: vy + h,
+                },
+                last_info: SourceInfo {
+                    kind: SourceKind::Monitor,
+                    id: 0,
+                    title: "全屏显示器".to_string(),
+                    width: w as u32,
+                    height: h as u32,
+                    dpi_scale: 1.0,
+                    backend: "win32-desktop".to_string(),
+                },
+            });
+        }
+
+        let selected = if monitor_id == 0 {
+            monitors
+                .iter()
+                .find(|m| m.3)
+                .or_else(|| monitors.first())
+                .cloned()
+        } else {
+            monitors
+                .into_iter()
+                .find(|m| (m.0 as usize as u64) == monitor_id)
+        };
+
+        let Some((hmonitor, dev, rect, is_primary)) = selected else {
+            return Err(CaptureError::SourceUnavailable(
+                "目标显示器不存在或已断开".into(),
+            ));
+        };
+        let w = (rect.right - rect.left).max(1) as u32;
+        let h = (rect.bottom - rect.top).max(1) as u32;
+        let label = dev.trim_start_matches("\\\\.\\");
+        let title = if is_primary {
+            format!("主显示器 {label}").trim().to_string()
+        } else {
+            format!("显示器 {label}").trim().to_string()
+        };
         Ok(Self {
+            hmonitor,
+            rect,
             last_info: SourceInfo {
                 kind: SourceKind::Monitor,
-                id: monitor_id,
-                title: "全屏显示器".to_string(),
+                id: hmonitor as usize as u64,
+                title,
                 width: w,
                 height: h,
                 dpi_scale: 1.0,
@@ -331,32 +482,50 @@ impl FrameSource for WinMonitorSource {
     }
 
     fn grab(&mut self) -> Result<CapturedFrame, CaptureError> {
-        let vx = unsafe { GetSystemMetrics(76) };
-        let vy = unsafe { GetSystemMetrics(77) };
-        let vw = unsafe { GetSystemMetrics(78) }.max(1);
-        let vh = unsafe { GetSystemMetrics(79) }.max(1);
+        let (mx, my, mw, mh) = if self.hmonitor != 0 {
+            let mut info = MONITORINFOEXW::default();
+            if unsafe { GetMonitorInfoW(self.hmonitor, &mut info) } == 0 {
+                return Err(CaptureError::SourceUnavailable(
+                    "目标显示器已断开连接".into(),
+                ));
+            }
+            self.rect = info.rc_monitor;
+            (
+                self.rect.left,
+                self.rect.top,
+                (self.rect.right - self.rect.left).max(1),
+                (self.rect.bottom - self.rect.top).max(1),
+            )
+        } else {
+            (
+                unsafe { GetSystemMetrics(76) },
+                unsafe { GetSystemMetrics(77) },
+                unsafe { GetSystemMetrics(78) }.max(1),
+                unsafe { GetSystemMetrics(79) }.max(1),
+            )
+        };
 
         let scr_dc = DcGuard(0, unsafe { GetDC(0) });
         let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(scr_dc.1) });
-        let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(scr_dc.1, vw, vh) });
+        let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(scr_dc.1, mw, mh) });
         if scr_dc.1 == 0 || mem_dc.0 == 0 || bmp.0 == 0 {
             return Err(CaptureError::Platform("Win32 屏幕截取创建失败".into()));
         }
         let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
-        unsafe { BitBlt(mem_dc.0, 0, 0, vw, vh, scr_dc.1, vx, vy, SRCCOPY) };
+        unsafe { BitBlt(mem_dc.0, 0, 0, mw, mh, scr_dc.1, mx, my, SRCCOPY) };
         unsafe { SelectObject(mem_dc.0, old) };
 
-        let frame = read_bitmap_rgba(mem_dc.0, bmp.0, vw, vh)?;
+        let frame = read_bitmap_rgba(mem_dc.0, bmp.0, mw, mh)?;
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
         Ok(CapturedFrame {
             frame,
             ts_ms: now_ms(),
             screen_rect: ScreenRect {
-                x: vx as f64,
-                y: vy as f64,
-                width: vw as f64,
-                height: vh as f64,
+                x: mx as f64,
+                y: my as f64,
+                width: mw as f64,
+                height: mh as f64,
             },
             dpi_scale: 1.0,
         })

@@ -228,16 +228,23 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
     if let Some(ef) = eval_file {
         let _ = started.set_option("EvalFile", &ef);
     }
-    if let Some(b) = budget {
-        if let Some(t) = b.threads {
-            let link_threads = (t / 2).max(1);
-            let _ = started.set_option("Threads", &link_threads.to_string());
-        }
-        if let Some(h) = b.hash_mb {
-            let link_hash = (h / 2).max(32);
-            let _ = started.set_option("Hash", &link_hash.to_string());
-        }
-    }
+    let default_threads = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4)
+        .saturating_div(2)
+        .clamp(1, 8);
+    let link_threads = budget
+        .as_ref()
+        .and_then(|b| b.threads)
+        .map(|t| (t / 2).max(1))
+        .unwrap_or(default_threads);
+    let link_hash = budget
+        .as_ref()
+        .and_then(|b| b.hash_mb)
+        .map(|h| (h / 2).max(32))
+        .unwrap_or(128);
+    let _ = started.set_option("Threads", &link_threads.to_string());
+    let _ = started.set_option("Hash", &link_hash.to_string());
     *host = Some(started);
     Ok(())
 }

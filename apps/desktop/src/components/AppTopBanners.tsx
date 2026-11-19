@@ -1,6 +1,11 @@
 import React from 'react';
 import { ShieldAlert, Upload, X } from 'lucide-react';
-import type { LibraryBackupImportStrategy, LibraryGameItem } from '../types/xiangqi';
+import type {
+  LibraryBackupImportStrategy,
+  LibraryFolder,
+  LibraryGameItem,
+  MistakeCardItem,
+} from '../types/xiangqi';
 
 export interface AppTopBannersProps {
   isRootFileDragging: boolean;
@@ -12,8 +17,18 @@ export interface AppTopBannersProps {
   currentPly: number;
   totalMoves: number;
   onDismissShareBanner: () => void;
-  pendingDroppedBackup: { fileName: string; games: LibraryGameItem[] } | null;
-  onRestoreBackup: (games: LibraryGameItem[], strategy: LibraryBackupImportStrategy) => Promise<unknown>;
+  pendingDroppedBackup: {
+    fileName: string;
+    games: LibraryGameItem[];
+    folders?: LibraryFolder[];
+    mistakeCards?: MistakeCardItem[];
+  } | null;
+  onRestoreBackup: (
+    games: LibraryGameItem[],
+    strategy: LibraryBackupImportStrategy,
+    folders?: LibraryFolder[],
+    mistakeCards?: MistakeCardItem[],
+  ) => Promise<unknown>;
   onDismissDroppedBackup: () => void;
   importBannerMessage: string | null;
   onDismissImportBanner: () => void;
@@ -76,8 +91,8 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
       <div className="px-6 py-2 border-b border-[var(--xq-accent-gold)]/55 bg-[var(--xq-accent-gold)]/10 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
         <span className="font-medium xq-text-primary">已拖入棋谱库备份「{pendingDroppedBackup.fileName}」（共 {pendingDroppedBackup.games.length} 局）：</span>
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => { void onRestoreBackup(pendingDroppedBackup.games, 'merge').then(onDismissDroppedBackup); }} className="px-2.5 py-1 rounded xq-btn-primary cursor-pointer">合并去重导入</button>
-          <button type="button" onClick={() => { void onRestoreBackup(pendingDroppedBackup.games, 'replace').then(onDismissDroppedBackup); }} className="px-2.5 py-1 rounded xq-btn-danger cursor-pointer">覆盖当前库</button>
+          <button type="button" onClick={() => { void onRestoreBackup(pendingDroppedBackup.games, 'merge', pendingDroppedBackup.folders, pendingDroppedBackup.mistakeCards).then(onDismissDroppedBackup); }} className="px-2.5 py-1 rounded xq-btn-primary cursor-pointer">合并去重导入</button>
+          <button type="button" onClick={() => { void onRestoreBackup(pendingDroppedBackup.games, 'replace', pendingDroppedBackup.folders, pendingDroppedBackup.mistakeCards).then(onDismissDroppedBackup); }} className="px-2.5 py-1 rounded xq-btn-danger cursor-pointer">覆盖当前库</button>
           <button type="button" onClick={onDismissDroppedBackup} className="px-2 py-1 rounded xq-btn-secondary cursor-pointer">取消</button>
         </div>
       </div>

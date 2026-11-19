@@ -296,13 +296,14 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   const [illegalMoveWarning, setIllegalMoveWarning] = useState<string | null>(null);
 
   const cancelBotThinking = useCallback(() => {
+    const wasBotActive = pendingEngineReplyRef.current || isBotThinking;
     botSearchGenRef.current += 1;
     pendingEngineReplyRef.current = false;
     setIsBotThinking(false);
-    if (isTauriRuntime()) {
+    if (wasBotActive && isTauriRuntime()) {
       void stopLiveAnalysis();
     }
-  }, [botSearchGenRef, pendingEngineReplyRef, setIsBotThinking]);
+  }, [botSearchGenRef, isBotThinking, pendingEngineReplyRef, setIsBotThinking]);
 
   const setup = useSetupController({
     workspace,
@@ -1350,6 +1351,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
   const handleSelectTreeNode = useCallback(
     (nodeId: string) => {
+      if (nodeId === studyMoveTree.activeNodeId) return;
       cancelBotThinking();
       setIsReplaying(false);
       setSelectedPieceId(null);
@@ -1362,8 +1364,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       applyStudyMoveTree(selectNodeInTree(studyMoveTree, nodeId));
     },
     [
-      botSearchGenRef,
-      setIsBotThinking,
+      cancelBotThinking,
       setIsReplaying,
       setSelectedPieceId,
       setHintArrow,

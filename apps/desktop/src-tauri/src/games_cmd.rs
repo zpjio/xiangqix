@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 pub use xq_storage::{
-    BookmarkRecord, BookmarkUpsert, FolderRecord, GameRecord, GameSummaryRecord, GameUpsert,
-    GamesListFilter, LocalLibraryMigratePayload, MistakeCardRecord, OpeningMoveStatDto,
-    PositionSearchHitDto, StorageDb, SyncApplySummary, SyncChangeset,
+    BookmarkRecord, BookmarkUpsert, FolderRecord, FolderUpsert, GameRecord, GameSummaryRecord,
+    GameUpsert, GamesListFilter, LocalLibraryMigratePayload, MistakeCardRecord, MistakeCardUpsert,
+    OpeningMoveStatDto, PositionSearchHitDto, StorageDb, SyncApplySummary, SyncChangeset,
 };
 
 #[derive(Clone, Default)]
@@ -81,6 +81,20 @@ pub async fn games_upsert(
 }
 
 #[tauri::command]
+pub async fn games_upsert_batch(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    games: Vec<GameUpsert>,
+) -> Result<Vec<GameRecord>, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.upsert_games_batch(games))
+    })
+    .await
+    .map_err(|e| format!("批量保存棋谱任务失败：{e}"))?
+}
+
+#[tauri::command]
 pub async fn games_delete(
     app: AppHandle,
     state: State<'_, GamesState>,
@@ -135,46 +149,63 @@ pub async fn games_export_pgn(
 }
 
 #[tauri::command]
-pub fn games_export_pgn_file(
+pub async fn games_export_pgn_file(
     app: AppHandle,
     state: State<'_, GamesState>,
     ids: Vec<i64>,
 ) -> Result<Option<String>, String> {
-    let text = with_db(&app, &state, |db| db.export_pgn(&ids))?;
-    save_pgn_text_file(text)
+    let st = state.inner().clone();
+    let text =
+        tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.export_pgn(&ids)))
+            .await
+            .map_err(|e| format!("导出 PGN 任务失败：{e}"))??;
+    save_pgn_text_file(text).await
 }
 
 #[tauri::command]
-pub fn games_save_pgn_text(text: String) -> Result<Option<String>, String> {
-    save_pgn_text_file(text)
+pub async fn games_save_pgn_text(text: String) -> Result<Option<String>, String> {
+    save_pgn_text_file(text).await
 }
 
-fn save_pgn_text_file(text: String) -> Result<Option<String>, String> {
-    let picked = rfd::FileDialog::new()
+async fn save_pgn_text_file(text: String) -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
         .add_filter("PGN", &["pgn"])
         .set_file_name("xiangqix.pgn")
-        .save_file();
-    let Some(path) = picked else {
+        .save_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    Ok(Some(path.display().to_string()))
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("写入 PGN 文件失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn games_import_pgn_file(
+pub async fn games_import_pgn_file(
     app: AppHandle,
     state: State<'_, GamesState>,
     source: Option<String>,
 ) -> Result<Vec<i64>, String> {
-    let picked = rfd::FileDialog::new()
+    let picked = rfd::AsyncFileDialog::new()
         .add_filter("PGN", &["pgn", "txt"])
-        .pick_file();
-    let Some(path) = picked else {
+        .pick_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(Vec::new());
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    with_db(&app, &state, |db| db.import_pgn(&text, source))
+    let path = handle.path().to_path_buf();
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        with_db(&app, &st, |db| db.import_pgn(&text, source))
+    })
+    .await
+    .map_err(|e| format!("导入 PGN 文件失败：{e}"))?
 }
 
 #[tauri::command]
@@ -248,42 +279,62 @@ pub async fn sync_apply_changeset(
 }
 
 #[tauri::command]
-pub fn sync_export_changeset_file(
+pub async fn sync_export_changeset_file(
     app: AppHandle,
     state: State<'_, GamesState>,
     since_revision: Option<i64>,
 ) -> Result<Option<String>, String> {
-    let cs = with_db(&app, &state, |db| {
-        db.export_changeset(since_revision.unwrap_or(0))
-    })?;
-    let json = serde_json::to_string_pretty(&cs).map_err(|e| e.to_string())?;
-    let picked = rfd::FileDialog::new()
+    let st = state.inner().clone();
+    let app_for_export = app.clone();
+    let json = tauri::async_runtime::spawn_blocking(move || {
+        let cs = with_db(&app_for_export, &st, |db| {
+            db.export_changeset(since_revision.unwrap_or(0))
+        })?;
+        serde_json::to_string_pretty(&cs).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("生成同步变更包失败：{e}"))??;
+
+    let picked = rfd::AsyncFileDialog::new()
         .add_filter("XiangqiX Sync JSON", &["json"])
         .set_file_name("xiangqix-sync-changeset.json")
-        .save_file();
-    let Some(path) = picked else {
+        .save_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
-    Ok(Some(path.display().to_string()))
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("保存同步变更包失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn sync_import_changeset_file(
+pub async fn sync_import_changeset_file(
     app: AppHandle,
     state: State<'_, GamesState>,
 ) -> Result<Option<SyncApplySummary>, String> {
-    let picked = rfd::FileDialog::new()
+    let picked = rfd::AsyncFileDialog::new()
         .add_filter("XiangqiX Sync JSON", &["json"])
-        .pick_file();
-    let Some(path) = picked else {
+        .pick_file()
+        .await;
+    let Some(handle) = picked else {
         return Ok(None);
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let cs: SyncChangeset =
-        serde_json::from_str(&text).map_err(|e| format!("同步变更包格式错误：{e}"))?;
-    let summary = with_db(&app, &state, |db| db.apply_changeset(&cs))?;
-    Ok(Some(summary))
+    let path = handle.path().to_path_buf();
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let cs: SyncChangeset =
+            serde_json::from_str(&text).map_err(|e| format!("同步变更包格式错误：{e}"))?;
+        let summary = with_db(&app, &st, |db| db.apply_changeset(&cs))?;
+        Ok(Some(summary))
+    })
+    .await
+    .map_err(|e| format!("导入同步变更包失败：{e}"))?
 }
 
 #[tauri::command]
@@ -369,4 +420,58 @@ pub async fn library_list_mistake_cards(
     tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.list_mistake_cards()))
         .await
         .map_err(|e| format!("读取错题本失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_upsert_folder(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    folder: FolderUpsert,
+) -> Result<FolderRecord, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.upsert_folder(&folder.id, &folder.name))
+    })
+    .await
+    .map_err(|e| format!("保存专题失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_delete_folder(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    id: String,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.delete_folder(&id)))
+        .await
+        .map_err(|e| format!("删除专题失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_replace_folders(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    folders: Vec<FolderUpsert>,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.replace_folders(&folders))
+    })
+    .await
+    .map_err(|e| format!("同步专题列表失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn library_replace_mistake_cards(
+    app: AppHandle,
+    state: State<'_, GamesState>,
+    cards: Vec<MistakeCardUpsert>,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(&app, &st, |db| db.replace_mistake_cards(&cards))
+    })
+    .await
+    .map_err(|e| format!("同步错题本失败：{e}"))?
 }

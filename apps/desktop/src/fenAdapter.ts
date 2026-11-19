@@ -172,6 +172,7 @@ export function analysisLinesToMultiPv(
       multipv: line.multipv,
       depth: line.depth,
       selDepth: line.selDepth ?? line.depth,
+      // Legacy UI compatibility: MultiPVLine.scoreCp holds Red-centric pawns (`rawCp / 100`).
       scoreCp: Number(redScore.toFixed(2)),
       // Host-reported UCI nps converted to kN/s; 0 when the engine sent none.
       nps: line.nps && line.nps > 0 ? Math.round(line.nps / 1000) : 0,

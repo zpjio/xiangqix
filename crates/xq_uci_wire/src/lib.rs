@@ -195,6 +195,10 @@ fn parse_info(line: &str) -> Info {
     info
 }
 
+fn is_option_keyword(token: &str) -> bool {
+    matches!(token, "name" | "type" | "default" | "min" | "max" | "var")
+}
+
 fn parse_option(line: &str) -> EngineOption {
     // UCI:  option name Threads type spin default 1 min 1 max 512
     // UCCI: option hashsize type spin min 16 max 4096 default 256
@@ -208,7 +212,7 @@ fn parse_option(line: &str) -> EngineOption {
     let mut i = 1;
     if tokens.get(1).is_some_and(|t| *t != "name" && *t != "type") {
         let mut parts = Vec::new();
-        while i < tokens.len() && !matches!(tokens[i], "type" | "default" | "min" | "max" | "var") {
+        while i < tokens.len() && !is_option_keyword(tokens[i]) {
             parts.push(tokens[i]);
             i += 1;
         }
@@ -219,9 +223,7 @@ fn parse_option(line: &str) -> EngineOption {
             "name" => {
                 i += 1;
                 let mut parts = Vec::new();
-                while i < tokens.len()
-                    && !matches!(tokens[i], "type" | "default" | "min" | "max" | "var")
-                {
+                while i < tokens.len() && !is_option_keyword(tokens[i]) {
                     parts.push(tokens[i]);
                     i += 1;
                 }
@@ -234,7 +236,15 @@ fn parse_option(line: &str) -> EngineOption {
             }
             "default" => {
                 i += 1;
-                default = tokens.get(i).map(|s| (*s).to_string());
+                let mut parts = Vec::new();
+                while i < tokens.len() && !is_option_keyword(tokens[i]) {
+                    parts.push(tokens[i]);
+                    i += 1;
+                }
+                if !parts.is_empty() {
+                    default = Some(parts.join(" "));
+                }
+                continue;
             }
             "min" => {
                 i += 1;
@@ -246,9 +256,15 @@ fn parse_option(line: &str) -> EngineOption {
             }
             "var" => {
                 i += 1;
-                if let Some(v) = tokens.get(i) {
-                    vars.push((*v).to_string());
+                let mut parts = Vec::new();
+                while i < tokens.len() && !is_option_keyword(tokens[i]) {
+                    parts.push(tokens[i]);
+                    i += 1;
                 }
+                if !parts.is_empty() {
+                    vars.push(parts.join(" "));
+                }
+                continue;
             }
             _ => {}
         }
@@ -358,6 +374,36 @@ mod tests {
                 assert_eq!(opt.opt_type, "combo");
                 assert_eq!(opt.vars, vec!["solid", "normal", "risky"]);
                 assert_eq!(opt.default.as_deref(), Some("normal"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_option_multi_word_default_and_var() {
+        let line = "option name Opening Book Path type string default /Users/Alice Smith/My Books/main book.bin";
+        match parse_line(line) {
+            EngineLine::Option(opt) => {
+                assert_eq!(opt.name, "Opening Book Path");
+                assert_eq!(opt.opt_type, "string");
+                assert_eq!(
+                    opt.default.as_deref(),
+                    Some("/Users/Alice Smith/My Books/main book.bin")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let combo = "option name Play Style type combo default Very Aggressive var Very Safe var Solid Balanced var Very Aggressive";
+        match parse_line(combo) {
+            EngineLine::Option(opt) => {
+                assert_eq!(opt.name, "Play Style");
+                assert_eq!(opt.opt_type, "combo");
+                assert_eq!(opt.default.as_deref(), Some("Very Aggressive"));
+                assert_eq!(
+                    opt.vars,
+                    vec!["Very Safe", "Solid Balanced", "Very Aggressive"]
+                );
             }
             other => panic!("{other:?}"),
         }

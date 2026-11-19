@@ -181,11 +181,8 @@ impl LinkState {
         let mut validated = cfg.clone();
         validated.validate();
         let path = Self::config_path(app)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let json = serde_json::to_string_pretty(&validated).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())?;
+        crate::download::atomic_write_bytes(&path, json.as_bytes())?;
 
         if let Ok(g) = self.runtime.lock() {
             if let Some(rt) = g.as_ref() {
@@ -284,8 +281,10 @@ impl LinkState {
             }
         }
 
+        let sessions_dir = Self::sessions_dir(&app)?;
+        prune_old_sessions(&sessions_dir, 9);
         let ts_slug = now_ms();
-        let session_dir = Self::sessions_dir(&app)?.join(format!("s_{ts_slug}"));
+        let session_dir = sessions_dir.join(format!("s_{ts_slug}"));
         let frames_dir = session_dir.join("frames");
         fs::create_dir_all(&frames_dir).map_err(|e| e.to_string())?;
         let events_log_path = session_dir.join("events.jsonl");
@@ -743,7 +742,12 @@ fn spawn_actor_thread(args: ActorArgs) -> JoinHandle<()> {
                             let _ = args.channel.send(ev);
                         }
                         Effect::PersistGame(draft) => {
-                            let _ = persist_linked_game(&args.app, &args.games_state, draft);
+                            if let Err(e) = persist_linked_game(&args.app, &args.games_state, draft)
+                            {
+                                let _ = args.channel.send(LinkEvent::Warning {
+                                    message: format!("保存连线棋谱失败：{e}"),
+                                });
+                            }
                         }
                         Effect::SaveDiagFrame { reason } => {
                             diag_counter += 1;
@@ -976,12 +980,14 @@ fn load_active_detector(app: &AppHandle) -> Option<Box<dyn DetectorBackend>> {
 }
 
 pub fn load_profile(app: &AppHandle, id: &str) -> Result<TargetProfile, String> {
+    let id = sanitize_id(id);
     let p = LinkState::profiles_dir(app)?.join(id).join("profile.json");
     let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 pub fn load_profile_templates(app: &AppHandle, id: &str) -> Result<Option<TemplateBank>, String> {
+    let id = sanitize_id(id);
     let dir = LinkState::profiles_dir(app)?.join(id).join("templates");
     if !dir.join("templates.json").is_file() {
         return Ok(None);
@@ -1006,10 +1012,13 @@ fn persist_linked_game(
     } else {
         "对手黑方"
     };
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("Site".to_string(), "象棋X 自动连线".to_string());
+    headers.insert("X-XiangqiX-Category".to_string(), "recent".to_string());
     let upsert = GameUpsert {
         id: None,
         uuid: None,
-        source: "link".to_string(),
+        source: "history".to_string(),
         origin: "xiangqix_link".to_string(),
         pinned: Some(false),
         red: Some(red.to_string()),
@@ -1019,7 +1028,7 @@ fn persist_linked_game(
         result: Some(draft.result),
         start_fen: Some(draft.start_fen),
         moves_uci: draft.moves_uci,
-        headers: None,
+        headers: Some(headers),
         review_json: None,
         tree_json: None,
     };
@@ -1086,5 +1095,60 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn prune_old_sessions(sessions_dir: &Path, keep: usize) {
+    let Ok(rd) = fs::read_dir(sessions_dir) else {
+        return;
+    };
+    let mut dirs: Vec<(u128, String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let p = entry.path();
+            if !p.is_dir() {
+                return None;
+            }
+            let name = p.file_name()?.to_str()?.to_string();
+            let rest = name.strip_prefix("s_")?;
+            let ts = rest.parse::<u128>().unwrap_or(0);
+            Some((ts, name, p))
+        })
+        .collect();
+    if dirs.len() <= keep {
+        return;
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let drop_count = dirs.len() - keep;
+    for (_, _, p) in dirs.into_iter().take(drop_count) {
+        let _ = fs::remove_dir_all(p);
+    }
+}
+
 #[allow(dead_code)]
 fn _unused_orient_check(_: Orientation, _: ScreenPx) {}
+
+#[cfg(test)]
+mod tests {
+    use super::prune_old_sessions;
+    use std::fs;
+
+    #[test]
+    fn prune_old_sessions_keeps_newest_only() {
+        let base = std::env::temp_dir().join(format!(
+            "xiangqix_sessions_prune_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("other_dir")).unwrap();
+        for ts in [100u64, 500, 200, 900, 300] {
+            fs::create_dir_all(base.join(format!("s_{ts}"))).unwrap();
+        }
+        prune_old_sessions(&base, 2);
+        assert!(base.join("other_dir").is_dir());
+        assert!(!base.join("s_100").exists());
+        assert!(!base.join("s_200").exists());
+        assert!(!base.join("s_300").exists());
+        assert!(base.join("s_500").is_dir());
+        assert!(base.join("s_900").is_dir());
+        let _ = fs::remove_dir_all(&base);
+    }
+}

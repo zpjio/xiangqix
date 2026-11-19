@@ -8,9 +8,7 @@
 const XOR_KEY: u8 = 0xA5;
 
 /// XOR-encoded ASCII for `xiangqix.com` (12 bytes).
-const ORIGIN_MARK_ENC: [u8; 12] = [
-    221, 204, 196, 203, 194, 212, 204, 221, 139, 198, 202, 200,
-];
+const ORIGIN_MARK_ENC: [u8; 12] = [221, 204, 196, 203, 194, 212, 204, 221, 139, 198, 202, 200];
 
 /// Keep the encoded mark in the binary even if LLVM folds the const path.
 #[used]
@@ -75,7 +73,10 @@ mod tests {
     #[test]
     fn zobrist_seed_matches_legacy_xiangqix_ascii() {
         assert_eq!(zobrist_seed(), LEGACY_ZOBRIST_SEED);
-        assert_eq!(zobrist_seed(), fold_origin_bytes(&decode_plain()) ^ FOLD_BALANCE);
+        assert_eq!(
+            zobrist_seed(),
+            fold_origin_bytes(&decode_plain()) ^ FOLD_BALANCE
+        );
     }
 
     #[test]

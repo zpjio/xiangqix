@@ -64,9 +64,16 @@ export interface GameLibraryModalProps {
   onClose: () => void;
   onTogglePositionSearchMode?: (active: boolean) => void;
   onLoadLibraryGameAtHit?: (hit: PositionSearchHit, applyMirror: boolean) => void;
+  onExportLibraryBackup?: () => Promise<{
+    gameCount: number;
+    folderCount: number;
+    mistakeCount: number;
+  }>;
   onRestoreLibraryBackup?: (
     games: LibraryGameItem[],
     strategy: LibraryBackupImportStrategy,
+    folders?: LibraryFolder[],
+    mistakeCards?: MistakeCardItem[],
   ) => Promise<{ addedCount: number; updatedCount: number }>;
   onBatchImportLibraryFiles?: (
     files: File[],
@@ -103,6 +110,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   onClose,
   onTogglePositionSearchMode,
   onLoadLibraryGameAtHit,
+  onExportLibraryBackup,
   onRestoreLibraryBackup,
   onBatchImportLibraryFiles,
   onCreateLibraryFolder,
@@ -130,6 +138,8 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   const [libSaveToast, setLibSaveToast] = useState(false);
   const [pendingLibBackup, setPendingLibBackup] = useState<{
     games: LibraryGameItem[];
+    folders?: LibraryFolder[];
+    mistakeCards?: MistakeCardItem[];
     fileName: string;
   } | null>(null);
   const [libBackupNotice, setLibBackupNotice] = useState<string | null>(null);
@@ -508,7 +518,14 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   if (!file) return;
                   const outcome = await parseImportedGameFile(file);
                   if (outcome.kind === 'library-backup') {
-                    setPendingLibBackup({ games: outcome.games, fileName: outcome.fileName });
+                    setPendingLibBackup({
+                      games: outcome.games,
+                      ...(outcome.folders !== undefined ? { folders: outcome.folders } : {}),
+                      ...(outcome.mistakeCards !== undefined
+                        ? { mistakeCards: outcome.mistakeCards }
+                        : {}),
+                      fileName: outcome.fileName,
+                    });
                     setLibBackupNotice(null);
                   } else if (outcome.kind === 'error') {
                     setLibBackupNotice(outcome.error);
@@ -552,9 +569,18 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   role="menuitem"
                   onClick={() => {
                     setDataMenuOpen(false);
-                    downloadLibraryBackupJson(libraryGames);
-                    setLibBackupNotice(`已导出全库备份 (${libraryGames.length} 局)`);
-                    scheduleFeedbackReset(() => setLibBackupNotice(null), 2400);
+                    if (onExportLibraryBackup) {
+                      void onExportLibraryBackup().then((stats) => {
+                        setLibBackupNotice(
+                          `已导出全库备份 (${stats.gameCount} 局 / ${stats.folderCount} 专题 / ${stats.mistakeCount} 错题)`,
+                        );
+                        scheduleFeedbackReset(() => setLibBackupNotice(null), 2600);
+                      });
+                    } else {
+                      downloadLibraryBackupJson(libraryGames, libraryFolders, mistakeCards);
+                      setLibBackupNotice(`已导出全库备份 (${libraryGames.length} 局)`);
+                      scheduleFeedbackReset(() => setLibBackupNotice(null), 2400);
+                    }
                   }}
                   className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
                 >
@@ -632,7 +658,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                             setBookmarks(refreshed);
                             if (onRefreshLibrary) await onRefreshLibrary();
                             setLibBackupNotice(
-                              `跨设备同步合并完成：新增 ${sum.insertedGames} / 更新 ${sum.updatedGames} / 冲突副本 ${sum.conflictsPreserved} / 收藏 ${sum.upsertedBookmarks}`,
+                              `跨设备同步合并完成：新增 ${sum.insertedGames} / 更新 ${sum.updatedGames} / 冲突副本 ${sum.conflictsPreserved} / 收藏 ${sum.upsertedBookmarks} / 专题 ${sum.upsertedFolders ?? 0} / 错题 ${sum.upsertedMistakeCards ?? 0}`,
                             );
                           })
                           .catch((e) => setLibBackupNotice(String(e)));
@@ -705,7 +731,12 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
               type="button"
               onClick={() => {
                 void (async () => {
-                  const res = await onRestoreLibraryBackup(pendingLibBackup.games, 'merge');
+                  const res = await onRestoreLibraryBackup(
+                    pendingLibBackup.games,
+                    'merge',
+                    pendingLibBackup.folders,
+                    pendingLibBackup.mistakeCards,
+                  );
                   setPendingLibBackup(null);
                   setLibBackupNotice(`已合并备份：新增 ${res.addedCount} 局，更新 ${res.updatedCount} 局`);
                 })();
@@ -718,7 +749,12 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
               type="button"
               onClick={() => {
                 void (async () => {
-                  const res = await onRestoreLibraryBackup(pendingLibBackup.games, 'replace');
+                  const res = await onRestoreLibraryBackup(
+                    pendingLibBackup.games,
+                    'replace',
+                    pendingLibBackup.folders,
+                    pendingLibBackup.mistakeCards,
+                  );
                   setPendingLibBackup(null);
                   setLibBackupNotice(`已替换本地棋谱库，共载入 ${res.addedCount} 局`);
                 })();

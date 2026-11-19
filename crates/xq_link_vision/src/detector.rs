@@ -232,18 +232,26 @@ mod tract_impl {
             }
             let dim = self.input_dim;
             let scale = (dim as f32 / frame.width as f32).min(dim as f32 / frame.height as f32);
-            let rw = ((frame.width as f32 * scale).round() as u32).max(1);
-            let rh = ((frame.height as f32 * scale).round() as u32).max(1);
-            let pad_x = (dim as u32 - rw) / 2;
-            let pad_y = (dim as u32 - rh) / 2;
+            let rw = ((frame.width as f32 * scale).round() as u32).clamp(1, dim as u32);
+            let rh = ((frame.height as f32 * scale).round() as u32).clamp(1, dim as u32);
+            let pad_x = (dim as u32).saturating_sub(rw) / 2;
+            let pad_y = (dim as u32).saturating_sub(rh) / 2;
 
             let resized = frame.resize_bilinear(rw, rh);
             let mut tensor_data = vec![114.0f32 / 255.0; 3 * dim * dim];
             let plane = dim * dim;
             for y in 0..rh as usize {
+                let y_dst = y + pad_y as usize;
+                if y_dst >= dim {
+                    continue;
+                }
                 for x in 0..rw as usize {
+                    let x_dst = x + pad_x as usize;
+                    if x_dst >= dim {
+                        continue;
+                    }
                     let src_idx = (y * rw as usize + x) * 4;
-                    let dst_idx = (y + pad_y as usize) * dim + (x + pad_x as usize);
+                    let dst_idx = y_dst * dim + x_dst;
                     tensor_data[dst_idx] = resized.data[src_idx] as f32 / 255.0;
                     tensor_data[plane + dst_idx] = resized.data[src_idx + 1] as f32 / 255.0;
                     tensor_data[2 * plane + dst_idx] = resized.data[src_idx + 2] as f32 / 255.0;
@@ -310,6 +318,15 @@ mod tract_impl {
         if shape[1] >= 19 && shape[1] <= 32 && shape[2] > shape[1] {
             let attrs = shape[1];
             let n_boxes = shape[2];
+            let Some(expected) = shape[0]
+                .checked_mul(attrs)
+                .and_then(|v| v.checked_mul(n_boxes))
+            else {
+                return dets;
+            };
+            if data.len() < expected || expected == 0 {
+                return dets;
+            }
             let classes = (attrs - 4).min(15);
             for i in 0..n_boxes {
                 let mut best_c = 0usize;
@@ -346,6 +363,15 @@ mod tract_impl {
             // Layout B: [1, N, 5+C] (YOLOv5 style)
             let n_boxes = shape[1];
             let attrs = shape[2];
+            let Some(expected) = shape[0]
+                .checked_mul(n_boxes)
+                .and_then(|v| v.checked_mul(attrs))
+            else {
+                return dets;
+            };
+            if data.len() < expected || expected == 0 {
+                return dets;
+            }
             let classes = (attrs - 5).min(15);
             for i in 0..n_boxes {
                 let row = &data[i * attrs..(i + 1) * attrs];
@@ -408,6 +434,42 @@ mod tract_impl {
             y1,
             x2,
             y2,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parse_yolo_output_ignores_truncated_tensors_without_panicking() {
+            // Layout A: claims [1, 19, 100] = 1900 floats, but slice only has 10 floats
+            let truncated = vec![0.9f32; 10];
+            assert!(parse_yolo_output(
+                &truncated,
+                &[1, 19, 100],
+                0.25,
+                1.0,
+                0.0,
+                0.0,
+                416.0,
+                416.0
+            )
+            .is_empty());
+
+            // Layout B: claims [1, 50, 20] = 1000 floats, but slice only has 20 floats
+            let truncated_b = vec![0.9f32; 20];
+            assert!(parse_yolo_output(
+                &truncated_b,
+                &[1, 50, 20],
+                0.25,
+                1.0,
+                0.0,
+                0.0,
+                416.0,
+                416.0
+            )
+            .is_empty());
         }
     }
 }

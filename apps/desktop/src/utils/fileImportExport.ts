@@ -5,7 +5,9 @@ import {
   GameMetadata,
   LibraryBackupBundle,
   LibraryBackupImportStrategy,
+  LibraryFolder,
   LibraryGameItem,
+  MistakeCardItem,
   MoveRecord,
   ParsedImportSession,
   Piece,
@@ -433,18 +435,28 @@ export function parseXqfBufferToSession(
 }
 
 // ==================== 3. 棋谱库全量 JSON 备份导出与校验合并 ====================
-export function buildLibraryBackupBundle(games: LibraryGameItem[]): LibraryBackupBundle {
+export function buildLibraryBackupBundle(
+  games: LibraryGameItem[],
+  folders?: LibraryFolder[],
+  mistakeCards?: MistakeCardItem[],
+): LibraryBackupBundle {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     app: 'xiangqix',
     exportedAt: new Date().toISOString(),
     games,
+    ...(Array.isArray(folders) ? { folders } : {}),
+    ...(Array.isArray(mistakeCards) ? { mistakeCards } : {}),
   };
 }
 
-export function downloadLibraryBackupJson(games: LibraryGameItem[]): void {
+export function downloadLibraryBackupJson(
+  games: LibraryGameItem[],
+  folders?: LibraryFolder[],
+  mistakeCards?: MistakeCardItem[],
+): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  const bundle = buildLibraryBackupBundle(games);
+  const bundle = buildLibraryBackupBundle(games, folders, mistakeCards);
   const json = JSON.stringify(bundle, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -597,12 +609,90 @@ function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
     ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
     ...(item.deletedAt !== undefined ? { deletedAt: item.deletedAt } : {}),
     ...(item.syncStatus ? { syncStatus: item.syncStatus } : {}),
+    ...(typeof item.reviewJson === 'string' && item.reviewJson.trim()
+      ? { reviewJson: item.reviewJson }
+      : {}),
+    ...(typeof item.uuid === 'string' && item.uuid.trim()
+      ? { uuid: item.uuid.trim() }
+      : {}),
   };
 }
 
-export function parseLibraryBackupText(
-  jsonText: string
-): { games: LibraryGameItem[]; error?: string } {
+function sanitizeImportedFolder(raw: unknown): LibraryFolder | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const f = raw as Partial<LibraryFolder>;
+  if (typeof f.id !== 'string' || !f.id.trim()) return null;
+  if (typeof f.name !== 'string' || !f.name.trim()) return null;
+  const nowIso = new Date().toISOString();
+  return {
+    id: f.id.trim().slice(0, 64),
+    name: f.name.trim().slice(0, 40),
+    kind: f.kind === 'system' ? 'system' : 'custom',
+    parentId: typeof f.parentId === 'string' ? f.parentId : null,
+    createdAt: typeof f.createdAt === 'string' ? f.createdAt : nowIso,
+    updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : nowIso,
+    ...(f.deletedAt !== undefined ? { deletedAt: f.deletedAt } : {}),
+    ...(f.syncStatus ? { syncStatus: f.syncStatus } : {}),
+  };
+}
+
+function sanitizeImportedMistakeCard(raw: unknown): MistakeCardItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Partial<MistakeCardItem>;
+  if (typeof c.id !== 'string' || !c.id.trim()) return null;
+  if (typeof c.fen !== 'string' || !parseFenToPieces(c.fen)) return null;
+  if (
+    !c.wrongMove?.from ||
+    !c.wrongMove?.to ||
+    !c.bestMove?.from ||
+    !c.bestMove?.to ||
+    !Number.isInteger(c.wrongMove.from.row) ||
+    !Number.isInteger(c.wrongMove.from.col) ||
+    !Number.isInteger(c.wrongMove.to.row) ||
+    !Number.isInteger(c.wrongMove.to.col) ||
+    !Number.isInteger(c.bestMove.from.row) ||
+    !Number.isInteger(c.bestMove.from.col) ||
+    !Number.isInteger(c.bestMove.to.row) ||
+    !Number.isInteger(c.bestMove.to.col)
+  ) {
+    return null;
+  }
+  const nowIso = new Date().toISOString();
+  return {
+    id: c.id.trim(),
+    sourceGameId: c.sourceGameId ?? null,
+    sourceLabel: typeof c.sourceLabel === 'string' ? c.sourceLabel.slice(0, 120) : '备份恢复错题',
+    fen: c.fen,
+    wrongMove: {
+      from: c.wrongMove.from,
+      to: c.wrongMove.to,
+      notation: typeof c.wrongMove.notation === 'string' ? c.wrongMove.notation.slice(0, 16) : '',
+    },
+    bestMove: {
+      from: c.bestMove.from,
+      to: c.bestMove.to,
+      notation: typeof c.bestMove.notation === 'string' ? c.bestMove.notation.slice(0, 16) : '',
+    },
+    quality: c.quality === '败' ? '败' : '缓',
+    scoreDrop: typeof c.scoreDrop === 'number' && Number.isFinite(c.scoreDrop) ? c.scoreDrop : 0,
+    openingTag: typeof c.openingTag === 'string' ? c.openingTag.slice(0, 64) : '未分类',
+    ...(typeof c.comment === 'string' ? { comment: c.comment.slice(0, 500) } : {}),
+    reviewCount: typeof c.reviewCount === 'number' && c.reviewCount >= 0 ? c.reviewCount : 0,
+    mastered: Boolean(c.mastered),
+    lastReviewedAt: typeof c.lastReviewedAt === 'string' ? c.lastReviewedAt : null,
+    createdAt: typeof c.createdAt === 'string' ? c.createdAt : nowIso,
+    updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : nowIso,
+    ...(c.deletedAt !== undefined ? { deletedAt: c.deletedAt } : {}),
+    ...(c.syncStatus ? { syncStatus: c.syncStatus } : {}),
+  };
+}
+
+export function parseLibraryBackupText(jsonText: string): {
+  games: LibraryGameItem[];
+  folders?: LibraryFolder[];
+  mistakeCards?: MistakeCardItem[];
+  error?: string;
+} {
   try {
     const parsed = JSON.parse(jsonText) as Partial<LibraryBackupBundle> | unknown[];
     const rawList = Array.isArray(parsed)
@@ -616,10 +706,31 @@ export function parseLibraryBackupText(
     const clean = rawList
       .map(sanitizeImportedLibraryItem)
       .filter((x): x is LibraryGameItem => x !== null);
-    if (clean.length === 0) {
-      return { games: [], error: '备份文件中未包含任何合法棋谱条目。' };
+    const cleanFolders =
+      !Array.isArray(parsed) && parsed && Array.isArray(parsed.folders)
+        ? parsed.folders
+            .map(sanitizeImportedFolder)
+            .filter((x): x is LibraryFolder => x !== null)
+        : undefined;
+    const cleanMistakeCards =
+      !Array.isArray(parsed) && parsed && Array.isArray(parsed.mistakeCards)
+        ? parsed.mistakeCards
+            .map(sanitizeImportedMistakeCard)
+            .filter((x): x is MistakeCardItem => x !== null)
+        : undefined;
+
+    if (
+      clean.length === 0 &&
+      (!cleanFolders || cleanFolders.length === 0) &&
+      (!cleanMistakeCards || cleanMistakeCards.length === 0)
+    ) {
+      return { games: [], error: '备份文件中未包含任何合法棋谱、专题或错题条目。' };
     }
-    return { games: clean };
+    return {
+      games: clean,
+      ...(cleanFolders !== undefined ? { folders: cleanFolders } : {}),
+      ...(cleanMistakeCards !== undefined ? { mistakeCards: cleanMistakeCards } : {}),
+    };
   } catch {
     return { games: [], error: 'JSON 语法解析失败，请检查备份文件是否完整。' };
   }
@@ -664,7 +775,13 @@ export function mergeLibraryBackupGames(
 // ==================== 4. 统一本地文件解析分发入口 ====================
 export type ImportedFileOutcome =
   | { kind: 'session'; session: ParsedImportSession; rawText?: string }
-  | { kind: 'library-backup'; games: LibraryGameItem[]; fileName: string }
+  | {
+      kind: 'library-backup';
+      games: LibraryGameItem[];
+      folders?: LibraryFolder[];
+      mistakeCards?: MistakeCardItem[];
+      fileName: string;
+    }
   | { kind: 'error'; error: string };
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -691,11 +808,17 @@ export async function parseImportedGameFile(file: File): Promise<ImportedFileOut
     const text = decodeBytesSmart(new Uint8Array(buffer));
 
     if (nameLower.endsWith('.json')) {
-      const { games, error } = parseLibraryBackupText(text);
-      if (error || games.length === 0) {
+      const { games, folders, mistakeCards, error } = parseLibraryBackupText(text);
+      if (error || (games.length === 0 && !folders?.length && !mistakeCards?.length)) {
         return { kind: 'error', error: error || '备份包为空。' };
       }
-      return { kind: 'library-backup', games, fileName: file.name };
+      return {
+        kind: 'library-backup',
+        games,
+        ...(folders !== undefined ? { folders } : {}),
+        ...(mistakeCards !== undefined ? { mistakeCards } : {}),
+        fileName: file.name,
+      };
     }
 
     // 尝试纯 FEN 单行导入 (.fen 或包含合法 FEN 的 .txt)

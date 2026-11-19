@@ -48,6 +48,7 @@ export interface UseEngineControllerParams {
   turn: Camp;
   deferredPieces: Piece[];
   deferredTurn: Camp;
+  linkActive?: boolean;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
   setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
   setStudyMoveTree: React.Dispatch<React.SetStateAction<MoveTreeState>>;
@@ -62,6 +63,7 @@ export function useEngineController({
   turn,
   deferredPieces,
   deferredTurn,
+  linkActive = false,
   setMainMoves,
   setVariationMoves,
   setStudyMoveTree,
@@ -372,7 +374,8 @@ export function useEngineController({
       threads: Number.isFinite(parsedT) && parsedT > 0 ? parsedT : null,
       hashMb: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
       splitOnDual: splitDualResources,
-      dualActive: compareMode && isAnalyzing && workspace === 'study' && bothEnginesReady,
+      dualActive:
+        compareMode && isAnalyzing && workspace === 'study' && bothEnginesReady && !linkActive,
     });
   }, [
     engineThreads,
@@ -382,6 +385,7 @@ export function useEngineController({
     isAnalyzing,
     workspace,
     bothEnginesReady,
+    linkActive,
   ]);
 
   // Configure & warm-start secondary engine when path or protocol preference changes
@@ -423,7 +427,7 @@ export function useEngineController({
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
-    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study') {
+    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study' || linkActive) {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
       resetEngineTelemetry('primary');
@@ -505,6 +509,7 @@ export function useEngineController({
     engineStatus,
     isAnalyzing,
     workspace,
+    linkActive,
     deferredPieces,
     deferredTurn,
     multiPvCount,
@@ -516,16 +521,16 @@ export function useEngineController({
   ]);
 
   useEffect(() => {
-    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study') return;
+    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study' || linkActive) return;
     const timer = window.setInterval(() => {
       patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isAnalyzing, engineStatus, workspace]);
+  }, [isAnalyzing, engineStatus, workspace, linkActive]);
 
   // Secondary compare stream
   useEffect(() => {
-    if (!compareMode || !isAnalyzing || workspace !== 'study' || !secondaryStarted) {
+    if (!compareMode || !isAnalyzing || workspace !== 'study' || !secondaryStarted || linkActive) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
       void stopSecondaryLiveAnalysis();
@@ -584,6 +589,7 @@ export function useEngineController({
     isAnalyzing,
     workspace,
     secondaryStarted,
+    linkActive,
     deferredPieces,
     deferredTurn,
     multiPvCount,

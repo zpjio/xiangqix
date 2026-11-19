@@ -181,7 +181,6 @@ export interface UseLinkControllerParams {
   setFlipped: React.Dispatch<React.SetStateAction<boolean>>;
   setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
   setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceMode>>;
-  setIsAnalyzing: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 export function useLinkController({
@@ -198,7 +197,6 @@ export function useLinkController({
   setFlipped,
   setStatusMessage,
   setWorkspace,
-  setIsAnalyzing,
 }: UseLinkControllerParams) {
   const [uiState, dispatch] = useReducer(linkReducer, initialLinkUiState);
   const [config, setConfig] = useState<LinkConfig>(defaultLinkConfig);
@@ -368,7 +366,6 @@ export function useLinkController({
         dispatch({ type: 'set_autoplay_confirmed', confirmed: true });
       }
       setWorkspace('study');
-      setIsAnalyzing(true);
       setStatusMessage(
         preConfirmedAutoplay
           ? `已开启连线（自动走棋已确认）：${label}`
@@ -380,7 +377,6 @@ export function useLinkController({
       config.mode,
       handleLinkEvent,
       setWorkspace,
-      setIsAnalyzing,
       setStatusMessage,
       setHintArrow,
     ],

@@ -137,6 +137,8 @@ pub struct EngineState {
     pub budget: Mutex<ResourceBudget>,
     pub dual_active: AtomicBool,
     pub last_was_split: AtomicBool,
+    /// Bumped to cancel in-flight whole-game review loops.
+    pub review_gen: AtomicU64,
 }
 
 impl Default for EngineState {
@@ -147,6 +149,7 @@ impl Default for EngineState {
             budget: Mutex::new(ResourceBudget::default()),
             dual_active: AtomicBool::new(false),
             last_was_split: AtomicBool::new(false),
+            review_gen: AtomicU64::new(0),
         }
     }
 }
@@ -229,6 +232,7 @@ impl EngineState {
 
     /// Gracefully stop and quit all running engine child processes (used on app exit).
     pub fn shutdown_all(&self) {
+        self.review_gen.fetch_add(1, Ordering::SeqCst);
         self.primary.shutdown();
         self.secondary.shutdown();
     }
@@ -695,20 +699,22 @@ pub async fn engine_set_resource_budget(
 }
 
 #[tauri::command]
-pub fn engine_pick_binary() -> Result<Option<String>, String> {
-    let picked = rfd::FileDialog::new()
+pub async fn engine_pick_binary() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
         .set_title("选择 UCI / UCCI 引擎可执行文件")
-        .pick_file();
-    Ok(picked.map(|p| p.display().to_string()))
+        .pick_file()
+        .await;
+    Ok(picked.map(|p| p.path().display().to_string()))
 }
 
 #[tauri::command]
-pub fn engine_pick_eval_file() -> Result<Option<String>, String> {
-    let picked = rfd::FileDialog::new()
+pub async fn engine_pick_eval_file() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
         .set_title("选择 NNUE / EvalFile")
         .add_filter("NNUE", &["nnue"])
-        .pick_file();
-    Ok(picked.map(|p| p.display().to_string()))
+        .pick_file()
+        .await;
+    Ok(picked.map(|p| p.path().display().to_string()))
 }
 
 #[tauri::command]
@@ -893,6 +899,7 @@ fn start_slot_stream(
     opts: AnalyzeOpts,
     channel: Option<Channel<EngineChannelEvent>>,
 ) -> Result<u64, String> {
+    Position::from_fen(&opts.fen)?;
     ensure_slot(&state_arc, id)?;
     let slot = state_arc.slot(id);
     let default_multipv = match id {
@@ -951,6 +958,9 @@ fn start_slot_stream(
 }
 
 fn stop_slot(state_arc: &EngineState, id: SlotId) -> Result<(), String> {
+    if id == SlotId::Primary {
+        state_arc.review_gen.fetch_add(1, Ordering::SeqCst);
+    }
     let slot = state_arc.slot(id);
     slot.stream_gen.fetch_add(1, Ordering::SeqCst);
     stop_ctrl(&slot.ctrl);
@@ -969,6 +979,7 @@ pub async fn engine_analyze(
 ) -> Result<AnalysisResultDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        Position::from_fen(&opts.fen)?;
         let slot = state_arc.slot(SlotId::Primary);
         slot.stream_gen.fetch_add(1, Ordering::SeqCst);
         stop_ctrl(&slot.ctrl);
@@ -1075,6 +1086,7 @@ pub async fn engine_stop(state: State<'_, Arc<EngineState>>) -> Result<(), Strin
 pub async fn engine_new_game(state: State<'_, Arc<EngineState>>) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        state_arc.review_gen.fetch_add(1, Ordering::SeqCst);
         for id in [SlotId::Primary, SlotId::Secondary] {
             let slot = state_arc.slot(id);
             slot.stream_gen.fetch_add(1, Ordering::SeqCst);
@@ -1416,6 +1428,7 @@ pub async fn engine_review_game_channel(
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let my_review_gen = state_arc.review_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let fen = args
             .start_fen
             .clone()
@@ -1426,18 +1439,27 @@ pub async fn engine_review_game_channel(
         let mut done = 0usize;
 
         for ply in (0..total).rev() {
+            if state_arc.review_gen.load(Ordering::SeqCst) != my_review_gen {
+                return Ok(());
+            }
             let mut single = args.opts.clone();
             single.fen = fens[ply].clone();
             single.new_game = done == 0;
             let result = match analyze_fen_blocking(&state_arc, &single) {
                 Ok(result) => result,
                 Err(message) => {
+                    if state_arc.review_gen.load(Ordering::SeqCst) != my_review_gen {
+                        return Ok(());
+                    }
                     let _ = on_event.send(ReviewGameChannelEvent::Error(ReviewGameErrorDto {
                         message,
                     }));
                     return Ok(());
                 }
             };
+            if state_arc.review_gen.load(Ordering::SeqCst) != my_review_gen {
+                return Ok(());
+            }
             done += 1;
             let line = result.lines.first();
             let score_cp = line.map(|l| l.score_cp).unwrap_or(0);
@@ -1454,17 +1476,24 @@ pub async fn engine_review_game_channel(
             } else {
                 None
             };
-            let _ = on_event.send(ReviewGameChannelEvent::Progress(ReviewGameProgressDto {
-                ply,
-                total_plies: total,
-                red_cp,
-                score_cp,
-                bestmove: result.bestmove,
-                depth,
-                eta_ms,
-            }));
+            if on_event
+                .send(ReviewGameChannelEvent::Progress(ReviewGameProgressDto {
+                    ply,
+                    total_plies: total,
+                    red_cp,
+                    score_cp,
+                    bestmove: result.bestmove,
+                    depth,
+                    eta_ms,
+                }))
+                .is_err()
+            {
+                return Ok(());
+            }
         }
-        let _ = on_event.send(ReviewGameChannelEvent::Done);
+        if state_arc.review_gen.load(Ordering::SeqCst) == my_review_gen {
+            let _ = on_event.send(ReviewGameChannelEvent::Done);
+        }
         Ok(())
     })
     .await
@@ -1486,8 +1515,9 @@ fn rules_replay_all_internal(start_fen: &str, moves: &[String]) -> Result<Vec<St
 #[tauri::command]
 pub async fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQueryResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let pos = Position::from_fen(&fen)?;
         let base = addr.unwrap_or_else(|| DEFAULT_CLOUD_ADDR.to_string());
-        query_board_at(&base, &fen)
+        query_board_at(&base, &pos.to_fen())
     })
     .await
     .map_err(|e| format!("云库查询任务失败：{e}"))?

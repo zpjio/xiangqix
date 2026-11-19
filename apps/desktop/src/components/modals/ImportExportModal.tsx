@@ -19,7 +19,9 @@ import type {
   Camp,
   GameMetadata,
   LibraryBackupImportStrategy,
+  LibraryFolder,
   LibraryGameItem,
+  MistakeCardItem,
   MoveRecord,
   MoveTreeState,
   ParsedImportSession,
@@ -79,6 +81,8 @@ export interface ImportExportModalProps {
   onRestoreLibraryBackup?: (
     games: LibraryGameItem[],
     strategy: LibraryBackupImportStrategy,
+    folders?: LibraryFolder[],
+    mistakeCards?: MistakeCardItem[],
   ) => Promise<{ addedCount: number; updatedCount: number }>;
   onStatus?: (msg: string) => void;
 }
@@ -129,6 +133,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [pendingXqfSession, setPendingXqfSession] = useState<ParsedImportSession | null>(null);
   const [pendingBackupFromImport, setPendingBackupFromImport] = useState<{
     games: LibraryGameItem[];
+    folders?: LibraryFolder[];
+    mistakeCards?: MistakeCardItem[];
     fileName: string;
   } | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
@@ -164,7 +170,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       return;
     }
     if (outcome.kind === 'library-backup') {
-      setPendingBackupFromImport({ games: outcome.games, fileName: outcome.fileName });
+      setPendingBackupFromImport({
+        games: outcome.games,
+        ...(outcome.folders !== undefined ? { folders: outcome.folders } : {}),
+        ...(outcome.mistakeCards !== undefined ? { mistakeCards: outcome.mistakeCards } : {}),
+        fileName: outcome.fileName,
+      });
       return;
     }
     if (outcome.session.format === 'xqf') {
@@ -749,7 +760,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       type="button"
                       onClick={() => {
                         void (async () => {
-                          await onRestoreLibraryBackup(pendingBackupFromImport.games, 'merge');
+                          await onRestoreLibraryBackup(
+                            pendingBackupFromImport.games,
+                            'merge',
+                            pendingBackupFromImport.folders,
+                            pendingBackupFromImport.mistakeCards,
+                          );
                           setPendingBackupFromImport(null);
                           onOpenModal('library');
                         })();
@@ -762,7 +778,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       type="button"
                       onClick={() => {
                         void (async () => {
-                          await onRestoreLibraryBackup(pendingBackupFromImport.games, 'replace');
+                          await onRestoreLibraryBackup(
+                            pendingBackupFromImport.games,
+                            'replace',
+                            pendingBackupFromImport.folders,
+                            pendingBackupFromImport.mistakeCards,
+                          );
                           setPendingBackupFromImport(null);
                           onOpenModal('library');
                         })();

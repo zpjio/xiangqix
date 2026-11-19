@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_STUDY_METADATA } from '../constants/xiangqiConstants';
 import { countMatchingLibraryGames, lookupOpeningBookMatch } from '../data/openingBook';
-import { gamesOpeningStats, gamesSearchPosition, isTauriRuntime } from '../engineBridge';
+import {
+  gamesOpeningStats,
+  gamesSearchPosition,
+  isTauriRuntime,
+  libraryListMistakeCards,
+  libraryReplaceMistakeCards,
+} from '../engineBridge';
 import type { GameReviewRuntime } from '../gameReview';
 import type { StudySnapshot } from '../studySession';
 import type {
@@ -118,10 +124,57 @@ export function useOpeningAndMistakesController({
   );
   const [mistakeDrillState, setMistakeDrillState] = useState<MistakeDrillState | null>(null);
   const [lectureSpoilerMask, setLectureSpoilerMask] = useState<boolean>(false);
+  const mistakeSqliteReadyRef = useRef(false);
+  const skipNextMistakeDbSyncRef = useRef(false);
+
+  const refreshMistakeCards = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const rows = await libraryListMistakeCards();
+      const parsed: MistakeCardItem[] = [];
+      for (const row of rows) {
+        try {
+          const item = JSON.parse(row.payloadJson) as MistakeCardItem;
+          if (item && typeof item.id === 'string') parsed.push(item);
+        } catch {
+          /* skip malformed row */
+        }
+      }
+      const migrated =
+        typeof window !== 'undefined' &&
+        window.localStorage.getItem('xiangqix_sqlite_v4_migrated') === '1';
+      if (parsed.length > 0 || migrated) {
+        skipNextMistakeDbSyncRef.current = true;
+        setMistakeCards(parsed);
+      }
+      mistakeSqliteReadyRef.current = true;
+    } catch {
+      mistakeSqliteReadyRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem('xiangqix_sqlite_v4_migrated') === '1'
+    ) {
+      void refreshMistakeCards();
+    }
+  }, [refreshMistakeCards]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       writeStoredMistakeCards(mistakeCards);
+      if (isTauriRuntime() && mistakeSqliteReadyRef.current) {
+        if (skipNextMistakeDbSyncRef.current) {
+          skipNextMistakeDbSyncRef.current = false;
+          return;
+        }
+        void libraryReplaceMistakeCards(
+          mistakeCards.map((c) => ({ id: c.id, payloadJson: JSON.stringify(c) })),
+        );
+      }
     }, 300);
     return () => window.clearTimeout(timer);
   }, [mistakeCards]);
@@ -827,6 +880,8 @@ export function useOpeningAndMistakesController({
     personalOpeningResult,
     externalOpeningResult,
     mistakeCards,
+    setMistakeCards,
+    refreshMistakeCards,
     mistakeDrillState,
     setMistakeDrillState,
     activeDrillCard,

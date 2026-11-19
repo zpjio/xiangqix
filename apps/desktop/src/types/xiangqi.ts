@@ -134,6 +134,7 @@ export interface MultiPVLine {
   depth: number;
   /** UCI seldepth for the same search, when the engine reports it. */
   selDepth?: number;
+  /** Red-advantage evaluation in pawns (`rawCp / 100` from Red's perspective; legacy property name kept for compatibility). */
   scoreCp: number;
   mate?: number;
   nps: number; // kN/s
@@ -319,10 +320,12 @@ export interface ParsedImportSession {
 }
 
 export interface LibraryBackupBundle {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   app: 'xiangqix';
   exportedAt: string;
   games: LibraryGameItem[];
+  folders?: LibraryFolder[];
+  mistakeCards?: MistakeCardItem[];
 }
 
 export type LibraryBackupImportStrategy = 'merge' | 'replace';

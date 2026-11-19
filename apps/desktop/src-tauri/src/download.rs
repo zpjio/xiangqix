@@ -82,3 +82,74 @@ pub fn verify_sha256(path: &Path, expect_hex: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+static ATOMIC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Atomically writes `data` to `path` via a same-directory temporary file,
+/// `sync_all`, and cross-platform `rename`.
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Err(err) = fs::rename(&tmp, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(err2) = fs::rename(&tmp, path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("原子替换文件失败：{err2}"));
+            }
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("原子替换文件失败：{err}"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("原子替换文件失败：{err}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::atomic_write_bytes;
+
+    #[test]
+    fn atomic_write_creates_and_replaces_without_leftover_temps() {
+        let base = std::env::temp_dir().join(format!(
+            "xiangqix_atomic_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let target = base.join("nested").join("config.json");
+        let _ = std::fs::remove_dir_all(&base);
+
+        atomic_write_bytes(&target, b"{\"v\":1}").expect("first write");
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}");
+
+        atomic_write_bytes(&target, b"{\"v\":2}").expect("overwrite");
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2}");
+
+        let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

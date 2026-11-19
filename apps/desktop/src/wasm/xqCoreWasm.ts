@@ -45,12 +45,25 @@ interface XqWasmExports {
   ) => bigint;
 }
 
+export interface XqWasmStatus {
+  ready: boolean;
+  lastError: string | null;
+}
+
 let instanceExports: XqWasmExports | null = null;
 let initPromise: Promise<boolean> | null = null;
 let lastInitError: string | null = null;
+const statusListeners = new Set<(status: XqWasmStatus) => void>();
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+function notifyStatusListeners() {
+  const status = getXqWasmStatus();
+  for (const listener of statusListeners) {
+    listener(status);
+  }
+}
 
 function recordInitFailure(err: unknown): false {
   lastInitError = err instanceof Error ? err.message : String(err);
@@ -58,13 +71,24 @@ function recordInitFailure(err: unknown): false {
   if (env?.DEV) {
     console.warn('[xq_wasm] initialization failed, using TS fallback:', lastInitError);
   }
+  notifyStatusListeners();
   return false;
 }
 
-export function getXqWasmStatus(): { ready: boolean; lastError: string | null } {
+export function getXqWasmStatus(): XqWasmStatus {
   return {
     ready: instanceExports !== null,
     lastError: lastInitError,
+  };
+}
+
+export function subscribeXqWasmStatus(
+  listener: (status: XqWasmStatus) => void,
+): () => void {
+  statusListeners.add(listener);
+  listener(getXqWasmStatus());
+  return () => {
+    statusListeners.delete(listener);
   };
 }
 
@@ -80,6 +104,7 @@ function bindInstance(inst: WebAssembly.Instance): boolean {
   }
   instanceExports = exp as XqWasmExports;
   lastInitError = null;
+  notifyStatusListeners();
   return true;
 }
 
