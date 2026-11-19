@@ -201,6 +201,15 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
             >
               重新分析
             </button>
+          ) : moves.length >= 1 && !engineUnavailable ? (
+            <button
+              type="button"
+              onClick={onStartReview}
+              title="对当前主线启动整局棋谱分析"
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+            >
+              开始棋谱分析
+            </button>
           ) : null}
         </div>
       </div>

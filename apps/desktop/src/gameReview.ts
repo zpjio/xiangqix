@@ -470,6 +470,7 @@ export type RunGameReviewArgs = {
     donePlies: number;
     totalPlies: number;
     evals: (PlyEval | null)[];
+    etaMs?: number | null;
   }) => void;
 };
 
@@ -510,10 +511,13 @@ export async function runGameReviewViaChannel(
         bestmove: ev.bestmove || undefined,
         depth: ev.depth,
       };
+      // Host analyzes end→start for hash locality; never use ply+1 as progress.
+      const donePlies = evals.filter(Boolean).length;
       args.onProgress({
-        donePlies: ev.ply + 1,
+        donePlies,
         totalPlies: ev.totalPlies,
         evals: [...evals],
+        etaMs: ev.etaMs,
       });
       args.onChannelEvent(ev);
     },
