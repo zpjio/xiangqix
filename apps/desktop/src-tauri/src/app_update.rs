@@ -120,8 +120,9 @@ pub fn app_check_update(app: AppHandle) -> UpdateCheckDto {
 
     let client = match reqwest::blocking::Client::builder()
         .user_agent(format!(
-            "XiangqiX/{} (+update-check)",
-            env!("CARGO_PKG_VERSION")
+            "XiangqiX/{} (+{})",
+            env!("CARGO_PKG_VERSION"),
+            xq_rules::origin_host()
         ))
         .timeout(std::time::Duration::from_secs(20))
         .build()

@@ -5,7 +5,7 @@
 //! (e.g. `h2e2`), matching the engine wire format.
 
 use std::collections::BTreeMap;
-use xq_rules::{Move, Position};
+use xq_rules::{annotator_tag, Move, Position};
 
 pub mod tree;
 pub use tree::{BoardShape, MoveNode, MoveTree, PgnDialect};
@@ -140,6 +140,9 @@ impl Game {
         headers
             .entry("Format".into())
             .or_insert_with(|| "ICCS".into());
+        headers
+            .entry("Annotator".into())
+            .or_insert_with(annotator_tag);
         let result = self
             .result
             .clone()
@@ -416,12 +419,26 @@ mod tests {
         let text = g.export();
         assert!(text.contains("[Game \"Chinese Chess\"]"));
         assert!(text.contains("[Format \"ICCS\"]"));
+        assert!(text.contains("[Annotator \"XiangqiX https://xiangqix.com\"]"));
         assert!(text.contains("[Red \"红\"]"));
         assert!(text.contains("[Black \"黑\"]"));
         let back = Game::parse(&text).unwrap();
         assert_eq!(back.moves, g.moves);
         assert_eq!(back.result.as_deref(), Some("1-0"));
         assert_eq!(back.header("Red"), Some("红"));
+        assert_eq!(
+            back.header("Annotator"),
+            Some("XiangqiX https://xiangqix.com")
+        );
+    }
+
+    #[test]
+    fn export_preserves_caller_annotator() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Annotator".into(), "自定义注释者".into());
+        let text = Game::from_moves(vec!["h2e2".into()], Some("*".into()), headers).export();
+        assert!(text.contains("[Annotator \"自定义注释者\"]"));
+        assert!(!text.contains("xiangqix.com"));
     }
 
     #[test]

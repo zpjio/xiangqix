@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use xq_rules::{Move, Position, START_FEN};
+use xq_rules::{annotator_tag, Move, Position, START_FEN};
 
 use crate::{format_eval_cp, normalize_move_token, Game, TAG_ORDER};
 
@@ -542,6 +542,9 @@ impl MoveTree {
                 PgnDialect::Chinese => "Chinese".into(),
             },
         );
+        headers
+            .entry("Annotator".into())
+            .or_insert_with(annotator_tag);
         if self.root_fen != START_FEN {
             headers
                 .entry("FEN".into())
