@@ -164,6 +164,8 @@ export interface UseBoardGameplayParams {
     React.SetStateAction<{ red: number | null; black: number | null }>
   >;
   cancelActiveGameReview: () => void;
+  /** True while whole-game review owns the primary engine. */
+  reviewBusy?: boolean;
   setRetryMistakePly: React.Dispatch<React.SetStateAction<number | null>>;
   setRetryTargetMove: React.Dispatch<
     React.SetStateAction<{ from: Position; to: Position; notation: string } | null>
@@ -257,6 +259,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setReviewRuntime,
     setReviewAccuracy,
     cancelActiveGameReview,
+    reviewBusy = false,
     setRetryMistakePly,
     setRetryTargetMove,
     setRetryFeedback,
@@ -1846,9 +1849,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       workspace === 'setup' ||
       isBotThinking ||
       effectiveTerminal ||
+      reviewBusy ||
       (workspace === 'study' && (lectureSpoilerMask || Boolean(mistakeDrillState?.active))) ||
       (workspace === 'play' && playOpponentMode === 'ai' && turn !== playHumanCamp)
     ) {
+      if (reviewBusy) setStatusMessage('棋谱分析进行中，请先取消后再支招');
       return;
     }
     if (!hasAnyLegalMoves(pieces, turn)) return;
@@ -1910,6 +1915,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     workspaceRef,
     isBotThinking,
     effectiveTerminal,
+    reviewBusy,
     lectureSpoilerMask,
     mistakeDrillState?.active,
     playOpponentMode,
@@ -2207,6 +2213,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handleUndoMove,
     handleNewGame,
     handleTriggerHint,
+    setDismissedDrawClaimKey,
     handleTransferPlayToStudy,
     handleSelectSetupTemplate: setup.handleSelectSetupTemplate,
     handleChangeSetupTurn: setup.handleChangeSetupTurn,

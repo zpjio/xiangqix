@@ -419,10 +419,10 @@ impl EngineHost {
         match self.handshake_single(EngineProtocol::Uci, uci_timeout) {
             Ok(()) => Ok(()),
             Err(HostError::Timeout | HostError::Protocol(_)) => {
-                if !self.is_running() {
-                    self.clear_process();
-                    self.spawn()?;
-                }
+                // Always restart before trying UCCI so a slow pure-UCI process
+                // is never fed a second handshake protocol on the same stdin.
+                self.clear_process();
+                self.spawn()?;
                 let ucci_timeout = timeout
                     .saturating_sub(uci_timeout)
                     .max(Duration::from_millis(2500));

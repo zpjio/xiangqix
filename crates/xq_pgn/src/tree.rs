@@ -333,14 +333,16 @@ impl MoveTree {
             }
         }
 
-        let start_pos = headers
-            .get("FEN")
-            .and_then(|f| Position::from_fen(f).ok())
-            .unwrap_or_else(Position::start);
-        let root_fen = headers
-            .get("FEN")
-            .cloned()
-            .unwrap_or_else(|| START_FEN.to_string());
+        let (start_pos, root_fen) = if let Some(fen_str) = headers.get("FEN") {
+            match Position::from_fen(fen_str) {
+                Ok(pos) => (pos, fen_str.clone()),
+                Err(e) => {
+                    return Err(format!("invalid FEN header: {e}"));
+                }
+            }
+        } else {
+            (Position::start(), START_FEN.to_string())
+        };
 
         let mut tree = Self::empty(root_fen);
         tree.headers = headers;
@@ -351,6 +353,7 @@ impl MoveTree {
         let mut pos_at_cur = start_pos.clone();
         let mut pos_before_cur = start_pos;
         let mut stack: Vec<RavFrame> = Vec::new();
+        let mut skipped_moves: u32 = 0;
 
         for tok in tokenize_movetext(&body) {
             match tok {
@@ -445,10 +448,18 @@ impl MoveTree {
                             pos_before_cur = pos_at_cur;
                             pos_at_cur = next_pos;
                             cur_node = new_id;
+                        } else {
+                            skipped_moves = skipped_moves.saturating_add(1);
                         }
                     }
                 }
             }
+        }
+
+        if skipped_moves > 0 {
+            return Err(format!(
+                "PGN contains {skipped_moves} illegal move(s) that could not be applied"
+            ));
         }
 
         Ok(tree)

@@ -130,6 +130,7 @@ export default function App() {
   // 3. 分域控制器 hooks
   const engineScheduler = useEngineScheduler();
   const [linkActiveForEngine, setLinkActiveForEngine] = useState(false);
+  const [reviewBusyForEngine, setReviewBusyForEngine] = useState(false);
   const eng = useEngineController({
     initialPrefs,
     workspace,
@@ -142,6 +143,7 @@ export default function App() {
     currentPly: sess.currentPly,
     sessionStartTurn: sess.sessionStartTurn,
     linkActive: linkActiveForEngine,
+    reviewBusy: reviewBusyForEngine,
     setMainMoves: sess.setMainMoves,
     setVariationMoves: sess.setVariationMoves,
     setStudyMoveTree: sess.setStudyMoveTree,
@@ -180,6 +182,10 @@ export default function App() {
   });
 
   useEffect(() => {
+    setReviewBusyForEngine(review.reviewRuntime?.status === 'running');
+  }, [review.reviewRuntime?.status]);
+
+  useEffect(() => {
     if (review.reviewRuntime?.status === 'running') {
       engineScheduler.beginTask('game-review');
     } else if (isBotThinking) {
@@ -216,6 +222,9 @@ export default function App() {
   void spoilerPlaceholder;
   const setMistakeDrillRef = useRef<React.Dispatch<React.SetStateAction<MistakeDrillState | null>>>(() => {});
   const setLectureMaskRef = useRef<React.Dispatch<React.SetStateAction<boolean>>>(setSpoilerPlaceholder);
+  const setDismissedDrawClaimKeyRef = useRef<
+    React.Dispatch<React.SetStateAction<string | null>>
+  >(() => {});
   const mistakeCardsBridgeRef = useRef<{
     cards: MistakeCardItem[];
     setCards: React.Dispatch<React.SetStateAction<MistakeCardItem[]>>;
@@ -257,7 +266,7 @@ export default function App() {
     setFlipped: sess.setFlipped,
     setStudyResetNonce: sess.setStudyResetNonce,
     setManualTerminalOutcome,
-    setDismissedDrawClaimKey: () => {},
+    setDismissedDrawClaimKey: (v) => setDismissedDrawClaimKeyRef.current(v),
     setMistakeDrillState: (v) => setMistakeDrillRef.current(v),
     setLectureSpoilerMask: (v) => setLectureMaskRef.current(v),
     setReviewRuntime: review.setReviewRuntime,
@@ -390,6 +399,7 @@ export default function App() {
     setReviewRuntime: review.setReviewRuntime,
     setReviewAccuracy: review.setReviewAccuracy,
     cancelActiveGameReview: review.cancelActiveGameReview,
+    reviewBusy: review.reviewRuntime?.status === 'running',
     setRetryMistakePly: review.setRetryMistakePly,
     setRetryTargetMove: review.setRetryTargetMove,
     setRetryFeedback: review.setRetryFeedback,
@@ -417,6 +427,10 @@ export default function App() {
     setStatusMessage,
     setWorkspace,
   });
+
+  useEffect(() => {
+    setDismissedDrawClaimKeyRef.current = gameplay.setDismissedDrawClaimKey;
+  }, [gameplay.setDismissedDrawClaimKey]);
 
   useEffect(() => {
     setLinkActiveForEngine(link.uiState.active);

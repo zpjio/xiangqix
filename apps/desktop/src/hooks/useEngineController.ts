@@ -53,6 +53,8 @@ export interface UseEngineControllerParams {
   currentPly: number;
   sessionStartTurn: Camp;
   linkActive?: boolean;
+  /** Whole-game review owns the primary engine while running. */
+  reviewBusy?: boolean;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
   setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
   setStudyMoveTree: React.Dispatch<React.SetStateAction<MoveTreeState>>;
@@ -71,6 +73,7 @@ export function useEngineController({
   currentPly,
   sessionStartTurn,
   linkActive = false,
+  reviewBusy = false,
   setMainMoves,
   setVariationMoves,
   setStudyMoveTree,
@@ -434,7 +437,13 @@ export function useEngineController({
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
-    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study' || linkActive) {
+    if (
+      engineStatus !== 'ready' ||
+      !isAnalyzing ||
+      workspace !== 'study' ||
+      linkActive ||
+      reviewBusy
+    ) {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
       resetEngineTelemetry('primary');
@@ -518,6 +527,7 @@ export function useEngineController({
     isAnalyzing,
     workspace,
     linkActive,
+    reviewBusy,
     deferredPieces,
     deferredTurn,
     mainMoves,
@@ -532,16 +542,30 @@ export function useEngineController({
   ]);
 
   useEffect(() => {
-    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study' || linkActive) return;
+    if (
+      !isAnalyzing ||
+      engineStatus !== 'ready' ||
+      workspace !== 'study' ||
+      linkActive ||
+      reviewBusy
+    )
+      return;
     const timer = window.setInterval(() => {
       patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isAnalyzing, engineStatus, workspace, linkActive]);
+  }, [isAnalyzing, engineStatus, workspace, linkActive, reviewBusy]);
 
   // Secondary compare stream
   useEffect(() => {
-    if (!compareMode || !isAnalyzing || workspace !== 'study' || !secondaryStarted || linkActive) {
+    if (
+      !compareMode ||
+      !isAnalyzing ||
+      workspace !== 'study' ||
+      !secondaryStarted ||
+      linkActive ||
+      reviewBusy
+    ) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
       void stopSecondaryLiveAnalysis();
@@ -602,6 +626,7 @@ export function useEngineController({
     workspace,
     secondaryStarted,
     linkActive,
+    reviewBusy,
     deferredPieces,
     deferredTurn,
     mainMoves,
