@@ -390,13 +390,13 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 type="button"
                 onClick={onToggleThreatRadar}
                 disabled={engineStatus !== 'ready'}
-                title="开启后在棋盘用红色虚线标出对方下一步最具威胁的攻着"
+                title="开启后在棋盘用红色虚线预警对方下一步最具威胁的攻着"
                 className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
                 }`}
               >
                 <Radar className="w-3.5 h-3.5" />
-                <span>威胁</span>
+                <span>预警</span>
               </button>
             </div>
           </>

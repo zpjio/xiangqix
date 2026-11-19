@@ -111,7 +111,7 @@ export function useThreatRadar(opts: {
       const piece = getPieceAt(pieces, from.row, from.col);
       if (!piece) return null;
       const notation = formatChineseMoveNotation(piece, from, to, pieces);
-      const tag = kind === 'check' ? '将军' : '威胁';
+      const tag = kind === 'check' ? '将军' : '预警';
       return {
         rank: 99,
         from,
