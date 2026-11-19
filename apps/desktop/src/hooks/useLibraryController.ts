@@ -74,7 +74,6 @@ import {
 } from '../utils/storage';
 import {
   createInitialPieces,
-  createSampleSessionMoves,
   downloadTextFile,
   formatGameToPgn,
   parseFenToPieces,
@@ -117,7 +116,6 @@ export interface UseLibraryControllerParams {
   cancelActiveGameReview: () => void;
   rememberSessionStart: (pieces: Piece[], turn: Camp) => void;
   applyStudyMoveTree: (tree: MoveTreeState, basePieces?: Piece[], baseTurn?: Camp) => void;
-  getSampleSession: () => ReturnType<typeof createSampleSessionMoves>;
   getMistakeCards?: () => MistakeCardItem[];
   applyMistakeCards?: (cards: MistakeCardItem[]) => void;
   refreshMistakeCards?: () => Promise<void>;
@@ -156,7 +154,6 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     cancelActiveGameReview,
     rememberSessionStart,
     applyStudyMoveTree,
-    getSampleSession,
     getMistakeCards,
     applyMistakeCards,
     refreshMistakeCards,
@@ -966,11 +963,10 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         baseTurn = parsedBase ? parsedBase.turn : 'red';
         baseFenStr = piecesToFen(basePieces, baseTurn);
         exportMovesList = replayCompactMoves(basePieces, effectiveGame.movesData, baseTurn).moves;
-      } else if (!effectiveGame.fen) {
-        const sampleSession = getSampleSession();
-        basePieces = sampleSession.initialPieces;
-        baseFenStr = piecesToFen(sampleSession.initialPieces, 'red');
-        exportMovesList = sampleSession.moves;
+      } else if (!effectiveGame.fen && !effectiveGame.moveTree) {
+        // Never fall back to the demo session while keeping this entry's metadata.
+        setStatusMessage('该条目无可用着法或 FEN，无法导出');
+        return;
       }
       const pgnContent = effectiveGame.moveTree
         ? formatMoveTreeToPgn(
@@ -992,7 +988,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       );
       downloadTextFile(`${fileName}.pgn`, pgnContent);
     },
-    [getSampleSession],
+    [setStatusMessage],
   );
 
   const handleLoadLibraryGame = useCallback(
@@ -1158,7 +1154,6 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       rememberSessionStart,
       cancelActiveGameReview,
       applyStudyMoveTree,
-      getSampleSession,
       reviewGenRef,
       setReviewRuntime,
       setReviewAccuracy,

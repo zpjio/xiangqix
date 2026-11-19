@@ -69,6 +69,9 @@ export async function openExternalUrl(url: string): Promise<void> {
   if (!trimmed) {
     throw new Error("地址暂未开放");
   }
+  if (!(trimmed.startsWith("https://") || trimmed.startsWith("mailto:"))) {
+    throw new Error("不支持的链接协议");
+  }
   if (!inTauri()) {
     window.open(trimmed, "_blank", "noopener,noreferrer");
     return;

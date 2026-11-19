@@ -20,13 +20,13 @@ pub enum EngineWorkerMsg {
 pub fn spawn_engine_worker(
     engine_state: Arc<EngineState>,
     input_tx: Sender<Input>,
-) -> (Sender<EngineWorkerMsg>, JoinHandle<()>) {
+) -> Result<(Sender<EngineWorkerMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<EngineWorkerMsg>();
     let handle = thread::Builder::new()
         .name("xq-link-engine".to_string())
         .spawn(move || engine_loop(engine_state, rx, input_tx))
-        .expect("spawn link engine thread");
-    (tx, handle)
+        .map_err(|e| format!("无法启动连线引擎线程：{e}"))?;
+    Ok((tx, handle))
 }
 
 fn engine_loop(

@@ -139,14 +139,16 @@ export function useEngineController({
     fen: '',
     lines: [],
   });
-  const pendingQualityRef = useRef<{
-    fen: string;
-    ply: number;
-    mover: Camp;
-    beforeRedCp: number;
-    playedUci: string;
-    bestUci: string;
-  } | null>(null);
+  const pendingQualityRef = useRef<
+    Array<{
+      fen: string;
+      ply: number;
+      mover: Camp;
+      beforeRedCp: number;
+      playedUci: string;
+      bestUci: string;
+    }>
+  >([]);
 
   const bothEnginesReady =
     engineStatus === 'ready' && secondaryStarted && secondaryEnginePath.length > 0;
@@ -645,11 +647,12 @@ export function useEngineController({
 
   // Real-time move quality annotation when post-move top-1 arrives
   useEffect(() => {
-    const pending = pendingQualityRef.current;
-    if (!pending || analysisFen !== pending.fen) return;
+    const pendingIdx = pendingQualityRef.current.findIndex((p) => p.fen === analysisFen);
+    if (pendingIdx < 0) return;
+    const pending = pendingQualityRef.current[pendingIdx];
     const top = multiPvData.lines.find((l) => l.multipv === 1) ?? multiPvData.lines[0];
     if (!top) return;
-    pendingQualityRef.current = null;
+    pendingQualityRef.current = pendingQualityRef.current.filter((_, i) => i !== pendingIdx);
     const isBest = pending.playedUci === pending.bestUci;
     const lossCp = lossForMove({
       mover: pending.mover,

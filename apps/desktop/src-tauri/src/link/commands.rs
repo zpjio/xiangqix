@@ -323,6 +323,25 @@ pub fn link_set_config(
     link_state: State<'_, LinkState>,
     config: LinkConfig,
 ) -> Result<LinkConfig, String> {
+    if let Some(endpoint) = config
+        .advanced
+        .cloud_book_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        xq_cloudbook::validate_http_endpoint(endpoint).map_err(|e| format!("云库地址无效：{e}"))?;
+    }
+    if let Some(mirror) = config
+        .advanced
+        .model_mirror_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        xq_cloudbook::validate_http_endpoint(mirror)
+            .map_err(|e| format!("模型镜像地址无效：{e}"))?;
+    }
     link_state.save_config(&app, &config)?;
     link_state.get_config(&app)
 }
