@@ -158,15 +158,12 @@ pub fn default_driver() -> Box<dyn PointerDriver> {
     }
     #[cfg(target_os = "linux")]
     {
-        let is_wayland = std::env::var("XDG_SESSION_TYPE")
-            .map(|v| v.eq_ignore_ascii_case("wayland"))
-            .unwrap_or(false)
-            || std::env::var_os("WAYLAND_DISPLAY").is_some()
-                && std::env::var_os("DISPLAY").is_none();
-        if is_wayland {
-            Box::new(linux_portal::WaylandPortalDriver)
-        } else {
+        // Prefer X11/XWayland whenever DISPLAY is available. Pure Wayland
+        // (no DISPLAY) falls back to the Portal stub which refuses injection.
+        if std::env::var_os("DISPLAY").is_some() {
             Box::new(linux_x11::X11PointerDriver::new())
+        } else {
+            Box::new(linux_portal::WaylandPortalDriver)
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

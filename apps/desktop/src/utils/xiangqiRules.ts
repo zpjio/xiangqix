@@ -755,7 +755,29 @@ export function evaluateBoardScore(pieces: Piece[]): number {
   return Number(score.toFixed(2));
 }
 
-export function piecesToFen(pieces: Piece[], turn: Camp = 'red'): string {
+export type FenClock = {
+  halfmove?: number;
+  fullmove?: number;
+};
+
+/** Capture-based FEN clocks from a linear move list (matches xq_rules apply_unchecked). */
+export function fenClocksFromLinearMoves(
+  moves: Array<{ captured?: unknown }>,
+  ply: number,
+  baseTurn: Camp = 'red',
+): { halfmove: number; fullmove: number } {
+  const clamped = Math.max(0, Math.min(moves.length, ply));
+  let halfmove = 0;
+  for (let i = clamped - 1; i >= 0; i--) {
+    if (moves[i]?.captured) break;
+    halfmove += 1;
+  }
+  const blackMovesCompleted =
+    baseTurn === 'black' ? Math.ceil(clamped / 2) : Math.floor(clamped / 2);
+  return { halfmove, fullmove: 1 + blackMovesCompleted };
+}
+
+export function piecesToFen(pieces: Piece[], turn: Camp = 'red', clock?: FenClock): string {
   const charMap: Record<Camp, Record<PieceType, string>> = {
     red: {
       general: 'K',
@@ -797,7 +819,9 @@ export function piecesToFen(pieces: Piece[], turn: Camp = 'red'): string {
     if (empty > 0) rowStr += String(empty);
     rows.push(rowStr);
   }
-  return `${rows.join('/')} ${turn === 'red' ? 'w' : 'b'} - - 0 1`;
+  const halfmove = Math.max(0, Math.floor(clock?.halfmove ?? 0));
+  const fullmove = Math.max(1, Math.floor(clock?.fullmove ?? 1));
+  return `${rows.join('/')} ${turn === 'red' ? 'w' : 'b'} - - ${halfmove} ${fullmove}`;
 }
 
 const positionSigWeakCache = new WeakMap<Piece[], { red?: string; black?: string }>();

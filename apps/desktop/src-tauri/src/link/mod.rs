@@ -216,6 +216,7 @@ impl LinkState {
     pub fn permissions_status() -> CapturePermissions {
         let screen = check_screen_permission();
         let access_ok = check_input_permission();
+        let input_caps = xq_link_input::default_driver().capabilities();
         let accessibility = if cfg!(target_os = "macos") {
             if access_ok {
                 PermissionState::Granted
@@ -231,6 +232,13 @@ impl LinkState {
             }
             (_, PermissionState::Denied) => {
                 "观棋可直接使用；若需开启「自动走棋」，需先授予「辅助功能」权限".to_string()
+            }
+            _ if !input_caps.foreground => {
+                if input_caps.note.trim().is_empty() {
+                    "观棋可用；当前环境暂不支持前台自动走棋输入".to_string()
+                } else {
+                    input_caps.note
+                }
             }
             _ => "权限检查正常".to_string(),
         };

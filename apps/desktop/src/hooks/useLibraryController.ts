@@ -56,14 +56,12 @@ import {
 } from '../utils/libraryRepository';
 import {
   buildMoveTreeFromLinearMoves,
-  buildSampleStudyMoveTree,
   countTreeVariations,
   formatMoveTreeToPgn,
   getActiveNodeAnnotations,
   hydrateMoveTreeFromCompact,
   mirrorMoveTreeState,
   parsePgnTextToMoveTreeSession,
-  selectPlyInTree,
   serializeMoveTreeToCompact,
 } from '../utils/moveTree';
 import {
@@ -180,6 +178,8 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   );
   const [isRootFileDragging, setIsRootFileDragging] = useState<boolean>(false);
   const dragDepthRef = useRef<number>(0);
+  /** Bumped on every library load so slower SQLite hydrations cannot overwrite a newer selection. */
+  const libraryLoadGenRef = useRef<number>(0);
   const [pendingDroppedBackup, setPendingDroppedBackup] = useState<{
     fileName: string;
     games: LibraryGameItem[];
@@ -997,6 +997,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const handleLoadLibraryGame = useCallback(
     (game: LibraryGameItem) => {
+      const loadGen = ++libraryLoadGenRef.current;
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -1005,6 +1006,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setFlipped(false);
 
       const loadStructuredItem = (item: LibraryGameItem) => {
+        if (loadGen !== libraryLoadGenRef.current) return false;
         setWorkspace('study');
         setRightTab('moves');
         setIsAnalyzing(false);
@@ -1084,6 +1086,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       if (isTauriRuntime() && Number.isFinite(n) && n > 0 && /^\d+$/.test(game.id)) {
         void (async () => {
           const rec = await gamesGet(n);
+          if (loadGen !== libraryLoadGenRef.current) return;
           if (rec) {
             const hydratedItem = gameRecordToLibraryItem(rec);
             if (hydratedItem.moveTree) {
@@ -1097,6 +1100,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             const startFen = rec.startFen || INITIAL_FEN;
             if (ucis.length > 0) {
               const rebuilt = await uciMovesToRecords(startFen, ucis);
+              if (loadGen !== libraryLoadGenRef.current) return;
               if (rebuilt) {
                 const baseT = campFromFen(startFen);
                 const nextTree = buildMoveTreeFromLinearMoves(
@@ -1137,6 +1141,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             }
             if (loadStructuredItem(hydratedItem)) return;
           }
+          if (loadGen !== libraryLoadGenRef.current) return;
           if (!loadStructuredItem(game)) {
             setStatusMessage('该条目无可用着法或 FEN，无法载入');
           }
@@ -1145,24 +1150,8 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       }
 
       if (!loadStructuredItem(game)) {
-        const sampleSession = getSampleSession();
-        const sampleTree = selectPlyInTree(buildSampleStudyMoveTree(sampleSession.moves), 12, true);
-        setWorkspace('study');
-        setRightTab('moves');
-        setMetadata((prev) => ({
-          ...prev,
-          redPlayer: game.redPlayer,
-          blackPlayer: game.blackPlayer,
-          event: game.event,
-          date: game.date,
-          result: game.result,
-          opening: game.opening,
-          isFavorite: game.isFavorite,
-        }));
-        rememberSessionStart(sampleSession.initialPieces, 'red');
-        setStudyResetNonce((n2) => n2 + 1);
-        applyStudyMoveTree(sampleTree, sampleSession.initialPieces, 'red');
-        setActiveLibraryGameId(game.id);
+        if (loadGen !== libraryLoadGenRef.current) return;
+        setStatusMessage('该条目无可用着法或 FEN，无法载入');
       }
     },
     [
@@ -1190,6 +1179,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const handleLoadLibraryGameAtHit = useCallback(
     (hit: PositionSearchHit, applyMirror: boolean) => {
+      const loadGen = ++libraryLoadGenRef.current;
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -1198,6 +1188,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setFlipped(false);
 
       const applyLoadedHit = (game: LibraryGameItem) => {
+        if (loadGen !== libraryLoadGenRef.current) return;
         const baseSourceFen = game.baseFen || game.fen || INITIAL_FEN;
         const parsedBase = parseFenToPieces(baseSourceFen);
         const rawBasePieces = parsedBase ? parsedBase.pieces : createInitialPieces('even');
@@ -1259,6 +1250,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       if (needsSqlHydration) {
         void (async () => {
           const rec = await gamesGet(Number(hit.game.id));
+          if (loadGen !== libraryLoadGenRef.current) return;
           const hydrated = rec ? gameRecordToLibraryItem(rec) : hit.game;
           applyLoadedHit(hydrated);
         })();

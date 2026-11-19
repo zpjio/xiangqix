@@ -10,7 +10,7 @@ import {
   startSecondaryEngine,
   stopSecondaryEngine,
 } from '../engineBridge';
-import { boardFen, moveToUci } from '../fenAdapter';
+import { boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
@@ -38,6 +38,7 @@ import type {
   Piece,
   WorkspaceMode,
 } from '../types/xiangqi';
+import { fenClocksFromLinearMoves } from '../utils/xiangqiRules';
 import { useThreatRadar } from './useThreatRadar';
 
 export interface UseEngineControllerParams {
@@ -48,6 +49,9 @@ export interface UseEngineControllerParams {
   turn: Camp;
   deferredPieces: Piece[];
   deferredTurn: Camp;
+  mainMoves: MoveRecord[];
+  currentPly: number;
+  sessionStartTurn: Camp;
   linkActive?: boolean;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
   setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
@@ -63,6 +67,9 @@ export function useEngineController({
   turn,
   deferredPieces,
   deferredTurn,
+  mainMoves,
+  currentPly,
+  sessionStartTurn,
   linkActive = false,
   setMainMoves,
   setVariationMoves,
@@ -442,6 +449,7 @@ export function useEngineController({
           stop = await startLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
+            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
             mode: engineSearchMode,
             thinkdepth: engineDepth,
@@ -512,6 +520,9 @@ export function useEngineController({
     linkActive,
     deferredPieces,
     deferredTurn,
+    mainMoves,
+    currentPly,
+    sessionStartTurn,
     multiPvCount,
     engineDepth,
     engineSearchMode,
@@ -544,6 +555,7 @@ export function useEngineController({
           stop = await startSecondaryLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
+            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
             mode: engineSearchMode,
             thinkdepth: engineDepth,
@@ -592,6 +604,9 @@ export function useEngineController({
     linkActive,
     deferredPieces,
     deferredTurn,
+    mainMoves,
+    currentPly,
+    sessionStartTurn,
     multiPvCount,
     engineDepth,
     engineSearchMode,
@@ -649,7 +664,7 @@ export function useEngineController({
     }
   }, [analysisFen, multiPvData, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
 
-  const liveFen = boardFen(pieces, turn);
+  const liveFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
   const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
   const secondaryFresh = secondaryAnalysisFen !== '' && secondaryAnalysisFen === liveFen;
   const freshSecondaryLines = secondaryFresh ? secondaryLines : [];
