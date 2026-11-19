@@ -91,14 +91,16 @@ export interface UseBoardGameplayParams {
   multiPvData: { lines: MultiPVLine[]; arrows: MultiPVArrow[] };
   analysisFresh: boolean;
   liveAnalysisRef: React.MutableRefObject<{ fen: string; lines: MultiPVLine[] }>;
-  pendingQualityRef: React.MutableRefObject<{
-    fen: string;
-    ply: number;
-    mover: Camp;
-    beforeRedCp: number;
-    playedUci: string;
-    bestUci: string;
-  } | null>;
+  pendingQualityRef: React.MutableRefObject<
+    Array<{
+      fen: string;
+      ply: number;
+      mover: Camp;
+      beforeRedCp: number;
+      playedUci: string;
+      bestUci: string;
+    }>
+  >;
   pieces: Piece[];
   setPieces: React.Dispatch<React.SetStateAction<Piece[]>>;
   turn: Camp;
@@ -992,22 +994,27 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           liveF === preFen
             ? (liveLines.find((l) => l.multipv === 1) ?? liveLines[0])
             : undefined;
-        pendingQualityRef.current = top
-          ? {
-              fen: boardFenWithHistory(
-                nextPieces,
-                nextSide,
-                [...mainMoves.slice(0, currentPly), newRecord],
-                nextPly,
-                sessionStartTurn,
-              ),
-              ply: nextPly,
-              mover: moving.camp,
-              beforeRedCp: Math.round(top.scoreCp * 100),
-              playedUci: moveToUci(from, to),
-              bestUci: moveToUci(top.firstMove.from, top.firstMove.to),
-            }
-          : null;
+        if (top) {
+          const entry = {
+            fen: boardFenWithHistory(
+              nextPieces,
+              nextSide,
+              [...mainMoves.slice(0, currentPly), newRecord],
+              nextPly,
+              sessionStartTurn,
+            ),
+            ply: nextPly,
+            mover: moving.camp,
+            beforeRedCp: Math.round(top.scoreCp * 100),
+            playedUci: moveToUci(from, to),
+            bestUci: moveToUci(top.firstMove.from, top.firstMove.to),
+          };
+          // Keep prior plies queued so rapid moves don't drop annotations.
+          pendingQualityRef.current = [
+            ...pendingQualityRef.current.filter((p) => p.ply !== nextPly),
+            entry,
+          ];
+        }
       }
 
       playWoodClackSound(!!captured, to.row, to.col, soundEnabled);

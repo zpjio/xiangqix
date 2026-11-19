@@ -18,6 +18,8 @@ const PIKAFISH_TAG: &str = "Pikafish-2026-09-06";
 const PIKAFISH_ASSET: &str = "Pikafish.2026-09-06.7z";
 const PIKAFISH_URL: &str = "https://github.com/official-pikafish/Pikafish/releases/download/Pikafish-2026-09-06/Pikafish.2026-09-06.7z";
 const PIKAFISH_SHA256: &str = "41952bbfe2520faceb5902c69e6ab4845cc999841d2b49a95cc1be7867a25e5b";
+/// Cap uncompressed payload while extracting the official 7z (zip-bomb guard).
+const MAX_EXTRACT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,11 +281,58 @@ fn download_file(app: &AppHandle, url: &str, dest: &Path) -> Result<(), String> 
 }
 
 fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
+    use std::io::{BufWriter, Read, Write};
+
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("清理旧目录失败：{e}"))?;
     }
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    sevenz_rust::decompress_file(archive, out_dir).map_err(|e| format!("解压 7z 失败：{e}"))?;
+
+    let mut extracted: u64 = 0;
+    sevenz_rust::decompress_file_with_extract_fn(archive, out_dir, |entry, reader, dest| {
+        if entry.is_directory() {
+            if !dest.exists() {
+                fs::create_dir_all(dest).map_err(sevenz_rust::Error::io)?;
+            }
+            return Ok(true);
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.exists() {
+                fs::create_dir_all(parent).map_err(sevenz_rust::Error::io)?;
+            }
+        }
+        let declared = entry.size();
+        if extracted.saturating_add(declared) > MAX_EXTRACT_BYTES {
+            return Err(sevenz_rust::Error::other(format!(
+                "解压体积超过上限（{} MiB）",
+                MAX_EXTRACT_BYTES / (1024 * 1024)
+            )));
+        }
+        let file = fs::File::create(dest).map_err(|e| {
+            sevenz_rust::Error::io_msg(e, format!("创建解压文件失败：{}", dest.display()))
+        })?;
+        let mut writer = BufWriter::new(file);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).map_err(sevenz_rust::Error::io)?;
+            if n == 0 {
+                break;
+            }
+            extracted = extracted.saturating_add(n as u64);
+            if extracted > MAX_EXTRACT_BYTES {
+                return Err(sevenz_rust::Error::other(format!(
+                    "解压体积超过上限（{} MiB）",
+                    MAX_EXTRACT_BYTES / (1024 * 1024)
+                )));
+            }
+            writer
+                .write_all(&buf[..n])
+                .map_err(sevenz_rust::Error::io)?;
+        }
+        writer.flush().map_err(sevenz_rust::Error::io)?;
+        Ok(true)
+    })
+    .map_err(|e| format!("解压 7z 失败：{e}"))?;
     Ok(())
 }
 

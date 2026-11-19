@@ -219,6 +219,8 @@ fn fetch_signed_manifest(mirror_url: Option<&str>) -> Result<SignedModelManifest
     if let Some(m) = mirror_url {
         let trimmed = m.trim();
         if !trimmed.is_empty() {
+            xq_cloudbook::validate_http_endpoint(trimmed)
+                .map_err(|e| format!("模型镜像地址无效：{e}"))?;
             candidates.push(trimmed.to_string());
         }
     }

@@ -28,7 +28,9 @@ pub fn query_board(fen: &str) -> Result<CloudQueryResult, String> {
     query_board_at(DEFAULT_CLOUD_ADDR, fen)
 }
 
-pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String> {
+/// Validate an outbound http(s) endpoint used for cloud book / mirrors.
+/// Rejects control chars, non-http(s) schemes, and loopback / private hosts.
+pub fn validate_http_endpoint(base: &str) -> Result<(), String> {
     if base.chars().any(|c| c.is_control()) {
         return Err("无效的云库地址".into());
     }
@@ -40,6 +42,67 @@ pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String>
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err("云库地址仅支持 http:// 或 https:// 协议".into());
     }
+    let host = extract_url_host(trimmed).ok_or_else(|| "无效的云库地址".to_string())?;
+    if is_blocked_outbound_host(&host) {
+        return Err("云库地址不允许指向本机或私网".into());
+    }
+    Ok(())
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &url["https://".len()..]
+    } else if lower.starts_with("http://") {
+        &url["http://".len()..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return None;
+    }
+    // userinfo@host:port → host:port
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.starts_with('[') {
+        // IPv6 literal [::1]:port
+        let end = host_port.find(']')?;
+        return Some(host_port[1..end].to_ascii_lowercase());
+    }
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+fn is_blocked_outbound_host(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") || host == "0.0.0.0" {
+        return true;
+    }
+    if host == "::1" || host == "0:0:0:0:0:0:0:1" {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast();
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback() || ip.is_unspecified() || {
+            // Unique-local fc00::/7 and link-local fe80::/10
+            let segments = ip.segments();
+            (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80
+        };
+    }
+    false
+}
+
+pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String> {
+    validate_http_endpoint(base)?;
+    let trimmed = base.trim();
     if fen.chars().any(|c| c.is_control()) {
         return Err("无效的 FEN 参数".into());
     }
@@ -160,6 +223,18 @@ mod tests {
         assert!(query_board_at("http://example.com\r\n", "a b").is_err());
         assert!(query_board_at("http://example.com/\nfoo", "a b").is_err());
         assert!(query_board_at("http://example.com", "a b\n").is_err());
+    }
+
+    #[test]
+    fn validate_http_endpoint_rejects_loopback_and_private() {
+        assert!(validate_http_endpoint("http://127.0.0.1/chessdb.php").is_err());
+        assert!(validate_http_endpoint("http://localhost:81/x").is_err());
+        assert!(validate_http_endpoint("http://192.168.1.2/x").is_err());
+        assert!(validate_http_endpoint("http://10.0.0.5/x").is_err());
+        assert!(validate_http_endpoint("http://172.16.0.1/x").is_err());
+        assert!(validate_http_endpoint("http://[::1]/x").is_err());
+        assert!(validate_http_endpoint(DEFAULT_CLOUD_ADDR).is_ok());
+        assert!(validate_http_endpoint("https://www.chessdb.cn/chessdb.php").is_ok());
     }
 
     #[test]

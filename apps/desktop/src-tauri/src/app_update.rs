@@ -95,7 +95,8 @@ pub fn app_product_links() -> ProductLinksDto {
 #[tauri::command]
 pub fn app_open_url(app: AppHandle, url: String) -> Result<(), String> {
     let url = trim_url(&url).ok_or_else(|| "地址暂未开放".to_string())?;
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+    // Product / update links must be https (or mailto). Plain http is rejected.
+    if !(url.starts_with("https://") || url.starts_with("mailto:")) {
         return Err("不支持的链接协议".into());
     }
     tauri_plugin_opener::OpenerExt::opener(&app)

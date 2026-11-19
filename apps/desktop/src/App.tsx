@@ -276,7 +276,6 @@ export default function App() {
     cancelActiveGameReview: review.cancelActiveGameReview,
     rememberSessionStart: sess.rememberSessionStart,
     applyStudyMoveTree: sess.applyStudyMoveTree,
-    getSampleSession: sess.getSampleSession,
     getMistakeCards: getMistakeCardsBridge,
     applyMistakeCards: applyMistakeCardsBridge,
     refreshMistakeCards: refreshMistakeCardsBridge,
