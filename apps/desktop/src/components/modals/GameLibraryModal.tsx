@@ -3,11 +3,14 @@ import {
   ArrowUpFromLine,
   BookmarkPlus,
   Check,
+  ChevronDown,
+  Database,
   Download,
   Edit3,
   Folder,
   FolderOpen,
   FolderPlus,
+  GitMerge,
   Play,
   Search,
   Star,
@@ -144,6 +147,32 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   const [isBatchImporting, setIsBatchImporting] = useState(false);
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [bookmarkFilter, setBookmarkFilter] = useState<'all' | BookmarkEntityType>('all');
+  const [dataMenuOpen, setDataMenuOpen] = useState(false);
+  const dataMenuRef = useRef<HTMLDivElement | null>(null);
+  const restoreBackupInputRef = useRef<HTMLInputElement | null>(null);
+  const inTauri = isTauriRuntime();
+
+  useEffect(() => {
+    if (!dataMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (dataMenuRef.current && !dataMenuRef.current.contains(e.target as Node)) {
+        setDataMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setDataMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [dataMenuOpen]);
 
   useEffect(() => {
     let active = true;
@@ -466,28 +495,10 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
             </label>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              downloadLibraryBackupJson(libraryGames);
-              setLibBackupNotice(`已导出全库备份 (${libraryGames.length} 局)`);
-              scheduleFeedbackReset(() => setLibBackupNotice(null), 2400);
-            }}
-            title="导出全量棋谱库 JSON 备份文件，防止换机或重装后丢失自存棋谱"
-            className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5 opacity-85" />
-            <span>导出备份</span>
-          </button>
-
-          {onRestoreLibraryBackup && (
-            <label
-              title="从象棋X JSON 备份文件恢复棋谱库"
-              className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <FolderOpen className="w-3.5 h-3.5 opacity-85" />
-              <span>恢复备份</span>
+          <div ref={dataMenuRef} className="relative inline-flex">
+            {onRestoreLibraryBackup && (
               <input
+                ref={restoreBackupInputRef}
                 type="file"
                 accept=".json,application/json"
                 className="hidden"
@@ -506,8 +517,143 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   }
                 }}
               />
-            </label>
-          )}
+            )}
+
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={dataMenuOpen}
+              onClick={() => setDataMenuOpen((v) => !v)}
+              title={inTauri ? '全库备份恢复与跨设备离线同步' : '导出或恢复全库 JSON 备份'}
+              className={`px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                dataMenuOpen ? 'border-[var(--xq-accent-gold)]' : ''
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 opacity-85" />
+              <span>{inTauri ? '备份与同步' : '备份与恢复'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 xq-text-muted transition-transform duration-150 ${
+                  dataMenuOpen ? 'rotate-180 text-[var(--xq-accent-gold)]' : ''
+                }`}
+              />
+            </button>
+
+            {dataMenuOpen && (
+              <div
+                role="menu"
+                aria-label={inTauri ? '备份与同步' : '备份与恢复'}
+                className="absolute right-0 top-full mt-1.5 w-72 rounded-lg border xq-border-strong bg-[var(--xq-bg-surface)] shadow-2xl py-1.5 z-50"
+              >
+                <div className="px-3 pt-1 pb-1 text-[0.6875rem] font-semibold xq-text-muted">
+                  本地备份
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDataMenuOpen(false);
+                    downloadLibraryBackupJson(libraryGames);
+                    setLibBackupNotice(`已导出全库备份 (${libraryGames.length} 局)`);
+                    scheduleFeedbackReset(() => setLibBackupNotice(null), 2400);
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                  <div className="min-w-0">
+                    <div className="text-[0.8125rem] font-medium xq-text-primary leading-snug">
+                      导出全库备份
+                    </div>
+                    <div className="text-[0.7rem] xq-text-muted leading-snug mt-0.5">
+                      打包全部自存棋谱、专题与错题，防换机丢失
+                    </div>
+                  </div>
+                </button>
+
+                {onRestoreLibraryBackup && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      restoreBackupInputRef.current?.click();
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-85 xq-text-secondary" />
+                    <div className="min-w-0">
+                      <div className="text-[0.8125rem] font-medium xq-text-primary leading-snug">
+                        从备份恢复
+                      </div>
+                      <div className="text-[0.7rem] xq-text-muted leading-snug mt-0.5">
+                        读取备份 JSON，可选合并去重或覆盖当前库
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                {inTauri && (
+                  <>
+                    <div className="my-1.5 border-t xq-border" />
+                    <div className="px-3 pt-1 pb-1 text-[0.6875rem] font-semibold xq-text-muted">
+                      跨设备离线同步
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDataMenuOpen(false);
+                        void syncExportChangesetFile(0)
+                          .then((p) => {
+                            if (p) setLibBackupNotice(`已导出跨设备同步文件：${p}`);
+                          })
+                          .catch((e) => setLibBackupNotice(String(e)));
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
+                    >
+                      <ArrowUpFromLine className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      <div className="min-w-0">
+                        <div className="text-[0.8125rem] font-medium xq-text-primary leading-snug">
+                          导出同步文件
+                        </div>
+                        <div className="text-[0.7rem] xq-text-muted leading-snug mt-0.5">
+                          导出本机棋谱、收藏与删除记录，传到另一台设备
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDataMenuOpen(false);
+                        void syncImportChangesetFile()
+                          .then(async (sum) => {
+                            if (!sum) return;
+                            const refreshed = await bookmarksList();
+                            setBookmarks(refreshed);
+                            if (onRefreshLibrary) await onRefreshLibrary();
+                            setLibBackupNotice(
+                              `跨设备同步合并完成：新增 ${sum.insertedGames} / 更新 ${sum.updatedGames} / 冲突副本 ${sum.conflictsPreserved} / 收藏 ${sum.upsertedBookmarks}`,
+                            );
+                          })
+                          .catch((e) => setLibBackupNotice(String(e)));
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
+                    >
+                      <GitMerge className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      <div className="min-w-0">
+                        <div className="text-[0.8125rem] font-medium xq-text-primary leading-snug">
+                          合并同步文件
+                        </div>
+                        <div className="text-[0.7rem] xq-text-muted leading-snug mt-0.5">
+                          导入另一台设备的同步文件，冲突自动保留双份
+                        </div>
+                      </div>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
 
           {onSaveCurrentGame && (
             <button
@@ -536,42 +682,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
             </button>
           )}
 
-          {isTauriRuntime() && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  void syncExportChangesetFile(0).then((p) => {
-                    if (p) setLibBackupNotice(`已导出增量同步变更包：${p}`);
-                  }).catch((e) => setLibBackupNotice(String(e)));
-                }}
-                title="导出增量同步变更包 JSON（含软删除墓碑与多实体收藏，供跨端离线合并）"
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 opacity-85" />
-                <span>导出变更包</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void syncImportChangesetFile().then(async (sum) => {
-                    if (!sum) return;
-                    const refreshed = await bookmarksList();
-                    setBookmarks(refreshed);
-                    if (onRefreshLibrary) await onRefreshLibrary();
-                    setLibBackupNotice(
-                      `同步合并完成：新增 ${sum.insertedGames} / 更新 ${sum.updatedGames} / 冲突副本 ${sum.conflictsPreserved} / 收藏 ${sum.upsertedBookmarks}`,
-                    );
-                  }).catch((e) => setLibBackupNotice(String(e)));
-                }}
-                title="合并跨设备变更包 JSON（冲突时自动保留双份「冲突副本」）"
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5 opacity-85" />
-                <span>合并变更包</span>
-              </button>
-            </>
-          )}
+          <span className="w-px h-4 bg-[var(--xq-border-subtle)] mx-0.5 shrink-0" aria-hidden="true" />
 
           <button
             type="button"
