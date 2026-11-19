@@ -7,12 +7,24 @@ cd "$ROOT"
 
 echo "==> rustfmt (check)"
 cargo fmt --all -- --check
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
 
 echo "==> clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> cargo test"
 cargo test --workspace
+
+if [[ -f "$ROOT/apps/desktop/src-tauri/Cargo.toml" ]]; then
+  HOST="$(uname -s)"
+  if [[ "$HOST" == "Linux" ]] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists webkit2gtk-4.1; }; then
+    echo "==> src-tauri clippy & test (skipped: webkit2gtk-4.1 not found)"
+  else
+    echo "==> src-tauri clippy & test"
+    cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+    cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+  fi
+fi
 
 if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
   echo "==> desktop tsc"
