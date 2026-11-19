@@ -281,7 +281,7 @@ fn download_file(app: &AppHandle, url: &str, dest: &Path) -> Result<(), String> 
 }
 
 fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
-    use std::io::{BufWriter, Read, Write};
+    use std::io::{BufWriter, Write};
 
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("清理旧目录失败：{e}"))?;

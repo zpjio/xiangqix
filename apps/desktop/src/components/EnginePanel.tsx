@@ -138,7 +138,14 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     return () => window.clearTimeout(timer);
   }, [isWaitingFirstLine]);
 
-  const formatScore = (cp: number) => (cp >= 0 ? `+${cp.toFixed(2)}` : cp.toFixed(2));
+  const formatScore = (cp: number) => {
+    if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return '均势';
+    return cp > 0 ? `红+${cp.toFixed(2)}` : `黑+${Math.abs(cp).toFixed(2)}`;
+  };
+  const scoreColorClass = (cp: number) => {
+    if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return 'xq-text-muted';
+    return cp > 0 ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-secondary';
+  };
   const depthReached =
     searchMode === 'depth' && activeTelemetry.depth >= targetDepth;
   const timeReached =
@@ -225,7 +232,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 {line.multipv}
               </span>
             )}
-            <span className="font-mono-tabular text-xs font-semibold min-w-[3.1rem] shrink-0">
+            <span
+              className={`font-mono-tabular text-xs font-semibold min-w-[3.8rem] shrink-0 ${scoreColorClass(
+                line.scoreCp,
+              )}`}
+            >
               {formatScore(line.scoreCp)}
             </span>
             <span className={`font-serif-sc font-bold text-sm shrink-0 group-hover:underline ${firstMoveColor}`}>
@@ -677,7 +688,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                   d={primaryLine.depth}
                   {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
                 </span>
-                <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-sm text-[var(--xq-accent-jade)]">
+                <span
+                  className={`min-w-[4.2rem] text-right font-mono-tabular font-bold text-sm ${scoreColorClass(
+                    primaryLine.scoreCp,
+                  )}`}
+                >
                   {formatScore(primaryLine.scoreCp)}
                 </span>
               </div>
@@ -753,7 +768,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     d={primaryLine.depth}
                     {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
                   </span>
-                  <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-[var(--xq-accent-jade)]">
+                  <span
+                    className={`min-w-[4.2rem] text-right font-mono-tabular font-bold ${scoreColorClass(
+                      primaryLine.scoreCp,
+                    )}`}
+                  >
                     {formatScore(primaryLine.scoreCp)}
                   </span>
                 </div>
@@ -823,7 +842,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                           d={secondaryTop.depth}
                           {secondaryTop.nps > 0 ? `·${secondaryTop.nps}k` : ''}
                         </span>
-                        <span className="min-w-[3.5rem] text-right font-mono-tabular font-bold text-[var(--xq-accent-azure)]">
+                        <span
+                          className={`min-w-[4.2rem] text-right font-mono-tabular font-bold ${scoreColorClass(
+                            secondaryTop.scoreCp,
+                          )}`}
+                        >
                           {formatScore(secondaryTop.scoreCp)}
                         </span>
                       </div>

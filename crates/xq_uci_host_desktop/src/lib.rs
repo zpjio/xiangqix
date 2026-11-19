@@ -152,6 +152,8 @@ pub struct EngineHost {
     engine_name: Option<String>,
     /// Protocol negotiated for this running process (`Uci` or `Ucci`).
     detected_protocol: EngineProtocol,
+    /// True while a `go ...` search command is in flight and `bestmove` has not yet been read.
+    searching: bool,
 }
 
 impl EngineHost {
@@ -168,6 +170,7 @@ impl EngineHost {
             options: Vec::new(),
             engine_name: None,
             detected_protocol: EngineProtocol::Uci,
+            searching: false,
         };
         host.spawn()?;
         host.handshake(Duration::from_secs(10))?;
@@ -288,6 +291,7 @@ impl EngineHost {
         self.rx = Some(rx);
         self.reader = Some(reader);
         self.stderr_reader = stderr_reader;
+        self.searching = false;
         Ok(())
     }
 
@@ -347,6 +351,9 @@ impl EngineHost {
             match rx.recv_timeout(remaining) {
                 Ok(ReaderMsg::Line(line)) => {
                     let parsed = parse_line(&line);
+                    if matches!(parsed, EngineLine::BestMove(_)) {
+                        self.searching = false;
+                    }
                     if pred(&parsed) {
                         return Ok(parsed);
                     }
@@ -575,6 +582,27 @@ impl EngineHost {
         self.write_line(&cmd)
     }
 
+    /// Send `setoption` only if the engine process does not already have this exact
+    /// option value applied. Avoids redundant per-move `MultiPV`/`Ponder` synchronization.
+    pub fn set_option_if_changed(&mut self, name: &str, value: &str) -> Result<(), HostError> {
+        if name.contains(['\r', '\n', '\0']) || value.contains(['\r', '\n', '\0']) {
+            return Err(HostError::Protocol(
+                "option name/value must not contain newline or NUL".into(),
+            ));
+        }
+        self.ensure_alive()?;
+        if self
+            .applied_options
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case(name) && v == value)
+        {
+            return Ok(());
+        }
+        self.record_option(name, value);
+        let cmd = self.format_set_option(name, value);
+        self.write_line(&cmd)
+    }
+
     /// UCI/UCCI thinktype: 0=movetime(sec→ms), 1=depth, 2=nodes (approx via movetime fallback).
     pub fn go_thinktype(
         &mut self,
@@ -592,6 +620,7 @@ impl EngineHost {
             }
         };
         self.write_line(&cmd)?;
+        self.searching = true;
         self.collect_go(timeout)
     }
 
@@ -613,6 +642,7 @@ impl EngineHost {
         self.ensure_alive()?;
         let cmd = self.go_movetime_cmd(movetime_ms);
         self.write_line(&cmd)?;
+        self.searching = true;
         self.collect_go(timeout)
     }
 
@@ -633,13 +663,17 @@ impl EngineHost {
     /// [`poll_line`] so `info` lines can be streamed as they arrive.
     pub fn go_depth(&mut self, depth: u32) -> Result<(), HostError> {
         self.ensure_alive()?;
-        self.write_line(&format!("go depth {depth}"))
+        self.write_line(&format!("go depth {depth}"))?;
+        self.searching = true;
+        Ok(())
     }
 
     /// Start infinite search; caller drains with [`poll_line`] / [`stop`].
     pub fn go_infinite(&mut self) -> Result<(), HostError> {
         self.ensure_alive()?;
-        self.write_line("go infinite")
+        self.write_line("go infinite")?;
+        self.searching = true;
+        Ok(())
     }
 
     /// Start time-capped search without collecting; caller drains with
@@ -647,14 +681,22 @@ impl EngineHost {
     pub fn go_movetime_start(&mut self, movetime_ms: u64) -> Result<(), HostError> {
         self.ensure_alive()?;
         let cmd = self.go_movetime_cmd(movetime_ms);
-        self.write_line(&cmd)
+        self.write_line(&cmd)?;
+        self.searching = true;
+        Ok(())
     }
 
     /// Non-blocking poll of one engine line (timeout).
     pub fn poll_line(&mut self, timeout: Duration) -> Result<Option<EngineLine>, HostError> {
         let rx = self.rx.as_ref().ok_or(HostError::NotRunning)?;
         match rx.recv_timeout(timeout) {
-            Ok(ReaderMsg::Line(line)) => Ok(Some(parse_line(&line))),
+            Ok(ReaderMsg::Line(line)) => {
+                let parsed = parse_line(&line);
+                if matches!(parsed, EngineLine::BestMove(_)) {
+                    self.searching = false;
+                }
+                Ok(Some(parsed))
+            }
             Ok(ReaderMsg::Exited(code)) => {
                 let real_code = self.capture_exit_code(code);
                 let msg = self.format_exit_message(real_code, false);
@@ -667,15 +709,22 @@ impl EngineHost {
     }
 
     pub fn stop(&mut self) -> Result<(), HostError> {
-        if self.is_running() {
+        if self.is_running() && self.searching {
             let _ = self.write_line("stop");
         }
         Ok(())
     }
 
     /// Stop an active search and drain trailing output; force-restarts if wedged.
+    /// When the engine is already idle (`!self.searching`), drains any queued
+    /// stdout lines and returns immediately without stalling or restarting.
     pub fn stop_and_drain(&mut self, timeout: Duration) -> Result<(), HostError> {
         if !self.is_running() {
+            self.searching = false;
+            return Ok(());
+        }
+        while let Ok(Some(_)) = self.poll_line(Duration::ZERO) {}
+        if !self.searching {
             return Ok(());
         }
         let _ = self.write_line("stop");
@@ -686,7 +735,7 @@ impl EngineHost {
             if remaining.is_zero() {
                 break;
             }
-            let slice = remaining.min(Duration::from_millis(25));
+            let slice = remaining.min(Duration::from_millis(5));
             match self.poll_line(slice) {
                 Ok(Some(EngineLine::BestMove(_))) => {
                     got_bestmove = true;
@@ -703,7 +752,7 @@ impl EngineHost {
             self.clear_process();
             self.ensure_alive()?;
         } else {
-            while let Ok(Some(_)) = self.poll_line(Duration::from_millis(5)) {}
+            while let Ok(Some(_)) = self.poll_line(Duration::ZERO) {}
         }
         Ok(())
     }
@@ -726,6 +775,7 @@ impl EngineHost {
     }
 
     fn clear_process(&mut self) {
+        self.searching = false;
         if let Ok(mut guard) = self.stdin.lock() {
             *guard = None;
         }
@@ -1019,6 +1069,69 @@ done
             .expect("circuit breaker respawns cleanly");
         assert!(host.is_running(), "expected fresh process after hang");
         let _ = host.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_and_drain_on_idle_engine_does_not_stall_or_respawn() {
+        let log_path =
+            std::env::temp_dir().join(format!("xq_host_idle_stop_{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log_path);
+        let log_quoted = log_path.to_string_lossy().replace('\'', "'\"'\"'");
+        let script = format!(
+            r#"
+echo "---boot---" >> '{log_quoted}'
+while IFS= read -r line; do
+  echo "$line" >> '{log_quoted}'
+  case "$line" in
+    uci) echo "id name MockIdle"; echo "uciok" ;;
+    isready) echo "readyok" ;;
+    go*) echo "info depth 4 score cp 12 pv h2e2"; echo "bestmove h2e2" ;;
+    stop) ;; # UCI engines produce no output when stopped while idle
+    quit) exit 0 ;;
+  esac
+done
+"#
+        );
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script];
+        let mut host = EngineHost::start(cfg).expect("start mock");
+
+        let t0 = Instant::now();
+        host.stop_and_drain(Duration::from_millis(800))
+            .expect("idle stop_and_drain before go");
+        assert!(
+            t0.elapsed() < Duration::from_millis(150),
+            "idle stop_and_drain stalled: {:?}",
+            t0.elapsed()
+        );
+
+        host.set_option_if_changed("MultiPV", "3").unwrap();
+        host.set_option_if_changed("MultiPV", "3").unwrap();
+        let (bm, _) = host
+            .go_movetime(100, Duration::from_secs(2))
+            .expect("go_movetime");
+        assert_eq!(bm.mv, "h2e2");
+
+        let t1 = Instant::now();
+        host.stop_and_drain(Duration::from_millis(800))
+            .expect("idle stop_and_drain after completed go");
+        assert!(
+            t1.elapsed() < Duration::from_millis(150),
+            "post-go idle stop_and_drain stalled: {:?}",
+            t1.elapsed()
+        );
+
+        let _ = host.quit();
+        let content = std::fs::read_to_string(&log_path).expect("read log");
+        let _ = std::fs::remove_file(&log_path);
+        let boots = content.matches("---boot---").count();
+        assert_eq!(boots, 1, "idle stop_and_drain must not respawn: {content}");
+        let multipv_sets = content.matches("setoption name MultiPV value 3").count();
+        assert_eq!(
+            multipv_sets, 1,
+            "set_option_if_changed must deduplicate unchanged option: {content}"
+        );
     }
 
     #[cfg(unix)]

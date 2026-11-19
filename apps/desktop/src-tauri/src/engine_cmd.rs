@@ -299,10 +299,10 @@ impl EngineState {
             return;
         };
         if let Some(t) = alloc.threads {
-            let _ = host.set_option("Threads", &t.to_string());
+            let _ = host.set_option_if_changed("Threads", &t.to_string());
         }
         if let Some(h) = alloc.hash_mb {
-            let _ = host.set_option("Hash", &h.to_string());
+            let _ = host.set_option_if_changed("Hash", &h.to_string());
         }
     }
 }
@@ -820,7 +820,7 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
                 .saturating_sub(last_emit.map(|t| t.elapsed()).unwrap_or_default())
                 .max(Duration::from_millis(5))
         } else {
-            Duration::from_millis(80)
+            Duration::from_millis(20)
         };
         let line = {
             let Ok(mut guard) = slot.host.lock() else {
@@ -915,10 +915,10 @@ fn start_slot_stream(
         let host = guard.as_mut().ok_or("engine not started")?;
         host.stop_and_drain(Duration::from_millis(800))
             .map_err(|e| e.to_string())?;
-        host.set_option("MultiPV", &multipv.to_string())
+        host.set_option_if_changed("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
         if let Some(p) = opts.ponder {
-            host.set_option("Ponder", if p { "true" } else { "false" })
+            host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
         host.position_fen(&opts.fen, &[])
@@ -994,10 +994,10 @@ pub async fn engine_analyze(
         let host = guard.as_mut().ok_or("engine not started")?;
         host.stop_and_drain(Duration::from_millis(800))
             .map_err(|e| e.to_string())?;
-        host.set_option("MultiPV", &multipv.to_string())
+        host.set_option_if_changed("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
         if let Some(p) = opts.ponder {
-            host.set_option("Ponder", if p { "true" } else { "false" })
+            host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
         if opts.new_game {
@@ -1373,10 +1373,10 @@ fn analyze_fen_blocking(
     let host = guard.as_mut().ok_or("engine not started")?;
     host.stop_and_drain(Duration::from_millis(800))
         .map_err(|e| e.to_string())?;
-    host.set_option("MultiPV", &multipv.to_string())
+    host.set_option_if_changed("MultiPV", &multipv.to_string())
         .map_err(|e| e.to_string())?;
     if let Some(p) = opts.ponder {
-        host.set_option("Ponder", if p { "true" } else { "false" })
+        host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
             .map_err(|e| e.to_string())?;
     }
     if opts.new_game {

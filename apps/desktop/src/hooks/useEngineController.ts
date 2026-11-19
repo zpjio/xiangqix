@@ -517,12 +517,11 @@ export function useEngineController({
           }
         }
       })();
-    }, 120);
+    }, 25);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       stop?.();
-      void stopLiveAnalysis();
     };
   }, [
     engineStatus,
@@ -615,12 +614,11 @@ export function useEngineController({
           }
         }
       })();
-    }, 120);
+    }, 25);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       stop?.();
-      void stopSecondaryLiveAnalysis();
     };
   }, [
     compareMode,
@@ -640,6 +638,13 @@ export function useEngineController({
     engineMoveTimeMs,
     setStatusMessage,
   ]);
+
+  useEffect(() => {
+    return () => {
+      void stopLiveAnalysis();
+      void stopSecondaryLiveAnalysis();
+    };
+  }, []);
 
   useEffect(() => {
     liveAnalysisRef.current = { fen: analysisFen, lines: multiPvData.lines };

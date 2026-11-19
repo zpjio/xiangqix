@@ -100,7 +100,6 @@ async function startSlotLiveAnalysis(
     throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
   }
 
-  const stopFn = slot === 'primary' ? stopEngine : stopSecondaryEngine;
   const startChannelFn =
     slot === 'primary' ? analyzeFenChannel : analyzeSecondaryFenChannel;
 
@@ -126,9 +125,7 @@ async function startSlotLiveAnalysis(
     opts.onUpdate({ fen, ...converted });
   };
 
-  await stopFn();
-
-  const flushTimer = window.setInterval(flush, 80);
+  const flushTimer = window.setInterval(flush, 40);
 
   try {
     const mode = opts.mode ?? 'depth';
@@ -185,7 +182,6 @@ async function startSlotLiveAnalysis(
   return () => {
     active = false;
     window.clearInterval(flushTimer);
-    void stopFn();
   };
 }
 
