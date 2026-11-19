@@ -58,16 +58,16 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   return (
     <header className="min-h-12 py-1.5 px-3 lg:px-5 border-b xq-surface flex items-center justify-between flex-wrap gap-x-3 gap-y-1.5 select-none shrink-0 z-40">
       {/* Zone 1: 品牌印记 */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center shrink-0 pr-3 lg:pr-4 border-r border-[var(--xq-border-subtle)]">
         <a
           href="#study"
           onClick={(e) => {
             e.preventDefault();
             onChangeWorkspace('study');
           }}
-          className="font-serif-sc font-bold text-base tracking-wide xq-text-primary whitespace-nowrap shrink-0 flex items-center gap-2"
+          className="font-serif-sc font-bold text-base tracking-wide xq-text-primary whitespace-nowrap shrink-0 flex items-center gap-2.5"
         >
-          <img src="/xq-logo.svg" alt="象棋X" className="w-6 h-6 shrink-0" draggable={false} />
+          <img src="/xq-logo.svg" alt="象棋X" className="w-8 h-8 shrink-0" draggable={false} />
           <span>象棋X</span>
         </a>
       </div>
