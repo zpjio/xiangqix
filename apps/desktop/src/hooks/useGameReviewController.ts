@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { accuracyFromQualities } from '../constants/xiangqiConstants';
 import { engineNewGame, engineReviewGameChannel, isTauriRuntime, replayAllFens } from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
@@ -41,8 +41,6 @@ import {
 
 export interface UseGameReviewParams {
   initialProfile: GameReviewProfile;
-  workspace: WorkspaceMode;
-  rightTab: 'moves' | 'review' | 'opening';
   engineStatus: EngineInstallStatus;
   mainMoves: MoveRecord[];
   sessionStartPieces: Piece[];
@@ -72,8 +70,6 @@ export interface UseGameReviewParams {
 
 export function useGameReviewController({
   initialProfile,
-  workspace,
-  rightTab,
   engineStatus,
   mainMoves,
   sessionStartPieces,
@@ -368,18 +364,8 @@ export function useGameReviewController({
     setTerminalDismissed,
   ]);
 
-  useEffect(() => {
-    if (rightTab !== 'review' || workspace !== 'study') return;
-    if (reviewRuntime?.status === 'running') return;
-    if (reviewRuntime?.status === 'done' && reviewRuntime.annotations.length > 0) return;
-    // Do not auto-restart after user cancel or a cleared/idle runtime.
-    if (reviewRuntime?.status === 'cancelled') return;
-    if (reviewRuntime?.status === 'idle') return;
-    // Only auto-start when entering the tab with no prior runtime (fresh open).
-    if (reviewRuntime !== null) return;
-    handleStartGameReview();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
-  }, [rightTab, workspace, reviewRuntime?.status]);
+  // Entering the review tab alone must not auto-start (docs/game-review.md:
+  // 「转入复盘分析」不自动开扫；显式入口才启动)。
 
   const handleDemoBestAlternative = useCallback(
     (mistakeMove: MoveRecord) => {

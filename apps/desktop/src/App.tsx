@@ -152,8 +152,6 @@ export default function App() {
 
   const review = useGameReviewController({
     initialProfile: initialPrefs.gameReviewProfile,
-    workspace,
-    rightTab,
     engineStatus: eng.engineStatus,
     mainMoves: sess.mainMoves,
     sessionStartPieces: sess.sessionStartPieces,
