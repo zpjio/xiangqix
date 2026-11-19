@@ -51,7 +51,7 @@
 | 高级 | `grandmaster` | `expert` | movetime | 4s |
 | 大师 | `deity` | `master` | movetime | 8s |
 
-预设表里另有 `novice` / `advanced` 两档，当前侧栏不走；映射见 `App.tsx` 的 `skillTierToPlayDifficulty`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
+预设表里另有 `novice` / `advanced` 两档，当前侧栏不走；映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
 
 ## 对标（模式级）
 

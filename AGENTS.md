@@ -31,7 +31,7 @@ Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rul
 ## Layout
 
 ```
-crates/          # thin Rust: rules / PGN / UCI / wasm
+crates/          # thin Rust: rules / pgn / uci / storage / book / cloudbook / link / wasm
 apps/desktop/    # Tauri 2 + Vite + React
 fixtures/        # sample positions / PGN
 ```

@@ -1,6 +1,6 @@
 # xq_uci_host_desktop
 
-Spawn and talk to a local UCI engine (e.g. Pikafish).
+Spawn and talk to a local UCI or UCCI Xiangqi engine (e.g. Pikafish) with automatic UCI→UCCI protocol detection and OS-level child lifecycle guards (`os_guard`).
 
 ```bash
 export XIANGQIX_ENGINE=/path/to/Pikafish-Linux-x86-64-universal

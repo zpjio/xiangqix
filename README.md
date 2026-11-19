@@ -2,8 +2,8 @@
 
 跨平台**桌面**象棋分析宿主（Windows / macOS / Linux；v1.0 正式版）。
 
-- **Desktop**：Tauri + 本机 UCI（Pikafish 等，**自备**）
-- **Shared**：薄 Rust crates（规则 / FEN / PGN / UCI）；`xq_wasm` 可供其他端复用棋规
+- **Desktop**：Tauri + 本机 UCI / UCCI 引擎（Pikafish 等，**支持一键下载或自备**）
+- **Shared**：薄 Rust crates（规则 / FEN / PGN / UCI·UCCI / 云库 / 本地库 / 连线）；`xq_wasm` 可供其他端复用棋规
 - 移动端与小程序在**独立仓库**开发，不在本仓库范围内
 
 独立产品。无注册门禁。
@@ -27,7 +27,7 @@ cd apps/desktop && npm run dev    # 浏览器预览（无引擎）
 
 ```
 xiangqix/
-  crates/          # rules / PGN / UCI / cloudbook / connect / wasm
+  crates/          # rules / pgn / uci / storage / book / cloudbook / link / wasm
   apps/desktop/    # Tauri 2 + Vite + React
   docs/
   scripts/
