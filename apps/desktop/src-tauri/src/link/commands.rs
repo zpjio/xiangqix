@@ -59,7 +59,9 @@ fn is_allowed_recognize_path(path: &Path) -> bool {
     let Ok(guard) = LAST_PICKED_IMAGE_PATHS.lock() else {
         return false;
     };
-    guard.iter().any(|p| fs::canonicalize(p).ok().as_ref() == Some(&canon))
+    guard
+        .iter()
+        .any(|p| fs::canonicalize(p).ok().as_ref() == Some(&canon))
 }
 
 fn ensure_frame_pixel_budget(frame: &RgbaFrame) -> Result<(), String> {
@@ -566,9 +568,7 @@ pub async fn link_recognize_image(
         } else if let Some(p) = args.path.as_deref() {
             let path = PathBuf::from(p);
             if !is_allowed_recognize_path(&path) {
-                return Err(
-                    "仅允许识别通过「选择棋盘图片」对话框选取的文件路径".into(),
-                );
+                return Err("仅允许识别通过「选择棋盘图片」对话框选取的文件路径".into());
             }
             RgbaFrame::from_file(&path).map_err(|e| e.to_string())?
         } else {

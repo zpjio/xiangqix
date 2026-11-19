@@ -438,9 +438,7 @@ impl Session {
                     }
                     if confirmed {
                         if let Some(m) = Self::autoplay_source_block_message(self.source_kind) {
-                            effects.push(Effect::Emit(LinkEvent::Warning {
-                                message: m.into(),
-                            }));
+                            effects.push(Effect::Emit(LinkEvent::Warning { message: m.into() }));
                         } else if !self.config.autoplay_risk_ack.is_current() {
                             effects.push(Effect::Emit(LinkEvent::Warning {
                                 message: "尚未完成自动走棋风险告知勾选".into(),

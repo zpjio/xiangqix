@@ -1616,7 +1616,10 @@ mod tests {
         assert_eq!(cap.halfmove_clock, 7);
         assert_eq!(cap.fullmove_number, 12);
         cap.apply(Move::from_uci("a0a6").unwrap()).unwrap();
-        assert_eq!(cap.halfmove_clock, 0, "capture must reset FEN halfmove clock");
+        assert_eq!(
+            cap.halfmove_clock, 0,
+            "capture must reset FEN halfmove clock"
+        );
         assert_eq!(cap.fullmove_number, 12);
         let fen = cap.to_fen();
         assert!(

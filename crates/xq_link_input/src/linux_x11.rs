@@ -97,8 +97,25 @@ impl PointerDriver for X11PointerDriver {
                     InputAction::MoveTo {
                         pos,
                         step_delay_ms,
-                        dragging: _,
+                        dragging,
                     } => {
+                        // Drag plans MouseDown then MoveTo(dragging=true). If the press
+                        // was lost, re-assert left button so the motion stays a drag.
+                        if dragging && pressed.is_none() {
+                            conn.xtest_fake_input(
+                                x11rb::protocol::xproto::BUTTON_PRESS_EVENT,
+                                1,
+                                0,
+                                self.root,
+                                0,
+                                0,
+                                0,
+                            )
+                            .map_err(|e| InputError::Platform(e.to_string()))?;
+                            conn.flush()
+                                .map_err(|e| InputError::Platform(e.to_string()))?;
+                            pressed = Some(MouseButton::Left);
+                        }
                         conn.xtest_fake_input(
                             x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
                             0,

@@ -375,11 +375,13 @@ pub async fn model_install(
             0,
             1,
         );
-        if !entry.sha256.trim().is_empty() {
-            if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(e);
-            }
+        if entry.sha256.trim().is_empty() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("模型清单缺少 SHA-256，已拒绝安装".to_string());
+        }
+        if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
         }
         let watermark_verified = check_onnx_watermark(&tmp_path);
         if !watermark_verified {

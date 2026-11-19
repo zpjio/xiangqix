@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -18,6 +18,34 @@ pub use xq_uci_wire::EngineProtocol;
 use xq_uci_wire::{parse_line, BestMove, EngineLine, EngineOption, Info};
 
 const STDERR_RING_CAP: usize = 40;
+/// Bound stdout reader → host queue so a chatty/malicious engine cannot OOM the host.
+const STDOUT_CHANNEL_CAP: usize = 4096;
+
+fn is_critical_engine_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("bestmove")
+        || t.starts_with("uciok")
+        || t.starts_with("ucciok")
+        || t.starts_with("readyok")
+        || t.starts_with("id ")
+        || t.starts_with("option ")
+}
+
+fn enqueue_stdout_line(tx: &SyncSender<ReaderMsg>, line: String) -> bool {
+    match tx.try_send(ReaderMsg::Line(line.clone())) {
+        Ok(()) => true,
+        Err(TrySendError::Disconnected(_)) => false,
+        Err(TrySendError::Full(_)) => {
+            if is_critical_engine_line(&line) {
+                // Block briefly so handshake / bestmove are not lost under backpressure.
+                tx.send(ReaderMsg::Line(line)).is_ok()
+            } else {
+                // Drop surplus info lines.
+                true
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -228,7 +256,7 @@ impl EngineHost {
             })
         });
 
-        let (tx, rx): (Sender<ReaderMsg>, Receiver<ReaderMsg>) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel::<ReaderMsg>(STDOUT_CHANNEL_CAP);
         let reader = thread::spawn(move || {
             let mut buf = BufReader::new(stdout);
             let mut line = String::new();
@@ -241,7 +269,7 @@ impl EngineHost {
                     }
                     Ok(_) => {
                         let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
-                        if tx.send(ReaderMsg::Line(trimmed)).is_err() {
+                        if !enqueue_stdout_line(&tx, trimmed) {
                             break;
                         }
                     }
@@ -792,6 +820,40 @@ mod tests {
     use super::*;
 
     const START: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
+
+    #[test]
+    fn critical_engine_lines_are_recognized() {
+        assert!(is_critical_engine_line("bestmove h2e2"));
+        assert!(is_critical_engine_line("  uciok"));
+        assert!(is_critical_engine_line("ucciok"));
+        assert!(is_critical_engine_line("readyok"));
+        assert!(is_critical_engine_line("id name Mock"));
+        assert!(is_critical_engine_line("option name Threads type spin"));
+        assert!(!is_critical_engine_line("info depth 12 score cp 20"));
+    }
+
+    #[test]
+    fn enqueue_drops_info_when_channel_full_keeps_bestmove() {
+        let (tx, rx) = mpsc::sync_channel::<ReaderMsg>(1);
+        assert!(enqueue_stdout_line(&tx, "info depth 1".into()));
+        // Fill is already at cap; next info should be dropped without blocking.
+        assert!(enqueue_stdout_line(&tx, "info depth 2".into()));
+        // Critical line may block until consumer drains — do so on another thread.
+        let tx2 = tx.clone();
+        let join = thread::spawn(move || enqueue_stdout_line(&tx2, "bestmove a0a1".into()));
+        // Drain the buffered info so the blocking bestmove send can complete.
+        let first = rx.recv_timeout(Duration::from_secs(1)).expect("first line");
+        match first {
+            ReaderMsg::Line(s) => assert_eq!(s, "info depth 1"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let second = rx.recv_timeout(Duration::from_secs(1)).expect("bestmove");
+        match second {
+            ReaderMsg::Line(s) => assert_eq!(s, "bestmove a0a1"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(join.join().expect("join enqueue"));
+    }
 
     fn maybe_config() -> Option<EngineConfig> {
         let program = resolve_default_engine()?;

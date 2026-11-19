@@ -1,6 +1,8 @@
 import type { Camp, CompactMoveTree, GameMetadata, MoveRecord, Piece } from './types/xiangqi';
 
 export const STUDY_SESSION_KEY = 'xiangqix_study_session_v1';
+/** Soft ceiling for persisted study JSON (~2.5 MiB). Above this we strip snapshots. */
+export const STUDY_SNAPSHOT_MAX_CHARS = 2_500_000;
 
 export type StudySnapshot = {
   pieces: Piece[];
@@ -16,6 +18,8 @@ export type StudySnapshot = {
   activeLibraryGameId: string | null;
   flipped: boolean;
 };
+
+export type SaveStudySnapshotResult = 'ok' | 'quota' | 'too_large';
 
 export function loadStudySnapshot(): StudySnapshot | null {
   try {
@@ -48,10 +52,36 @@ export function loadStudySnapshot(): StudySnapshot | null {
   }
 }
 
-export function saveStudySnapshot(snap: StudySnapshot): void {
+/** Drop per-move board snapshots to shrink localStorage payload. */
+export function slimStudySnapshot(snap: StudySnapshot): StudySnapshot {
+  const strip = (moves: MoveRecord[] | null): MoveRecord[] | null => {
+    if (!moves) return null;
+    return moves.map((m) => {
+      const { piecesSnapshot: _drop, ...rest } = m;
+      return rest as MoveRecord;
+    });
+  };
+  return {
+    ...snap,
+    mainMoves: strip(snap.mainMoves) ?? [],
+    variationMoves: strip(snap.variationMoves),
+  };
+}
+
+export function saveStudySnapshot(snap: StudySnapshot): SaveStudySnapshotResult {
   try {
-    localStorage.setItem(STUDY_SESSION_KEY, JSON.stringify(snap));
+    let payload: StudySnapshot = snap;
+    let json = JSON.stringify(payload);
+    if (json.length > STUDY_SNAPSHOT_MAX_CHARS) {
+      payload = slimStudySnapshot(snap);
+      json = JSON.stringify(payload);
+    }
+    if (json.length > STUDY_SNAPSHOT_MAX_CHARS) {
+      return 'too_large';
+    }
+    localStorage.setItem(STUDY_SESSION_KEY, json);
+    return 'ok';
   } catch {
-    /* quota */
+    return 'quota';
   }
 }

@@ -997,9 +997,7 @@ pub(crate) fn load_active_detector_report(
             Ok(d) => (Some(Box::new(d) as Box<dyn DetectorBackend>), None),
             Err(e) => (
                 None,
-                Some(format!(
-                    "AI 模型「{id}」加载失败，已降级为模板识别：{e}"
-                )),
+                Some(format!("AI 模型「{id}」加载失败，已降级为模板识别：{e}")),
             ),
         }
     }
