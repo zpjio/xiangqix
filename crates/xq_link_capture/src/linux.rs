@@ -34,10 +34,10 @@ impl WindowEnumerator for LinuxEnumerator {
 
         let mut out = Vec::new();
         for win_id in reply.value32().into_iter().flatten() {
-            let Ok(geom) = conn.get_geometry(win_id).and_then(|c| Ok(c.reply())) else {
+            let Ok(cookie) = conn.get_geometry(win_id) else {
                 continue;
             };
-            let Ok(geom) = geom else {
+            let Ok(geom) = cookie.reply() else {
                 continue;
             };
             if geom.width < 160 || geom.height < 160 {
@@ -146,22 +146,25 @@ impl X11CaptureSource {
         let (conn, screen_num) =
             RustConnection::connect(None).map_err(|e| CaptureError::Platform(e.to_string()))?;
         let screen = &conn.setup().roots[screen_num];
+        let screen_root = screen.root;
+        let width = screen.width_in_pixels as u32;
+        let height = screen.height_in_pixels as u32;
         let root = if monitor_id == 0 {
-            screen.root
+            screen_root
         } else {
             monitor_id as u32
         };
         Ok(Self {
             conn,
-            root: screen.root,
+            root: screen_root,
             drawable: root,
             kind: SourceKind::Monitor,
             last_info: SourceInfo {
                 kind: SourceKind::Monitor,
                 id: root as u64,
                 title: "X11 全屏".to_string(),
-                width: screen.width_in_pixels as u32,
-                height: screen.height_in_pixels as u32,
+                width,
+                height,
                 dpi_scale: 1.0,
                 backend: "x11".to_string(),
             },

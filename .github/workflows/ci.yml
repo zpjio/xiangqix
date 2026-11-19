@@ -159,20 +159,3 @@ jobs:
           name: xiangqix-macos-dmg
           path: apps/desktop/src-tauri/target/release/bundle/dmg
           if-no-files-found: warn
-
-  mobile:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/mobile
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - name: pub get
-        run: flutter pub get
-      - name: analyze
-        run: flutter analyze
-      - name: test
-        run: flutter test

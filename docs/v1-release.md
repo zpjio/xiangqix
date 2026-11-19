@@ -9,7 +9,7 @@
 
 ## 非范围（OUT / 非正式表面）
 
-- 移动 Flutter：仓库内 **预览**，不进 v1.0 发布物与商店上架
+- 移动端与小程序：在**独立仓库**开发，不在本仓库范围内
 - 自动连线 / Link：跨平台截窗、模板+AI混合识别与可选自动走棋（见 [link.md](link.md)）
 - 捆绑 Pikafish/NNUE、第三方商业象棋软件商标/预置方案包、Enigma/注册、Electron、`.xqb`
 
@@ -21,7 +21,7 @@
 - [x] 引擎路径 / EvalFile / Threads / Hash 可配置并持久化
 - [x] 本机构建产出安装包：Windows NSIS / Linux deb·AppImage / macOS dmg（`./scripts/build-desktop.sh`；仓库 Actions 已停用）
 - [x] 根 LICENSE + [user-guide.md](user-guide.md)
-- [x] 连线默认实验；移动标明非 v1.0
+- [x] 连线默认实验；移动端与小程序不在本仓库范围内
 - [ ] 冒烟：`./scripts/check.sh`；有引擎时 start → stream → stop → ply → PGN（发版机）
 - [ ] GitHub Release `v1.0.0` 附安装包 + 用户指南链接
 
@@ -49,4 +49,4 @@
 
 - **v1.1**：桌面**整局棋谱分析**（局势图、着法质量、开/中/残简报、可取消批处理、落库）；见 [game-review.md](game-review.md)
 - **实验轨（不挡 v1.1）**：连线三端真窗人工验收（见 [link.md](link.md)）
-- **更后**：可选引擎捆绑+GPLv3 offer、移动 FFI
+- **更后**：可选引擎捆绑+GPLv3 offer；移动端/小程序经独立仓库消费 `xq_wasm` 等领域制品

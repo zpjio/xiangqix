@@ -53,10 +53,6 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 - CI `desktop-macos` / 本机：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）；签名与公证可在 CI 中配置 `APPLE_CERTIFICATE` / `APPLE_ID` 等 Secrets。
 
-## 移动
-
-- 非 v1.0 发布物；`flutter build` 仅预览。
-
 ## Release 清单
 
 见 [v1-release.md](v1-release.md)。

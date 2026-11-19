@@ -14,7 +14,7 @@
 - 引擎选项面板、云库（chessdb.cn）、对弈（人机自选执方 / 本地双人 / 棋钟与裁决）、整局复盘
 - 自动连线（Link，见 [link.md](link.md)）
 
-正式版范围与发版验收见 [v1-release.md](v1-release.md)。移动端另见 [mobile-scope.md](mobile-scope.md)。
+正式版范围与发版验收见 [v1-release.md](v1-release.md)。
 
 ## UCI 字段对照
 

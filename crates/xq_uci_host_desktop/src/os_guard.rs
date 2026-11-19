@@ -203,6 +203,7 @@ pub fn bind_child_after_spawn(child: &Child) {
     }
 }
 
-/// Bind spawned engine child to parent lifetime (no-op on non-Windows).
-#[cfg(not(windows))]
+/// Bind spawned engine child to parent lifetime (no-op outside Windows).
+/// Linux uses a dedicated spawner path and never calls this helper.
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn bind_child_after_spawn(_child: &Child) {}

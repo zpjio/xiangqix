@@ -9,9 +9,9 @@ Product: **象棋X / XiangqiX**. Independent product. No registration gate.
 
 ## Layout
 
-- Shared logic only in thin `crates/` (`xq_rules`, `xq_pgn`, `xq_uci_wire`, `xq_uci_host_desktop`, `xq_cloudbook`, `xq_storage`, `xq_book`, `xq_link_core`, `xq_link_vision`, `xq_link_capture`, `xq_link_input`)
-- Desktop: `apps/desktop` (Tauri + React)
-- Mobile: `apps/mobile` (Flutter) — independent app, not a shrunk desktop shell
+- Shared logic only in thin `crates/` (`xq_rules`, `xq_pgn`, `xq_uci_wire`, `xq_uci_host_desktop`, `xq_cloudbook`, `xq_storage`, `xq_book`, `xq_link_core`, `xq_link_vision`, `xq_link_capture`, `xq_link_input`, `xq_wasm`)
+- Desktop: `apps/desktop` (Tauri + React) — this repo focuses on the desktop analysis host and core crates
+- Mobile / mini-programs: developed in a **separate repository** (not in this tree)
 
 ## Licensing / engines
 

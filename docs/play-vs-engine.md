@@ -27,7 +27,7 @@
 - 服务端权威 `go wtime…` / 在线房间 / 联机对战与裁判
 - `UCI_Elo`、人格 Bot、辅助徽章分级
 - 真实 ponder 跟走（`go ponder`）
-- 移动端对弈、引擎联赛
+- 移动端与小程序对弈、引擎联赛（独立仓库开发）
 - 前端模拟选招（`playBotEngine`）与开局热度随机：应手必须来自真实引擎
 
 对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为初级 / 中级 / 高级 / 大师，对应 `scholar` / `strategist` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。

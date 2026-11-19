@@ -42,11 +42,4 @@ if [[ -f "$ROOT/apps/desktop/package.json" ]]; then
   fi
 fi
 
-if command -v flutter >/dev/null 2>&1 && [[ -f "$ROOT/apps/mobile/pubspec.yaml" ]]; then
-  echo "==> flutter analyze"
-  (cd "$ROOT/apps/mobile" && flutter analyze)
-else
-  echo "==> flutter analyze (skipped: Flutter SDK not on PATH)"
-fi
-
 echo "OK"

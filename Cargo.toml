@@ -12,7 +12,6 @@ members = [
     "crates/xq_link_capture",
     "crates/xq_link_core",
     "crates/xq_storage",
-    "crates/xq_ffi_mobile",
     "crates/xq_wasm",
 ]
 exclude = [

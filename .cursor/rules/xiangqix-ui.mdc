@@ -1,6 +1,6 @@
 ---
 description: XiangqiX UI and interaction hard constraints
-globs: apps/desktop/**,apps/mobile/**
+globs: apps/desktop/**
 alwaysApply: false
 ---
 
@@ -10,7 +10,6 @@ Must follow:
 
 - [docs/ui-principles.md](docs/ui-principles.md)
 - [docs/interaction-patterns.md](docs/interaction-patterns.md)
-- [docs/mobile-scope.md](docs/mobile-scope.md)
 
 Desktop UI source of truth: [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) (merged into `apps/desktop`). Align visual/IA changes there first when practical.
 
@@ -18,7 +17,6 @@ Desktop UI source of truth: [xiangqix-ui](https://github.com/zpjio/xiangqix-ui) 
 
 - Desktop: board/canvas first; collapsible sidebar; **Command Palette** (`Ctrl/Cmd+K`)
 - Analysis density over decoration; pane count capped (ChessBase-class IA, not unlimited)
-- Mobile: single-screen + system sheets; **never** reuse desktop dock / multi-pane shell
 - Visuals: reuse `:root` tokens in `apps/desktop/src/index.css` — no one-off palettes per screen
 
 ## Hard bans

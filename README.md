@@ -1,10 +1,10 @@
 # XiangqiX / 象棋X
 
-跨平台象棋**分析宿主**（v1.0：桌面正式版）。
+跨平台**桌面**象棋分析宿主（Windows / macOS / Linux；v1.0 正式版）。
 
 - **Desktop**：Tauri + 本机 UCI（Pikafish 等，**自备**）
-- **Mobile**：Flutter **预览**（非 v1.0 发布物）
-- **Shared**：薄 Rust crates（规则 / FEN / PGN / UCI）
+- **Shared**：薄 Rust crates（规则 / FEN / PGN / UCI）；`xq_wasm` 可供其他端复用棋规
+- 移动端与小程序在**独立仓库**开发，不在本仓库范围内
 
 独立产品。无注册门禁。
 
@@ -27,9 +27,8 @@ cd apps/desktop && npm run dev    # 浏览器预览（无引擎）
 
 ```
 xiangqix/
-  crates/          # rules / PGN / UCI / cloudbook / connect
+  crates/          # rules / PGN / UCI / cloudbook / connect / wasm
   apps/desktop/    # Tauri 2 + Vite + React
-  apps/mobile/     # Flutter preview
   docs/
   scripts/
 ```

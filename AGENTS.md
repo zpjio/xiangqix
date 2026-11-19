@@ -1,6 +1,6 @@
 # Agent guide — XiangqiX / 象棋X
 
-Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over generic coding/aesthetic skills.
+Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rules over generic coding/aesthetic skills.
 
 ## Docs (source of truth)
 
@@ -8,7 +8,6 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 |-----|---------|
 | [docs/ui-principles.md](docs/ui-principles.md) | IA slots, density, anti-patterns |
 | [docs/interaction-patterns.md](docs/interaction-patterns.md) | Core flows (move, FEN, palette, engine) |
-| [docs/mobile-scope.md](docs/mobile-scope.md) | Mobile do / don't |
 | [docs/desktop-parity.md](docs/desktop-parity.md) | Desktop capability boundaries and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
@@ -26,15 +25,14 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | Rule | Scope |
 |------|--------|
 | `.cursor/rules/xiangqix-core.mdc` | Always — product, crates, licensing |
-| `.cursor/rules/xiangqix-ui.mdc` | `apps/desktop/**`, `apps/mobile/**` |
+| `.cursor/rules/xiangqix-ui.mdc` | `apps/desktop/**` |
 | `.cursor/rules/xiangqix-desktop-parity.mdc` | Desktop app + `crates/xq_uci*` |
 
 ## Layout
 
 ```
-crates/          # thin Rust: rules / PGN / UCI only
+crates/          # thin Rust: rules / PGN / UCI / wasm
 apps/desktop/    # Tauri 2 + Vite + React
-apps/mobile/     # Flutter (independent)
 fixtures/        # sample positions / PGN
 ```
 

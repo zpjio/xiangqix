@@ -134,7 +134,7 @@
 | 正着演示 | 直接按失误前快照生成推演支线，去掉 `setTimeout` 竞态 | **已对齐**：`handleDemoBestAlternative` 用 `piecesSnapshot` 校验合法着并一次性落支线（已移除估算打分） |
 | 导入 / 备份 | `fileImportExport.ts`：XQF 解析、JSON 全库备份/恢复（合并/覆盖）、拖拽导入 | **已对齐**：`utils/fileImportExport.ts` 已持续同步至 `4a80833`，支持 PGN 嵌套 RAV/`[%cal]`/`[%csl]`、XQF `0x80`/`0x40` 变着树及多文件批量导入去重 |
 | 协议类型 | `EngineSearch*` / `BatchReview*` / `ParsedImportSession` / `LibraryBackupBundle` | **已对齐**：后续已进一步补充 `MoveTreeState`、`PositionSearchHit`、`PersonalOpeningTreeIndex` 等类型 |
-| 移动端 | `index.css`、`Titlebar` 下拉、`Board` 舞台宽度、`BoardNav` 44px 热区、`EvalBar` / `MoveList` / `StatusBar` 响应式 | **不做**（移动端为独立 Flutter 客户端，不迁 `<900px` 响应式样式） |
+| 移动端 | `index.css`、`Titlebar` 下拉、`Board` 舞台宽度、`BoardNav` 44px 热区、`EvalBar` / `MoveList` / `StatusBar` 响应式 | **不做**（移动端/小程序在独立仓库开发，桌面端不迁 `<900px` 响应式样式） |
 
 ### 故意不迁
 - `utils/engineSimulation.ts`、`utils/playBotEngine.ts`、`DEFAULT_ENGINE_PROFILES`
