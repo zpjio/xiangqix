@@ -305,26 +305,69 @@ impl LinkState {
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded::<Input>();
         let (vision_tx, vision_rx) = crossbeam_channel::unbounded::<VisionControlMsg>();
-        let (engine_tx, engine_handle) = spawn_engine_worker(engine_state, input_tx.clone());
+        let (engine_tx, engine_handle) = spawn_engine_worker(engine_state, input_tx.clone())?;
         let (book_tx, book_handle) =
-            spawn_book_worker(Self::books_dir(&app)?, config.clone(), input_tx.clone());
-        let (act_tx, act_handle) = spawn_actuator_worker(abort_act_flag.clone(), input_tx.clone());
+            match spawn_book_worker(Self::books_dir(&app)?, config.clone(), input_tx.clone()) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                    let _ = engine_handle.join();
+                    return Err(e);
+                }
+            };
+        let (act_tx, act_handle) =
+            match spawn_actuator_worker(abort_act_flag.clone(), input_tx.clone()) {
+                Ok(v) => v,
+                Err(e) => {
+                    stop_flag.store(true, Ordering::Relaxed);
+                    let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                    let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                    let _ = engine_handle.join();
+                    let _ = book_handle.join();
+                    return Err(e);
+                }
+            };
 
-        let capture_handle = spawn_capture_thread(
+        let capture_handle = match spawn_capture_thread(
             source,
             stop_flag.clone(),
             target_fps.clone(),
             slot.clone(),
             input_tx.clone(),
-        );
-        let vision_handle = spawn_vision_thread(
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = act_tx.send(ActuatorMsg::Shutdown);
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                let _ = act_handle.join();
+                return Err(e);
+            }
+        };
+        let vision_handle = match spawn_vision_thread(
             recognizer,
             vision_rx,
             stop_flag.clone(),
             slot.clone(),
             self.last_snapshot.clone(),
             input_tx.clone(),
-        );
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = act_tx.send(ActuatorMsg::Shutdown);
+                let _ = capture_handle.join();
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                let _ = act_handle.join();
+                return Err(e);
+            }
+        };
 
         if wants_ai {
             if let Some(msg) = detector_warn {
@@ -332,7 +375,22 @@ impl LinkState {
             }
         }
 
-        let actor_handle = spawn_actor_thread(ActorArgs {
+        let dataset_dir = match Self::datasets_dir(&app) {
+            Ok(dir) => dir.join(format!("ds_{ts_slug}")),
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = act_tx.send(ActuatorMsg::Shutdown);
+                let _ = capture_handle.join();
+                let _ = vision_handle.join();
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                let _ = act_handle.join();
+                return Err(e);
+            }
+        };
+        let actor_handle = match spawn_actor_thread(ActorArgs {
             app: app.clone(),
             games_state,
             config: config.clone(),
@@ -348,8 +406,22 @@ impl LinkState {
             status: self.status.clone(),
             events_log_path,
             frames_dir,
-            dataset_dir: Self::datasets_dir(&app)?.join(format!("ds_{ts_slug}")),
-        });
+            dataset_dir,
+        }) {
+            Ok(h) => h,
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = act_tx.send(ActuatorMsg::Shutdown);
+                let _ = capture_handle.join();
+                let _ = vision_handle.join();
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                let _ = act_handle.join();
+                return Err(e);
+            }
+        };
 
         // Register global emergency stop shortcut cleanly
         let reg_hotkey = register_emergency_hotkey(
@@ -497,7 +569,7 @@ fn spawn_capture_thread(
     target_fps: Arc<AtomicU8>,
     slot: Arc<LatestFrameSlot>,
     input_tx: Sender<Input>,
-) -> JoinHandle<()> {
+) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name("xq-link-capture".to_string())
         .spawn(move || {
@@ -544,7 +616,7 @@ fn spawn_capture_thread(
                 }
             }
         })
-        .expect("spawn capture thread")
+        .map_err(|e| format!("无法启动截屏线程：{e}"))
 }
 
 fn spawn_vision_thread(
@@ -554,7 +626,7 @@ fn spawn_vision_thread(
     slot: Arc<LatestFrameSlot>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     input_tx: Sender<Input>,
-) -> JoinHandle<()> {
+) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name("xq-link-vision".to_string())
         .spawn(move || {
@@ -615,7 +687,7 @@ fn spawn_vision_thread(
                 }
             }
         })
-        .expect("spawn vision thread")
+        .map_err(|e| format!("无法启动识别线程：{e}"))
 }
 
 struct ActorArgs {
@@ -637,7 +709,7 @@ struct ActorArgs {
     dataset_dir: PathBuf,
 }
 
-fn spawn_actor_thread(args: ActorArgs) -> JoinHandle<()> {
+fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name("xq-link-actor".to_string())
         .spawn(move || {
@@ -814,14 +886,14 @@ fn spawn_actor_thread(args: ActorArgs) -> JoinHandle<()> {
                 }
             }
         })
-        .expect("spawn actor thread")
+        .map_err(|e| format!("无法启动连线会话线程：{e}"))
 }
 
 fn spawn_book_worker(
     books_dir: PathBuf,
     initial_cfg: LinkConfig,
     input_tx: Sender<Input>,
-) -> (Sender<BookWorkerMsg>, JoinHandle<()>) {
+) -> Result<(Sender<BookWorkerMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<BookWorkerMsg>();
     let handle = thread::Builder::new()
         .name("xq-link-book".to_string())
@@ -882,8 +954,8 @@ fn spawn_book_worker(
                 }
             }
         })
-        .expect("spawn book thread");
-    (tx, handle)
+        .map_err(|e| format!("无法启动开局库线程：{e}"))?;
+    Ok((tx, handle))
 }
 
 fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
@@ -913,7 +985,7 @@ fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
 fn spawn_actuator_worker(
     abort_flag: Arc<AtomicBool>,
     input_tx: Sender<Input>,
-) -> (Sender<ActuatorMsg>, JoinHandle<()>) {
+) -> Result<(Sender<ActuatorMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<ActuatorMsg>();
     let handle = thread::Builder::new()
         .name("xq-link-actuator".to_string())
@@ -975,8 +1047,8 @@ fn spawn_actuator_worker(
                 }
             }
         })
-        .expect("spawn actuator thread");
-    (tx, handle)
+        .map_err(|e| format!("无法启动走棋执行线程：{e}"))?;
+    Ok((tx, handle))
 }
 
 fn load_active_detector(app: &AppHandle) -> Option<Box<dyn DetectorBackend>> {
