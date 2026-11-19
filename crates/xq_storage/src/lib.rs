@@ -487,6 +487,7 @@ impl StorageDb {
             .map_err(|e| e.to_string())?;
 
         let device_id = self.ensure_device_id()?;
+        self.ensure_origin()?;
         self.ensure_local_seq_initialized()?;
 
         // Backfill UUIDs & device_id on legacy v1 rows.
@@ -581,6 +582,40 @@ impl StorageDb {
             )
             .map_err(|e| e.to_string())?;
         Ok(id)
+    }
+
+    /// Stamp product origin into sync_meta when missing. Never rejects older DBs.
+    fn ensure_origin(&self) -> Result<(), String> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'origin'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if existing.filter(|s| !s.is_empty()).is_some() {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('origin', ?1)",
+                params![xq_rules::origin_host()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn origin_mark(&self) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'origin'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     fn ensure_local_seq_initialized(&self) -> Result<(), String> {
@@ -2821,6 +2856,15 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&bak_path);
+    }
+
+    #[test]
+    fn open_in_memory_stamps_sync_meta_origin() {
+        let db = StorageDb::open_in_memory().unwrap();
+        assert_eq!(
+            db.origin_mark().unwrap().as_deref(),
+            Some("xiangqix.com")
+        );
     }
 
     #[test]

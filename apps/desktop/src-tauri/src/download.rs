@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 pub fn fetch_text(url: &str, timeout_secs: u64) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("XiangqiX/1.0 (+{})", env!("CARGO_PKG_NAME")))
+        .user_agent(format!("XiangqiX/1.0 (+{})", xq_rules::origin_host()))
         .timeout(std::time::Duration::from_secs(timeout_secs.max(5)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
@@ -31,7 +31,7 @@ where
     F: FnMut(u64, u64),
 {
     let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("XiangqiX/1.0 (+{})", env!("CARGO_PKG_NAME")))
+        .user_agent(format!("XiangqiX/1.0 (+{})", xq_rules::origin_host()))
         .timeout(std::time::Duration::from_secs(timeout_secs.max(15)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;

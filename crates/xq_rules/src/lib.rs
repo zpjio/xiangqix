@@ -1,5 +1,9 @@
 //! Xiangqi rules: board, FEN, legal moves (XiangqiX).
 
+mod mark;
+
+pub use mark::{annotator_tag, origin_host, zobrist_seed, LEGACY_ZOBRIST_SEED};
+
 use std::fmt;
 
 pub const FILES: u8 = 9;
@@ -797,7 +801,7 @@ struct ZobristTable {
 }
 
 const fn build_zobrist_table() -> ZobristTable {
-    let mut seed: u64 = 0x5849_414E_4751_4958; // "XIANGQIX"
+    let mut seed: u64 = mark::zobrist_seed();
     let mut pieces = [[[0u64; 90]; 7]; 2];
     let mut c = 0;
     while c < 2 {
@@ -1527,6 +1531,14 @@ mod tests {
         let st_60 = adjudicate_history(&pos_draw, &simple_120).unwrap();
         assert_eq!(st_60.natural_halfmoves, 120);
         assert!(st_60.is_draw_by_60_moves);
+    }
+
+    #[test]
+    fn zobrist_start_hash_golden_locked_to_origin_mark() {
+        // Golden value for START_FEN under LEGACY_ZOBRIST_SEED / origin-derived seed.
+        const START_ZOBRIST: u64 = 0x1ca0_fe51_14c8_3c5b;
+        assert_eq!(mark::zobrist_seed(), LEGACY_ZOBRIST_SEED);
+        assert_eq!(Position::start().zobrist_hash(), START_ZOBRIST);
     }
 
     #[test]
