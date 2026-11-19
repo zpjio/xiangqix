@@ -53,7 +53,9 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
       {/* 显示器全屏列表 */}
       {targets && targets.monitors.length > 0 && (
         <div className="space-y-1">
-          <div className="text-[0.7rem] xq-text-muted">全屏监视模式（桌面任意区域出现棋盘即接管）</div>
+          <div className="text-[0.7rem] xq-text-muted">
+            全屏监视（观棋/辅助）；自动走棋需改选具体应用窗口以校验前台
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {targets.monitors.map((m) => {
               const active = isSelected('monitor', m.id);

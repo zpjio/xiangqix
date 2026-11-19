@@ -143,6 +143,8 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - name: build wasm core
         run: ./scripts/build-wasm.sh
+      - name: test macos link crates
+        run: cargo test -p xq_link_capture -p xq_link_input -p xq_link_core
       - name: npm install
         working-directory: apps/desktop
         run: npm install

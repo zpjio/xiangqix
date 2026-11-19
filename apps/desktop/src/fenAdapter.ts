@@ -3,13 +3,16 @@
  */
 import type { Camp, MultiPVArrow, MultiPVLine, Piece, Position } from "./types/xiangqi";
 import {
+  fenClocksFromLinearMoves,
   formatChineseMoveNotation,
   getPieceAt,
   parseFenToPieces,
   piecesToFen,
+  type FenClock,
 } from "./utils/xiangqiRules";
 
-export { parseFenToPieces, piecesToFen };
+export { parseFenToPieces, piecesToFen, fenClocksFromLinearMoves };
+export type { FenClock };
 
 /** ICCS/UCI square: a0 = red bottom-left (row 9, col 0). */
 export function positionToUci(pos: Position): string {
@@ -40,8 +43,19 @@ export function parseUciMove(uci: string): { from: Position; to: Position } | nu
   return { from, to };
 }
 
-export function boardFen(pieces: Piece[], turn: Camp): string {
-  return piecesToFen(pieces, turn);
+export function boardFen(pieces: Piece[], turn: Camp, clock?: FenClock): string {
+  return piecesToFen(pieces, turn, clock);
+}
+
+/** Engine-facing FEN from current pieces plus linear history clocks. */
+export function boardFenWithHistory(
+  pieces: Piece[],
+  turn: Camp,
+  moves: Array<{ captured?: unknown }>,
+  ply: number,
+  baseTurn: Camp = "red",
+): string {
+  return piecesToFen(pieces, turn, fenClocksFromLinearMoves(moves, ply, baseTurn));
 }
 
 export function campFromFen(fen: string): Camp {

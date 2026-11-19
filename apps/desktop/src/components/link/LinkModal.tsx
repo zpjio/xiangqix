@@ -246,6 +246,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         </div>
       )}
 
+      {/* 输入能力说明（如纯 Wayland 无 DISPLAY 时自动走棋不可用） */}
+      {targets && targets.inputReady === false && targets.inputNote ? (
+        <div className="rounded-lg border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/8 p-3 text-xs flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
+          <div>
+            <div className="font-medium xq-text-primary">自动走棋输入暂不可用</div>
+            <div className="xq-text-muted mt-0.5">{targets.inputNote}</div>
+          </div>
+        </div>
+      ) : null}
+
       {/* 页签切换 */}
       <div className="flex items-center justify-between border-b xq-border pb-2">
         <div className="flex items-center gap-2">

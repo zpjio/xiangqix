@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -30,11 +30,49 @@ use zip::{ZipArchive, ZipWriter};
 use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::{
-    load_active_detector, load_profile, load_profile_templates, now_ms, sanitize_id, LinkState,
-    LinkStatusSnapshot, VisionControlMsg,
+    load_active_detector_report, load_profile, load_profile_templates, now_ms, sanitize_id,
+    LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+/// ~16 MiB decoded payload ceiling for pasted/clipboard board images.
+const MAX_RECOGNIZE_BASE64_CHARS: usize = 22 * 1024 * 1024;
+const MAX_RECOGNIZE_PIXELS: u64 = 12_000_000;
+const MAX_REMEMBERED_PICKED_IMAGES: usize = 8;
+
+static LAST_PICKED_IMAGE_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn remember_picked_image_path(path: PathBuf) {
+    if let Ok(mut guard) = LAST_PICKED_IMAGE_PATHS.lock() {
+        guard.retain(|p| p != &path);
+        guard.push(path);
+        while guard.len() > MAX_REMEMBERED_PICKED_IMAGES {
+            guard.remove(0);
+        }
+    }
+}
+
+fn is_allowed_recognize_path(path: &Path) -> bool {
+    let Ok(canon) = fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(guard) = LAST_PICKED_IMAGE_PATHS.lock() else {
+        return false;
+    };
+    guard
+        .iter()
+        .any(|p| fs::canonicalize(p).ok().as_ref() == Some(&canon))
+}
+
+fn ensure_frame_pixel_budget(frame: &RgbaFrame) -> Result<(), String> {
+    let pixels = (frame.width as u64).saturating_mul(frame.height as u64);
+    if pixels > MAX_RECOGNIZE_PIXELS {
+        return Err(format!(
+            "图片分辨率过大（{pixels} 像素），上限为 {MAX_RECOGNIZE_PIXELS}"
+        ));
+    }
+    Ok(())
+}
 
 fn read_zip_entry_capped<R: Read>(entry: R, name: &str) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
@@ -502,7 +540,11 @@ pub async fn link_pick_board_image() -> Result<Option<String>, String> {
         .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
         .pick_file()
         .await;
-    Ok(picked.map(|p| p.path().display().to_string()))
+    Ok(picked.map(|p| {
+        let path = p.path().to_path_buf();
+        remember_picked_image_path(path.clone());
+        path.display().to_string()
+    }))
 }
 
 #[tauri::command]
@@ -512,15 +554,27 @@ pub async fn link_recognize_image(
 ) -> Result<StaticRecognitionResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let frame = if let Some(b64) = args.base64_bytes.as_deref() {
+            let trimmed = b64.trim();
+            if trimmed.len() > MAX_RECOGNIZE_BASE64_CHARS {
+                return Err(format!(
+                    "图片 Base64 过大（{} 字符），上限约 16 MiB 解码体积",
+                    trimmed.len()
+                ));
+            }
             let bytes = base64::engine::general_purpose::STANDARD
-                .decode(b64.trim())
+                .decode(trimmed)
                 .map_err(|e| format!("图片 Base64 解码失败：{e}"))?;
             RgbaFrame::from_image_bytes(&bytes).map_err(|e| e.to_string())?
         } else if let Some(p) = args.path.as_deref() {
-            RgbaFrame::from_file(&PathBuf::from(p)).map_err(|e| e.to_string())?
+            let path = PathBuf::from(p);
+            if !is_allowed_recognize_path(&path) {
+                return Err("仅允许识别通过「选择棋盘图片」对话框选取的文件路径".into());
+            }
+            RgbaFrame::from_file(&path).map_err(|e| e.to_string())?
         } else {
             return Err("请先选择或粘贴棋盘图片".into());
         };
+        ensure_frame_pixel_budget(&frame)?;
 
         let bank = args
             .profile_id
@@ -528,15 +582,13 @@ pub async fn link_recognize_image(
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten()
             .or_else(|| load_profile_templates(&app, "default").ok().flatten());
-        let mut detector = load_active_detector(&app);
+        let (mut detector, _) = load_active_detector_report(&app);
         let side = match args.side_to_move.as_deref() {
             Some("black" | "b") => Color::Black,
             _ => Color::Red,
         };
         let det_ref = detector.as_deref_mut();
-        let res =
-            recognize_static_image(&frame, bank.as_ref(), det_ref, side).map_err(|e| e.to_string());
-        res
+        recognize_static_image(&frame, bank.as_ref(), det_ref, side).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -216,6 +216,7 @@ impl LinkState {
     pub fn permissions_status() -> CapturePermissions {
         let screen = check_screen_permission();
         let access_ok = check_input_permission();
+        let input_caps = xq_link_input::default_driver().capabilities();
         let accessibility = if cfg!(target_os = "macos") {
             if access_ok {
                 PermissionState::Granted
@@ -231,6 +232,13 @@ impl LinkState {
             }
             (_, PermissionState::Denied) => {
                 "观棋可直接使用；若需开启「自动走棋」，需先授予「辅助功能」权限".to_string()
+            }
+            _ if !input_caps.foreground => {
+                if input_caps.note.trim().is_empty() {
+                    "观棋可用；当前环境暂不支持前台自动走棋输入".to_string()
+                } else {
+                    input_caps.note
+                }
             }
             _ => "权限检查正常".to_string(),
         };
@@ -272,8 +280,9 @@ impl LinkState {
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
 
-        let active_detector = load_active_detector(&app);
+        let (active_detector, detector_warn) = load_active_detector_report(&app);
         let strategy = config.derived_recognition_strategy();
+        let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
         let mut recognizer = HybridRecognizer::new(templates, active_detector, strategy);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
@@ -316,6 +325,12 @@ impl LinkState {
             self.last_snapshot.clone(),
             input_tx.clone(),
         );
+
+        if wants_ai {
+            if let Some(msg) = detector_warn {
+                let _ = channel.send(LinkEvent::Warning { message: msg });
+            }
+        }
 
         let actor_handle = spawn_actor_thread(ActorArgs {
             app: app.clone(),
@@ -965,17 +980,31 @@ fn spawn_actuator_worker(
 }
 
 fn load_active_detector(app: &AppHandle) -> Option<Box<dyn DetectorBackend>> {
+    load_active_detector_report(app).0
+}
+
+/// Returns `(detector, warning)`. Warning is set when an active model is configured
+/// but failed to load, so callers can notify the UI and fall back to templates.
+pub(crate) fn load_active_detector_report(
+    app: &AppHandle,
+) -> (Option<Box<dyn DetectorBackend>>, Option<String>) {
     #[cfg(feature = "ai")]
     {
-        let (id, path, input_dim) = resolve_active_model(app)?;
-        TractYoloDetector::load_onnx(&path, id, input_dim, 0.35)
-            .ok()
-            .map(|d| Box::new(d) as Box<dyn DetectorBackend>)
+        let Some((id, path, input_dim)) = resolve_active_model(app) else {
+            return (None, None);
+        };
+        match TractYoloDetector::load_onnx(&path, id.clone(), input_dim, 0.35) {
+            Ok(d) => (Some(Box::new(d) as Box<dyn DetectorBackend>), None),
+            Err(e) => (
+                None,
+                Some(format!("AI 模型「{id}」加载失败，已降级为模板识别：{e}")),
+            ),
+        }
     }
     #[cfg(not(feature = "ai"))]
     {
         let _ = app;
-        None
+        (None, None)
     }
 }
 

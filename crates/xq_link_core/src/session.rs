@@ -84,11 +84,31 @@ impl Session {
         }
     }
 
+    /// Auto-play requires a bound window so the input driver can verify foreground.
+    /// Monitor / Portal / Camera / Replay have no stable foreground window id → never Act.
+    pub fn source_allows_autoplay(kind: SourceKind) -> bool {
+        matches!(kind, SourceKind::Window)
+    }
+
+    fn autoplay_source_block_message(kind: SourceKind) -> Option<&'static str> {
+        match kind {
+            SourceKind::Camera => Some("摄像头模式仅支持观棋或辅助分析，禁止自动走棋"),
+            SourceKind::Monitor => {
+                Some("全屏监视模式无法校验目标窗口前台，请改选具体应用窗口后再开启自动走棋")
+            }
+            SourceKind::Portal => {
+                Some("当前采集源无法绑定前台窗口，自动走棋已禁用（请改选应用窗口）")
+            }
+            SourceKind::Replay => Some("回放源仅用于观棋/调试，禁止自动走棋"),
+            SourceKind::Window => None,
+        }
+    }
+
     pub fn can_act(&self) -> bool {
         self.config.mode == LinkMode::AutoPlay
             && self.config.autoplay_risk_ack.is_current()
             && self.session_autoplay_confirmed
-            && self.source_kind != SourceKind::Camera
+            && Self::source_allows_autoplay(self.source_kind)
     }
 
     pub fn handle(&mut self, input: Input, now_ms: u64) -> Vec<Effect> {
@@ -381,10 +401,11 @@ impl Session {
                 if mode == LinkMode::AutoPlay
                     && (!self.config.autoplay_risk_ack.is_current()
                         || !self.session_autoplay_confirmed
-                        || self.source_kind == SourceKind::Camera)
+                        || !Self::source_allows_autoplay(self.source_kind))
                 {
-                    let msg = if self.source_kind == SourceKind::Camera {
-                        "摄像头模式仅支持观棋或辅助分析，禁止自动走棋"
+                    let msg = if let Some(m) = Self::autoplay_source_block_message(self.source_kind)
+                    {
+                        m
                     } else if !self.config.autoplay_risk_ack.is_current() {
                         "请先阅读并接受自动走棋风险告知"
                     } else {
@@ -404,7 +425,7 @@ impl Session {
                 let was_can_act = self.can_act();
                 if confirmed
                     && self.config.autoplay_risk_ack.is_current()
-                    && self.source_kind != SourceKind::Camera
+                    && Self::source_allows_autoplay(self.source_kind)
                 {
                     self.session_autoplay_confirmed = true;
                     self.config.mode = LinkMode::AutoPlay;
@@ -415,10 +436,14 @@ impl Session {
                     if self.config.mode == LinkMode::AutoPlay {
                         self.config.mode = LinkMode::Observe;
                     }
-                    if confirmed && !self.config.autoplay_risk_ack.is_current() {
-                        effects.push(Effect::Emit(LinkEvent::Warning {
-                            message: "尚未完成自动走棋风险告知勾选".into(),
-                        }));
+                    if confirmed {
+                        if let Some(m) = Self::autoplay_source_block_message(self.source_kind) {
+                            effects.push(Effect::Emit(LinkEvent::Warning { message: m.into() }));
+                        } else if !self.config.autoplay_risk_ack.is_current() {
+                            effects.push(Effect::Emit(LinkEvent::Warning {
+                                message: "尚未完成自动走棋风险告知勾选".into(),
+                            }));
+                        }
                     }
                     self.emit_state(effects, None);
                 }
@@ -431,7 +456,7 @@ impl Session {
                 if requested_mode == LinkMode::AutoPlay
                     && (!config.autoplay_risk_ack.is_current()
                         || !self.session_autoplay_confirmed
-                        || self.source_kind == SourceKind::Camera)
+                        || !Self::source_allows_autoplay(self.source_kind))
                 {
                     requested_mode = LinkMode::Observe;
                 }

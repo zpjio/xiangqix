@@ -374,6 +374,7 @@ impl Position {
     }
 
     fn apply_unchecked(&mut self, mv: Move) {
+        let is_capture = self.get(mv.to).is_some();
         let piece = self.get(mv.from);
         self.set(mv.from, None);
         self.set(mv.to, piece);
@@ -381,7 +382,13 @@ impl Position {
             self.fullmove_number += 1;
         }
         self.side_to_move = self.side_to_move.opposite();
-        self.halfmove_clock += 1;
+        // FEN halfmove clock: reset on capture; otherwise count quiet half-moves.
+        // (Natural 60-move adjudication separately excludes checking moves.)
+        if is_capture {
+            self.halfmove_clock = 0;
+        } else {
+            self.halfmove_clock = self.halfmove_clock.saturating_add(1);
+        }
     }
 
     fn gen_piece_moves(&self, from: Square, piece: Piece, out: &mut Vec<Move>) {
@@ -1588,5 +1595,36 @@ mod tests {
         );
         assert!(Move::from_uci("h2e2foo").is_none());
         assert!(Move::from_uci("h2e").is_none());
+    }
+
+    #[test]
+    fn halfmove_clock_resets_on_capture_and_increments_on_quiet() {
+        let mut pos = Position::start();
+        assert_eq!(pos.halfmove_clock, 0);
+        assert_eq!(pos.fullmove_number, 1);
+
+        pos.apply(Move::from_uci("h2e2").unwrap()).unwrap(); // quiet
+        assert_eq!(pos.halfmove_clock, 1);
+        assert_eq!(pos.fullmove_number, 1);
+
+        pos.apply(Move::from_uci("h9g7").unwrap()).unwrap(); // quiet
+        assert_eq!(pos.halfmove_clock, 2);
+        assert_eq!(pos.fullmove_number, 2);
+
+        // Red rook on a0 captures black pawn on a6.
+        let mut cap = Position::from_fen("3k5/9/9/p8/9/9/9/9/9/R3K4 w - - 7 12").unwrap();
+        assert_eq!(cap.halfmove_clock, 7);
+        assert_eq!(cap.fullmove_number, 12);
+        cap.apply(Move::from_uci("a0a6").unwrap()).unwrap();
+        assert_eq!(
+            cap.halfmove_clock, 0,
+            "capture must reset FEN halfmove clock"
+        );
+        assert_eq!(cap.fullmove_number, 12);
+        let fen = cap.to_fen();
+        assert!(
+            fen.ends_with(" 0 12"),
+            "replay FEN halfmove field must reflect capture reset, got {fen}"
+        );
     }
 }

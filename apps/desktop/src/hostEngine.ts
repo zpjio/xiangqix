@@ -78,6 +78,8 @@ export type LiveAnalysis = {
 export type LiveAnalysisOpts = {
   pieces: Piece[];
   turn: Camp;
+  /** Optional FEN halfmove/fullmove clocks (capture-based). */
+  fenClock?: { halfmove?: number; fullmove?: number };
   multipv?: number;
   /** Search mode; defaults to depth-capped for backward compatibility. */
   mode?: 'depth' | 'movetime' | 'infinite';
@@ -93,7 +95,7 @@ async function startSlotLiveAnalysis(
   slot: 'primary' | 'secondary',
   opts: LiveAnalysisOpts,
 ): Promise<() => void> {
-  const fen = boardFen(opts.pieces, opts.turn);
+  const fen = boardFen(opts.pieces, opts.turn, opts.fenClock);
   if (!isTauriRuntime()) {
     throw new Error("浏览器预览无法进行引擎分析，请使用桌面客户端");
   }

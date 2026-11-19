@@ -513,15 +513,39 @@ mod tests {
     }
 
     #[test]
-    fn game_parse_filters_illegal_and_prefix_corrupted_moves() {
+    fn game_parse_rejects_illegal_moves_and_invalid_fen_header() {
         let pgn = r#"
 [Event "Malformed Moves"]
 [Result "*"]
 
-1. h2e2foo a0i9 h9g7 *
+1. h2e2 a0i9 *
 "#;
-        let g = Game::parse(pgn).unwrap();
-        // h2e2foo (non-4 char UCI) and a0i9 (illegal rook teleport) are rejected.
+        let err = Game::parse(pgn).unwrap_err();
+        assert!(
+            err.contains("illegal move"),
+            "expected illegal-move error, got {err}"
+        );
+
+        // Non-4-char UCI tokens are ignored (not parsed as moves).
+        let junk_only = r#"
+[Event "Junk Token"]
+[Result "*"]
+
+1. h2e2foo *
+"#;
+        let g = Game::parse(junk_only).unwrap();
         assert!(g.moves.is_empty());
+
+        let bad_fen = r#"
+[FEN "not-a-valid-fen"]
+[Result "*"]
+
+*
+"#;
+        let fen_err = MoveTree::parse(bad_fen).unwrap_err();
+        assert!(
+            fen_err.contains("invalid FEN"),
+            "expected invalid FEN error, got {fen_err}"
+        );
     }
 }

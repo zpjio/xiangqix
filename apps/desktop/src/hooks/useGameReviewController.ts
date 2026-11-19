@@ -372,9 +372,14 @@ export function useGameReviewController({
     if (rightTab !== 'review' || workspace !== 'study') return;
     if (reviewRuntime?.status === 'running') return;
     if (reviewRuntime?.status === 'done' && reviewRuntime.annotations.length > 0) return;
+    // Do not auto-restart after user cancel or a cleared/idle runtime.
+    if (reviewRuntime?.status === 'cancelled') return;
+    if (reviewRuntime?.status === 'idle') return;
+    // Only auto-start when entering the tab with no prior runtime (fresh open).
+    if (reviewRuntime !== null) return;
     handleStartGameReview();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional tab-entry trigger
-  }, [rightTab, workspace]);
+  }, [rightTab, workspace, reviewRuntime?.status]);
 
   const handleDemoBestAlternative = useCallback(
     (mistakeMove: MoveRecord) => {

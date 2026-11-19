@@ -1,6 +1,6 @@
 //! Local game history + library + multi-entity bookmarks + changeset sync (delegates to `xq_storage`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
@@ -9,6 +9,32 @@ pub use xq_storage::{
     GameUpsert, GamesListFilter, LocalLibraryMigratePayload, MistakeCardRecord, MistakeCardUpsert,
     OpeningMoveStatDto, PositionSearchHitDto, StorageDb, SyncApplySummary, SyncChangeset,
 };
+
+/// Cap for PGN / sync JSON import payloads (string or file).
+const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
+
+fn ensure_import_text_budget(text: &str, label: &str) -> Result<(), String> {
+    let len = text.len() as u64;
+    if len > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "{label}过大（{len} 字节），上限为 {} MiB",
+            MAX_IMPORT_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+fn read_import_text_file(path: &Path, label: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "{label}过大（{} 字节），上限为 {} MiB",
+            meta.len(),
+            MAX_IMPORT_BYTES / (1024 * 1024)
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
 
 #[derive(Clone, Default)]
 pub struct GamesState {
@@ -128,6 +154,7 @@ pub async fn games_import_pgn(
     text: String,
     source: Option<String>,
 ) -> Result<Vec<i64>, String> {
+    ensure_import_text_budget(&text, "PGN 文本")?;
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         with_db(&app, &st, |db| db.import_pgn(&text, source))
@@ -201,7 +228,7 @@ pub async fn games_import_pgn_file(
     let path = handle.path().to_path_buf();
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = read_import_text_file(&path, "PGN 文件")?;
         with_db(&app, &st, |db| db.import_pgn(&text, source))
     })
     .await
@@ -270,6 +297,15 @@ pub async fn sync_apply_changeset(
     state: State<'_, GamesState>,
     changeset: SyncChangeset,
 ) -> Result<SyncApplySummary, String> {
+    let encoded_len = serde_json::to_vec(&changeset)
+        .map(|v| v.len() as u64)
+        .map_err(|e| format!("同步变更包序列化失败：{e}"))?;
+    if encoded_len > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "同步变更包过大（{encoded_len} 字节），上限为 {} MiB",
+            MAX_IMPORT_BYTES / (1024 * 1024)
+        ));
+    }
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         with_db(&app, &st, |db| db.apply_changeset(&changeset))
@@ -327,7 +363,7 @@ pub async fn sync_import_changeset_file(
     let path = handle.path().to_path_buf();
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = read_import_text_file(&path, "同步变更包")?;
         let cs: SyncChangeset =
             serde_json::from_str(&text).map_err(|e| format!("同步变更包格式错误：{e}"))?;
         let summary = with_db(&app, &st, |db| db.apply_changeset(&cs))?;

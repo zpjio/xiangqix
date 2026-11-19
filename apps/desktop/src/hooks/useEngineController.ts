@@ -10,7 +10,7 @@ import {
   startSecondaryEngine,
   stopSecondaryEngine,
 } from '../engineBridge';
-import { boardFen, moveToUci } from '../fenAdapter';
+import { boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
@@ -38,6 +38,7 @@ import type {
   Piece,
   WorkspaceMode,
 } from '../types/xiangqi';
+import { fenClocksFromLinearMoves } from '../utils/xiangqiRules';
 import { useThreatRadar } from './useThreatRadar';
 
 export interface UseEngineControllerParams {
@@ -48,7 +49,12 @@ export interface UseEngineControllerParams {
   turn: Camp;
   deferredPieces: Piece[];
   deferredTurn: Camp;
+  mainMoves: MoveRecord[];
+  currentPly: number;
+  sessionStartTurn: Camp;
   linkActive?: boolean;
+  /** Whole-game review owns the primary engine while running. */
+  reviewBusy?: boolean;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
   setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
   setStudyMoveTree: React.Dispatch<React.SetStateAction<MoveTreeState>>;
@@ -63,7 +69,11 @@ export function useEngineController({
   turn,
   deferredPieces,
   deferredTurn,
+  mainMoves,
+  currentPly,
+  sessionStartTurn,
   linkActive = false,
+  reviewBusy = false,
   setMainMoves,
   setVariationMoves,
   setStudyMoveTree,
@@ -427,7 +437,13 @@ export function useEngineController({
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
-    if (engineStatus !== 'ready' || !isAnalyzing || workspace !== 'study' || linkActive) {
+    if (
+      engineStatus !== 'ready' ||
+      !isAnalyzing ||
+      workspace !== 'study' ||
+      linkActive ||
+      reviewBusy
+    ) {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
       resetEngineTelemetry('primary');
@@ -442,6 +458,7 @@ export function useEngineController({
           stop = await startLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
+            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
             mode: engineSearchMode,
             thinkdepth: engineDepth,
@@ -510,8 +527,12 @@ export function useEngineController({
     isAnalyzing,
     workspace,
     linkActive,
+    reviewBusy,
     deferredPieces,
     deferredTurn,
+    mainMoves,
+    currentPly,
+    sessionStartTurn,
     multiPvCount,
     engineDepth,
     engineSearchMode,
@@ -521,16 +542,30 @@ export function useEngineController({
   ]);
 
   useEffect(() => {
-    if (!isAnalyzing || engineStatus !== 'ready' || workspace !== 'study' || linkActive) return;
+    if (
+      !isAnalyzing ||
+      engineStatus !== 'ready' ||
+      workspace !== 'study' ||
+      linkActive ||
+      reviewBusy
+    )
+      return;
     const timer = window.setInterval(() => {
       patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isAnalyzing, engineStatus, workspace, linkActive]);
+  }, [isAnalyzing, engineStatus, workspace, linkActive, reviewBusy]);
 
   // Secondary compare stream
   useEffect(() => {
-    if (!compareMode || !isAnalyzing || workspace !== 'study' || !secondaryStarted || linkActive) {
+    if (
+      !compareMode ||
+      !isAnalyzing ||
+      workspace !== 'study' ||
+      !secondaryStarted ||
+      linkActive ||
+      reviewBusy
+    ) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
       void stopSecondaryLiveAnalysis();
@@ -544,6 +579,7 @@ export function useEngineController({
           stop = await startSecondaryLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
+            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
             mode: engineSearchMode,
             thinkdepth: engineDepth,
@@ -590,8 +626,12 @@ export function useEngineController({
     workspace,
     secondaryStarted,
     linkActive,
+    reviewBusy,
     deferredPieces,
     deferredTurn,
+    mainMoves,
+    currentPly,
+    sessionStartTurn,
     multiPvCount,
     engineDepth,
     engineSearchMode,
@@ -649,7 +689,7 @@ export function useEngineController({
     }
   }, [analysisFen, multiPvData, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
 
-  const liveFen = boardFen(pieces, turn);
+  const liveFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
   const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
   const secondaryFresh = secondaryAnalysisFen !== '' && secondaryAnalysisFen === liveFen;
   const freshSecondaryLines = secondaryFresh ? secondaryLines : [];

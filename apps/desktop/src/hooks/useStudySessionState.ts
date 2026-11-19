@@ -222,13 +222,22 @@ export function useStudySessionState({
     if (workspace !== 'study') return;
     const snap = captureStudy();
     studySnapRef.current = snap;
-    const timer = window.setTimeout(() => saveStudySnapshot(snap), 350);
+    const timer = window.setTimeout(() => {
+      const result = saveStudySnapshot(snap);
+      if (result === 'quota') {
+        setStatusMessage('本地复盘快照写入失败：浏览器存储空间不足');
+      } else if (result === 'too_large') {
+        setStatusMessage('本地复盘快照过大，已跳过持久化（可导出 PGN 备份）');
+      }
+    }, 350);
     return () => window.clearTimeout(timer);
-  }, [workspace, captureStudy]);
+  }, [workspace, captureStudy, setStatusMessage]);
 
   useEffect(() => {
     const flush = () => {
-      if (workspaceRef.current === 'study' && studySnapRef.current) saveStudySnapshot(studySnapRef.current);
+      if (workspaceRef.current === 'study' && studySnapRef.current) {
+        saveStudySnapshot(studySnapRef.current);
+      }
     };
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);

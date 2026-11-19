@@ -182,7 +182,11 @@ export function parseFen(fen: string): { board: BoardGrid; side: Side } {
   return { board, side: stm };
 }
 
-export function boardToFen(board: BoardGrid, side: Side): string {
+export function boardToFen(
+  board: BoardGrid,
+  side: Side,
+  clock?: { halfmove?: number; fullmove?: number },
+): string {
   const rows: string[] = [];
   for (let ri = 0; ri < RANKS; ri++) {
     const boardRank = RANKS - 1 - ri;
@@ -203,7 +207,9 @@ export function boardToFen(board: BoardGrid, side: Side): string {
     if (empty > 0) row += String(empty);
     rows.push(row);
   }
-  return `${rows.join("/")} ${side === "red" ? "w" : "b"} - - 0 1`;
+  const halfmove = Math.max(0, Math.floor(clock?.halfmove ?? 0));
+  const fullmove = Math.max(1, Math.floor(clock?.fullmove ?? 1));
+  return `${rows.join("/")} ${side === "red" ? "w" : "b"} - - ${halfmove} ${fullmove}`;
 }
 
 export function squareToUci(file: number, rank: number): string {

@@ -168,6 +168,37 @@ fn observe_and_unacked_autoplay_and_camera_never_emit_act() {
     assert_eq!(cam_sess.config.mode, LinkMode::Observe);
     assert!(!eff_confirm.iter().any(|e| matches!(e, Effect::Act { .. })));
 
+    // Case D: Monitor (fullscreen) source also cannot auto-play — no foreground window id.
+    let mut mon_cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 999,
+        },
+        ..LinkConfig::default()
+    };
+    mon_cfg.validate();
+    let mut mon_sess = Session::new(mon_cfg, 3);
+    let _ = mon_sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Monitor,
+            window_id: None,
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    let eff_mon = mon_sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1010,
+    );
+    assert_eq!(mon_sess.config.mode, LinkMode::Observe);
+    assert!(!mon_sess.can_act());
+    assert!(!eff_mon.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert!(eff_mon.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("全屏监视")
+    )));
+
     let _ = obs_after_red;
 }
 

@@ -7,7 +7,7 @@ import {
   INITIAL_FEN,
 } from '../constants/xiangqiConstants';
 import { engineNewGame } from '../engineBridge';
-import { boardFen, moveToUci, parseUciMove } from '../fenAdapter';
+import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
 import { engineBestMove, isTauriRuntime, stopLiveAnalysis } from '../hostEngine';
 import { analyzeOptsForDifficulty, takebackPlyCount } from '../playVsEngine';
@@ -164,6 +164,8 @@ export interface UseBoardGameplayParams {
     React.SetStateAction<{ red: number | null; black: number | null }>
   >;
   cancelActiveGameReview: () => void;
+  /** True while whole-game review owns the primary engine. */
+  reviewBusy?: boolean;
   setRetryMistakePly: React.Dispatch<React.SetStateAction<number | null>>;
   setRetryTargetMove: React.Dispatch<
     React.SetStateAction<{ from: Position; to: Position; notation: string } | null>
@@ -257,6 +259,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setReviewRuntime,
     setReviewAccuracy,
     cancelActiveGameReview,
+    reviewBusy = false,
     setRetryMistakePly,
     setRetryTargetMove,
     setRetryFeedback,
@@ -783,7 +786,13 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         try {
           const diffId = skillTierToPlayDifficulty(skillTier);
           const diffOpts = analyzeOptsForDifficulty(diffId);
-          const fen = boardFen(boardPieces, botCamp);
+          const fen = boardFenWithHistory(
+            boardPieces,
+            botCamp,
+            recordsBeforeBot ?? [],
+            afterPly,
+            sessionStartTurn,
+          );
           const best = await engineBestMove({
             fen,
             multipv: diffOpts.multipv,
@@ -794,6 +803,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           });
           if (gen !== botSearchGenRef.current) return;
           const parsed = best ? parseUciMove(best) : null;
+          let applied = false;
           if (parsed) {
             const botPiece = getPieceAt(boardPieces, parsed.from.row, parsed.from.col);
             if (botPiece && botPiece.camp === botCamp) {
@@ -819,7 +829,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
                 captured: botCap ? { ...botCap } : undefined,
                 notation: botNotation,
                 inCheck: botInCheck,
-                quality: '妙',
                 piecesSnapshot: afterBot,
               };
               playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
@@ -839,6 +848,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               setMainMoves(recordsAfterBot);
               setCurrentPly(afterPly + 1);
               setTurn(nextTurnAfterBot);
+              applied = true;
               if (botPerpetualCamp) {
                 const winner: Camp = botPerpetualCamp === 'red' ? 'black' : 'red';
                 playCheckmateGongSound(soundEnabled);
@@ -857,12 +867,26 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
                 clockStoreRef.current.addCampMs(botCamp, activeClockPreset.incrementMs);
               }
             }
-          } else if (!isTauriRuntime()) {
-            setStatusMessage('浏览器预览无法人机对弈 · 请使用桌面客户端');
+          }
+          if (!applied) {
+            // Keep the board on the human's last move; restore side-to-move so play is not soft-locked.
+            const humanCamp: Camp = botCamp === 'red' ? 'black' : 'red';
+            setTurn(humanCamp);
+            if (!isTauriRuntime()) {
+              setStatusMessage('浏览器预览无法人机对弈 · 请使用桌面客户端');
+            } else if (!best) {
+              setStatusMessage('引擎未返回着法，已交还行棋权（可悔棋或继续走子）');
+            } else if (!parsed) {
+              setStatusMessage(`引擎着法无法解析（${best}），已交还行棋权`);
+            } else {
+              setStatusMessage('引擎着法与当前局面不符，已交还行棋权');
+            }
           }
         } catch (e) {
           if (gen === botSearchGenRef.current) {
-            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎应手失败');
+            const humanCamp: Camp = botCamp === 'red' ? 'black' : 'red';
+            setTurn(humanCamp);
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎应手失败，已交还行棋权');
           }
         } finally {
           if (gen === botSearchGenRef.current) setIsBotThinking(false);
@@ -881,6 +905,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       playOpponentMode,
       playHumanCamp,
       handicap,
+      sessionStartTurn,
       setMainMoves,
       setCurrentPly,
       setTurn,
@@ -962,14 +987,20 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
       {
         const { fen: liveF, lines: liveLines } = liveAnalysisRef.current;
-        const preFen = boardFen(pieces, turn);
+        const preFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
         const top =
           liveF === preFen
             ? (liveLines.find((l) => l.multipv === 1) ?? liveLines[0])
             : undefined;
         pendingQualityRef.current = top
           ? {
-              fen: boardFen(nextPieces, nextSide),
+              fen: boardFenWithHistory(
+                nextPieces,
+                nextSide,
+                [...mainMoves.slice(0, currentPly), newRecord],
+                nextPly,
+                sessionStartTurn,
+              ),
               ply: nextPly,
               mover: moving.camp,
               beforeRedCp: Math.round(top.scoreCp * 100),
@@ -1099,6 +1130,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setTurn,
       setCurrentPly,
       mainMoves,
+      currentPly,
+      sessionStartTurn,
       setMainMoves,
       getPlaySetupConfig,
       playOpponentMode,
@@ -1816,9 +1849,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       workspace === 'setup' ||
       isBotThinking ||
       effectiveTerminal ||
+      reviewBusy ||
       (workspace === 'study' && (lectureSpoilerMask || Boolean(mistakeDrillState?.active))) ||
       (workspace === 'play' && playOpponentMode === 'ai' && turn !== playHumanCamp)
     ) {
+      if (reviewBusy) setStatusMessage('棋谱分析进行中，请先取消后再支招');
       return;
     }
     if (!hasAnyLegalMoves(pieces, turn)) return;
@@ -1842,7 +1877,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       const wasStreamingStudy = workspace === 'study' && isAnalyzing;
       try {
         const best = await engineBestMove({
-          fen: boardFen(pieces, turn),
+          fen: boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn),
           multipv: 1,
           thinktype: 1,
           thinkdepth: 12,
@@ -1880,12 +1915,16 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     workspaceRef,
     isBotThinking,
     effectiveTerminal,
+    reviewBusy,
     lectureSpoilerMask,
     mistakeDrillState?.active,
     playOpponentMode,
     turn,
     playHumanCamp,
     pieces,
+    mainMoves,
+    currentPly,
+    sessionStartTurn,
     multiPvData.lines,
     analysisFresh,
     engineStatus,
@@ -2174,6 +2213,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handleUndoMove,
     handleNewGame,
     handleTriggerHint,
+    setDismissedDrawClaimKey,
     handleTransferPlayToStudy,
     handleSelectSetupTemplate: setup.handleSelectSetupTemplate,
     handleChangeSetupTurn: setup.handleChangeSetupTurn,
