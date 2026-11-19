@@ -1,0 +1,14 @@
+[package]
+name = "xq_book"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "XiangqiX opening book chain: local SQLite book (canonical Zobrist) + cloud book timeout wrapper"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+xq_cloudbook = { path = "../xq_cloudbook" }
+xq_pgn = { path = "../xq_pgn" }
+xq_rules = { path = "../xq_rules" }

@@ -1,0 +1,304 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  BookSummaryDto,
+  LinkConfig,
+  LinkEventDto,
+  LinkMode,
+  LinkPermissionsDto,
+  LinkStatusSnapshotDto,
+  ModelCatalogItemDto,
+  Orientation,
+  ProfileSummaryDto,
+  RiskNoticeDto,
+  SourceSpecDto,
+  StaticRecognitionResultDto,
+  TargetProfileDto,
+  TargetsListDto,
+} from './types/link';
+
+function inTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function requireTauri(action: string): void {
+  if (!inTauri()) {
+    throw new Error(`浏览器预览无法${action}，请使用桌面客户端`);
+  }
+}
+
+export function defaultLinkConfig(): LinkConfig {
+  return {
+    schemaVersion: 1,
+    brand: 'xiangqix.com',
+    mode: 'observe',
+    style: 'balanced',
+    useOpeningBook: true,
+    recognition: 'auto',
+    autoplayRiskAck: { status: 'none' },
+    advanced: {
+      timeControl: {
+        baseMs: 600_000,
+        incrementMs: 5_000,
+        perMoveMs: null,
+        byoyomiMs: null,
+      },
+      useCloudBook: true,
+      cloudBookEndpoint: null,
+      cloudTimeoutMs: 800,
+      bookMaxPly: 20,
+      bookPolicy: { weighted_random: { top_k: 3, temperature: 1.0 } },
+      bookScoreDropLimitCp: 40,
+      enablePonder: true,
+      emergencyHotkey: 'CommandOrControl+Alt+P',
+      moveGesture: 'click',
+      restoreCursor: false,
+      animationWaitMs: 240,
+      debounceFrames: 2,
+      mintimeMs: 180,
+      modelMirrorUrl: null,
+      activeModelId: null,
+      exportDatasetOptIn: false,
+    },
+  };
+}
+
+export async function linkListTargets(detectBoards = false): Promise<TargetsListDto> {
+  if (!inTauri()) {
+    return {
+      windows: [],
+      monitors: [],
+      permissions: {
+        screenRecording: 'not_required',
+        accessibility: 'not_required',
+        note: '浏览器预览模式无法截取桌面窗口',
+      },
+      inputReady: false,
+      inputNote: '仅桌面客户端支持连线与自动走棋',
+      recommendedWindowId: null,
+    };
+  }
+  return invoke<TargetsListDto>('link_list_targets', { detectBoards });
+}
+
+export async function linkStart(
+  spec: SourceSpecDto,
+  profileId: string | null,
+  onEvent: (ev: LinkEventDto) => void,
+): Promise<LinkStatusSnapshotDto> {
+  requireTauri('启动连线');
+  const ch = new Channel<LinkEventDto>();
+  ch.onmessage = onEvent;
+  return invoke<LinkStatusSnapshotDto>('link_start', {
+    args: { spec, profileId },
+    onEvent: ch,
+  });
+}
+
+export async function linkStop(): Promise<void> {
+  if (!inTauri()) return;
+  await invoke('link_stop');
+}
+
+export async function linkPause(): Promise<void> {
+  requireTauri('暂停连线');
+  await invoke('link_pause');
+}
+
+export async function linkResume(): Promise<void> {
+  requireTauri('恢复连线');
+  await invoke('link_resume');
+}
+
+export async function linkSetMode(mode: LinkMode): Promise<LinkConfig> {
+  if (!inTauri()) {
+    return { ...defaultLinkConfig(), mode };
+  }
+  return invoke<LinkConfig>('link_set_mode', { mode });
+}
+
+export async function linkGetRiskNotice(): Promise<RiskNoticeDto> {
+  if (!inTauri()) {
+    return {
+      version: 1,
+      text: '自动走棋存在平台违约与封号风险，仅限人机/个人复盘研究，后果由用户自行承担。',
+      accepted: false,
+    };
+  }
+  return invoke<RiskNoticeDto>('link_get_risk_notice');
+}
+
+export async function linkAcceptAutoplayRisk(): Promise<LinkConfig> {
+  requireTauri('确认风险告知');
+  return invoke<LinkConfig>('link_accept_autoplay_risk');
+}
+
+export async function linkConfirmAutoplaySession(confirmed: boolean): Promise<void> {
+  requireTauri('切换自动走棋会话确认');
+  await invoke('link_confirm_autoplay_session', { confirmed });
+}
+
+export async function linkResyncFen(fen: string, ourSide?: 'red' | 'black'): Promise<void> {
+  requireTauri('校准局面');
+  await invoke('link_resync_fen', { fen, ourSide: ourSide ?? null });
+}
+
+export async function linkSyncOurTurn(): Promise<void> {
+  requireTauri('触发同步分析');
+  await invoke('link_sync_our_turn');
+}
+
+export async function linkGetConfig(): Promise<LinkConfig> {
+  if (!inTauri()) return defaultLinkConfig();
+  return invoke<LinkConfig>('link_get_config');
+}
+
+export async function linkSetConfig(config: LinkConfig): Promise<LinkConfig> {
+  if (!inTauri()) return config;
+  return invoke<LinkConfig>('link_set_config', { config });
+}
+
+export async function linkPermissionsStatus(): Promise<LinkPermissionsDto> {
+  if (!inTauri()) {
+    return {
+      screenRecording: 'not_required',
+      accessibility: 'not_required',
+      note: '浏览器预览模式',
+    };
+  }
+  return invoke<LinkPermissionsDto>('link_permissions_status');
+}
+
+export async function linkOpenPermissionSettings(kind: 'screen' | 'accessibility'): Promise<void> {
+  requireTauri('打开系统设置');
+  await invoke('link_open_permission_settings', { kind });
+}
+
+export async function linkListProfiles(): Promise<ProfileSummaryDto[]> {
+  if (!inTauri()) return [];
+  return invoke<ProfileSummaryDto[]>('link_list_profiles');
+}
+
+export async function linkSaveProfile(profile: TargetProfileDto): Promise<TargetProfileDto> {
+  requireTauri('保存方案');
+  return invoke<TargetProfileDto>('link_save_profile', { profile });
+}
+
+export async function linkDeleteProfile(profileId: string): Promise<void> {
+  requireTauri('删除方案');
+  await invoke('link_delete_profile', { profileId });
+}
+
+export async function linkExportProfileZip(profileId: string): Promise<string | null> {
+  requireTauri('导出方案');
+  return invoke<string | null>('link_export_profile_zip', { profileId });
+}
+
+export async function linkImportProfileZip(): Promise<ProfileSummaryDto | null> {
+  requireTauri('导入方案');
+  return invoke<ProfileSummaryDto | null>('link_import_profile_zip');
+}
+
+export async function linkCaptureTemplatesFromFen(
+  profileId: string,
+  fen: string,
+  orientation: Orientation,
+): Promise<void> {
+  requireTauri('采样棋子模板');
+  await invoke('link_capture_templates_from_fen', { profileId, fen, orientation });
+}
+
+export async function linkPickBoardImage(): Promise<string | null> {
+  requireTauri('选择图片');
+  return invoke<string | null>('link_pick_board_image');
+}
+
+export async function linkRecognizeImage(opts: {
+  path?: string;
+  base64Bytes?: string;
+  profileId?: string;
+  sideToMove?: 'red' | 'black';
+}): Promise<StaticRecognitionResultDto> {
+  requireTauri('图片识图');
+  return invoke<StaticRecognitionResultDto>('link_recognize_image', {
+    args: {
+      path: opts.path ?? null,
+      base64Bytes: opts.base64Bytes ?? null,
+      profileId: opts.profileId ?? null,
+      sideToMove: opts.sideToMove ?? 'red',
+    },
+  });
+}
+
+export async function linkExportDataset(fen: string, orientation: Orientation): Promise<string> {
+  requireTauri('导出标注样本');
+  return invoke<string>('link_export_dataset', { fen, orientation });
+}
+
+export async function linkListBooks(): Promise<BookSummaryDto[]> {
+  if (!inTauri()) return [];
+  return invoke<BookSummaryDto[]>('link_list_books');
+}
+
+export async function linkBuildBookFromPgn(
+  bookName?: string,
+  maxPly?: number,
+): Promise<{ gamesProcessed: number; movesIndexed: number; uniqueEntries: number } | null> {
+  requireTauri('从 PGN 构建开局库');
+  return invoke('link_build_book_from_pgn', {
+    bookName: bookName ?? null,
+    maxPly: maxPly ?? null,
+  });
+}
+
+export async function modelListCatalog(refreshRemote = false): Promise<ModelCatalogItemDto[]> {
+  if (!inTauri()) return [];
+  return invoke<ModelCatalogItemDto[]>('model_list_catalog', { refreshRemote });
+}
+
+export async function modelInstall(modelId: string): Promise<ModelCatalogItemDto> {
+  requireTauri('下载识别模型');
+  return invoke<ModelCatalogItemDto>('model_install', { modelId });
+}
+
+export async function modelUninstall(modelId: string): Promise<void> {
+  requireTauri('卸载识别模型');
+  await invoke('model_uninstall', { modelId });
+}
+
+export async function modelSetActive(modelId: string | null): Promise<void> {
+  requireTauri('切换识别模型');
+  await invoke('model_set_active', { modelId });
+}
+
+export async function onModelInstallProgress(
+  handler: (payload: {
+    modelId: string;
+    phase: string;
+    message: string;
+    loaded: number;
+    total: number;
+  }) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen('link://model-progress', (ev) => {
+    handler(
+      ev.payload as {
+        modelId: string;
+        phase: string;
+        message: string;
+        loaded: number;
+        total: number;
+      },
+    );
+  });
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}

@@ -12,7 +12,7 @@
 - 分享与导出：`1080×1400` 战报图 PNG、`#share=` 直链还原、微信纯中文棋谱
 - thinktype：`0=movetime` / `1=depth` / `2=infinite`
 - 引擎选项面板、云库（chessdb.cn）、对弈（人机自选执方 / 本地双人 / 棋钟与裁决）、整局复盘
-- 连线 sidecar（见 [connect-parity.md](connect-parity.md)）
+- 自动连线（Link，见 [link.md](link.md)）
 
 正式版范围与发版验收见 [v1-release.md](v1-release.md)。移动端另见 [mobile-scope.md](mobile-scope.md)。
 

@@ -1,8 +1,18 @@
-XiangqiX / 象棋X
+XiangqiX / 象棋X (xiangqix.com)
 Copyright (c) 2026 XiangqiX contributors
 
-This product is dual-licensed under MIT OR Apache-2.0.
+Source code in this repository is dual-licensed under MIT OR Apache-2.0.
 See LICENSE-MIT and LICENSE-APACHE.
+
+Protected Assets (official vision model weights, curated datasets, and built
+opening book packages published under `xiangqix.com`) are licensed separately
+under XiangqiX-Asset-1.0. See ASSET-LICENSE.md.
+
+Trademark Notice (Apache-2.0 Section 6):
+The MIT and Apache-2.0 licenses do NOT grant permission to use the trade names,
+trademarks, service marks, or product names "象棋X", "XiangqiX", or
+"xiangqix.com", except as required for reasonable and customary use in
+describing the origin of the work.
 
 Independent product. No registration gate.
 

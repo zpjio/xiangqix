@@ -1,0 +1,30 @@
+{
+  "brand": "xiangqix.com",
+  "asset_license": "XiangqiX-Asset-1.0",
+  "fen": "rnbakab1r/9/1c4nc1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR w - - 2 2",
+  "corners": [
+    [
+      60.0,
+      60.0
+    ],
+    [
+      380.0,
+      60.0
+    ],
+    [
+      380.0,
+      420.0
+    ],
+    [
+      60.0,
+      420.0
+    ]
+  ],
+  "orientation": "red_bottom",
+  "source": "screen",
+  "theme": "synthetic_slate",
+  "backend": "synth",
+  "device": null,
+  "lighting": null,
+  "perspective_deg": 0.0
+}

@@ -482,7 +482,7 @@ pub struct ThreatDto {
     pub gain_cp: i32,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct AnalyzeOpts {
     pub fen: String,
     pub movetime_ms: Option<u64>,
@@ -1429,12 +1429,14 @@ pub async fn engine_review_game_channel(
             let mut single = args.opts.clone();
             single.fen = fens[ply].clone();
             single.new_game = done == 0;
-            let analyzed = analyze_fen_blocking(&state_arc, &single);
-            let Ok(result) = analyzed else {
-                let _ = on_event.send(ReviewGameChannelEvent::Error(ReviewGameErrorDto {
-                    message: analyzed.unwrap_err(),
-                }));
-                return Ok(());
+            let result = match analyze_fen_blocking(&state_arc, &single) {
+                Ok(result) => result,
+                Err(message) => {
+                    let _ = on_event.send(ReviewGameChannelEvent::Error(ReviewGameErrorDto {
+                        message,
+                    }));
+                    return Ok(());
+                }
             };
             done += 1;
             let line = result.lines.first();
@@ -1445,7 +1447,9 @@ pub async fn engine_review_game_channel(
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let eta_ms = if done > 0 {
                 Some(
-                    elapsed_ms.saturating_mul((total - done) as u64).saturating_div(done as u64),
+                    elapsed_ms
+                        .saturating_mul((total - done) as u64)
+                        .saturating_div(done as u64),
                 )
             } else {
                 None

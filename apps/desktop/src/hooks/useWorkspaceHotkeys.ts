@@ -133,7 +133,7 @@ export function useWorkspaceHotkeys({
           onOpenModal('fen-pgn', { importMode: 'image', ioTab: 'import' });
         } else if (key === 'l') {
           e.preventDefault();
-          setActiveModal('connect');
+          setActiveModal('link');
         } else if (key === 'h') {
           e.preventDefault();
           onTriggerHint();

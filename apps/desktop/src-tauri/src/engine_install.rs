@@ -1,13 +1,13 @@
 //! One-click install of the recommended Pikafish build into app data.
 //! Downloads the official GitHub release into the user's machine (not bundled).
 
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::download::{download_file_with_progress, verify_sha256};
 
 use crate::engine_cmd::{EngineConfigArgs, EngineConfigDto, EngineState, SlotId};
 use std::sync::Arc;
@@ -274,58 +274,10 @@ pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, Stri
 
 fn download_file(app: &AppHandle, url: &str, dest: &Path) -> Result<(), String> {
     emit_progress(app, "download", "正在连接 GitHub…", 0, 0);
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("XiangqiX/1.0 (+{})", env!("CARGO_PKG_NAME")))
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
-        .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("下载失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下载失败：{e}"))?;
-    let total = resp.content_length().unwrap_or(0);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut file = File::create(dest).map_err(|e| format!("无法写入临时文件：{e}"))?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut loaded = 0u64;
-    loop {
-        let n = resp.read(&mut buf).map_err(|e| format!("下载中断：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("写入失败：{e}"))?;
-        loaded += n as u64;
-        if loaded == n as u64 || loaded % (512 * 1024) < n as u64 {
-            emit_progress(app, "download", "正在下载 Pikafish…", loaded, total);
-        }
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    emit_progress(app, "download", "下载完成", loaded, total.max(loaded));
-    Ok(())
-}
-
-fn verify_sha256(path: &Path, expect_hex: &str) -> Result<(), String> {
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let got = format!("{:x}", hasher.finalize());
-    if got != expect_hex {
-        return Err(format!(
-            "校验失败：期望 {expect_hex}，实际 {got}。请重试或手动配置。"
-        ));
-    }
+    let loaded = download_file_with_progress(url, dest, 600, |loaded, total| {
+        emit_progress(app, "download", "正在下载 Pikafish…", loaded, total);
+    })?;
+    emit_progress(app, "download", "下载完成", loaded, loaded);
     Ok(())
 }
 

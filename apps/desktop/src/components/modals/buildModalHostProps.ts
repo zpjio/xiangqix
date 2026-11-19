@@ -1,6 +1,6 @@
 import { gamesExportPgn } from '../../engineBridge';
 import type { useBoardGameplayController } from '../../hooks/useBoardGameplayController';
-import type { useConnectController } from '../../hooks/useConnectController';
+import type { useLinkController } from '../../hooks/useLinkController';
 import type { useEngineController } from '../../hooks/useEngineController';
 import type { useGameReviewController } from '../../hooks/useGameReviewController';
 import type { useLibraryController } from '../../hooks/useLibraryController';
@@ -57,7 +57,7 @@ export interface BuildModalHostArgs {
   lib: ReturnType<typeof useLibraryController>;
   opening: ReturnType<typeof useOpeningAndMistakesController>;
   gameplay: ReturnType<typeof useBoardGameplayController>;
-  connect: ReturnType<typeof useConnectController>;
+  link: ReturnType<typeof useLinkController>;
   review: ReturnType<typeof useGameReviewController>;
   onClose: () => void;
   onOpenModal: (
@@ -119,7 +119,9 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     secondaryEnginePath: a.eng.secondaryEnginePath,
     secondaryEngineName: a.eng.secondaryEngineName,
     compareMode: a.eng.compareMode,
-    connectState: a.connect.connectState,
+    uiState: a.link.uiState,
+    linkConfig: a.link.config,
+    currentBoardFen: currentFen,
     currentFen,
     currentPgn,
     exportBaseFen: baseFen,
@@ -210,9 +212,12 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onRemoveExternalBook: a.opening.handleRemoveExternalBook,
     onChangeCloudBookEnabled: a.onChangeCloudBookEnabled,
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
-    onUpdateConnectState: a.connect.handleUpdateConnectState,
-    onPullConnectMove: a.connect.handlePullConnectMove,
-    onOpenImageImport: () => a.onOpenModal('fen-pgn', { importMode: 'image', ioTab: 'import' }),
+    onStartLink: a.link.startSession,
+    onStopLink: a.link.stopSession,
+    onUpdateLinkConfig: a.link.updateConfig,
+    onChangeLinkMode: a.link.changeMode,
+    onAcceptAutoplayRisk: a.link.acceptAutoplayRisk,
+    onConfirmAutoplaySession: a.link.confirmAutoplaySession,
     onTriggerHint: a.gameplay.handleTriggerHint,
     onStatus: a.onStatus,
     onToggleLiveAnalysis: a.onToggleLiveAnalysis,

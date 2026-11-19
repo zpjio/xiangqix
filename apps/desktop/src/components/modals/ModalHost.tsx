@@ -1,7 +1,7 @@
 import React from 'react';
 import type { ActiveModalId } from '../../types/xiangqi';
 import type { CommandPaletteModalProps } from './CommandPaletteModal';
-import type { ConnectModalProps } from './ConnectModal';
+import type { LinkModalProps } from '../link/LinkModal';
 import type { EngineSettingsModalProps } from './EngineSettingsModal';
 import type { GameLibraryModalProps } from './GameLibraryModal';
 import type { GameMetadataModalProps } from './GameMetadataModal';
@@ -10,8 +10,8 @@ import type { ImportExportModalProps } from './ImportExportModal';
 const CommandPaletteModal = React.lazy(() =>
   import('./CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
 );
-const ConnectModal = React.lazy(() =>
-  import('./ConnectModal').then((m) => ({ default: m.ConnectModal })),
+const LinkModal = React.lazy(() =>
+  import('../link/LinkModal').then((m) => ({ default: m.LinkModal })),
 );
 const EngineSettingsModal = React.lazy(() =>
   import('./EngineSettingsModal').then((m) => ({ default: m.EngineSettingsModal })),
@@ -32,7 +32,7 @@ export type ModalHostProps = {
 } & CommandPaletteModalProps &
   GameLibraryModalProps &
   ImportExportModalProps &
-  ConnectModalProps &
+  LinkModalProps &
   GameMetadataModalProps &
   EngineSettingsModalProps;
 
@@ -54,7 +54,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
         className={`w-full ${
           activeModal === 'library'
             ? 'max-w-5xl'
-            : activeModal === 'settings' || activeModal === 'fen-pgn'
+            : activeModal === 'settings' || activeModal === 'fen-pgn' || activeModal === 'link'
               ? 'max-w-3xl'
               : 'max-w-2xl'
         } max-h-[90vh] overflow-y-auto rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
@@ -65,7 +65,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
           {activeModal === 'command-palette' && <CommandPaletteModal {...props} />}
           {activeModal === 'library' && <GameLibraryModal {...props} />}
           {activeModal === 'fen-pgn' && <ImportExportModal {...props} />}
-          {activeModal === 'connect' && <ConnectModal {...props} />}
+          {activeModal === 'link' && <LinkModal {...props} />}
           {activeModal === 'game-info' && <GameMetadataModal {...props} />}
           {activeModal === 'settings' && <EngineSettingsModal {...props} />}
         </React.Suspense>

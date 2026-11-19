@@ -1,0 +1,590 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+use xq_book::build_from_pgn_text;
+use xq_link_capture::{
+    default_enumerator, open_screen_permission_settings, open_source, CapturePermissions,
+    MonitorInfo, SourceSpec, WindowInfo,
+};
+use xq_link_core::config::{
+    AutoPlayRiskAck, LinkConfig, LinkMode, TargetProfile, CURRENT_RISK_NOTICE_VERSION,
+    RISK_NOTICE_TEXT,
+};
+use xq_link_core::event::{Command, LinkEvent, PauseReason};
+use xq_link_input::open_input_permission_settings;
+use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
+use xq_link_vision::{
+    recognize_static_image, BoardLocator, Orientation, RgbaFrame, StaticRecognitionResult,
+    TemplateBank,
+};
+use xq_rules::{Color, Position};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use crate::engine_cmd::EngineState;
+use crate::games_cmd::GamesState;
+use crate::link::{
+    load_active_detector, load_profile, load_profile_templates, now_ms, sanitize_id, LinkState,
+    LinkStatusSnapshot, VisionControlMsg,
+};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetCandidateWindowDto {
+    pub window: WindowInfo,
+    pub board_score: Option<f32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetsListDto {
+    pub windows: Vec<TargetCandidateWindowDto>,
+    pub monitors: Vec<MonitorInfo>,
+    pub permissions: CapturePermissions,
+    pub input_ready: bool,
+    pub input_note: String,
+    pub recommended_window_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkStartArgs {
+    pub spec: SourceSpec,
+    pub profile_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub app_name: String,
+    pub has_templates: bool,
+    pub orientation: Option<Orientation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookSummaryDto {
+    pub name: String,
+    pub path: String,
+    pub entries: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecognizeImageArgs {
+    pub path: Option<String>,
+    pub base64_bytes: Option<String>,
+    pub profile_id: Option<String>,
+    pub side_to_move: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskNoticeDto {
+    pub version: u32,
+    pub text: String,
+    pub accepted: bool,
+}
+
+#[tauri::command]
+pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsListDto, String> {
+    let do_probe = detect_boards.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let enumerator = default_enumerator();
+        let windows = enumerator.list_windows().unwrap_or_default();
+        let monitors = enumerator.list_monitors().unwrap_or_default();
+        let permissions = LinkState::permissions_status();
+        let caps = xq_link_input::default_driver().capabilities();
+
+        let mut candidates = Vec::with_capacity(windows.len());
+        let mut hit_ids = Vec::new();
+        for w in windows {
+            let score = if do_probe {
+                probe_window_board_score(w.id)
+            } else {
+                None
+            };
+            if score.is_some() {
+                hit_ids.push(w.id);
+            }
+            candidates.push(TargetCandidateWindowDto {
+                window: w,
+                board_score: score,
+            });
+        }
+
+        let recommended_window_id = if hit_ids.len() == 1 {
+            Some(hit_ids[0])
+        } else {
+            None
+        };
+
+        Ok(TargetsListDto {
+            windows: candidates,
+            monitors,
+            permissions,
+            input_ready: caps.foreground && caps.permission_granted,
+            input_note: caps.note,
+            recommended_window_id,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn probe_window_board_score(window_id: u64) -> Option<f32> {
+    let mut src = open_source(&SourceSpec::Window(window_id)).ok()?;
+    let cf = src.grab().ok()?;
+    BoardLocator::locate(&cf.frame).map(|loc| loc.score)
+}
+
+#[tauri::command]
+pub fn link_start(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    engine_state: State<'_, Arc<EngineState>>,
+    games_state: State<'_, GamesState>,
+    args: LinkStartArgs,
+    on_event: Channel<LinkEvent>,
+) -> Result<LinkStatusSnapshot, String> {
+    link_state.start(
+        app,
+        Arc::clone(engine_state.inner()),
+        games_state.inner().clone(),
+        args.spec,
+        args.profile_id,
+        on_event,
+    )
+}
+
+#[tauri::command]
+pub fn link_stop(app: AppHandle, link_state: State<'_, LinkState>) -> Result<(), String> {
+    link_state.stop(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn link_pause(link_state: State<'_, LinkState>) -> Result<(), String> {
+    link_state.send_command(Command::Pause {
+        reason: PauseReason::Manual,
+    })
+}
+
+#[tauri::command]
+pub fn link_resume(link_state: State<'_, LinkState>) -> Result<(), String> {
+    link_state.send_command(Command::Resume)
+}
+
+#[tauri::command]
+pub fn link_set_mode(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    mode: LinkMode,
+) -> Result<LinkConfig, String> {
+    let mut cfg = link_state.get_config(&app)?;
+    cfg.mode = mode;
+    link_state.save_config(&app, &cfg)?;
+    let _ = link_state.send_command(Command::SetMode { mode });
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub fn link_get_risk_notice(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+) -> Result<RiskNoticeDto, String> {
+    let cfg = link_state.get_config(&app)?;
+    Ok(RiskNoticeDto {
+        version: CURRENT_RISK_NOTICE_VERSION,
+        text: RISK_NOTICE_TEXT.to_string(),
+        accepted: cfg.autoplay_risk_ack.is_current(),
+    })
+}
+
+#[tauri::command]
+pub fn link_accept_autoplay_risk(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+) -> Result<LinkConfig, String> {
+    let mut cfg = link_state.get_config(&app)?;
+    cfg.autoplay_risk_ack = AutoPlayRiskAck::Accepted {
+        version: CURRENT_RISK_NOTICE_VERSION,
+        accepted_at_unix_ms: now_ms(),
+    };
+    link_state.save_config(&app, &cfg)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub fn link_confirm_autoplay_session(
+    link_state: State<'_, LinkState>,
+    confirmed: bool,
+) -> Result<(), String> {
+    link_state.send_command(Command::ConfirmAutoPlaySession { confirmed })
+}
+
+#[tauri::command]
+pub fn link_resync_fen(
+    link_state: State<'_, LinkState>,
+    fen: String,
+    our_side: Option<String>,
+) -> Result<(), String> {
+    link_state.send_command(Command::ResyncWithFen { fen, our_side })
+}
+
+#[tauri::command]
+pub fn link_sync_our_turn(link_state: State<'_, LinkState>) -> Result<(), String> {
+    link_state.send_command(Command::SyncOurTurnNow)
+}
+
+#[tauri::command]
+pub fn link_get_config(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+) -> Result<LinkConfig, String> {
+    link_state.get_config(&app)
+}
+
+#[tauri::command]
+pub fn link_set_config(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    config: LinkConfig,
+) -> Result<LinkConfig, String> {
+    link_state.save_config(&app, &config)?;
+    link_state.get_config(&app)
+}
+
+#[tauri::command]
+pub fn link_status(link_state: State<'_, LinkState>) -> Result<LinkStatusSnapshot, String> {
+    Ok(link_state.status_snapshot())
+}
+
+#[tauri::command]
+pub fn link_permissions_status() -> Result<CapturePermissions, String> {
+    Ok(LinkState::permissions_status())
+}
+
+#[tauri::command]
+pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
+    match kind.as_str() {
+        "screen" => open_screen_permission_settings().map_err(|e| e.to_string()),
+        "accessibility" | "input" => open_input_permission_settings().map_err(|e| e.to_string()),
+        _ => Err(format!("未知权限类型：{kind}")),
+    }
+}
+
+#[tauri::command]
+pub fn link_list_profiles(app: AppHandle) -> Result<Vec<ProfileSummaryDto>, String> {
+    let root = LinkState::profiles_dir(&app)?;
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(id) = dir.file_name().and_then(|s| s.to_str()).map(String::from) else {
+            continue;
+        };
+        if let Ok(prof) = load_profile(&app, &id) {
+            let has_templates = dir.join("templates").join("templates.json").is_file();
+            out.push(ProfileSummaryDto {
+                id,
+                name: prof.name,
+                app_name: prof.app_name,
+                has_templates,
+                orientation: prof.orientation,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn link_save_profile(
+    app: AppHandle,
+    mut profile: TargetProfile,
+) -> Result<TargetProfile, String> {
+    let id = sanitize_id(if profile.id.trim().is_empty() {
+        &profile.name
+    } else {
+        &profile.id
+    });
+    profile.id = id.clone();
+    profile.schema_version = 1;
+    profile.brand = "xiangqix.com".to_string();
+    let dir = LinkState::profiles_dir(&app)?.join(&id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
+    fs::write(dir.join("profile.json"), json).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn link_delete_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
+    let dir = LinkState::profiles_dir(&app)?.join(sanitize_id(&profile_id));
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn link_export_profile_zip(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<Option<String>, String> {
+    let id = sanitize_id(&profile_id);
+    let dir = LinkState::profiles_dir(&app)?.join(&id);
+    if !dir.is_dir() {
+        return Err("方案不存在".into());
+    }
+    let Some(dest) = rfd::FileDialog::new()
+        .add_filter("XiangqiX Profile", &["zip"])
+        .set_file_name(format!("xiangqix-link-{id}.zip"))
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    let file = File::create(&dest).map_err(|e| e.to_string())?;
+    let mut writer = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default();
+    for rel in ["profile.json", "templates/templates.json"] {
+        let p = dir.join(rel);
+        if p.is_file() {
+            let bytes = fs::read(&p).map_err(|e| e.to_string())?;
+            writer.start_file(rel, opts).map_err(|e| e.to_string())?;
+            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(Some(dest.display().to_string()))
+}
+
+#[tauri::command]
+pub fn link_import_profile_zip(app: AppHandle) -> Result<Option<ProfileSummaryDto>, String> {
+    let Some(src) = rfd::FileDialog::new()
+        .add_filter("XiangqiX Profile", &["zip"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let file = File::open(&src).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut prof_text = String::new();
+    archive
+        .by_name("profile.json")
+        .map_err(|_| "压缩包中缺少 profile.json".to_string())?
+        .read_to_string(&mut prof_text)
+        .map_err(|e| e.to_string())?;
+    let prof: TargetProfile = serde_json::from_str(&prof_text).map_err(|e| e.to_string())?;
+    let saved = link_save_profile(app.clone(), prof)?;
+    let dir = LinkState::profiles_dir(&app)?.join(&saved.id);
+    if let Ok(mut tpl_entry) = archive.by_name("templates/templates.json") {
+        let mut tpl_bytes = Vec::new();
+        tpl_entry
+            .read_to_end(&mut tpl_bytes)
+            .map_err(|e| e.to_string())?;
+        let tdir = dir.join("templates");
+        fs::create_dir_all(&tdir).map_err(|e| e.to_string())?;
+        fs::write(tdir.join("templates.json"), tpl_bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(Some(ProfileSummaryDto {
+        has_templates: dir.join("templates").join("templates.json").is_file(),
+        id: saved.id,
+        name: saved.name,
+        app_name: saved.app_name,
+        orientation: saved.orientation,
+    }))
+}
+
+#[tauri::command]
+pub fn link_capture_templates_from_fen(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    profile_id: String,
+    fen: String,
+    orientation: Orientation,
+) -> Result<(), String> {
+    let snap = link_state
+        .last_snapshot()
+        .ok_or_else(|| "尚未获取到连线画面帧，请先启动连线".to_string())?;
+    let geom = snap
+        .geometry
+        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+        .ok_or_else(|| "当前帧未检测到棋盘网格".to_string())?;
+    let pos = Position::from_fen(&fen)?;
+    let bank = TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos)
+        .map_err(|e| e.to_string())?;
+    let id = sanitize_id(&profile_id);
+    let prof_dir = LinkState::profiles_dir(&app)?.join(&id);
+    let tpl_dir = prof_dir.join("templates");
+    bank.save_dir(&tpl_dir).map_err(|e| e.to_string())?;
+
+    let mut prof = load_profile(&app, &id).unwrap_or_else(|_| {
+        let display_name = if profile_id.trim().is_empty() {
+            id.clone()
+        } else {
+            profile_id.trim().to_string()
+        };
+        TargetProfile::new(id.clone(), display_name)
+    });
+    prof.orientation = Some(orientation);
+    prof.geometry = Some(geom);
+    let _ = link_save_profile(app, prof);
+
+    link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+    link_state.notify_vision(VisionControlMsg::Templates(bank));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn link_pick_board_image() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .add_filter("棋盘图片", &["png", "jpg", "jpeg", "webp", "bmp"])
+        .pick_file();
+    Ok(picked.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+pub async fn link_recognize_image(
+    app: AppHandle,
+    args: RecognizeImageArgs,
+) -> Result<StaticRecognitionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let frame = if let Some(b64) = args.base64_bytes.as_deref() {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| format!("图片 Base64 解码失败：{e}"))?;
+            RgbaFrame::from_image_bytes(&bytes).map_err(|e| e.to_string())?
+        } else if let Some(p) = args.path.as_deref() {
+            RgbaFrame::from_file(&PathBuf::from(p)).map_err(|e| e.to_string())?
+        } else {
+            return Err("请先选择或粘贴棋盘图片".into());
+        };
+
+        let bank = args
+            .profile_id
+            .as_deref()
+            .and_then(|id| load_profile_templates(&app, id).ok())
+            .flatten()
+            .or_else(|| load_profile_templates(&app, "default").ok().flatten());
+        let mut detector = load_active_detector(&app);
+        let side = match args.side_to_move.as_deref() {
+            Some("black" | "b") => Color::Black,
+            _ => Color::Red,
+        };
+        let det_ref = detector.as_deref_mut();
+        let res =
+            recognize_static_image(&frame, bank.as_ref(), det_ref, side).map_err(|e| e.to_string());
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn link_export_dataset(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    fen: String,
+    orientation: Orientation,
+) -> Result<String, String> {
+    let snap = link_state
+        .last_snapshot()
+        .ok_or_else(|| "暂无可用画面帧".to_string())?;
+    let geom = snap
+        .geometry
+        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+        .ok_or_else(|| "当前画面未识别到棋盘几何".to_string())?;
+    let pos = Position::from_fen(&fen)?;
+    let dir = LinkState::datasets_dir(&app)?.join("manual_export");
+    let stem = format!("manual_{}", now_ms());
+    export_sample(
+        &dir,
+        &stem,
+        &snap.frame,
+        &pos,
+        &geom,
+        orientation,
+        &AutoLabelMeta {
+            source: "screen".to_string(),
+            theme: "user_session".to_string(),
+            backend: snap.backend,
+            device: None,
+            lighting: None,
+            perspective_deg: 0.0,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(dir.join(format!("{stem}.png")).display().to_string())
+}
+
+#[tauri::command]
+pub fn link_list_books(app: AppHandle) -> Result<Vec<BookSummaryDto>, String> {
+    let dir = LinkState::books_dir(&app)?;
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
+        {
+            if let Ok(book) = xq_book::LocalBook::open(&p) {
+                let entries = book.entry_count().unwrap_or(0);
+                out.push(BookSummaryDto {
+                    name: book.name().to_string(),
+                    path: p.display().to_string(),
+                    entries,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn link_build_book_from_pgn(
+    app: AppHandle,
+    book_name: Option<String>,
+    max_ply: Option<u32>,
+) -> Result<Option<xq_book::BuildStats>, String> {
+    let Some(pgn_path) = rfd::FileDialog::new()
+        .add_filter("PGN 棋谱文件", &["pgn", "txt"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let name = sanitize_id(
+        book_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("custom_book"),
+    );
+    let dest = LinkState::books_dir(&app)?.join(format!("{name}.xqbook.sqlite"));
+    let cap = max_ply.unwrap_or(20).clamp(4, 60);
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = fs::read_to_string(&pgn_path).map_err(|e| format!("读取 PGN 失败：{e}"))?;
+        let stats = build_from_pgn_text(&text, &dest, cap).map_err(|e| e.to_string())?;
+        Ok(Some(stats))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

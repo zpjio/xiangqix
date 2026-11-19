@@ -1,7 +1,7 @@
 import type { WorkspaceCenterStageProps } from './WorkspaceCenterStage';
 import type { WorkspaceRightSidebarProps } from './WorkspaceRightSidebar';
 import type { useBoardGameplayController } from '../hooks/useBoardGameplayController';
-import type { useConnectController } from '../hooks/useConnectController';
+import type { useLinkController } from '../hooks/useLinkController';
 import type { useEngineController } from '../hooks/useEngineController';
 import type { useGameReviewController } from '../hooks/useGameReviewController';
 import type { useLibraryController } from '../hooks/useLibraryController';
@@ -63,7 +63,7 @@ export interface BuildWorkspacePropsArgs {
   lib: ReturnType<typeof useLibraryController>;
   opening: ReturnType<typeof useOpeningAndMistakesController>;
   gameplay: ReturnType<typeof useBoardGameplayController>;
-  connect: ReturnType<typeof useConnectController>;
+  link: ReturnType<typeof useLinkController>;
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
   setActiveModal: React.Dispatch<React.SetStateAction<ActiveModalId>>;
@@ -224,7 +224,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     currentPly: a.sess.currentPly,
     activeMovesList: a.activeMovesList,
     metadata: a.sess.metadata,
-    connectState: a.connect.connectState,
+    linkUiState: a.link.uiState,
     canSaveCurrentGame: a.lib.canSaveCurrentGame,
     isExistingUserSave: a.lib.isExistingUserSave,
     activeLibraryGameId: a.sess.activeLibraryGameId,
@@ -305,8 +305,16 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onToggleCurrentFavorite: a.lib.handleToggleCurrentFavorite,
     onSaveCurrentGame: a.lib.handleSaveCurrentGame,
     onLoadSampleGame: a.handleLoadSample,
-    onSyncNextExternalMove: a.connect.handleSyncNextExternalMove,
-    onDisconnectExternal: a.connect.handleDisconnectExternal,
+    onSyncNextExternalMove: a.link.syncNextQueuedMove,
+    onPauseLink: () => {
+      void a.link.pauseSession();
+    },
+    onResumeLink: () => {
+      void a.link.resumeSession();
+    },
+    onDisconnectExternal: () => {
+      void a.link.stopSession();
+    },
     onChangeReviewProfile: a.review.setGameReviewProfile,
     onStartGameReview: a.review.handleStartGameReview,
     onCancelGameReview: a.review.handleCancelGameReview,

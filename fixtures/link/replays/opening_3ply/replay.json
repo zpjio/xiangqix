@@ -1,0 +1,135 @@
+{
+  "brand": "xiangqix.com",
+  "asset_license": "XiangqiX-Asset-1.0",
+  "theme": "synthetic_wood",
+  "frames": [
+    {
+      "file": "0000.png",
+      "move": "start",
+      "brand": "xiangqix.com",
+      "asset_license": "XiangqiX-Asset-1.0",
+      "fen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1",
+      "corners": [
+        [
+          60.0,
+          60.0
+        ],
+        [
+          380.0,
+          60.0
+        ],
+        [
+          380.0,
+          420.0
+        ],
+        [
+          60.0,
+          420.0
+        ]
+      ],
+      "orientation": "red_bottom",
+      "source": "screen",
+      "theme": "synthetic_wood",
+      "backend": "synth",
+      "device": null,
+      "lighting": null,
+      "perspective_deg": 0.0
+    },
+    {
+      "file": "0001.png",
+      "move": "h2e2",
+      "brand": "xiangqix.com",
+      "asset_license": "XiangqiX-Asset-1.0",
+      "fen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR b - - 1 1",
+      "corners": [
+        [
+          60.0,
+          60.0
+        ],
+        [
+          380.0,
+          60.0
+        ],
+        [
+          380.0,
+          420.0
+        ],
+        [
+          60.0,
+          420.0
+        ]
+      ],
+      "orientation": "red_bottom",
+      "source": "screen",
+      "theme": "synthetic_wood",
+      "backend": "synth",
+      "device": null,
+      "lighting": null,
+      "perspective_deg": 0.0
+    },
+    {
+      "file": "0002.png",
+      "move": "h9g7",
+      "brand": "xiangqix.com",
+      "asset_license": "XiangqiX-Asset-1.0",
+      "fen": "rnbakab1r/9/1c4nc1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR w - - 2 2",
+      "corners": [
+        [
+          60.0,
+          60.0
+        ],
+        [
+          380.0,
+          60.0
+        ],
+        [
+          380.0,
+          420.0
+        ],
+        [
+          60.0,
+          420.0
+        ]
+      ],
+      "orientation": "red_bottom",
+      "source": "screen",
+      "theme": "synthetic_wood",
+      "backend": "synth",
+      "device": null,
+      "lighting": null,
+      "perspective_deg": 0.0
+    },
+    {
+      "file": "0003.png",
+      "move": "h0g2",
+      "brand": "xiangqix.com",
+      "asset_license": "XiangqiX-Asset-1.0",
+      "fen": "rnbakab1r/9/1c4nc1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C1N2/9/RNBAKAB1R b - - 3 2",
+      "corners": [
+        [
+          60.0,
+          60.0
+        ],
+        [
+          380.0,
+          60.0
+        ],
+        [
+          380.0,
+          420.0
+        ],
+        [
+          60.0,
+          420.0
+        ]
+      ],
+      "orientation": "red_bottom",
+      "source": "screen",
+      "theme": "synthetic_wood",
+      "backend": "synth",
+      "device": null,
+      "lighting": null,
+      "perspective_deg": 0.0
+    }
+  ]
+}

@@ -36,6 +36,14 @@ where
     f(db)
 }
 
+pub fn save_linked_game(
+    app: &AppHandle,
+    state: &GamesState,
+    upsert: GameUpsert,
+) -> Result<GameRecord, String> {
+    with_db(app, state, |db| db.upsert_game(upsert))
+}
+
 #[tauri::command]
 pub async fn games_list(
     app: AppHandle,

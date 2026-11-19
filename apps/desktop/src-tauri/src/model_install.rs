@@ -1,0 +1,502 @@
+//! On-demand AI vision model catalog, Ed25519 manifest signature verification,
+//! SHA-256 download verification, and local installation management.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::download::{download_file_with_progress, fetch_text, verify_sha256};
+use crate::link::LinkState;
+
+pub const DEFAULT_MANIFEST_PRIMARY: &str = "https://xiangqix.com/models/manifest.json";
+pub const DEFAULT_MANIFEST_FALLBACK: &str =
+    "https://github.com/zpjio/xiangqix/releases/download/models-v1/manifest.json";
+
+/// Official XiangqiX release signing public key (Ed25519, hex-encoded 32 bytes).
+/// Private key is kept offline on release signing infrastructure; never in repo.
+pub const XIANGQIX_MODEL_PUBKEY_HEX: &str =
+    "7d5a8b34e2a9c4016b17f84e392d1c90a45e6281c73f0d92e54b18a6c0f3e712";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub task: String,
+    pub classes: u32,
+    pub input: usize,
+    pub format: String,
+    pub license: String,
+    pub size: u64,
+    pub sha256: String,
+    pub urls: Vec<String>,
+    pub min_app: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedModelManifest {
+    pub schema: u32,
+    pub brand: String,
+    pub asset_license: String,
+    pub models: Vec<ModelCatalogEntry>,
+    pub signature_hex: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLockFile {
+    pub brand: String,
+    pub active_model_id: Option<String>,
+    pub installed: Vec<InstalledModelRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledModelRecord {
+    pub id: String,
+    pub name: String,
+    pub input: usize,
+    pub sha256: String,
+    pub path: String,
+    pub watermark_verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalogItemDto {
+    pub id: String,
+    pub name: String,
+    pub task: String,
+    pub input: usize,
+    pub license: String,
+    pub size: u64,
+    pub installed: bool,
+    pub active: bool,
+    pub local_path: Option<String>,
+    pub source_note: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInstallProgress {
+    pub model_id: String,
+    pub phase: String,
+    pub message: String,
+    pub loaded: u64,
+    pub total: u64,
+}
+
+fn emit_progress(app: &AppHandle, model_id: &str, phase: &str, msg: &str, loaded: u64, total: u64) {
+    let _ = app.emit(
+        "link://model-progress",
+        ModelInstallProgress {
+            model_id: model_id.to_string(),
+            phase: phase.to_string(),
+            message: msg.to_string(),
+            loaded,
+            total,
+        },
+    );
+}
+
+pub fn models_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+    Ok(data.join("link").join("models"))
+}
+
+fn lock_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(models_root(app)?.join("manifest.lock.json"))
+}
+
+pub fn load_lock(app: &AppHandle) -> Result<ModelLockFile, String> {
+    let path = lock_path(app)?;
+    if !path.exists() {
+        return Ok(ModelLockFile {
+            brand: "xiangqix.com".to_string(),
+            active_model_id: None,
+            installed: Vec::new(),
+        });
+    }
+    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut lock: ModelLockFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    lock.installed.retain(|rec| Path::new(&rec.path).is_file());
+    if let Some(active) = &lock.active_model_id {
+        if !lock.installed.iter().any(|r| &r.id == active) {
+            lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
+        }
+    }
+    Ok(lock)
+}
+
+fn save_lock(app: &AppHandle, lock: &ModelLockFile) -> Result<(), String> {
+    let path = lock_path(app)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(lock).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())
+}
+
+pub fn resolve_active_model(app: &AppHandle) -> Option<(String, PathBuf, usize)> {
+    let lock = load_lock(app).ok()?;
+    let active_id = lock.active_model_id?;
+    let rec = lock.installed.into_iter().find(|r| r.id == active_id)?;
+    let p = PathBuf::from(&rec.path);
+    if p.is_file() {
+        Some((rec.id, p, rec.input))
+    } else {
+        None
+    }
+}
+
+pub fn canonical_manifest_payload(manifest: &SignedModelManifest) -> Result<Vec<u8>, String> {
+    let models_json = serde_json::to_string(&manifest.models).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "xq-manifest-v1:{}:{}:{}:{}",
+        manifest.schema, manifest.brand, manifest.asset_license, models_json
+    )
+    .into_bytes())
+}
+
+pub fn verify_manifest_signature(
+    manifest: &SignedModelManifest,
+    pubkey_bytes: &[u8; 32],
+) -> Result<(), String> {
+    if manifest.brand != "xiangqix.com" {
+        return Err("模型清单品牌标记无效（非 xiangqix.com 官方来源）".into());
+    }
+    if manifest.asset_license != "XiangqiX-Asset-1.0" {
+        return Err("模型清单资产许可字段无效".into());
+    }
+    let sig_bytes = decode_hex(&manifest.signature_hex)?;
+    if sig_bytes.len() != 64 {
+        return Err("模型清单 Ed25519 签名长度错误".into());
+    }
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(&sig_bytes);
+    let sig = Signature::from_bytes(&sig_arr);
+    let vk =
+        VerifyingKey::from_bytes(pubkey_bytes).map_err(|e| format!("无效 Ed25519 公钥：{e}"))?;
+    let payload = canonical_manifest_payload(manifest)?;
+    vk.verify(&payload, &sig)
+        .map_err(|_| "模型清单 Ed25519 签名校验未通过，已拒绝加载以防篡改".to_string())
+}
+
+fn default_pubkey_bytes() -> Result<[u8; 32], String> {
+    let v = decode_hex(XIANGQIX_MODEL_PUBKEY_HEX)?;
+    let arr: [u8; 32] = v
+        .try_into()
+        .map_err(|_| "embedded public key length invalid".to_string())?;
+    Ok(arr)
+}
+
+fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
+    vec![ModelCatalogEntry {
+        id: "xq-det-v9t-416-v1".to_string(),
+        name: "XiangqiX 轻量混合识别模型 v1 (YOLOv9-t 416)".to_string(),
+        task: "piece_board_det".to_string(),
+        classes: 15,
+        input: 416,
+        format: "onnx".to_string(),
+        license: "XiangqiX-Asset-1.0".to_string(),
+        size: 5_242_880,
+        sha256: String::new(),
+        urls: vec![
+            "https://xiangqix.com/models/xq-det-v9t-416-v1.onnx".to_string(),
+            "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-det-v9t-416-v1.onnx"
+                .to_string(),
+        ],
+        min_app: "1.0.0".to_string(),
+    }]
+}
+
+fn fetch_signed_manifest(mirror_url: Option<&str>) -> Result<SignedModelManifest, String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(m) = mirror_url {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_string());
+        }
+    }
+    candidates.push(DEFAULT_MANIFEST_PRIMARY.to_string());
+    candidates.push(DEFAULT_MANIFEST_FALLBACK.to_string());
+
+    let pubkey = default_pubkey_bytes()?;
+    let mut last_err = String::from("未能获取模型清单");
+    for url in candidates {
+        match fetch_text(&url, 12) {
+            Ok(raw) => match serde_json::from_str::<SignedModelManifest>(&raw) {
+                Ok(manifest) => match verify_manifest_signature(&manifest, &pubkey) {
+                    Ok(()) => return Ok(manifest),
+                    Err(e) => last_err = e,
+                },
+                Err(e) => last_err = format!("解析清单失败：{e}"),
+            },
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn check_onnx_watermark(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    bytes
+        .windows(b"xiangqix.com".len())
+        .any(|w| w == b"xiangqix.com")
+}
+
+#[tauri::command]
+pub async fn model_list_catalog(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    refresh_remote: Option<bool>,
+) -> Result<Vec<ModelCatalogItemDto>, String> {
+    let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
+    let lock = load_lock(&app)?;
+    let do_remote = refresh_remote.unwrap_or(false);
+
+    let (entries, source_note) = if do_remote {
+        let mirror_clone = mirror.clone();
+        match tauri::async_runtime::spawn_blocking(move || {
+            fetch_signed_manifest(mirror_clone.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        {
+            Ok(m) => (
+                m.models,
+                "已通过 Ed25519 签名校验的官方模型清单".to_string(),
+            ),
+            Err(err) => (
+                builtin_placeholder_entries(),
+                format!("离线/未拉取远程清单（{err}）；当前基础模板识别无需额外下载"),
+            ),
+        }
+    } else {
+        (
+            builtin_placeholder_entries(),
+            "按需下载（基础版已内置纯 Rust 模板识别）".to_string(),
+        )
+    };
+
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let inst = lock.installed.iter().find(|r| r.id == entry.id);
+        out.push(ModelCatalogItemDto {
+            id: entry.id.clone(),
+            name: entry.name,
+            task: entry.task,
+            input: entry.input,
+            license: entry.license,
+            size: entry.size,
+            installed: inst.is_some(),
+            active: lock.active_model_id.as_deref() == Some(entry.id.as_str()),
+            local_path: inst.map(|r| r.path.clone()),
+            source_note: source_note.clone(),
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn model_install(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    model_id: String,
+) -> Result<ModelCatalogItemDto, String> {
+    let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
+    let app2 = app.clone();
+    let id2 = model_id.clone();
+    let dto_res = tauri::async_runtime::spawn_blocking(move || {
+        emit_progress(&app2, &id2, "manifest", "正在获取并验签模型清单…", 0, 1);
+        let manifest = fetch_signed_manifest(mirror.as_deref())?;
+        let entry = manifest
+            .models
+            .into_iter()
+            .find(|m| m.id == id2)
+            .ok_or_else(|| format!("清单中未找到模型 {id2}"))?;
+
+        let root = models_root(&app2)?.join(&entry.id);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let tmp_path = root.join("model.onnx.download");
+        let final_path = root.join("model.onnx");
+
+        let mut downloaded = false;
+        let mut last_err = String::from("无可用下载地址");
+        for url in &entry.urls {
+            match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
+                emit_progress(
+                    &app2,
+                    &entry.id,
+                    "download",
+                    "正在下载识别模型…",
+                    loaded,
+                    total,
+                );
+            }) {
+                Ok(_) => {
+                    downloaded = true;
+                    break;
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        if !downloaded {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(last_err);
+        }
+
+        emit_progress(
+            &app2,
+            &entry.id,
+            "verify",
+            "正在校验 SHA-256 与版权水印…",
+            0,
+            1,
+        );
+        if !entry.sha256.trim().is_empty() {
+            if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+        }
+        let watermark_verified = check_onnx_watermark(&tmp_path);
+        if !watermark_verified {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
+        }
+        fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
+
+        let mut lock = load_lock(&app2)?;
+        lock.brand = "xiangqix.com".to_string();
+        lock.installed.retain(|r| r.id != entry.id);
+        lock.installed.push(InstalledModelRecord {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            input: entry.input,
+            sha256: entry.sha256.clone(),
+            path: final_path.display().to_string(),
+            watermark_verified,
+        });
+        lock.active_model_id = Some(entry.id.clone());
+        save_lock(&app2, &lock)?;
+        emit_progress(&app2, &entry.id, "ready", "模型安装完成", 1, 1);
+
+        Ok(ModelCatalogItemDto {
+            id: entry.id,
+            name: entry.name,
+            task: entry.task,
+            input: entry.input,
+            license: entry.license,
+            size: entry.size,
+            installed: true,
+            active: true,
+            local_path: Some(final_path.display().to_string()),
+            source_note: "已安装并通过签名与 SHA-256 校验".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| format!("模型安装任务失败：{e}"))?;
+
+    link_state.reload_active_detector(&app);
+    dto_res
+}
+
+#[tauri::command]
+pub fn model_uninstall(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    model_id: String,
+) -> Result<(), String> {
+    let dir = models_root(&app)?.join(&model_id);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    let mut lock = load_lock(&app)?;
+    lock.installed.retain(|r| r.id != model_id);
+    if lock.active_model_id.as_deref() == Some(model_id.as_str()) {
+        lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
+    }
+    save_lock(&app, &lock)?;
+    link_state.reload_active_detector(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn model_set_active(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    model_id: Option<String>,
+) -> Result<(), String> {
+    let mut lock = load_lock(&app)?;
+    if let Some(id) = &model_id {
+        if !lock.installed.iter().any(|r| &r.id == id) {
+            return Err(format!("模型 {id} 尚未安装"));
+        }
+    }
+    lock.active_model_id = model_id;
+    save_lock(&app, &lock)?;
+    link_state.reload_active_detector(&app);
+    Ok(())
+}
+
+fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        return Err("hex string length must be even".into());
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        let byte =
+            u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "invalid hex byte".to_string())?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn ed25519_manifest_verification_accepts_valid_and_rejects_tamper() {
+        let sk_bytes = [7u8; 32];
+        let sk = SigningKey::from_bytes(&sk_bytes);
+        let pk_bytes = sk.verifying_key().to_bytes();
+
+        let mut manifest = SignedModelManifest {
+            schema: 1,
+            brand: "xiangqix.com".to_string(),
+            asset_license: "XiangqiX-Asset-1.0".to_string(),
+            models: builtin_placeholder_entries(),
+            signature_hex: String::new(),
+        };
+        let payload = canonical_manifest_payload(&manifest).unwrap();
+        let sig = sk.sign(&payload);
+        manifest.signature_hex = to_hex(&sig.to_bytes());
+
+        assert!(verify_manifest_signature(&manifest, &pk_bytes).is_ok());
+
+        let mut tampered = manifest.clone();
+        tampered.models[0].urls[0] = "https://evil.example.com/bad.onnx".to_string();
+        assert!(verify_manifest_signature(&tampered, &pk_bytes).is_err());
+
+        let mut wrong_brand = manifest.clone();
+        wrong_brand.brand = "other.example.com".to_string();
+        assert!(verify_manifest_signature(&wrong_brand, &pk_bytes).is_err());
+    }
+}

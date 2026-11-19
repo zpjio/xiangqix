@@ -16,7 +16,7 @@ import { SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
 import { stopLiveAnalysis } from './hostEngine';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
 import { useBoardGameplayController } from './hooks/useBoardGameplayController';
-import { useConnectController } from './hooks/useConnectController';
+import { useLinkController } from './hooks/useLinkController';
 import { useEngineController } from './hooks/useEngineController';
 import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
@@ -372,7 +372,7 @@ export default function App() {
     setBoardAnnotations,
   });
 
-  const connect = useConnectController({
+  const link = useLinkController({
     workspace,
     workspaceRef,
     pieces: sess.pieces,
@@ -382,6 +382,8 @@ export default function App() {
     applyStudyMoveTree: sess.applyStudyMoveTree,
     executeMoveOnBoard: gameplay.executeMoveOnBoard,
     setSelectedPieceId,
+    setHintArrow,
+    setFlipped: sess.setFlipped,
     setStatusMessage,
     setWorkspace,
     setIsAnalyzing: eng.setIsAnalyzing,
@@ -603,7 +605,7 @@ export default function App() {
     lib,
     opening,
     gameplay,
-    connect,
+    link,
     review,
     onClose: () => setActiveModal(null),
     onOpenModal: handleOpenModal,
@@ -661,7 +663,7 @@ export default function App() {
     lib,
     opening,
     gameplay,
-    connect,
+    link,
     setSidebarCollapsed,
     setRightTab,
     setActiveModal,
@@ -695,8 +697,8 @@ export default function App() {
         workspace={workspace}
         appTheme={appTheme}
         soundEnabled={soundEnabled}
-        isConnected={connect.connectState.connected}
-        unreadConnectCount={connect.unreadConnectCount}
+        isConnected={link.uiState.active}
+        unreadConnectCount={link.uiState.unreadCount}
         libraryCount={lib.libraryGames.length}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
@@ -706,6 +708,11 @@ export default function App() {
 
       <AppTopBanners
         isRootFileDragging={lib.isRootFileDragging}
+        isAutoPlayActive={link.uiState.autoplayActive}
+        emergencyHotkey={link.config.advanced.emergencyHotkey}
+        onEmergencyPauseAutoPlay={() => {
+          void link.pauseSession();
+        }}
         hasShareSession={Boolean(initialShareParsed.session)}
         shareBannerDismissed={shareBannerDismissed}
         currentPly={sess.currentPly}

@@ -8,7 +8,7 @@
 
 ```bash
 ./scripts/dev-desktop.sh     # 开发窗
-./scripts/build-desktop.sh   # xq-connect release + vite；有 WebKit 时 tauri build
+./scripts/build-desktop.sh   # check link crates + vite；有 WebKit 时 tauri build
 ```
 
 产物目录（tauri build 成功时）：
@@ -46,9 +46,8 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ## Windows
 
-- Runner / 本机：`npm run tauri build -- --features win32-capture` → NSIS（`bundle.targets` 含 `nsis`；中文/英文可选向导，免 WiX；`build-desktop.sh` 与 CI 已默认开启 `win32-capture`）
+- Runner / 本机：`npm run tauri build` → NSIS（`bundle.targets` 含 `nsis`；中文/英文可选向导，免 WiX；`xq_link_capture` / `xq_link_input` 按 `cfg(windows)` 自动启用原生截屏与输入驱动）
 - `msi` 已移出默认 targets：非主渠道，且需要本机安装 WiX Toolset v3
-- 若需构建无 Win32 钩子的纯 Mock 版本：设置 `XIANGQIX_NO_WIN32_CAPTURE=1` 或不传 `--features win32-capture`
 
 ## macOS
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Award, BookMarked, BookOpen, ChevronRight } from 'lucide-react';
 import type { GameReviewProfile, GameReviewRuntime } from '../gameReview';
+import type { LinkUiState } from '../types/link';
 import type {
   ActiveModalId,
   Camp,
@@ -9,7 +10,6 @@ import type {
   EngineInstallStatus,
   EngineSearchMode,
   EngineSkillTier,
-  ExternalConnectState,
   ExternalOpeningBookDataset,
   FontScale,
   GameMetadata,
@@ -114,7 +114,7 @@ export interface WorkspaceRightSidebarProps {
   currentPly: number;
   activeMovesList: MoveRecord[];
   metadata: GameMetadata;
-  connectState: ExternalConnectState;
+  linkUiState: LinkUiState;
   canSaveCurrentGame: boolean;
   isExistingUserSave: boolean;
   activeLibraryGameId: string | null;
@@ -212,6 +212,8 @@ export interface WorkspaceRightSidebarProps {
   onSaveCurrentGame: () => void;
   onLoadSampleGame: () => void;
   onSyncNextExternalMove: () => void;
+  onPauseLink: () => void;
+  onResumeLink: () => void;
   onDisconnectExternal: () => void;
   onChangeReviewProfile: (p: GameReviewProfile) => void;
   onStartGameReview: () => void;
@@ -501,7 +503,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               moveTree={props.studyMoveTree}
               currentPly={props.currentPly}
               metadata={props.metadata}
-              connectState={props.connectState}
+              linkUiState={props.linkUiState}
               onSelectPly={(ply, useVar) => props.onJumpPly(ply, useVar)}
               onSelectNode={props.onSelectTreeNode}
               onPromoteVariationToMain={() =>
@@ -528,6 +530,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onOpenExportModal={() => props.onOpenModal('fen-pgn', { ioTab: 'export' })}
               onOpenLibraryModal={() => props.onOpenModal('library')}
               onSyncNextExternalMove={props.onSyncNextExternalMove}
+              onPauseLink={props.onPauseLink}
+              onResumeLink={props.onResumeLink}
+              onOpenLinkModal={() => props.onOpenModal('link')}
               onDisconnectExternal={props.onDisconnectExternal}
             />
           ) : (

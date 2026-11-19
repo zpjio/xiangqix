@@ -15,17 +15,15 @@ import {
   GitBranch,
   MessageSquare,
   Pencil,
-  RefreshCw,
   Share2,
   Sparkles,
   Star,
   Trash2,
-  Unplug,
   X,
 } from 'lucide-react';
 import { MOVE_NAG_OPTIONS } from '../constants/xiangqiConstants';
+import type { LinkUiState } from '../types/link';
 import {
-  ExternalConnectState,
   GameMetadata,
   MoveNag,
   MoveQuality,
@@ -33,6 +31,7 @@ import {
   MoveTreeNode,
   MoveTreeState,
 } from '../types/xiangqi';
+import { LinkPanel } from './link/LinkPanel';
 import {
   countHiddenFuturePliesAndBranches,
   countTreeVariations,
@@ -49,7 +48,7 @@ interface MoveListProps {
   branchOriginPly: number | null;
   currentPly: number;
   metadata: GameMetadata;
-  connectState?: ExternalConnectState;
+  linkUiState?: LinkUiState;
   lectureSpoilerMask?: boolean;
   onToggleLectureSpoilerMask?: () => void;
   onSelectPly: (ply: number, useVariation?: boolean) => void;
@@ -79,6 +78,9 @@ interface MoveListProps {
   onOpenExportModal?: () => void;
   onOpenLibraryModal: () => void;
   onSyncNextExternalMove?: () => void;
+  onPauseLink?: () => void;
+  onResumeLink?: () => void;
+  onOpenLinkModal?: () => void;
   onDisconnectExternal?: () => void;
   onMirrorMoveTree?: () => void;
 }
@@ -561,7 +563,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     branchOriginPly,
     currentPly,
     metadata,
-    connectState,
+    linkUiState,
     lectureSpoilerMask = false,
     onToggleLectureSpoilerMask,
     onSelectPly,
@@ -585,6 +587,9 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onOpenExportModal,
     onOpenLibraryModal,
     onSyncNextExternalMove,
+    onPauseLink,
+    onResumeLink,
+    onOpenLinkModal,
     onDisconnectExternal,
     onMirrorMoveTree,
   }) => {
@@ -969,38 +974,16 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
         </div>
 
 
-        {/* 若处于外部平台连线观棋中，在棋谱顶部显示轻量连线同步条 */}
-        {connectState?.connected && (
-          <div className="px-3.5 py-1.5 border-b border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] shrink-0">
-            <div className="flex items-center gap-1.5 text-[var(--xq-accent-jade)] font-medium min-w-0">
-              <span className="w-2 h-2 rounded-full bg-[var(--xq-accent-jade)] animate-pulse shrink-0" />
-              <span className="truncate">
-                正在同步：{connectState.platformLabel}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onSyncNextExternalMove && (
-                <button
-                  type="button"
-                  onClick={onSyncNextExternalMove}
-                  className="px-2 py-0.5 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>同步下一手</span>
-                </button>
-              )}
-              {onDisconnectExternal && (
-                <button
-                  type="button"
-                  onClick={onDisconnectExternal}
-                  className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Unplug className="w-3 h-3" />
-                  <span>断开</span>
-                </button>
-              )}
-            </div>
-          </div>
+        {/* 若处于外部平台连线中，在棋谱顶部显示实时连线状态条 */}
+        {linkUiState?.active && (
+          <LinkPanel
+            uiState={linkUiState}
+            onSyncNext={() => onSyncNextExternalMove?.()}
+            onPause={() => onPauseLink?.()}
+            onResume={() => onResumeLink?.()}
+            onOpenModal={() => onOpenLinkModal?.()}
+            onDisconnect={() => onDisconnectExternal?.()}
+          />
         )}
 
         {/* 分叉点快捷切变条（当当前手存在兄弟变着或下一步存在分叉时展示，支持 ↑/↓ 键切变；若处于遮罩中则不剧透分支） */}

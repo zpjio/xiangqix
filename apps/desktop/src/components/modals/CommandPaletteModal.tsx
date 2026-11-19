@@ -165,11 +165,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         },
       },
       {
-        id: 'cmd-connect',
-        label: '连线外部平台同步观棋分析（天天/JJ象棋）',
+        id: 'cmd-link',
+        label: '自动连线与识图同步（跨平台截窗 / 观棋分析 / 可选走棋）',
         shortcut: 'L',
         action: () => {
-          onOpenModal('connect');
+          onOpenModal('link');
         },
       },
       ...(onToggleCompareMode

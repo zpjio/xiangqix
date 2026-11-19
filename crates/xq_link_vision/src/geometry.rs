@@ -1,0 +1,289 @@
+use serde::{Deserialize, Serialize};
+use xq_rules::{Square, FILES, RANKS};
+
+use crate::locate::Rect;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mat3(pub [[f64; 3]; 3]);
+
+impl Mat3 {
+    pub fn identity() -> Self {
+        Self([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    }
+
+    pub fn from_affine(x0: f64, y0: f64, dx: f64, dy: f64) -> Self {
+        Self([[dx, 0.0, x0], [0.0, dy, y0], [0.0, 0.0, 1.0]])
+    }
+
+    pub fn mul(&self, rhs: &Self) -> Self {
+        let mut out = [[0.0; 3]; 3];
+        for r in 0..3 {
+            for c in 0..3 {
+                out[r][c] = self.0[r][0] * rhs.0[0][c]
+                    + self.0[r][1] * rhs.0[1][c]
+                    + self.0[r][2] * rhs.0[2][c];
+            }
+        }
+        Self(out)
+    }
+
+    pub fn transform(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let nx = self.0[0][0] * x + self.0[0][1] * y + self.0[0][2];
+        let ny = self.0[1][0] * x + self.0[1][1] * y + self.0[1][2];
+        let nw = self.0[2][0] * x + self.0[2][1] * y + self.0[2][2];
+        if nw.abs() < 1e-12 {
+            return None;
+        }
+        Some((nx / nw, ny / nw))
+    }
+
+    pub fn invert(&self) -> Option<Self> {
+        let m = &self.0;
+        let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+        let c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2];
+        let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+        let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let out = [
+            [
+                c00 * inv_det,
+                (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv_det,
+                (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv_det,
+            ],
+            [
+                c01 * inv_det,
+                (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv_det,
+                (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv_det,
+            ],
+            [
+                c02 * inv_det,
+                (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv_det,
+                (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv_det,
+            ],
+        ];
+        Some(Self(out))
+    }
+
+    /// Solve projective homography mapping `src[i] -> dst[i]` for 4 non-collinear correspondences.
+    pub fn from_four_corners(src: [(f64, f64); 4], dst: [(f64, f64); 4]) -> Option<Self> {
+        let mut a = [[0.0f64; 9]; 8];
+        for i in 0..4 {
+            let (sx, sy) = src[i];
+            let (dx, dy) = dst[i];
+            let r0 = i * 2;
+            let r1 = r0 + 1;
+            a[r0] = [sx, sy, 1.0, 0.0, 0.0, 0.0, -dx * sx, -dx * sy, dx];
+            a[r1] = [0.0, 0.0, 0.0, sx, sy, 1.0, -dy * sx, -dy * sy, dy];
+        }
+        for col in 0..8 {
+            let mut pivot = col;
+            let mut max_val = a[col][col].abs();
+            for (r, row) in a.iter().enumerate().skip(col + 1) {
+                if row[col].abs() > max_val {
+                    max_val = row[col].abs();
+                    pivot = r;
+                }
+            }
+            if max_val < 1e-12 {
+                return None;
+            }
+            if pivot != col {
+                a.swap(col, pivot);
+            }
+            let div = a[col][col];
+            for item in a[col].iter_mut().skip(col) {
+                *item /= div;
+            }
+            for r in 0..8 {
+                if r == col {
+                    continue;
+                }
+                let factor = a[r][col];
+                if factor.abs() > 1e-15 {
+                    let row_col = a[col];
+                    for (c, val) in a[r].iter_mut().enumerate().skip(col) {
+                        *val -= factor * row_col[c];
+                    }
+                }
+            }
+        }
+        Some(Self([
+            [a[0][8], a[1][8], a[2][8]],
+            [a[3][8], a[4][8], a[5][8]],
+            [a[6][8], a[7][8], 1.0],
+        ]))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    #[default]
+    RedBottom,
+    BlackBottom,
+}
+
+impl Orientation {
+    pub fn flipped(self) -> Self {
+        match self {
+            Orientation::RedBottom => Orientation::BlackBottom,
+            Orientation::BlackBottom => Orientation::RedBottom,
+        }
+    }
+}
+
+/// Maps 9x10 logical board coordinates `(file 0..8, rank_img 0..9)` to image pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoardGeometry {
+    pub h_img_from_board: Mat3,
+    pub cell_pitch_x: f64,
+    pub cell_pitch_y: f64,
+}
+
+impl BoardGeometry {
+    pub fn from_affine(x0: f64, y0: f64, pitch_x: f64, pitch_y: f64) -> Self {
+        Self {
+            h_img_from_board: Mat3::from_affine(x0, y0, pitch_x, pitch_y),
+            cell_pitch_x: pitch_x,
+            cell_pitch_y: pitch_y,
+        }
+    }
+
+    /// Construct homography from outer intersection corners `[top_left, top_right, bottom_right, bottom_left]`.
+    pub fn from_four_corners(img_corners: [(f64, f64); 4]) -> Option<Self> {
+        let board_corners = [(0.0, 0.0), (8.0, 0.0), (8.0, 9.0), (0.0, 9.0)];
+        let h = Mat3::from_four_corners(board_corners, img_corners)?;
+        let top_w = dist(img_corners[0], img_corners[1]) / 8.0;
+        let bot_w = dist(img_corners[3], img_corners[2]) / 8.0;
+        let left_h = dist(img_corners[0], img_corners[3]) / 9.0;
+        let right_h = dist(img_corners[1], img_corners[2]) / 9.0;
+        Some(Self {
+            h_img_from_board: h,
+            cell_pitch_x: 0.5 * (top_w + bot_w),
+            cell_pitch_y: 0.5 * (left_h + right_h),
+        })
+    }
+
+    #[inline]
+    pub fn board_point_to_image(&self, file_img: f64, rank_img: f64) -> Option<(f64, f64)> {
+        self.h_img_from_board.transform(file_img, rank_img)
+    }
+
+    pub fn square_to_image(&self, sq: Square, orientation: Orientation) -> Option<(f64, f64)> {
+        let (bf, br) = match orientation {
+            Orientation::RedBottom => (sq.file as f64, (RANKS - 1 - sq.rank) as f64),
+            Orientation::BlackBottom => ((FILES - 1 - sq.file) as f64, sq.rank as f64),
+        };
+        self.board_point_to_image(bf, br)
+    }
+
+    pub fn image_to_square(&self, x: f64, y: f64, orientation: Orientation) -> Option<Square> {
+        let inv = self.h_img_from_board.invert()?;
+        let (bf, br) = inv.transform(x, y)?;
+        let rf = bf.round();
+        let rr = br.round();
+        if (bf - rf).abs() > 0.48 || (br - rr).abs() > 0.48 {
+            return None;
+        }
+        if rf < 0.0 || rf > 8.0 || rr < 0.0 || rr > 9.0 {
+            return None;
+        }
+        let fi = rf as u8;
+        let ri = rr as u8;
+        match orientation {
+            Orientation::RedBottom => Square::new(fi, RANKS - 1 - ri),
+            Orientation::BlackBottom => Square::new(FILES - 1 - fi, ri),
+        }
+    }
+
+    /// Four intersection corners `[top_left, top_right, bottom_right, bottom_left]`.
+    pub fn grid_corners(&self) -> [(f64, f64); 4] {
+        [
+            self.board_point_to_image(0.0, 0.0).unwrap_or((0.0, 0.0)),
+            self.board_point_to_image(8.0, 0.0).unwrap_or((0.0, 0.0)),
+            self.board_point_to_image(8.0, 9.0).unwrap_or((0.0, 0.0)),
+            self.board_point_to_image(0.0, 9.0).unwrap_or((0.0, 0.0)),
+        ]
+    }
+
+    pub fn outer_bounds(&self, frame_w: u32, frame_h: u32) -> Rect {
+        let pts = [
+            self.board_point_to_image(-0.55, -0.55),
+            self.board_point_to_image(8.55, -0.55),
+            self.board_point_to_image(8.55, 9.55),
+            self.board_point_to_image(-0.55, 9.55),
+        ];
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (px, py) in pts.into_iter().flatten() {
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        if !min_x.is_finite() {
+            return Rect {
+                x: 0,
+                y: 0,
+                width: frame_w,
+                height: frame_h,
+            };
+        }
+        let x0 = min_x.floor().max(0.0) as u32;
+        let y0 = min_y.floor().max(0.0) as u32;
+        let x1 = (max_x.ceil().max(0.0) as u32).min(frame_w);
+        let y1 = (max_y.ceil().max(0.0) as u32).min(frame_h);
+        Rect {
+            x: x0.min(frame_w),
+            y: y0.min(frame_h),
+            width: x1.saturating_sub(x0),
+            height: y1.saturating_sub(y0),
+        }
+    }
+
+    pub fn offset_by(&self, dx: f64, dy: f64) -> Self {
+        let shift = Mat3([[1.0, 0.0, dx], [0.0, 1.0, dy], [0.0, 0.0, 1.0]]);
+        Self {
+            h_img_from_board: shift.mul(&self.h_img_from_board),
+            cell_pitch_x: self.cell_pitch_x,
+            cell_pitch_y: self.cell_pitch_y,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenMap {
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
+}
+
+impl Default for ScreenMap {
+    fn default() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+}
+
+impl ScreenMap {
+    pub fn image_to_screen(&self, img_x: f64, img_y: f64) -> (f64, f64) {
+        (
+            self.offset_x + img_x * self.scale_x,
+            self.offset_y + img_y * self.scale_y,
+        )
+    }
+}
+
+fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}

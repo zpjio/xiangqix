@@ -1,0 +1,19 @@
+[package]
+name = "xq_link_vision"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "XiangqiX link vision pipeline: grid locator, homography, ZNCC+hue templates, optional tract ONNX detector"
+
+[features]
+default = []
+ai = ["dep:tract-onnx"]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tract-onnx = { version = "0.21", optional = true }
+xq_rules = { path = "../xq_rules" }
+zip = { version = "2", default-features = false, features = ["deflate"] }

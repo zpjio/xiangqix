@@ -1,6 +1,6 @@
 ---
 description: Desktop analysis-host capability boundaries and non-goals
-globs: apps/desktop/**,crates/xq_uci*/**
+globs: apps/desktop/**,crates/xq_uci*/**,crates/xq_link*/**,crates/xq_book/**
 alwaysApply: false
 ---
 

@@ -10,7 +10,7 @@
 ## 非范围（OUT / 非正式表面）
 
 - 移动 Flutter：仓库内 **预览**，不进 v1.0 发布物与商店上架
-- 连线 / connect：侧栏可用；非 Windows 为 Mock；Win32 真窗 + 天天/JJ 人工 20 手门槛属持续验收（见 connect-parity）
+- 自动连线 / Link：跨平台截窗、模板+AI混合识别与可选自动走棋（见 [link.md](link.md)）
 - 捆绑 Pikafish/NNUE、第三方商业象棋软件商标/预置方案包、Enigma/注册、Electron、`.xqb`
 
 ## 验收门槛
@@ -48,5 +48,5 @@
 ## 版本之后
 
 - **v1.1**：桌面**整局棋谱分析**（局势图、着法质量、开/中/残简报、可取消批处理、落库）；见 [game-review.md](game-review.md)
-- **实验轨（不挡 v1.1）**：连线 Win32 真窗人工验收（见 [connect-parity.md](connect-parity.md)）
+- **实验轨（不挡 v1.1）**：连线三端真窗人工验收（见 [link.md](link.md)）
 - **更后**：可选引擎捆绑+GPLv3 offer、移动 FFI

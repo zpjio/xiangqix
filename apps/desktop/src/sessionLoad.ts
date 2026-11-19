@@ -1,5 +1,5 @@
 /**
- * Rebuild MoveRecord lists from host FEN + UCI plies (PGN / library / connect).
+ * Rebuild MoveRecord lists from host FEN + UCI plies (PGN / library / link).
  */
 import { applyMoveFen } from "./engineBridge";
 import {
@@ -101,8 +101,9 @@ export function startFenFromSession(
   return boardFen(rebuilt, first.piece.camp);
 }
 
-export type PendingConnectMove = {
+export type PendingLinkMove = {
   uci?: string;
   fen?: string;
-  message?: string;
+  isNewGame?: boolean;
+  orientation?: 'red_bottom' | 'black_bottom';
 };

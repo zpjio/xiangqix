@@ -188,18 +188,9 @@ export type ActiveModalId =
   | 'command-palette'
   | 'library'
   | 'fen-pgn'
-  | 'connect'
+  | 'link'
   | 'game-info'
   | 'settings';
-
-export type ExternalPlatformId = 'tiantian' | 'jj' | 'emulator';
-
-export interface ExternalConnectState {
-  connected: boolean;
-  platform: ExternalPlatformId;
-  platformLabel: string;
-  autoAnalyze: boolean;
-}
 
 export interface GameMetadata {
   redPlayer: string;

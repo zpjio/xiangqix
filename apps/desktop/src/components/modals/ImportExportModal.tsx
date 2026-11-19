@@ -47,7 +47,7 @@ import {
   INITIAL_FEN,
   sanitizeExportFilename,
 } from '../../utils/xiangqiRules';
-import { ImageRecognizeModal } from './ImageRecognizeModal';
+import { RecognizeImageModal } from '../link/RecognizeImageModal';
 
 export interface ImportExportModalProps {
   importTab?: 'fen-pgn' | 'image';
@@ -963,7 +963,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               </div>
             </div>
           ) : (
-            <ImageRecognizeModal
+            <RecognizeImageModal
               onApplyFen={onApplyFen}
               onSwitchWorkspace={onSwitchWorkspace}
               onStatus={onStatus}

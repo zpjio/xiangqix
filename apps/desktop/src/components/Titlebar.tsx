@@ -118,8 +118,8 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
 
         <button
           type="button"
-          onClick={() => onOpenModal('connect')}
-          title="连线外部象棋平台同步至拆棋复盘"
+          onClick={() => onOpenModal('link')}
+          title="连线外部象棋窗口或全屏同步至拆棋复盘"
           className={`px-2 lg:px-2.5 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
             isConnected ? 'xq-btn-engine-on' : 'xq-btn-secondary'
           }`}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>象棋X 需要屏幕录制权限以识别并同步外部棋盘画面。</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>象棋X 仅在您手动确认启用自动走棋模式时，使用辅助功能执行前台点击走棋。</string>
+</dict>
+</plist>

@@ -1,0 +1,53 @@
+# XiangqiX Clean-Room YOLOv9-t Configuration (MIT License Training Stack Only)
+# Do NOT run with AGPL Ultralytics stacks.
+
+brand: xiangqix.com
+asset_license: XiangqiX-Asset-1.0
+license_policy: MIT_OR_APACHE2_CODE_ONLY
+
+model:
+  family: yolov9-t
+  variant: mit-cleanroom
+  input_size: 416
+  opset: 17
+  nc: 15
+
+# Dataset split policy: strict group-by (theme, source) isolation; zero clip leakage.
+split:
+  group_by:
+    - theme
+    - source
+  require_disjoint_groups: true
+
+train:
+  epochs: 120
+  batch_size: 32
+  optimizer: SGD
+  lr0: 0.01
+  momentum: 0.937
+  weight_decay: 0.0005
+  augmentation:
+    hsv_h: 0.015
+    hsv_s: 0.35
+    hsv_v: 0.30
+    perspective_deg: 8.0
+    motion_blur_prob: 0.15
+    fliplr: 0.0   # Xiangqi board text/symmetry inversion alters piece semantics unless classes remapped carefully
+    flipud: 0.0
+
+names:
+  0: board
+  1: red_rook
+  2: red_knight
+  3: red_bishop
+  4: red_advisor
+  5: red_king
+  6: red_cannon
+  7: red_pawn
+  8: black_rook
+  9: black_knight
+  10: black_bishop
+  11: black_advisor
+  12: black_king
+  13: black_cannon
+  14: black_pawn

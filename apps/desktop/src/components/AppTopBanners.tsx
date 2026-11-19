@@ -1,9 +1,12 @@
 import React from 'react';
-import { Upload, X } from 'lucide-react';
+import { ShieldAlert, Upload, X } from 'lucide-react';
 import type { LibraryBackupImportStrategy, LibraryGameItem } from '../types/xiangqi';
 
 export interface AppTopBannersProps {
   isRootFileDragging: boolean;
+  isAutoPlayActive?: boolean;
+  emergencyHotkey?: string;
+  onEmergencyPauseAutoPlay?: () => void;
   hasShareSession: boolean;
   shareBannerDismissed: boolean;
   currentPly: number;
@@ -18,6 +21,9 @@ export interface AppTopBannersProps {
 
 export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   isRootFileDragging,
+  isAutoPlayActive = false,
+  emergencyHotkey = 'CommandOrControl+Alt+P',
+  onEmergencyPauseAutoPlay,
   hasShareSession,
   shareBannerDismissed,
   currentPly,
@@ -30,6 +36,23 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onDismissImportBanner,
 }) => (
   <>
+    {isAutoPlayActive && (
+      <div className="px-6 py-1.5 border-b border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/15 flex items-center justify-between gap-2 text-xs shrink-0">
+        <span className="flex items-center gap-1.5 text-[var(--xq-accent-crimson)] font-semibold truncate">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+          <span>自动走棋运行中 · 移动鼠标或按 {emergencyHotkey} 立即暂停（无反作弊规避，风险自担）</span>
+        </span>
+        {onEmergencyPauseAutoPlay && (
+          <button
+            type="button"
+            onClick={onEmergencyPauseAutoPlay}
+            className="px-2.5 py-0.5 rounded xq-btn-danger text-xs cursor-pointer shrink-0"
+          >
+            紧急暂停
+          </button>
+        )}
+      </div>
+    )}
     {isRootFileDragging && (
       <div className="fixed inset-0 z-50 bg-[var(--xq-bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4 pointer-events-none">
         <div className="max-w-md w-full rounded-xl border-2 border-dashed border-[var(--xq-accent-gold)] bg-[var(--xq-bg-surface)] p-6 text-center shadow-2xl space-y-2">

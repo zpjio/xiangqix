@@ -22,8 +22,8 @@ jobs:
         run: cargo test --workspace
       - name: build wasm core
         run: ./scripts/build-wasm.sh
-      - name: connect sidecar release smoke
-        run: cargo build -p xq_connect_win --release
+      - name: link crates ai check
+        run: cargo test -p xq_link_vision --features ai
 
   desktop:
     runs-on: ubuntu-latest
@@ -108,18 +108,18 @@ jobs:
       - name: build wasm core
         shell: bash
         run: ./scripts/build-wasm.sh
-      - name: test win32 connect feature
-        run: cargo test -p xq_connect_win --features win32-capture
+      - name: test win32 link crates
+        run: cargo test -p xq_link_capture -p xq_link_input -p xq_link_core
       - name: npm install
         working-directory: apps/desktop
         run: npm install
-      - name: tauri rust clippy & test (win32-capture)
+      - name: tauri rust clippy & test
         run: |
-          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --features win32-capture --all-targets -- -D warnings
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features win32-capture
-      - name: tauri build (win32-capture)
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: tauri build
         working-directory: apps/desktop
-        run: npm run tauri build -- --features win32-capture
+        run: npm run tauri build
       - name: upload windows nsis
         uses: actions/upload-artifact@v4
         with:

@@ -44,7 +44,7 @@
 ## 本次新开发后已对齐
 
 - **云库胜率条**：`cloudQuery` 返回的着法带真实 `winrate` 时，出「云库」红/黑两段胜率条（chessdb 单值为行棋方胜率，无和棋分项就不画和段）；只有 `score` 时只显示分；云库着法用中文记谱（UCI→盘面走子→`formatChineseMoveNotation`），不再裸显 UCI
-- **识图置信度**：`classify_board_with_sad` 记录命中格最优 SAD，`confidence = round(100 · min(1 − s/max_sad))`（取最差命中格，公式见 `docs/connect-parity.md`）；推不出时字段缺省、界面不显示百分比
+- **识图置信度**：新视觉流水线（见 `docs/link.md`）记录最差格置信度并在可用时展示百分比；推不出时不显示百分比（历史上旧版曾用模板 SAD 映射并在 `connect-parity.md` 记录）
 - **双擎对比门控**：两路引擎就绪且已选定第二引擎路径即可开对照；关闭对照不受「尚未收到首包 info」卡住；共识 / 分歧横幅仍只在两路都有真实 info 时出现
 - **副擎调度**：与主擎相同的 MultiPV 条数与深度档位（不再写死 `multipv: 1`）；副擎走新增的 `engine_secondary_set_option` 应用 Threads / Hash
 - **nps 管道**：UCI info `nps` → `AnalysisLineDto.nps` → `MultiPVLine.nps`（kN/s），分析舱头部显示 `d=…·Nk`；引擎没发就是 0，不编造

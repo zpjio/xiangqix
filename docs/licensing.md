@@ -7,6 +7,13 @@
 - 双许可：**MIT OR Apache-2.0**（见根目录 `LICENSE-MIT`、`LICENSE-APACHE`、`NOTICE`）
 - 优先 MIT/Apache 兼容依赖
 
+## 连线视觉模型、数据集与开局库资产
+
+- 护城河非代码资产（`xiangqix.com` 发布的识别模型权重、训练数据集与合成器参数、成品开局库 `.xqbook.sqlite`）适用独立许可 [`ASSET-LICENSE.md`](../ASSET-LICENSE.md)（`XiangqiX-Asset-1.0`）
+- 模型清单与权重不打进基础安装包，按需从官方源（或用户镜像）下载并校验 Ed25519 签名与 SHA-256
+- 训练工具链仅允许 MIT（YOLOv9-t）/ Apache-2.0（YOLOX）实现，**禁止使用 AGPL 框架**（如 Ultralytics）导出随 XiangqiX 分发的权重
+- **象棋X / XiangqiX / xiangqix.com** 商标保留（Apache-2.0 第 6 条），详见 `NOTICE`
+
 ## 引擎（终用户）
 
 - **安装包不捆绑** Pikafish / NNUE

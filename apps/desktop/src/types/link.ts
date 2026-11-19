@@ -1,0 +1,305 @@
+export type LinkMode = 'observe' | 'assist' | 'auto_play';
+export type StylePreset = 'fast' | 'balanced' | 'calm';
+export type RecognitionMode = 'auto' | 'template_only' | 'ai_enhanced';
+export type MoveGesture = 'click' | 'drag';
+export type Orientation = 'red_bottom' | 'black_bottom';
+export type SessionState =
+  | 'idle'
+  | 'acquiring'
+  | 'calibrating'
+  | 'syncing'
+  | 'tracking'
+  | 'reacquiring'
+  | 'game_over'
+  | 'paused';
+export type TurnPhase =
+  | 'opponent_turn'
+  | 'our_turn'
+  | 'deciding'
+  | 'pacing'
+  | 'acting'
+  | 'verifying';
+export type DecisionSource = 'local_book' | 'cloud_book' | 'engine' | 'ponder_hit';
+export type PermissionState = 'granted' | 'denied' | 'not_required';
+
+export type AutoPlayRiskAck =
+  | { status: 'none' }
+  | { status: 'accepted'; version: number; accepted_at_unix_ms: number };
+
+export type SelectionPolicy =
+  | 'best'
+  | { weighted_random: { top_k: number; temperature: number } };
+
+export interface TimeControlConfig {
+  baseMs: number;
+  incrementMs: number;
+  perMoveMs: number | null;
+  byoyomiMs: number | null;
+}
+
+export interface AdvancedLinkConfig {
+  timeControl: TimeControlConfig;
+  useCloudBook: boolean;
+  cloudBookEndpoint: string | null;
+  cloudTimeoutMs: number;
+  bookMaxPly: number;
+  bookPolicy: SelectionPolicy;
+  bookScoreDropLimitCp: number;
+  enablePonder: boolean;
+  emergencyHotkey: string;
+  moveGesture: MoveGesture;
+  restoreCursor: boolean;
+  animationWaitMs: number;
+  debounceFrames: number;
+  mintimeMs: number;
+  modelMirrorUrl: string | null;
+  activeModelId: string | null;
+  exportDatasetOptIn: boolean;
+}
+
+export interface LinkConfig {
+  schemaVersion: number;
+  brand: string;
+  mode: LinkMode;
+  style: StylePreset;
+  useOpeningBook: boolean;
+  recognition: RecognitionMode;
+  autoplayRiskAck: AutoPlayRiskAck;
+  advanced: AdvancedLinkConfig;
+}
+
+export interface BoardGeometryDto {
+  h_img_from_board: number[][];
+  cell_pitch_x: number;
+  cell_pitch_y: number;
+}
+
+export interface ScreenRectDto {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TargetWindowDto {
+  id: number;
+  title: string;
+  appName: string;
+  pid: number;
+  bounds: ScreenRectDto;
+}
+
+export interface TargetCandidateWindowDto {
+  window: TargetWindowDto;
+  boardScore: number | null;
+}
+
+export interface TargetMonitorDto {
+  id: number;
+  name: string;
+  bounds: ScreenRectDto;
+  dpiScale: number;
+  isPrimary: boolean;
+}
+
+export interface LinkPermissionsDto {
+  screenRecording: PermissionState;
+  accessibility: PermissionState;
+  note: string;
+}
+
+export interface TargetsListDto {
+  windows: TargetCandidateWindowDto[];
+  monitors: TargetMonitorDto[];
+  permissions: LinkPermissionsDto;
+  inputReady: boolean;
+  inputNote: string;
+  recommendedWindowId: number | null;
+}
+
+export type SourceSpecDto =
+  | { kind: 'window'; value: number }
+  | { kind: 'monitor'; value: number }
+  | { kind: 'replay'; value: string };
+
+export interface LinkStatusSnapshotDto {
+  active: boolean;
+  state: SessionState;
+  autoplayActive: boolean;
+  sessionDir: string | null;
+  registeredHotkey: string | null;
+}
+
+export interface RiskNoticeDto {
+  version: number;
+  text: string;
+  accepted: boolean;
+}
+
+export interface ProfileSummaryDto {
+  id: string;
+  name: string;
+  appName: string;
+  hasTemplates: boolean;
+  orientation: Orientation | null;
+}
+
+export interface TargetProfileDto {
+  schemaVersion: number;
+  brand: string;
+  id: string;
+  name: string;
+  appName: string;
+  titleRegex: string;
+  geometry: BoardGeometryDto | null;
+  orientation: Orientation | null;
+  moveGesture: MoveGesture;
+  animationWaitMs: number;
+  recognition: RecognitionMode;
+}
+
+export interface BookSummaryDto {
+  name: string;
+  path: string;
+  entries: number;
+}
+
+export interface ModelCatalogItemDto {
+  id: string;
+  name: string;
+  task: string;
+  input: number;
+  license: string;
+  size: number;
+  installed: boolean;
+  active: boolean;
+  localPath: string | null;
+  sourceNote: string;
+}
+
+export interface StaticRecognitionResultDto {
+  fen: string;
+  pieceCount: number;
+  emptyCount: number;
+  orientation: Orientation;
+  confidencePct: number | null;
+  geometry: BoardGeometryDto;
+  sourceUsed: 'template' | 'detector' | 'fused';
+  validSetup: boolean;
+  warnings: string[];
+}
+
+export type LinkEventDto =
+  | {
+      type: 'state_changed';
+      state: SessionState;
+      phase: TurnPhase | null;
+      mode: LinkMode;
+      our_side: string | null;
+      epoch: number;
+      autoplay_active: boolean;
+      reason: string | null;
+    }
+  | {
+      type: 'position_confirmed';
+      fen: string;
+      uci: string | null;
+      wxf: string | null;
+      ply: number;
+      orientation: Orientation;
+      geometry: BoardGeometryDto;
+      is_new_game: boolean;
+      by_us: boolean;
+      confidence_pct: number | null;
+    }
+  | {
+      type: 'analysis';
+      epoch: number;
+      depth: number;
+      score_cp: number;
+      pv: string[];
+      nps: number | null;
+    }
+  | {
+      type: 'decision';
+      epoch: number;
+      uci: string;
+      source: DecisionSource;
+      score_cp: number | null;
+      budget_ms: number;
+    }
+  | {
+      type: 'action_planned';
+      epoch: number;
+      uci: string;
+      delay_ms: number;
+    }
+  | {
+      type: 'action_done';
+      epoch: number;
+      uci: string;
+      ok: boolean;
+      message: string | null;
+    }
+  | {
+      type: 'resync_suggested';
+      fen: string;
+      message: string;
+    }
+  | {
+      type: 'game_over';
+      result: string;
+      reason: string;
+    }
+  | {
+      type: 'warning';
+      message: string;
+    }
+  | {
+      type: 'diagnostics';
+      fps: number;
+      latency_p95_ms: number;
+      confidence_pct: number | null;
+      recognizer: string;
+    }
+  | {
+      type: 'preview';
+      jpeg_base64: string;
+      width: number;
+      height: number;
+      geometry: BoardGeometryDto | null;
+    };
+
+export interface LinkUiState {
+  active: boolean;
+  sessionState: SessionState;
+  turnPhase: TurnPhase | null;
+  mode: LinkMode;
+  ourSide: 'red' | 'black' | null;
+  autoplayActive: boolean;
+  autoplaySessionConfirmed: boolean;
+  targetLabel: string;
+  epoch: number;
+  ply: number;
+  lastFen: string | null;
+  lastOrientation: Orientation | null;
+  confidencePct: number | null;
+  decisionUci: string | null;
+  decisionSource: DecisionSource | null;
+  decisionScoreCp: number | null;
+  budgetMs: number | null;
+  resyncPrompt: { fen: string; message: string } | null;
+  lastWarning: string | null;
+  preview: {
+    jpegBase64: string;
+    width: number;
+    height: number;
+    geometry: BoardGeometryDto | null;
+  } | null;
+  diagnostics: {
+    fps: number;
+    latencyP95Ms: number;
+    recognizer: string;
+  } | null;
+  unreadCount: number;
+}

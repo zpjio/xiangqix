@@ -14,7 +14,9 @@ Cross-platform Xiangqi analysis host. Prefer project docs and Cursor rules over 
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
 | [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
-| [docs/connect-parity.md](docs/connect-parity.md) | Connect / 连线 pipeline and acceptance |
+| [docs/link.md](docs/link.md) | Link / 自动连线架构、风控与验收 |
+| [docs/link-dataset.md](docs/link-dataset.md) | 连线视觉数据集与标注规范 |
+| [docs/link-models.md](docs/link-models.md) | 按需 AI 模型清单与签名 |
 | [docs/v1-release.md](docs/v1-release.md) | v1.0 scope and release gates |
 | [docs/packaging.md](docs/packaging.md) | Packaging / CI artifacts |
 | [docs/user-guide.md](docs/user-guide.md) | End-user setup |

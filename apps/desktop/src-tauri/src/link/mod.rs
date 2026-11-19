@@ -1,0 +1,1090 @@
+pub mod commands;
+pub mod engine_worker;
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use crossbeam_channel::Sender;
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use xq_book::{select_move, BookChain};
+use xq_link_capture::{
+    check_screen_permission, open_source, CapturePermissions, FrameSource, PermissionState,
+    SourceSpec,
+};
+use xq_link_core::config::{LinkConfig, TargetProfile};
+use xq_link_core::event::{
+    ActuatorEvent, BookResult, Command, DecisionSource, Effect, GameRecordDraft, Input, LinkEvent,
+    PauseReason, SessionState,
+};
+use xq_link_core::session::Session;
+use xq_link_input::{check_input_permission, default_driver, InputError, InputPlan, ScreenPx};
+use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
+#[cfg(feature = "ai")]
+use xq_link_vision::TractYoloDetector;
+use xq_link_vision::{
+    BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStrategy,
+    RecognizerUsed, RgbaFrame, ScreenMap, TemplateBank,
+};
+use xq_rules::Position;
+use xq_storage::GameUpsert;
+
+use crate::engine_cmd::EngineState;
+use crate::games_cmd::{save_linked_game, GamesState};
+use crate::model_install::resolve_active_model;
+
+use engine_worker::{spawn_engine_worker, EngineWorkerMsg};
+
+const MAX_DIAG_FRAMES: usize = 50;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkStatusSnapshot {
+    pub active: bool,
+    pub state: SessionState,
+    pub autoplay_active: bool,
+    pub session_dir: Option<String>,
+    pub registered_hotkey: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct LastVisionSnapshot {
+    pub frame: RgbaFrame,
+    pub geometry: Option<BoardGeometry>,
+    pub backend: String,
+}
+
+#[derive(Default)]
+struct LatestFrameSlot {
+    inner: Mutex<Option<(xq_link_capture::CapturedFrame, ScreenMap)>>,
+    cv: Condvar,
+}
+
+impl LatestFrameSlot {
+    fn push(&self, frame: xq_link_capture::CapturedFrame, map: ScreenMap) {
+        if let Ok(mut g) = self.inner.lock() {
+            *g = Some((frame, map));
+            self.cv.notify_one();
+        }
+    }
+
+    fn take_wait(
+        &self,
+        stop: &AtomicBool,
+        timeout: Duration,
+    ) -> Option<(xq_link_capture::CapturedFrame, ScreenMap)> {
+        let mut g = self.inner.lock().ok()?;
+        if g.is_none() && !stop.load(Ordering::Relaxed) {
+            let (guard, _) = self.cv.wait_timeout(g, timeout).ok()?;
+            g = guard;
+        }
+        g.take()
+    }
+
+    fn wake(&self) {
+        self.cv.notify_all();
+    }
+}
+
+enum BookWorkerMsg {
+    Query { epoch: u64, fen: String, ply: u32 },
+    UpdateConfig { config: Box<LinkConfig> },
+    Shutdown,
+}
+
+enum ActuatorMsg {
+    Execute {
+        epoch: u64,
+        think_delay_ms: u64,
+        plan: InputPlan,
+        window_id: Option<u64>,
+    },
+    Shutdown,
+}
+
+pub enum VisionControlMsg {
+    Templates(TemplateBank),
+    Orientation(Option<Orientation>),
+    Strategy(RecognitionStrategy),
+    Detector(Option<Box<dyn DetectorBackend>>),
+}
+
+struct RunningSession {
+    stop_flag: Arc<AtomicBool>,
+    abort_act_flag: Arc<AtomicBool>,
+    input_tx: Sender<Input>,
+    vision_tx: Sender<VisionControlMsg>,
+    book_tx: Sender<BookWorkerMsg>,
+    act_tx: Sender<ActuatorMsg>,
+    engine_tx: Sender<EngineWorkerMsg>,
+    slot: Arc<LatestFrameSlot>,
+    handles: Vec<JoinHandle<()>>,
+    registered_hotkey: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct LinkState {
+    runtime: Arc<Mutex<Option<RunningSession>>>,
+    last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
+    status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
+}
+
+impl LinkState {
+    pub fn link_root(app: &AppHandle) -> Result<PathBuf, String> {
+        let data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+        Ok(data.join("link"))
+    }
+
+    pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("config.json"))
+    }
+
+    pub fn profiles_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("profiles"))
+    }
+
+    pub fn books_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("books"))
+    }
+
+    pub fn sessions_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("sessions"))
+    }
+
+    pub fn datasets_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("datasets"))
+    }
+
+    pub fn get_config(&self, app: &AppHandle) -> Result<LinkConfig, String> {
+        let path = Self::config_path(app)?;
+        if !path.exists() {
+            return Ok(LinkConfig::default());
+        }
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let mut cfg: LinkConfig = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        cfg.validate();
+        Ok(cfg)
+    }
+
+    pub fn save_config(&self, app: &AppHandle, cfg: &LinkConfig) -> Result<(), String> {
+        let mut validated = cfg.clone();
+        validated.validate();
+        let path = Self::config_path(app)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(&validated).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| e.to_string())?;
+
+        if let Ok(g) = self.runtime.lock() {
+            if let Some(rt) = g.as_ref() {
+                let _ = rt.vision_tx.send(VisionControlMsg::Strategy(
+                    validated.derived_recognition_strategy(),
+                ));
+                let _ = rt.book_tx.send(BookWorkerMsg::UpdateConfig {
+                    config: Box::new(validated.clone()),
+                });
+                let _ = rt.input_tx.send(Input::Command(Command::UpdateConfig {
+                    config: Box::new(validated),
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn notify_vision(&self, msg: VisionControlMsg) {
+        if let Ok(g) = self.runtime.lock() {
+            if let Some(rt) = g.as_ref() {
+                let _ = rt.vision_tx.send(msg);
+            }
+        }
+    }
+
+    pub fn reload_active_detector(&self, app: &AppHandle) {
+        let det = load_active_detector(app);
+        self.notify_vision(VisionControlMsg::Detector(det));
+    }
+
+    pub fn permissions_status() -> CapturePermissions {
+        let screen = check_screen_permission();
+        let access_ok = check_input_permission();
+        let accessibility = if cfg!(target_os = "macos") {
+            if access_ok {
+                PermissionState::Granted
+            } else {
+                PermissionState::Denied
+            }
+        } else {
+            PermissionState::NotRequired
+        };
+        let note = match (screen, accessibility) {
+            (PermissionState::Denied, _) => {
+                "需要授予「屏幕录制」权限后才可截取外部棋盘窗口".to_string()
+            }
+            (_, PermissionState::Denied) => {
+                "观棋可直接使用；若需开启「自动走棋」，需先授予「辅助功能」权限".to_string()
+            }
+            _ => "权限检查正常".to_string(),
+        };
+        CapturePermissions {
+            screen_recording: screen,
+            accessibility,
+            note,
+        }
+    }
+
+    pub fn start(
+        &self,
+        app: AppHandle,
+        engine_state: Arc<EngineState>,
+        games_state: GamesState,
+        spec: SourceSpec,
+        profile_id: Option<String>,
+        channel: Channel<LinkEvent>,
+    ) -> Result<LinkStatusSnapshot, String> {
+        self.stop_internal(Some(&app));
+
+        let config = self.get_config(&app)?;
+        let source = open_source(&spec).map_err(|e| e.to_string())?;
+        let source_info = source.describe();
+        let source_kind = match spec.source_kind() {
+            xq_link_capture::SourceKind::Window => xq_link_core::SourceKind::Window,
+            xq_link_capture::SourceKind::Monitor => xq_link_core::SourceKind::Monitor,
+            xq_link_capture::SourceKind::Portal => xq_link_core::SourceKind::Portal,
+            xq_link_capture::SourceKind::Replay => xq_link_core::SourceKind::Replay,
+            xq_link_capture::SourceKind::Camera => xq_link_core::SourceKind::Camera,
+        };
+        let window_id = match &spec {
+            SourceSpec::Window(id) => Some(*id),
+            _ => None,
+        };
+
+        let templates = profile_id
+            .as_deref()
+            .and_then(|id| load_profile_templates(&app, id).ok())
+            .flatten();
+
+        let active_detector = load_active_detector(&app);
+        let strategy = config.derived_recognition_strategy();
+        let mut recognizer = HybridRecognizer::new(templates, active_detector, strategy);
+        if let Some(pid) = profile_id.as_deref() {
+            if let Ok(prof) = load_profile(&app, pid) {
+                recognizer.set_orientation_override(prof.orientation);
+            }
+        }
+
+        let ts_slug = now_ms();
+        let session_dir = Self::sessions_dir(&app)?.join(format!("s_{ts_slug}"));
+        let frames_dir = session_dir.join("frames");
+        fs::create_dir_all(&frames_dir).map_err(|e| e.to_string())?;
+        let events_log_path = session_dir.join("events.jsonl");
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let abort_act_flag = Arc::new(AtomicBool::new(false));
+        let target_fps = Arc::new(AtomicU8::new(4));
+        let slot = Arc::new(LatestFrameSlot::default());
+
+        let (input_tx, input_rx) = crossbeam_channel::unbounded::<Input>();
+        let (vision_tx, vision_rx) = crossbeam_channel::unbounded::<VisionControlMsg>();
+        let (engine_tx, engine_handle) = spawn_engine_worker(engine_state, input_tx.clone());
+        let (book_tx, book_handle) =
+            spawn_book_worker(Self::books_dir(&app)?, config.clone(), input_tx.clone());
+        let (act_tx, act_handle) = spawn_actuator_worker(abort_act_flag.clone(), input_tx.clone());
+
+        let capture_handle = spawn_capture_thread(
+            source,
+            stop_flag.clone(),
+            target_fps.clone(),
+            slot.clone(),
+            input_tx.clone(),
+        );
+        let vision_handle = spawn_vision_thread(
+            recognizer,
+            vision_rx,
+            stop_flag.clone(),
+            slot.clone(),
+            self.last_snapshot.clone(),
+            input_tx.clone(),
+        );
+
+        let actor_handle = spawn_actor_thread(ActorArgs {
+            app: app.clone(),
+            games_state,
+            config: config.clone(),
+            stop_flag: stop_flag.clone(),
+            abort_act_flag: abort_act_flag.clone(),
+            target_fps,
+            input_rx,
+            engine_tx: engine_tx.clone(),
+            book_tx: book_tx.clone(),
+            act_tx: act_tx.clone(),
+            channel,
+            last_snapshot: self.last_snapshot.clone(),
+            status: self.status.clone(),
+            events_log_path,
+            frames_dir,
+            dataset_dir: Self::datasets_dir(&app)?.join(format!("ds_{ts_slug}")),
+        });
+
+        // Register global emergency stop shortcut cleanly
+        let reg_hotkey = register_emergency_hotkey(
+            &app,
+            &config.advanced.emergency_hotkey,
+            input_tx.clone(),
+            abort_act_flag.clone(),
+        );
+
+        let _ = input_tx.send(Input::Command(Command::Start {
+            source_kind,
+            window_id,
+            screen_map: ScreenMap::default(),
+        }));
+        let _ = source_info;
+
+        let status = LinkStatusSnapshot {
+            active: true,
+            state: SessionState::Acquiring,
+            autoplay_active: false,
+            session_dir: Some(session_dir.display().to_string()),
+            registered_hotkey: reg_hotkey.clone(),
+        };
+        if let Ok(mut sg) = self.status.lock() {
+            *sg = Some(status.clone());
+        }
+
+        let mut rt_guard = self.runtime.lock().map_err(|e| e.to_string())?;
+        *rt_guard = Some(RunningSession {
+            stop_flag,
+            abort_act_flag,
+            input_tx,
+            vision_tx,
+            book_tx,
+            act_tx,
+            engine_tx,
+            slot,
+            handles: vec![
+                capture_handle,
+                vision_handle,
+                actor_handle,
+                engine_handle,
+                book_handle,
+                act_handle,
+            ],
+            registered_hotkey: reg_hotkey,
+        });
+
+        Ok(status)
+    }
+
+    pub fn send_command(&self, cmd: Command) -> Result<(), String> {
+        let g = self.runtime.lock().map_err(|e| e.to_string())?;
+        let rt = g.as_ref().ok_or_else(|| "当前未建立连线会话".to_string())?;
+        if matches!(cmd, Command::Pause { .. } | Command::Stop) {
+            rt.abort_act_flag.store(true, Ordering::Relaxed);
+        }
+        rt.input_tx
+            .send(Input::Command(cmd))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn stop(&self, app: &AppHandle) {
+        self.stop_internal(Some(app));
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_internal(None);
+    }
+
+    pub fn last_snapshot(&self) -> Option<LastVisionSnapshot> {
+        self.last_snapshot.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn status_snapshot(&self) -> LinkStatusSnapshot {
+        let active = self.runtime.lock().ok().is_some_and(|g| g.is_some());
+        if let Ok(g) = self.status.lock() {
+            if let Some(s) = g.as_ref() {
+                let mut cloned = s.clone();
+                cloned.active = active;
+                return cloned;
+            }
+        }
+        LinkStatusSnapshot {
+            active,
+            state: SessionState::Idle,
+            autoplay_active: false,
+            session_dir: None,
+            registered_hotkey: None,
+        }
+    }
+
+    fn stop_internal(&self, app: Option<&AppHandle>) {
+        let taken = self.runtime.lock().ok().and_then(|mut g| g.take());
+        if let Some(rt) = taken {
+            rt.stop_flag.store(true, Ordering::SeqCst);
+            rt.abort_act_flag.store(true, Ordering::SeqCst);
+            rt.slot.wake();
+            let _ = rt.input_tx.send(Input::Command(Command::Stop));
+            let _ = rt.book_tx.send(BookWorkerMsg::Shutdown);
+            let _ = rt.act_tx.send(ActuatorMsg::Shutdown);
+            let _ = rt.engine_tx.send(EngineWorkerMsg::Shutdown);
+            if let (Some(app_h), Some(hk)) = (app, rt.registered_hotkey.as_deref()) {
+                let _ = app_h.global_shortcut().unregister(hk);
+            }
+            for h in rt.handles {
+                let _ = h.join();
+            }
+        }
+        if let Ok(mut sg) = self.status.lock() {
+            *sg = None;
+        }
+    }
+}
+
+fn register_emergency_hotkey(
+    app: &AppHandle,
+    raw: &str,
+    input_tx: Sender<Input>,
+    abort_act: Arc<AtomicBool>,
+) -> Option<String> {
+    let normalized = raw.replace("CmdOrCtrl", "CommandOrControl");
+    let res =
+        app.global_shortcut()
+            .on_shortcut(normalized.as_str(), move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    abort_act.store(true, Ordering::SeqCst);
+                    let _ = input_tx.send(Input::Command(Command::Pause {
+                        reason: PauseReason::EmergencyHotkey,
+                    }));
+                }
+            });
+    match res {
+        Ok(()) => Some(normalized),
+        Err(err) => {
+            eprintln!("global shortcut registration failed ({normalized}): {err}");
+            None
+        }
+    }
+}
+
+fn spawn_capture_thread(
+    mut source: Box<dyn FrameSource>,
+    stop_flag: Arc<AtomicBool>,
+    target_fps: Arc<AtomicU8>,
+    slot: Arc<LatestFrameSlot>,
+    input_tx: Sender<Input>,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("xq-link-capture".to_string())
+        .spawn(move || {
+            let mut errs = 0u32;
+            let mut lost_sent = false;
+            while !stop_flag.load(Ordering::Relaxed) {
+                let t0 = Instant::now();
+                match source.grab() {
+                    Ok(cf) => {
+                        errs = 0;
+                        if lost_sent {
+                            lost_sent = false;
+                            let _ = input_tx.send(Input::BoardAcquired);
+                        }
+                        let map = ScreenMap {
+                            offset_x: cf.screen_rect.x,
+                            offset_y: cf.screen_rect.y,
+                            scale_x: if cf.frame.width > 0 {
+                                cf.screen_rect.width / cf.frame.width as f64
+                            } else {
+                                1.0
+                            },
+                            scale_y: if cf.frame.height > 0 {
+                                cf.screen_rect.height / cf.frame.height as f64
+                            } else {
+                                1.0
+                            },
+                        };
+                        slot.push(cf, map);
+                    }
+                    Err(_) => {
+                        errs += 1;
+                        if errs >= 4 && !lost_sent {
+                            lost_sent = true;
+                            let _ = input_tx.send(Input::BoardLost);
+                        }
+                    }
+                }
+                let fps = target_fps.load(Ordering::Relaxed).max(1) as u64;
+                let interval = Duration::from_millis(1000 / fps);
+                let elapsed = t0.elapsed();
+                if elapsed < interval {
+                    thread::sleep((interval - elapsed).min(Duration::from_millis(200)));
+                }
+            }
+        })
+        .expect("spawn capture thread")
+}
+
+fn spawn_vision_thread(
+    mut recognizer: HybridRecognizer,
+    vision_rx: crossbeam_channel::Receiver<VisionControlMsg>,
+    stop_flag: Arc<AtomicBool>,
+    slot: Arc<LatestFrameSlot>,
+    last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
+    input_tx: Sender<Input>,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("xq-link-vision".to_string())
+        .spawn(move || {
+            let mut board_misses = 0u32;
+            let driver = default_driver();
+
+            while !stop_flag.load(Ordering::Relaxed) {
+                while let Ok(msg) = vision_rx.try_recv() {
+                    match msg {
+                        VisionControlMsg::Templates(bank) => recognizer.set_templates(bank),
+                        VisionControlMsg::Orientation(o) => {
+                            recognizer.set_orientation_override(o);
+                        }
+                        VisionControlMsg::Strategy(s) => recognizer.set_strategy(s),
+                        VisionControlMsg::Detector(det) => recognizer.set_detector(det),
+                    }
+                }
+
+                let Some((cf, map)) = slot.take_wait(&stop_flag, Duration::from_millis(150)) else {
+                    continue;
+                };
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+
+                let geom = obs_res
+                    .as_ref()
+                    .map(|o| o.geometry.clone())
+                    .ok()
+                    .or_else(|| recognizer.last_geometry().cloned());
+
+                if let Ok(mut sg) = last_snapshot.lock() {
+                    *sg = Some(LastVisionSnapshot {
+                        frame: cf.frame.clone(),
+                        geometry: geom.clone(),
+                        backend: "native".to_string(),
+                    });
+                }
+
+                match obs_res {
+                    Ok(obs) => {
+                        board_misses = 0;
+                        let cursor = driver.cursor();
+                        let _ = input_tx.send(Input::Observation {
+                            obs: Box::new(obs),
+                            screen_map: map,
+                            cursor,
+                        });
+                    }
+                    Err(_) => {
+                        board_misses += 1;
+                        if board_misses == 6 {
+                            let _ = input_tx.send(Input::BoardLost);
+                        }
+                    }
+                }
+            }
+        })
+        .expect("spawn vision thread")
+}
+
+struct ActorArgs {
+    app: AppHandle,
+    games_state: GamesState,
+    config: LinkConfig,
+    stop_flag: Arc<AtomicBool>,
+    abort_act_flag: Arc<AtomicBool>,
+    target_fps: Arc<AtomicU8>,
+    input_rx: crossbeam_channel::Receiver<Input>,
+    engine_tx: Sender<EngineWorkerMsg>,
+    book_tx: Sender<BookWorkerMsg>,
+    act_tx: Sender<ActuatorMsg>,
+    channel: Channel<LinkEvent>,
+    last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
+    status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
+    events_log_path: PathBuf,
+    frames_dir: PathBuf,
+    dataset_dir: PathBuf,
+}
+
+fn spawn_actor_thread(args: ActorArgs) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("xq-link-actor".to_string())
+        .spawn(move || {
+            let mut sess = Session::new(args.config, now_ms());
+            let mut diag_counter = 0u32;
+            let mut dataset_counter = 0u32;
+            let mut last_preview = Instant::now() - Duration::from_secs(5);
+            let mut last_diag = Instant::now();
+            let mut obs_count = 0u8;
+            let mut last_conf_pct: Option<u8> = None;
+            let mut last_rec_name = "template".to_string();
+
+            loop {
+                let input = match args.input_rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(inp) => inp,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        if args.stop_flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        Input::Tick
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                };
+
+                let now = now_ms();
+                if let Input::Observation { ref obs, .. } = input {
+                    obs_count = obs_count.saturating_add(1);
+                    let latency_ms = now.saturating_sub(obs.frame_ts_ms).clamp(1, 2000);
+                    sess.time_mgr.record_pipeline_latency(latency_ms);
+                    last_conf_pct =
+                        Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                    last_rec_name = match obs.source {
+                        RecognizerUsed::Template => "template".to_string(),
+                        RecognizerUsed::Detector => "detector".to_string(),
+                        RecognizerUsed::Fused => "fused".to_string(),
+                    };
+                }
+
+                let effects = sess.handle(input, now);
+                for eff in effects {
+                    match eff {
+                        Effect::SetFrameRate(r) => {
+                            args.target_fps.store(r.fps, Ordering::Relaxed);
+                        }
+                        Effect::Search(req) => {
+                            let _ = args.engine_tx.send(EngineWorkerMsg::Search(req));
+                        }
+                        Effect::StopSearch => {
+                            let _ = args.engine_tx.send(EngineWorkerMsg::Stop);
+                        }
+                        Effect::RestartEngine => {
+                            let _ = args.engine_tx.send(EngineWorkerMsg::Restart);
+                        }
+                        Effect::QueryBook { epoch, fen, ply } => {
+                            let _ = args.book_tx.send(BookWorkerMsg::Query { epoch, fen, ply });
+                        }
+                        Effect::Act {
+                            epoch,
+                            uci: _,
+                            think_delay_ms,
+                            plan,
+                            window_id,
+                        } => {
+                            args.abort_act_flag.store(false, Ordering::Relaxed);
+                            let _ = args.act_tx.send(ActuatorMsg::Execute {
+                                epoch,
+                                think_delay_ms,
+                                plan,
+                                window_id,
+                            });
+                        }
+                        Effect::AbortActuator => {
+                            args.abort_act_flag.store(true, Ordering::Relaxed);
+                        }
+                        Effect::Emit(ev) => {
+                            if let LinkEvent::StateChanged {
+                                state,
+                                autoplay_active,
+                                ..
+                            } = ev
+                            {
+                                if let Ok(mut sg) = args.status.lock() {
+                                    if let Some(st) = sg.as_mut() {
+                                        st.state = state;
+                                        st.autoplay_active = autoplay_active;
+                                    }
+                                }
+                            }
+                            append_event_log(&args.events_log_path, &ev);
+                            if let LinkEvent::PositionConfirmed {
+                                ref fen,
+                                orientation,
+                                ref geometry,
+                                ..
+                            } = ev
+                            {
+                                if sess.config.advanced.export_dataset_opt_in {
+                                    if let Some(snap) =
+                                        args.last_snapshot.lock().ok().and_then(|g| g.clone())
+                                    {
+                                        if let Ok(pos) = Position::from_fen(fen) {
+                                            dataset_counter += 1;
+                                            let stem = format!("auto_{dataset_counter:05}");
+                                            let _ = export_sample(
+                                                &args.dataset_dir,
+                                                &stem,
+                                                &snap.frame,
+                                                &pos,
+                                                geometry,
+                                                orientation,
+                                                &AutoLabelMeta::default(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = args.channel.send(ev);
+                        }
+                        Effect::PersistGame(draft) => {
+                            let _ = persist_linked_game(&args.app, &args.games_state, draft);
+                        }
+                        Effect::SaveDiagFrame { reason } => {
+                            diag_counter += 1;
+                            if let Some(snap) =
+                                args.last_snapshot.lock().ok().and_then(|g| g.clone())
+                            {
+                                let _ = save_ring_frame(
+                                    &args.frames_dir,
+                                    diag_counter,
+                                    &reason,
+                                    &snap.frame,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if last_diag.elapsed() >= Duration::from_secs(1) {
+                    last_diag = Instant::now();
+                    if obs_count > 0 {
+                        let _ = args.channel.send(LinkEvent::Diagnostics {
+                            fps: obs_count,
+                            latency_p95_ms: sess.time_mgr.latency.p95_ms(),
+                            confidence_pct: last_conf_pct,
+                            recognizer: last_rec_name.clone(),
+                        });
+                        obs_count = 0;
+                    }
+                }
+
+                // Throttled live preview emission for frontend calibration view
+                if last_preview.elapsed() >= Duration::from_millis(2000) {
+                    last_preview = Instant::now();
+                    if let Some(snap) = args.last_snapshot.lock().ok().and_then(|g| g.clone()) {
+                        if let Ok(jpeg) = snap.frame.encode_jpeg_bytes(420) {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                            let _ = args.channel.send(LinkEvent::Preview {
+                                jpeg_base64: b64,
+                                width: snap.frame.width,
+                                height: snap.frame.height,
+                                geometry: snap.geometry,
+                            });
+                        }
+                    }
+                }
+
+                if args.stop_flag.load(Ordering::Relaxed) && sess.state == SessionState::Idle {
+                    break;
+                }
+            }
+        })
+        .expect("spawn actor thread")
+}
+
+fn spawn_book_worker(
+    books_dir: PathBuf,
+    initial_cfg: LinkConfig,
+    input_tx: Sender<Input>,
+) -> (Sender<BookWorkerMsg>, JoinHandle<()>) {
+    let (tx, rx) = crossbeam_channel::unbounded::<BookWorkerMsg>();
+    let handle = thread::Builder::new()
+        .name("xq-link-book".to_string())
+        .spawn(move || {
+            let mut cfg = initial_cfg;
+            let mut rng_state = now_ms() ^ 0x424F_4F4B;
+            let mut chain = build_chain(&books_dir, &cfg);
+
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    BookWorkerMsg::Shutdown => break,
+                    BookWorkerMsg::UpdateConfig { config } => {
+                        cfg = *config;
+                        chain = build_chain(&books_dir, &cfg);
+                    }
+                    BookWorkerMsg::Query { epoch, fen, ply } => {
+                        rng_state = rng_state.wrapping_add(1);
+                        let res = match Position::from_fen(&fen) {
+                            Ok(pos) => match chain.query(&pos, ply) {
+                                Some(cands) => {
+                                    let chosen = select_move(
+                                        &cands.entries,
+                                        cfg.advanced.book_policy,
+                                        cfg.advanced.book_score_drop_limit_cp,
+                                        rng_state,
+                                    );
+                                    let src = match cands.source {
+                                        xq_book::MoveSourceId::LocalBook => {
+                                            DecisionSource::LocalBook
+                                        }
+                                        xq_book::MoveSourceId::CloudBook => {
+                                            DecisionSource::CloudBook
+                                        }
+                                    };
+                                    BookResult {
+                                        hit_uci: chosen.map(|c| c.uci.clone()),
+                                        source: Some(src),
+                                        score_cp: chosen.map(|c| c.score),
+                                        note: None,
+                                    }
+                                }
+                                None => BookResult {
+                                    hit_uci: None,
+                                    source: None,
+                                    score_cp: None,
+                                    note: None,
+                                },
+                            },
+                            Err(e) => BookResult {
+                                hit_uci: None,
+                                source: None,
+                                score_cp: None,
+                                note: Some(e),
+                            },
+                        };
+                        let _ = input_tx.send(Input::Book { epoch, res });
+                    }
+                }
+            }
+        })
+        .expect("spawn book thread");
+    (tx, handle)
+}
+
+fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
+    let mut paths = Vec::new();
+    if let Ok(rd) = fs::read_dir(books_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
+            {
+                paths.push(p);
+            }
+        }
+    }
+    paths.sort();
+    BookChain::from_paths(
+        &paths,
+        cfg.advanced.use_cloud_book,
+        cfg.advanced.cloud_book_endpoint.clone(),
+        cfg.advanced.cloud_timeout_ms,
+        cfg.advanced.book_max_ply,
+    )
+}
+
+fn spawn_actuator_worker(
+    abort_flag: Arc<AtomicBool>,
+    input_tx: Sender<Input>,
+) -> (Sender<ActuatorMsg>, JoinHandle<()>) {
+    let (tx, rx) = crossbeam_channel::unbounded::<ActuatorMsg>();
+    let handle = thread::Builder::new()
+        .name("xq-link-actuator".to_string())
+        .spawn(move || {
+            let mut driver = default_driver();
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    ActuatorMsg::Shutdown => break,
+                    ActuatorMsg::Execute {
+                        epoch,
+                        think_delay_ms,
+                        plan,
+                        window_id,
+                    } => {
+                        let start_cursor = driver.cursor();
+                        let mut waited = 0u64;
+                        let mut user_intervened = false;
+                        while waited < think_delay_ms {
+                            if abort_flag.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let (Some(c0), Some(c1)) = (start_cursor, driver.cursor()) {
+                                let d = ((c0.x - c1.x).powi(2) + (c0.y - c1.y).powi(2)).sqrt();
+                                if d > 24.0 {
+                                    user_intervened = true;
+                                    break;
+                                }
+                            }
+                            let step = (think_delay_ms - waited).min(25);
+                            thread::sleep(Duration::from_millis(step));
+                            waited += step;
+                        }
+                        if user_intervened {
+                            let _ = input_tx.send(Input::Actuator {
+                                epoch,
+                                ev: ActuatorEvent::UserIntervened,
+                            });
+                            continue;
+                        }
+                        if abort_flag.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let ev = match driver.execute(&plan, window_id, &abort_flag) {
+                            Ok(()) => ActuatorEvent::Completed,
+                            Err(InputError::UserIntervened) => ActuatorEvent::UserIntervened,
+                            Err(InputError::PermissionDenied(m)) => {
+                                ActuatorEvent::PermissionDenied { message: m }
+                            }
+                            Err(InputError::TargetNotForeground) => {
+                                ActuatorEvent::TargetNotForeground
+                            }
+                            Err(InputError::Aborted) => continue,
+                            Err(e) => ActuatorEvent::Failed {
+                                message: e.to_string(),
+                            },
+                        };
+                        let _ = input_tx.send(Input::Actuator { epoch, ev });
+                    }
+                }
+            }
+        })
+        .expect("spawn actuator thread");
+    (tx, handle)
+}
+
+fn load_active_detector(app: &AppHandle) -> Option<Box<dyn DetectorBackend>> {
+    #[cfg(feature = "ai")]
+    {
+        let (id, path, input_dim) = resolve_active_model(app)?;
+        TractYoloDetector::load_onnx(&path, id, input_dim, 0.35)
+            .ok()
+            .map(|d| Box::new(d) as Box<dyn DetectorBackend>)
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+pub fn load_profile(app: &AppHandle, id: &str) -> Result<TargetProfile, String> {
+    let p = LinkState::profiles_dir(app)?.join(id).join("profile.json");
+    let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+pub fn load_profile_templates(app: &AppHandle, id: &str) -> Result<Option<TemplateBank>, String> {
+    let dir = LinkState::profiles_dir(app)?.join(id).join("templates");
+    if !dir.join("templates.json").is_file() {
+        return Ok(None);
+    }
+    TemplateBank::load_dir(&dir)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn persist_linked_game(
+    app: &AppHandle,
+    games_state: &GamesState,
+    draft: GameRecordDraft,
+) -> Result<(), String> {
+    let red = if draft.our_side == "red" {
+        "连线红方"
+    } else {
+        "对手红方"
+    };
+    let black = if draft.our_side == "black" {
+        "连线黑方"
+    } else {
+        "对手黑方"
+    };
+    let upsert = GameUpsert {
+        id: None,
+        uuid: None,
+        source: "link".to_string(),
+        origin: "xiangqix_link".to_string(),
+        pinned: Some(false),
+        red: Some(red.to_string()),
+        black: Some(black.to_string()),
+        event: Some("象棋X 连线对局".to_string()),
+        date: None,
+        result: Some(draft.result),
+        start_fen: Some(draft.start_fen),
+        moves_uci: draft.moves_uci,
+        headers: None,
+        review_json: None,
+        tree_json: None,
+    };
+    save_linked_game(app, games_state, upsert).map(|_| ())
+}
+
+fn append_event_log(path: &Path, ev: &LinkEvent) {
+    if matches!(ev, LinkEvent::Preview { .. }) {
+        return;
+    }
+    if let Ok(line) = serde_json::to_string(ev) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn save_ring_frame(dir: &Path, seq: u32, reason: &str, frame: &RgbaFrame) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let safe_reason: String = reason
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("err_{seq:04}_{safe_reason}.png"));
+    frame.save_png(&path).map_err(|e| e.to_string())?;
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
+        .collect();
+    entries.sort();
+    while entries.len() > MAX_DIAG_FRAMES {
+        let oldest = entries.remove(0);
+        let _ = fs::remove_file(oldest);
+    }
+    Ok(())
+}
+
+pub fn sanitize_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        format!("profile_{}", now_ms())
+    } else {
+        cleaned
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[allow(dead_code)]
+fn _unused_orient_check(_: Orientation, _: ScreenPx) {}
