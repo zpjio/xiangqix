@@ -191,6 +191,7 @@ export type ActiveModalId =
   | 'fen-pgn'
   | 'link'
   | 'game-info'
+  | 'account'
   | 'settings';
 
 export interface GameMetadata {

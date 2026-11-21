@@ -21,6 +21,7 @@ import { useEngineController } from './hooks/useEngineController';
 import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
+import { useCloudSyncController } from './hooks/useCloudSyncController';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
 import { subscribeXqWasmStatus } from './wasm/xqCoreWasm';
@@ -277,6 +278,11 @@ export default function App() {
     getMistakeCards: getMistakeCardsBridge,
     applyMistakeCards: applyMistakeCardsBridge,
     refreshMistakeCards: refreshMistakeCardsBridge,
+  });
+
+  const cloud = useCloudSyncController({
+    onDataSynced: lib.refreshLibrary,
+    onStatusMessage: setStatusMessage,
   });
 
   const opening = useOpeningAndMistakesController({
@@ -651,6 +657,7 @@ export default function App() {
     gameplay,
     link,
     review,
+    cloud,
     onClose: () => setActiveModal(null),
     onOpenModal: handleOpenModal,
     onSaveMetadata: sess.setMetadata,
@@ -744,6 +751,9 @@ export default function App() {
         isConnected={link.uiState.active}
         unreadConnectCount={link.uiState.unreadCount}
         libraryCount={lib.libraryGames.length}
+        cloudSignedIn={Boolean(cloud.status?.signedIn)}
+        cloudSyncing={cloud.syncing}
+        cloudNickname={cloud.status?.user?.nickname}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
         onToggleSound={() => setSoundEnabled((prev) => !prev)}

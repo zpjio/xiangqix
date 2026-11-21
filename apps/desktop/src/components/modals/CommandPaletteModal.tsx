@@ -172,6 +172,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onOpenModal('link');
         },
       },
+      {
+        id: 'cmd-account-sync',
+        label: '账号与云同步（电脑 / 手机端棋谱与错题卡跨端同步）',
+        action: () => {
+          onOpenModal('account');
+        },
+      },
       ...(onToggleCompareMode
         ? [
             {

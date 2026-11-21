@@ -28,6 +28,7 @@ xq_uci_wire = { path = "../../../crates/xq_uci_wire" }
 xq_rules = { path = "../../../crates/xq_rules" }
 xq_pgn = { path = "../../../crates/xq_pgn" }
 xq_storage = { path = "../../../crates/xq_storage" }
+xq_sync_proto = { path = "../../../crates/xq_sync_proto" }
 xq_cloudbook = { path = "../../../crates/xq_cloudbook" }
 xq_book = { path = "../../../crates/xq_book" }
 xq_link_core = { path = "../../../crates/xq_link_core" }
@@ -36,7 +37,8 @@ xq_link_capture = { path = "../../../crates/xq_link_capture" }
 xq_link_input = { path = "../../../crates/xq_link_input" }
 rfd = "0.15"
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
 sha2 = "0.10"
 ed25519-dalek = "2"
 sevenz-rust = "0.6"
@@ -44,6 +46,15 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 crossbeam-channel = "0.5"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
 
 [features]
 default = ["ai"]

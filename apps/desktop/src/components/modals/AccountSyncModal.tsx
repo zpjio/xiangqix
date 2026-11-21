@@ -1,0 +1,625 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Cloud,
+  Laptop,
+  LogOut,
+  Mail,
+  QrCode,
+  RefreshCw,
+  Server,
+  Smartphone,
+  Ticket,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { CloudSyncController } from '../../hooks/useCloudSyncController';
+import type { CloudQrTicket } from '../../cloudBridge';
+
+export interface AccountSyncModalProps {
+  cloud: CloudSyncController;
+  onClose: () => void;
+}
+
+const LEGAL_VERSION = '2026-11';
+
+function formatTimeMs(ms?: number | null): string {
+  if (!ms) return '尚未同步';
+  try {
+    return new Date(ms).toLocaleString('zh-CN', {
+      hour12: false,
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '刚刚';
+  }
+}
+
+function platformLabel(platform: string): string {
+  switch (platform) {
+    case 'desktop-mac':
+      return 'macOS 桌面端';
+    case 'desktop-win':
+      return 'Windows 桌面端';
+    case 'desktop-linux':
+      return 'Linux 桌面端';
+    case 'weapp':
+      return '微信小程序';
+    case 'h5':
+      return '移动网页端';
+    case 'ios':
+      return 'iOS';
+    case 'android':
+      return 'Android';
+    default:
+      return platform;
+  }
+}
+
+export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClose }) => {
+  const { status, meta, devices, loading, syncing, error, lastReport } = cloud;
+  const signedIn = Boolean(status?.signedIn && status.user);
+
+  const [loginTab, setLoginTab] = useState<'qr' | 'email'>('qr');
+  const [agreedLegal, setAgreedLegal] = useState(false);
+
+  // QR login state
+  const [qrTicket, setQrTicket] = useState<CloudQrTicket | null>(null);
+  const [qrStateText, setQrStateText] = useState<'idle' | 'loading' | 'pending' | 'scanned' | 'expired' | 'rejected' | 'error'>('idle');
+  const [qrNotice, setQrNotice] = useState<string | null>(null);
+
+  // Email OTP state
+  const [email, setEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  // Server URL advanced config
+  const [showAdvancedServer, setShowAdvancedServer] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(status?.apiBase ?? 'https://api.xiangqix.com');
+  const [savingServer, setSavingServer] = useState(false);
+
+  // Redeem code input
+  const [showRedeem, setShowRedeem] = useState(false);
+  const [redeemInput, setRedeemInput] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    void cloud.refreshAccountDetails();
+    void cloud.refreshMeta();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (status?.apiBase) {
+      setServerUrlInput(status.apiBase);
+    }
+  }, [status?.apiBase]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
+
+  const startQrFlow = async () => {
+    if (!cloud.isTauri) return;
+    setQrStateText('loading');
+    setQrNotice(null);
+    setLocalError(null);
+    try {
+      const ticket = await cloud.createQr();
+      setQrTicket(ticket);
+      setQrStateText('pending');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setQrTicket(null);
+      setQrStateText('error');
+      setQrNotice(msg);
+    }
+  };
+
+  useEffect(() => {
+    if (signedIn || loginTab !== 'qr' || !cloud.isTauri) return;
+    if (meta && !meta.features.qrWeappLoginEnabled) return;
+    if (qrStateText === 'idle') {
+      void startQrFlow();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, loginTab, cloud.isTauri, meta?.features.qrWeappLoginEnabled]);
+
+  useEffect(() => {
+    if (signedIn || loginTab !== 'qr' || !qrTicket) return;
+    if (qrStateText !== 'pending' && qrStateText !== 'scanned') return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await cloud.pollQr(qrTicket.ticketId, qrTicket.pollSecret);
+        if (res.status === 'scanned') {
+          setQrStateText('scanned');
+        } else if (res.status === 'expired') {
+          setQrStateText('expired');
+        } else if (res.status === 'rejected') {
+          setQrStateText('rejected');
+        } else if (res.status === 'approved') {
+          setQrStateText('idle');
+          setQrTicket(null);
+        }
+      } catch {
+        // Keep polling on transient hiccups until expiry.
+      }
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [cloud, loginTab, qrStateText, qrTicket, signedIn]);
+
+  const handleSendOtp = async () => {
+    setLocalError(null);
+    if (!agreedLegal) {
+      setLocalError('请先勾选同意《用户协议》与《隐私政策》');
+      return;
+    }
+    if (!email.trim().includes('@')) {
+      setLocalError('请输入有效的邮箱地址');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      const res = await cloud.sendEmailOtp(email.trim());
+      setCooldown(res.cooldownSec || 60);
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    if (!agreedLegal) {
+      setLocalError('请先勾选同意《用户协议》与《隐私政策》');
+      return;
+    }
+    if (!otpCode.trim()) {
+      setLocalError('请输入邮箱收到的验证码');
+      return;
+    }
+    try {
+      await cloud.verifyEmailOtp(email.trim(), otpCode.trim(), LEGAL_VERSION);
+      setOtpCode('');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveServerUrl = async () => {
+    setSavingServer(true);
+    setLocalError(null);
+    try {
+      await cloud.setApiBase(serverUrlInput);
+      setShowAdvancedServer(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingServer(false);
+    }
+  };
+
+  const handleRedeem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setRedeemSuccess(null);
+    if (!redeemInput.trim()) return;
+    setRedeeming(true);
+    try {
+      const res = await cloud.redeemCode(redeemInput.trim());
+      setRedeemInput('');
+      setRedeemSuccess(`兑换成功，当前等级：${res.planCode}`);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRedeeming(false);
+    }
+  };
+
+  const displayError = localError || error;
+  const maxGames = status?.entitlements?.features.maxSyncedGames ?? 200;
+  const usedGames = status?.entitlements?.usage.syncedGames ?? 0;
+  const maxDevices = status?.entitlements?.features.maxDevices ?? 3;
+  const usedDevices = status?.entitlements?.usage.activeDevices ?? devices.length;
+  const gamesPct = maxGames > 0 ? Math.min(100, Math.round((usedGames / maxGames) * 100)) : 0;
+
+  return (
+    <div className="xq-surface flex flex-col max-h-[88vh]">
+      <header className="flex items-center justify-between px-5 py-3.5 border-b xq-border">
+        <div className="flex items-center gap-2.5">
+          <Cloud className="w-4 h-4 text-[var(--xq-accent-jade)]" />
+          <h2 className="text-base font-semibold xq-text-primary">
+            {signedIn ? '云同步与账号设备' : '登录同步棋谱'}
+          </h2>
+          {signedIn && status?.entitlements && (
+            <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+              {status.entitlements.planName}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
+          aria-label="关闭"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </header>
+
+      <div className="p-5 space-y-4 overflow-y-auto xq-scrollbar">
+        {!cloud.isTauri && (
+          <div className="p-3 rounded-lg border xq-border xq-elevated text-xs xq-text-secondary">
+            当前为浏览器预览环境；桌面云同步密钥托管与本地 SQLite 增量引擎请在桌面客户端中使用。
+          </div>
+        )}
+
+        {displayError && (
+          <div className="px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-400">
+            {displayError}
+          </div>
+        )}
+
+        {signedIn && status?.user ? (
+          <>
+            <section className="p-4 rounded-xl border xq-border xq-elevated flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold xq-text-primary">{status.user.nickname}</div>
+                <div className="text-xs xq-text-muted mt-0.5">
+                  上次同步：{formatTimeMs(status.lastSyncAt)} · 待上传变更 {status.dirtyCount} 条
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncing || loading}
+                  onClick={() => void cloud.syncNow(false)}
+                  className="px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>{syncing ? '同步中…' : '立即同步'}</span>
+                </button>
+              </div>
+            </section>
+
+            {lastReport && (
+              <div className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-accent-jade)]/10 text-xs xq-text-secondary flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                <span>
+                  本次同步：上传 {lastReport.pushed} 条 · 拉取 {lastReport.pulled} 条
+                  {lastReport.conflicts > 0 ? ` · 冲突副本 ${lastReport.conflicts}` : ''}
+                  {lastReport.quotaRejected > 0 ? ` · 超额跳过 ${lastReport.quotaRejected}` : ''}
+                </span>
+              </div>
+            )}
+
+            <section className="p-4 rounded-xl border xq-border xq-elevated space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="xq-text-secondary">云端同步棋谱额度</span>
+                <span className="font-mono-tabular xq-text-primary">
+                  {usedGames} / {maxGames} 局
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-black/20 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[var(--xq-accent-jade)] transition-all"
+                  style={{ width: `${gamesPct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] xq-text-muted">
+                <span>在线设备：{usedDevices} / {maxDevices} 台</span>
+                <span>本地历史对局仅保存在本机，不占用云同步配额</span>
+              </div>
+            </section>
+
+            <section className="p-4 rounded-xl border xq-border xq-elevated space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold xq-text-secondary uppercase tracking-wide">
+                  已登录设备
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void cloud.loadDevices()}
+                  className="text-xs xq-text-muted hover:underline cursor-pointer"
+                >
+                  刷新列表
+                </button>
+              </div>
+              {devices.length === 0 ? (
+                <div className="text-xs xq-text-muted py-2">暂无其他在线会话信息</div>
+              ) : (
+                <ul className="divide-y divide-white/5">
+                  {devices.map((dev) => {
+                    const isMobile = dev.platform === 'weapp' || dev.platform === 'h5' || dev.platform === 'ios' || dev.platform === 'android';
+                    return (
+                      <li
+                        key={dev.sessionId ?? dev.deviceId}
+                        className="py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isMobile ? (
+                            <Smartphone className="w-3.5 h-3.5 xq-text-muted shrink-0" />
+                          ) : (
+                            <Laptop className="w-3.5 h-3.5 xq-text-muted shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="xq-text-primary truncate">
+                              {dev.deviceName}
+                              {dev.isCurrent && (
+                                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+                                  当前设备
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] xq-text-muted">
+                              {platformLabel(dev.platform)} · v{dev.appVersion}
+                            </div>
+                          </div>
+                        </div>
+                        {!dev.isCurrent && dev.sessionId && (
+                          <button
+                            type="button"
+                            onClick={() => void cloud.revokeDevice(dev.sessionId!)}
+                            className="p-1.5 rounded xq-btn-secondary text-red-400 hover:bg-red-500/15 cursor-pointer"
+                            title="移除该设备登录态"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {(meta?.features.redeemUiEnabled ?? true) && (
+                <button
+                  type="button"
+                  onClick={() => setShowRedeem((v) => !v)}
+                  className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Ticket className="w-3.5 h-3.5 opacity-80" />
+                  <span>兑换会员码</span>
+                </button>
+              )}
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void cloud.logout(false)}
+                  className="px-3 py-1.5 rounded-md xq-btn-danger text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>退出登录（保留本地棋谱）</span>
+                </button>
+              </div>
+            </div>
+
+            {showRedeem && (
+              <form
+                onSubmit={handleRedeem}
+                className="p-3 rounded-lg border xq-border xq-elevated flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={redeemInput}
+                  onChange={(e) => setRedeemInput(e.target.value)}
+                  placeholder="输入激活 / 早鸟兑换码"
+                  className="flex-1 px-2.5 py-1.5 rounded border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={redeeming || !redeemInput.trim()}
+                  className="px-3 py-1.5 rounded xq-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {redeeming ? '验证中…' : '兑换'}
+                </button>
+              </form>
+            )}
+            {redeemSuccess && (
+              <div className="text-xs text-[var(--xq-accent-jade)]">{redeemSuccess}</div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="p-3.5 rounded-xl border xq-border xq-elevated text-xs xq-text-secondary leading-relaxed">
+              象棋X 的所有本地棋盘、引擎分析、整局复盘与本地棋谱库均可<strong className="xq-text-primary">永久离线免费使用</strong>。
+              登录账号后可在电脑端与手机端间增量同步自存棋谱、专题夹、收藏与错题卡（免费版含 200 局云同步 / 3 台设备）。
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginTab('qr');
+                  setLocalError(null);
+                }}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                  loginTab === 'qr' ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>微信扫码登录</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginTab('email');
+                  setLocalError(null);
+                }}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                  loginTab === 'email' ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>邮箱验证码登录</span>
+              </button>
+            </div>
+
+            {loginTab === 'qr' ? (
+              <div className="p-4 rounded-xl border xq-border xq-elevated flex flex-col items-center text-center space-y-3">
+                {qrStateText === 'loading' ? (
+                  <div className="h-44 w-44 flex items-center justify-center text-xs xq-text-muted">
+                    正在生成小程序码…
+                  </div>
+                ) : qrTicket && qrStateText !== 'error' ? (
+                  <>
+                    <div className="p-2 rounded-lg bg-white">
+                      <img
+                        src={qrTicket.qrImageUrl}
+                        alt="微信扫码登录小程序码"
+                        className="w-40 h-40 object-contain"
+                      />
+                    </div>
+                    <div className="text-xs xq-text-secondary">
+                      {qrStateText === 'scanned'
+                        ? '已扫码，请在手机微信小程序上确认登录…'
+                        : qrStateText === 'expired'
+                          ? '小程序码已过期，请点击刷新'
+                          : qrStateText === 'rejected'
+                            ? '手机端已取消本次登录'
+                            : '请使用微信扫描上方「象棋X」小程序码完成登录'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void startQrFlow()}
+                      className="px-3 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>刷新二维码</span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="py-6 px-3 space-y-2.5 max-w-md">
+                    <div className="text-xs xq-text-secondary">
+                      {qrNotice || '微信小程序扫码暂未就绪，请切换到「邮箱验证码登录」或稍后再试。'}
+                    </div>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void startQrFlow()}
+                        className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                      >
+                        重试扫码
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLoginTab('email')}
+                        className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+                      >
+                        使用邮箱验证码
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <form
+                onSubmit={handleVerifyOtp}
+                className="p-4 rounded-xl border xq-border xq-elevated space-y-3"
+              >
+                <div className="space-y-1">
+                  <label className="block text-xs xq-text-secondary">邮箱地址</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="flex-1 px-3 py-1.5 rounded-md border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      disabled={sendingOtp || cooldown > 0 || !email.trim()}
+                      onClick={() => void handleSendOtp()}
+                      className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      {cooldown > 0 ? `${cooldown}s 后重发` : sendingOtp ? '发送中…' : '获取验证码'}
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs xq-text-secondary">6 位验证码</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    placeholder="请输入邮箱收到的验证码"
+                    className="w-full px-3 py-1.5 rounded-md border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2 rounded-md xq-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {loading ? '正在验证…' : '登录并启用云同步'}
+                </button>
+              </form>
+            )}
+
+            <label className="flex items-start gap-2 text-xs xq-text-muted cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={agreedLegal}
+                onChange={(e) => setAgreedLegal(e.target.checked)}
+                className="mt-0.5 accent-[var(--xq-accent-jade)]"
+              />
+              <span>
+                我已阅读并同意《用户协议》与《隐私政策》（版本号 {LEGAL_VERSION}），仅同步我主动保存的棋谱与学习记录。
+              </span>
+            </label>
+          </>
+        )}
+
+        <div className="pt-1 border-t xq-border">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedServer((v) => !v)}
+            className="text-[11px] xq-text-muted hover:underline flex items-center gap-1 cursor-pointer"
+          >
+            <Server className="w-3 h-3" />
+            <span>高级：服务器地址（{status?.apiBase ?? 'https://api.xiangqix.com'}）</span>
+          </button>
+          {showAdvancedServer && (
+            <div className="mt-2 flex items-center gap-2">
+              <input
+                type="url"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="https://api.xiangqix.com"
+                className="flex-1 px-2.5 py-1 rounded border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingServer}
+                onClick={() => void handleSaveServerUrl()}
+                className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer disabled:opacity-50"
+              >
+                {savingServer ? '保存中…' : '保存'}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

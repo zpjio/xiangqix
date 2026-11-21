@@ -9,5 +9,7 @@ description = "Shared SQLite v2 library, multi-entity bookmarks, and offline cha
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
 xq_pgn = { path = "../xq_pgn" }
 xq_rules = { path = "../xq_rules" }
+xq_sync_proto = { path = "../xq_sync_proto" }

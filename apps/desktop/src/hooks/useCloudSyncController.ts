@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  cloudEmailSend,
+  cloudEmailVerify,
+  cloudFetchMeta,
+  cloudGetStatus,
+  cloudListDevices,
+  cloudLogout,
+  cloudQrCreate,
+  cloudQrPoll,
+  cloudRedeemCode,
+  cloudRefreshEntitlements,
+  cloudRevokeDevice,
+  cloudSetApiBase,
+  cloudSyncNow,
+  isCloudDesktopRuntime,
+  type CloudAccountStatus,
+  type CloudDeviceInfo,
+  type CloudOtpSendResult,
+  type CloudQrPollResult,
+  type CloudQrTicket,
+  type CloudRedeemResult,
+  type CloudServerMeta,
+  type CloudSyncRunReport,
+} from '../cloudBridge';
+
+const NUDGE_DISMISS_KEY = 'xiangqix.cloudNudgeDismissedUntil';
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const AUTO_SYNC_MIN_GAP_MS = 30 * 1000;
+
+function readNudgeDismissed(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(NUDGE_DISMISS_KEY);
+    if (!raw) return false;
+    if (raw === 'forever') return true;
+    const until = Number(raw);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export interface UseCloudSyncControllerArgs {
+  onDataSynced: () => Promise<void> | void;
+  onStatusMessage?: (msg: string) => void;
+}
+
+export function useCloudSyncController({
+  onDataSynced,
+  onStatusMessage,
+}: UseCloudSyncControllerArgs) {
+  const isTauri = useMemo(() => isCloudDesktopRuntime(), []);
+  const [status, setStatus] = useState<CloudAccountStatus | null>(null);
+  const [meta, setMeta] = useState<CloudServerMeta | null>(null);
+  const [devices, setDevices] = useState<CloudDeviceInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastReport, setLastReport] = useState<CloudSyncRunReport | null>(null);
+  const [nudgeDismissed, setNudgeDismissed] = useState<boolean>(() => readNudgeDismissed());
+
+  const lastAutoSyncAttemptRef = useRef<number>(0);
+
+  const refreshStatus = useCallback(async (): Promise<CloudAccountStatus | null> => {
+    if (!isTauri) return null;
+    try {
+      const next = await cloudGetStatus();
+      setStatus(next);
+      if (next?.serverMeta) {
+        setMeta(next.serverMeta);
+      }
+      if (next?.lastError) {
+        setError(next.lastError);
+      }
+      return next;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      return null;
+    }
+  }, [isTauri]);
+
+  const refreshMeta = useCallback(async (): Promise<CloudServerMeta | null> => {
+    if (!isTauri) return null;
+    try {
+      const nextMeta = await cloudFetchMeta();
+      setMeta(nextMeta);
+      return nextMeta;
+    } catch {
+      // Quietly ignore offline meta failure so offline use stays frictionless.
+      return null;
+    }
+  }, [isTauri]);
+
+  const syncNow = useCallback(
+    async (silent = false): Promise<CloudSyncRunReport | null> => {
+      if (!isTauri) return null;
+      setSyncing(true);
+      if (!silent) setError(null);
+      try {
+        const report = await cloudSyncNow();
+        setLastReport(report);
+        if (report.pulled > 0 || report.conflicts > 0) {
+          await onDataSynced();
+        }
+        await refreshStatus();
+        if (!silent) {
+          const summary =
+            report.quotaRejected > 0
+              ? `同步完成（上传 ${report.pushed} / 拉取 ${report.pulled}），有 ${report.quotaRejected} 条超出当前额度未上传`
+              : `云同步完成：上传 ${report.pushed} 条，拉取 ${report.pulled} 条${
+                  report.conflicts > 0 ? `，保留 ${report.conflicts} 份冲突副本` : ''
+                }`;
+          onStatusMessage?.(summary);
+        }
+        return report;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        if (!silent) {
+          onStatusMessage?.(`同步失败：${msg}`);
+        }
+        await refreshStatus();
+        return null;
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [isTauri, onDataSynced, onStatusMessage, refreshStatus],
+  );
+
+  const loadDevices = useCallback(async () => {
+    if (!isTauri) return;
+    try {
+      const list = await cloudListDevices();
+      setDevices(list);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [isTauri]);
+
+  const refreshAccountDetails = useCallback(async () => {
+    if (!isTauri) return;
+    setLoading(true);
+    try {
+      const cur = await refreshStatus();
+      if (cur?.signedIn) {
+        await Promise.allSettled([cloudRefreshEntitlements(), loadDevices()]);
+        await refreshStatus();
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [isTauri, loadDevices, refreshStatus]);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    void refreshStatus().then((s) => {
+      void refreshMeta();
+      if (s?.signedIn) {
+        void cloudRefreshEntitlements().then(() => refreshStatus()).catch(() => {});
+      }
+    });
+  }, [isTauri, refreshMeta, refreshStatus]);
+
+  useEffect(() => {
+    if (!isTauri || !status?.signedIn) return;
+    const maybeAutoSync = () => {
+      const now = Date.now();
+      if (now - lastAutoSyncAttemptRef.current < AUTO_SYNC_MIN_GAP_MS) return;
+      const stale = !status.lastSyncAt || now - status.lastSyncAt > AUTO_SYNC_INTERVAL_MS;
+      if (status.dirtyCount > 0 || stale) {
+        lastAutoSyncAttemptRef.current = now;
+        void syncNow(true);
+      }
+    };
+    const timer = window.setInterval(maybeAutoSync, AUTO_SYNC_INTERVAL_MS);
+    const onFocus = () => {
+      void refreshStatus().then((fresh) => {
+        if (fresh?.signedIn && fresh.dirtyCount > 0) {
+          const now = Date.now();
+          if (now - lastAutoSyncAttemptRef.current >= AUTO_SYNC_MIN_GAP_MS) {
+            lastAutoSyncAttemptRef.current = now;
+            void syncNow(true);
+          }
+        }
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isTauri, refreshStatus, status?.dirtyCount, status?.lastSyncAt, status?.signedIn, syncNow]);
+
+  const createQr = useCallback(async (): Promise<CloudQrTicket> => {
+    setError(null);
+    return await cloudQrCreate();
+  }, []);
+
+  const pollQr = useCallback(
+    async (ticketId: string, pollSecret: string): Promise<CloudQrPollResult> => {
+      const res = await cloudQrPoll(ticketId, pollSecret);
+      if (res.status === 'approved') {
+        await refreshAccountDetails();
+        await syncNow(true);
+      }
+      return res;
+    },
+    [refreshAccountDetails, syncNow],
+  );
+
+  const sendEmailOtp = useCallback(async (email: string): Promise<CloudOtpSendResult> => {
+    setError(null);
+    return await cloudEmailSend(email);
+  }, []);
+
+  const verifyEmailOtp = useCallback(
+    async (email: string, code: string, agreedLegalVersion: string): Promise<CloudAccountStatus> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const next = await cloudEmailVerify(email, code, agreedLegalVersion);
+        setStatus(next);
+        await refreshAccountDetails();
+        await syncNow(false);
+        return next;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        throw e;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [refreshAccountDetails, syncNow],
+  );
+
+  const revokeDevice = useCallback(
+    async (sessionId: string) => {
+      setError(null);
+      await cloudRevokeDevice(sessionId);
+      await loadDevices();
+      await cloudRefreshEntitlements().catch(() => {});
+      await refreshStatus();
+    },
+    [loadDevices, refreshStatus],
+  );
+
+  const redeemCode = useCallback(
+    async (code: string): Promise<CloudRedeemResult> => {
+      setError(null);
+      const res = await cloudRedeemCode(code);
+      await refreshAccountDetails();
+      onStatusMessage?.(`兑换成功：当前方案 ${res.planCode}`);
+      return res;
+    },
+    [onStatusMessage, refreshAccountDetails],
+  );
+
+  const logout = useCallback(
+    async (allDevices = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        await cloudLogout(allDevices);
+        setDevices([]);
+        setLastReport(null);
+        await refreshStatus();
+        onStatusMessage?.('已退出云端账号（本地棋谱保留在本机）');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onStatusMessage, refreshStatus],
+  );
+
+  const setApiBase = useCallback(
+    async (apiBase: string) => {
+      setError(null);
+      const next = await cloudSetApiBase(apiBase);
+      setStatus(next);
+      await refreshMeta();
+    },
+    [refreshMeta],
+  );
+
+  const dismissNudge = useCallback((permanent: boolean) => {
+    setNudgeDismissed(true);
+    try {
+      const value = permanent ? 'forever' : String(Date.now() + THIRTY_DAYS_MS);
+      window.localStorage.setItem(NUDGE_DISMISS_KEY, value);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const shouldShowLibraryNudge = Boolean(
+    isTauri &&
+      status &&
+      !status.signedIn &&
+      status.localLibraryCount >= 10 &&
+      !nudgeDismissed &&
+      (meta?.features.loginNudgesEnabled ?? true),
+  );
+
+  return {
+    isTauri,
+    status,
+    meta,
+    devices,
+    loading,
+    syncing,
+    error,
+    lastReport,
+    shouldShowLibraryNudge,
+    dismissNudge,
+    refreshStatus,
+    refreshMeta,
+    refreshAccountDetails,
+    syncNow,
+    createQr,
+    pollQr,
+    sendEmailOtp,
+    verifyEmailOtp,
+    loadDevices,
+    revokeDevice,
+    redeemCode,
+    logout,
+    setApiBase,
+    clearError: () => setError(null),
+  };
+}
+
+export type CloudSyncController = ReturnType<typeof useCloudSyncController>;

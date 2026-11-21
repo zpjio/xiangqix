@@ -95,6 +95,10 @@ export interface GameLibraryModalProps {
   currentFen?: string;
   onApplyFen?: (fen: string) => void;
   onRefreshLibrary?: () => Promise<void>;
+  showCloudNudge?: boolean;
+  localLibraryGameCount?: number;
+  onOpenCloudAccountModal?: () => void;
+  onDismissCloudNudge?: (permanent: boolean) => void;
 }
 
 export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
@@ -129,6 +133,10 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   currentFen,
   onApplyFen,
   onRefreshLibrary,
+  showCloudNudge = false,
+  localLibraryGameCount,
+  onOpenCloudAccountModal,
+  onDismissCloudNudge,
 }) => {
   const [libCategory, setLibCategory] = useState<string>('all');
   const [libResultFilter, setLibResultFilter] = useState<string>('all');
@@ -1883,6 +1891,37 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
           )}
         </aside>
       </div>
+
+      {showCloudNudge && onOpenCloudAccountModal && (
+        <div className="px-3 py-1.5 rounded-md border xq-border xq-elevated text-xs xq-text-secondary flex flex-wrap items-center justify-between gap-2">
+          <span>
+            本地已有 <strong className="xq-text-primary">{localLibraryGameCount ?? libraryGames.length}</strong> 局自存棋谱，登录即可在电脑与手机端增量同步
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenCloudAccountModal}
+              className="px-2.5 py-0.5 rounded xq-btn-primary text-xs cursor-pointer"
+            >
+              登录同步
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismissCloudNudge?.(false)}
+              className="text-[11px] xq-text-muted hover:underline cursor-pointer"
+            >
+              30天内不再提示
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismissCloudNudge?.(true)}
+              className="text-[11px] xq-text-muted hover:underline cursor-pointer"
+            >
+              不再提示
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

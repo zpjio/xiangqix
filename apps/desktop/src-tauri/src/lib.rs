@@ -1,4 +1,5 @@
 mod app_update;
+mod cloud_sync;
 mod download;
 mod engine_cmd;
 mod engine_install;
@@ -7,6 +8,11 @@ mod link;
 mod model_install;
 
 use app_update::{app_check_update, app_get_version, app_open_url, app_product_links};
+use cloud_sync::{
+    cloud_email_send, cloud_email_verify, cloud_fetch_meta, cloud_get_status, cloud_list_devices,
+    cloud_logout, cloud_qr_create, cloud_qr_poll, cloud_redeem_code, cloud_refresh_entitlements,
+    cloud_revoke_device, cloud_set_api_base, cloud_sync_now, CloudSyncState,
+};
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream, engine_get_config,
     engine_get_secondary_config, engine_new_game, engine_options, engine_pick_binary,
@@ -71,6 +77,7 @@ pub fn run() {
         .manage(Arc::new(EngineState::default()))
         .manage(LinkState::default())
         .manage(GamesState::default())
+        .manage(CloudSyncState::default())
         .setup(|app| {
             apply_window_icons(app.handle());
             let engine_for_panic = Arc::clone(app.state::<Arc<EngineState>>().inner());
@@ -183,6 +190,19 @@ pub fn run() {
             model_install,
             model_uninstall,
             model_set_active,
+            cloud_get_status,
+            cloud_set_api_base,
+            cloud_fetch_meta,
+            cloud_qr_create,
+            cloud_qr_poll,
+            cloud_email_send,
+            cloud_email_verify,
+            cloud_sync_now,
+            cloud_refresh_entitlements,
+            cloud_list_devices,
+            cloud_revoke_device,
+            cloud_redeem_code,
+            cloud_logout,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

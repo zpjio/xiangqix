@@ -1,5 +1,7 @@
 //! Shared SQLite v2 persistence, soft-delete tombstones, multi-entity bookmarks,
-//! and conflict-preserving offline changeset sync (XiangqiX).
+//! and conflict-preserving offline & cloud changeset sync (XiangqiX).
+
+mod cloud_sync;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use xq_pgn::{Game, MoveTree, PgnDialect};
 use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
+pub use cloud_sync::CloudSyncApplyStats;
+
 pub const HISTORY_CAP: usize = 200;
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -410,7 +414,10 @@ impl StorageDb {
                     revision INTEGER NOT NULL DEFAULT 1,
                     deleted_at INTEGER,
                     device_id TEXT NOT NULL DEFAULT '',
-                    tree_json TEXT
+                    tree_json TEXT,
+                    sync_dirty INTEGER NOT NULL DEFAULT 1,
+                    server_version INTEGER NOT NULL DEFAULT 0,
+                    sync_error TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS bookmarks (
                     uuid TEXT PRIMARY KEY,
@@ -425,7 +432,10 @@ impl StorageDb {
                     updated_at INTEGER NOT NULL,
                     deleted_at INTEGER,
                     revision INTEGER NOT NULL DEFAULT 1,
-                    device_id TEXT NOT NULL DEFAULT ''
+                    device_id TEXT NOT NULL DEFAULT '',
+                    sync_dirty INTEGER NOT NULL DEFAULT 1,
+                    server_version INTEGER NOT NULL DEFAULT 0,
+                    sync_error TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS sync_meta (
                     key TEXT PRIMARY KEY,
@@ -449,7 +459,10 @@ impl StorageDb {
                     updated_at INTEGER NOT NULL,
                     deleted_at INTEGER,
                     revision INTEGER NOT NULL DEFAULT 1,
-                    device_id TEXT NOT NULL DEFAULT ''
+                    device_id TEXT NOT NULL DEFAULT '',
+                    sync_dirty INTEGER NOT NULL DEFAULT 1,
+                    server_version INTEGER NOT NULL DEFAULT 0,
+                    sync_error TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS mistake_cards (
                     id TEXT PRIMARY KEY,
@@ -458,7 +471,10 @@ impl StorageDb {
                     updated_at INTEGER NOT NULL,
                     deleted_at INTEGER,
                     revision INTEGER NOT NULL DEFAULT 1,
-                    device_id TEXT NOT NULL DEFAULT ''
+                    device_id TEXT NOT NULL DEFAULT '',
+                    sync_dirty INTEGER NOT NULL DEFAULT 1,
+                    server_version INTEGER NOT NULL DEFAULT 0,
+                    sync_error TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS game_folder_links (
                     game_id INTEGER NOT NULL,
@@ -471,7 +487,7 @@ impl StorageDb {
             )
             .map_err(|e| e.to_string())?;
 
-        // Idempotent v1 -> v2 column additions for legacy databases.
+        // Idempotent v1 -> v6 column additions for legacy databases.
         let alter_stmts = [
             "ALTER TABLE games ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE games ADD COLUMN review_json TEXT NOT NULL DEFAULT ''",
@@ -480,6 +496,18 @@ impl StorageDb {
             "ALTER TABLE games ADD COLUMN deleted_at INTEGER",
             "ALTER TABLE games ADD COLUMN device_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE games ADD COLUMN tree_json TEXT",
+            "ALTER TABLE games ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE games ADD COLUMN server_version INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE games ADD COLUMN sync_error TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE folders ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE folders ADD COLUMN server_version INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE folders ADD COLUMN sync_error TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE bookmarks ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE bookmarks ADD COLUMN server_version INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE bookmarks ADD COLUMN sync_error TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE mistake_cards ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE mistake_cards ADD COLUMN server_version INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE mistake_cards ADD COLUMN sync_error TEXT NOT NULL DEFAULT ''",
         ];
         for sql in alter_stmts {
             let _ = self.conn.execute(sql, []);
@@ -493,6 +521,7 @@ impl StorageDb {
                 CREATE INDEX IF NOT EXISTS idx_games_pinned ON games(pinned);
                 CREATE INDEX IF NOT EXISTS idx_games_uuid ON games(uuid);
                 CREATE INDEX IF NOT EXISTS idx_games_revision ON games(revision);
+                CREATE INDEX IF NOT EXISTS idx_games_sync_dirty ON games(source, sync_dirty);
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_type ON bookmarks(entity_type, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_revision ON bookmarks(revision);
                 CREATE INDEX IF NOT EXISTS idx_game_positions_zobrist
@@ -989,7 +1018,9 @@ impl StorageDb {
                         updated_at = excluded.updated_at,
                         deleted_at = NULL,
                         revision = excluded.revision,
-                        device_id = excluded.device_id
+                        device_id = excluded.device_id,
+                        sync_dirty = 1,
+                        sync_error = ''
                     "#,
                     params![clean_id, clean_name, ts, rev, device_id],
                 )
@@ -1024,7 +1055,7 @@ impl StorageDb {
             let device_id = self.ensure_device_id()?;
             self.conn
                 .execute(
-                    "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                    "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3, sync_dirty = 1, sync_error = '' WHERE id = ?4 AND deleted_at IS NULL",
                     params![ts, rev, device_id, clean_id],
                 )
                 .map_err(|e| e.to_string())?;
@@ -1061,7 +1092,7 @@ impl StorageDb {
                     let rev = self.next_revision()?;
                     self.conn
                         .execute(
-                            "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                            "UPDATE folders SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3, sync_dirty = 1, sync_error = '' WHERE id = ?4 AND deleted_at IS NULL",
                             params![ts, rev, device_id, old_id],
                         )
                         .map_err(|e| e.to_string())?;
@@ -1094,7 +1125,9 @@ impl StorageDb {
                             updated_at = excluded.updated_at,
                             deleted_at = NULL,
                             revision = excluded.revision,
-                            device_id = excluded.device_id
+                            device_id = excluded.device_id,
+                            sync_dirty = 1,
+                            sync_error = ''
                         "#,
                         params![id, name, ts, rev, device_id],
                     )
@@ -1127,7 +1160,7 @@ impl StorageDb {
                     let rev = self.next_revision()?;
                     self.conn
                         .execute(
-                            "UPDATE mistake_cards SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                            "UPDATE mistake_cards SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3, sync_dirty = 1, sync_error = '' WHERE id = ?4 AND deleted_at IS NULL",
                             params![ts, rev, device_id, old_id],
                         )
                         .map_err(|e| e.to_string())?;
@@ -1156,7 +1189,9 @@ impl StorageDb {
                             updated_at = excluded.updated_at,
                             deleted_at = NULL,
                             revision = excluded.revision,
-                            device_id = excluded.device_id
+                            device_id = excluded.device_id,
+                            sync_dirty = 1,
+                            sync_error = ''
                         "#,
                         params![id, card.payload_json, ts, rev, device_id],
                     )
@@ -1372,7 +1407,8 @@ impl StorageDb {
                                 source = ?1, origin = ?2, pinned = ?3, updated_at = ?4,
                                 red = ?5, black = ?6, event = ?7, date = ?8, result = ?9,
                                 start_fen = ?10, moves_uci = ?11, ply_count = ?12, headers_json = ?13,
-                                review_json = ?14, tree_json = ?15, revision = ?16, device_id = ?17
+                                review_json = ?14, tree_json = ?15, revision = ?16, device_id = ?17,
+                                sync_dirty = 1, sync_error = ''
                             WHERE id = ?18 AND deleted_at IS NULL
                             "#,
                             params![
@@ -1405,7 +1441,8 @@ impl StorageDb {
                                 source = ?1, origin = ?2, updated_at = ?3,
                                 red = ?4, black = ?5, event = ?6, date = ?7, result = ?8,
                                 start_fen = ?9, moves_uci = ?10, ply_count = ?11, headers_json = ?12,
-                                review_json = ?13, tree_json = ?14, revision = ?15, device_id = ?16
+                                review_json = ?13, tree_json = ?14, revision = ?15, device_id = ?16,
+                                sync_dirty = 1, sync_error = ''
                             WHERE id = ?17 AND deleted_at IS NULL
                             "#,
                             params![
@@ -1485,7 +1522,7 @@ impl StorageDb {
             let n = self
                 .conn
                 .execute(
-                    "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+                    "UPDATE games SET deleted_at = ?1, updated_at = ?1, revision = ?2, sync_dirty = 1, sync_error = '' WHERE id = ?3 AND deleted_at IS NULL",
                     params![ts, rev, id],
                 )
                 .map_err(|e| e.to_string())?;
@@ -1506,7 +1543,7 @@ impl StorageDb {
             let n = self
                 .conn
                 .execute(
-                    "UPDATE games SET pinned = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5 AND deleted_at IS NULL",
+                    "UPDATE games SET pinned = ?1, updated_at = ?2, revision = ?3, device_id = ?4, sync_dirty = 1, sync_error = '' WHERE id = ?5 AND deleted_at IS NULL",
                     params![if pinned { 1 } else { 0 }, ts, rev, device_id, id],
                 )
                 .map_err(|e| e.to_string())?;
@@ -1710,7 +1747,9 @@ impl StorageDb {
                     updated_at = excluded.updated_at,
                     deleted_at = NULL,
                     revision = excluded.revision,
-                    device_id = excluded.device_id
+                    device_id = excluded.device_id,
+                    sync_dirty = 1,
+                    sync_error = ''
                 "#,
                 params![
                     uuid,
@@ -1745,7 +1784,7 @@ impl StorageDb {
         let n = self
             .conn
             .execute(
-                "UPDATE bookmarks SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3 WHERE uuid = ?4 AND deleted_at IS NULL",
+                "UPDATE bookmarks SET deleted_at = ?1, updated_at = ?1, revision = ?2, device_id = ?3, sync_dirty = 1, sync_error = '' WHERE uuid = ?4 AND deleted_at IS NULL",
                 params![ts, rev, device_id, uuid],
             )
             .map_err(|e| e.to_string())?;
@@ -1927,7 +1966,9 @@ impl StorageDb {
                             updated_at = excluded.updated_at,
                             deleted_at = excluded.deleted_at,
                             revision = excluded.revision,
-                            device_id = excluded.device_id
+                            device_id = excluded.device_id,
+                            sync_dirty = 1,
+                            sync_error = ''
                         "#,
                         params![
                             folder.id,
@@ -2003,7 +2044,7 @@ impl StorageDb {
                         if g.updated_at >= local.updated_at {
                             self.conn
                                 .execute(
-                                    "UPDATE games SET deleted_at = ?1, updated_at = ?2, revision = ?3, device_id = ?4 WHERE id = ?5",
+                                    "UPDATE games SET deleted_at = ?1, updated_at = ?2, revision = ?3, device_id = ?4, sync_dirty = 1, sync_error = '' WHERE id = ?5",
                                     params![del_ts, g.updated_at, rev, g.device_id, local_id],
                                 )
                                 .map_err(|e| e.to_string())?;
@@ -2076,7 +2117,9 @@ impl StorageDb {
                         updated_at = excluded.updated_at,
                         deleted_at = excluded.deleted_at,
                         revision = excluded.revision,
-                        device_id = excluded.device_id
+                        device_id = excluded.device_id,
+                        sync_dirty = 1,
+                        sync_error = ''
                     "#,
                     params![
                         bm.uuid,
@@ -2128,7 +2171,9 @@ impl StorageDb {
                             updated_at = excluded.updated_at,
                             deleted_at = excluded.deleted_at,
                             revision = excluded.revision,
-                            device_id = excluded.device_id
+                            device_id = excluded.device_id,
+                            sync_dirty = 1,
+                            sync_error = ''
                         "#,
                         params![
                             card.id,
@@ -2258,7 +2303,8 @@ impl StorageDb {
                     source = ?1, origin = ?2, pinned = ?3, updated_at = ?4, deleted_at = NULL,
                     revision = ?5, device_id = ?6, red = ?7, black = ?8, event = ?9, date = ?10,
                     result = ?11, start_fen = ?12, moves_uci = ?13, ply_count = ?14,
-                    headers_json = ?15, review_json = ?16, tree_json = ?17
+                    headers_json = ?15, review_json = ?16, tree_json = ?17,
+                    sync_dirty = 1, sync_error = ''
                 WHERE id = ?18
                 "#,
                 params![
@@ -2816,19 +2862,21 @@ struct NewGameRow<'a> {
     tree_json: Option<&'a str>,
 }
 
-struct PgnColumns {
-    red: String,
-    black: String,
-    event: String,
-    date: String,
-    result: String,
-    start_fen: String,
-    moves_uci: String,
-    ply_count: i64,
-    headers: BTreeMap<String, String>,
+pub(crate) type GameColumns = PgnColumns;
+
+pub(crate) struct PgnColumns {
+    pub(crate) red: String,
+    pub(crate) black: String,
+    pub(crate) event: String,
+    pub(crate) date: String,
+    pub(crate) result: String,
+    pub(crate) start_fen: String,
+    pub(crate) moves_uci: String,
+    pub(crate) ply_count: i64,
+    pub(crate) headers: BTreeMap<String, String>,
 }
 
-fn game_from_pgn(g: &Game) -> PgnColumns {
+pub(crate) fn game_from_pgn(g: &Game) -> PgnColumns {
     let red = g.header("Red").unwrap_or("").to_string();
     let black = g.header("Black").unwrap_or("").to_string();
     let event = g.header("Event").unwrap_or("").to_string();
@@ -2907,15 +2955,15 @@ fn today_pgn_date() -> String {
     format!("{y:04}.{m:02}.{d:02}")
 }
 
-fn parse_headers_json(raw: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_headers_json(raw: &str) -> BTreeMap<String, String> {
     serde_json::from_str::<BTreeMap<String, String>>(raw).unwrap_or_default()
 }
 
-fn headers_to_json(headers: &BTreeMap<String, String>) -> String {
+pub(crate) fn headers_to_json(headers: &BTreeMap<String, String>) -> String {
     serde_json::to_string(headers).unwrap_or_else(|_| "{}".into())
 }
 
-fn merge_column_headers(
+pub(crate) fn merge_column_headers(
     mut headers: BTreeMap<String, String>,
     red: &str,
     black: &str,
@@ -3533,5 +3581,228 @@ mod tests {
         assert_eq!(db.list_mistake_cards().unwrap().len(), 1);
         db.replace_mistake_cards(&[]).unwrap();
         assert!(db.list_mistake_cards().unwrap().is_empty());
+    }
+
+    #[test]
+    fn schema_v6_cloud_sync_roundtrip_history_exclusion_and_no_echo() {
+        use xq_sync_proto::{
+            EntityType, GamePayloadV1, MutationOp, MutationResult, MutationStatus, SyncRecord,
+        };
+
+        let path = unique_temp_path("cloud_v6");
+        let db = StorageDb::open(&path).unwrap();
+
+        let ver: i64 = db
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 6);
+
+        // sync_meta CRUD
+        assert_eq!(db.get_sync_meta("cloud.cursor").unwrap(), None);
+        db.set_sync_meta("cloud.cursor", "42").unwrap();
+        assert_eq!(
+            db.get_sync_meta("cloud.cursor").unwrap().as_deref(),
+            Some("42")
+        );
+        db.delete_sync_meta("cloud.cursor").unwrap();
+        assert_eq!(db.get_sync_meta("cloud.cursor").unwrap(), None);
+
+        // History game is excluded from cloud sync counts and mutations.
+        db.upsert_game(GameUpsert {
+            id: None,
+            uuid: None,
+            source: "history".into(),
+            origin: "played".into(),
+            pinned: Some(false),
+            red: Some("A".into()),
+            black: Some("B".into()),
+            event: None,
+            date: None,
+            result: None,
+            start_fen: None,
+            moves_uci: vec!["h2e2".into()],
+            headers: None,
+            review_json: None,
+            tree_json: None,
+        })
+        .unwrap();
+        assert_eq!(db.cloud_count_local_library_games().unwrap(), 0);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+        assert!(db.cloud_collect_dirty_mutations(50).unwrap().is_empty());
+
+        // Add library game + folder + bookmark + mistake card -> 4 dirty mutations.
+        let lib_game = db
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: None,
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(true),
+                red: Some("许银川".into()),
+                black: Some("吕钦".into()),
+                event: Some("五羊杯".into()),
+                date: Some("2026.11.21".into()),
+                result: Some("1-0".into()),
+                start_fen: None,
+                moves_uci: vec!["h2e2".into(), "h9g7".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+        let _folder = db.upsert_folder("f_sync", "中炮研究").unwrap();
+        let _bm = db
+            .upsert_bookmark(BookmarkUpsert {
+                uuid: None,
+                entity_type: "position".into(),
+                target_ref: "fen_ref_1".into(),
+                fen: Some(START_FEN.into()),
+                title: Some("中炮开局".into()),
+                folder: Some("f_sync".into()),
+                tags: Some(vec!["开局".into()]),
+                note: Some("常用布局".into()),
+            })
+            .unwrap();
+        db.replace_mistake_cards(&[MistakeCardUpsert {
+            id: "mc_sync_1".into(),
+            payload_json: serde_json::json!({
+                "id": "mc_sync_1",
+                "fen": START_FEN,
+                "badMoveUci": "a0a1",
+                "bestMoveUci": "h2e2",
+                "lossCp": 240,
+                "createdAt": 1760000000000i64
+            })
+            .to_string(),
+        }])
+        .unwrap();
+
+        assert_eq!(db.cloud_count_local_library_games().unwrap(), 1);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 4);
+
+        let dirty = db.cloud_collect_dirty_mutations(10).unwrap();
+        assert_eq!(dirty.len(), 4);
+        let game_mut = dirty
+            .iter()
+            .find(|m| m.entity_type == EntityType::Game)
+            .expect("game mutation present");
+        assert_eq!(game_mut.entity_id, lib_game.uuid);
+        assert_eq!(game_mut.op, MutationOp::Upsert);
+
+        // Apply push results: mark all Applied -> sync_dirty drops to 0.
+        let push_results: Vec<MutationResult> = dirty
+            .iter()
+            .enumerate()
+            .map(|(i, m)| MutationResult {
+                mutation_id: m.mutation_id,
+                entity_type: m.entity_type,
+                entity_id: m.entity_id.clone(),
+                status: MutationStatus::Applied,
+                server_version: Some((i + 10) as i64),
+                record: None,
+                conflict_record: None,
+                existing_entity_id: None,
+                dropped_fields: Vec::new(),
+                error_code: None,
+                error_detail: None,
+            })
+            .collect();
+        let stats = db.cloud_apply_push_results(&push_results).unwrap();
+        assert_eq!(stats.applied, 4);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+
+        // Quota rejection records sync_error and clears sync_dirty until edited again.
+        db.upsert_game(GameUpsert {
+            id: Some(lib_game.id),
+            uuid: None,
+            source: "library".into(),
+            origin: "user".into(),
+            pinned: Some(true),
+            red: Some("许银川".into()),
+            black: Some("吕钦".into()),
+            event: Some("五羊杯（修订）".into()),
+            date: None,
+            result: None,
+            start_fen: None,
+            moves_uci: vec!["h2e2".into(), "h9g7".into(), "b0c2".into()],
+            headers: None,
+            review_json: None,
+            tree_json: None,
+        })
+        .unwrap();
+        assert_eq!(db.cloud_count_dirty().unwrap(), 1);
+        let dirty2 = db.cloud_collect_dirty_mutations(10).unwrap();
+        let rej_stats = db
+            .cloud_apply_push_results(&[MutationResult {
+                mutation_id: dirty2[0].mutation_id,
+                entity_type: EntityType::Game,
+                entity_id: lib_game.uuid.clone(),
+                status: MutationStatus::Rejected,
+                server_version: None,
+                record: None,
+                conflict_record: None,
+                existing_entity_id: None,
+                dropped_fields: Vec::new(),
+                error_code: Some("quota_exceeded".into()),
+                error_detail: Some("limit reached".into()),
+            }])
+            .unwrap();
+        assert_eq!(rej_stats.quota_rejected, 1);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+
+        // Pulling a mobile game with source="study" stores it in library with origin="study" and sync_dirty=0 (no echo).
+        let mobile_payload = GamePayloadV1 {
+            pgn: "[Event \"手机复盘\"]\n[Red \"红方\"]\n[Black \"黑方\"]\n\n1. H2-E2 H9-G7 *"
+                .into(),
+            title: Some("手机复盘".into()),
+            fingerprint: "abc123def456".into(),
+            source: "study".into(),
+            pinned: false,
+            folder_ids: Vec::new(),
+            tags: Vec::new(),
+            created_at: 1760000001000,
+            review: None,
+            conflict_of: None,
+            ext: Default::default(),
+        };
+        let pull_stats = db
+            .cloud_apply_pulled_records(&[SyncRecord {
+                entity_type: EntityType::Game,
+                entity_id: "mob_game_1".into(),
+                server_version: 21,
+                schema_version: 1,
+                deleted: false,
+                client_updated_at: 1760000002000,
+                device_id: "weapp_dev_1".into(),
+                payload: Some(serde_json::to_value(mobile_payload).unwrap()),
+                payload_hash: None,
+                payload_bytes: 0,
+                fingerprint: Some("abc123def456".into()),
+            }])
+            .unwrap();
+        assert_eq!(pull_stats.applied, 1);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+
+        let all_lib = db
+            .list_games(Some(GamesListFilter {
+                source: Some("library".into()),
+                ..Default::default()
+            }))
+            .unwrap();
+        let mob_rec = all_lib
+            .iter()
+            .find(|g| g.uuid == "mob_game_1")
+            .expect("pulled mobile game present in library");
+        assert_eq!(mob_rec.source, "library");
+        assert_eq!(mob_rec.origin, "study");
+
+        // Mark all dirty then clear sync state checks.
+        assert!(db.cloud_mark_all_dirty().unwrap() >= 2);
+        assert!(db.cloud_count_dirty().unwrap() >= 2);
+        db.cloud_clear_sync_state().unwrap();
+
+        let _ = std::fs::remove_file(path);
     }
 }

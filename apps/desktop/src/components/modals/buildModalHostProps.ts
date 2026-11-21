@@ -5,6 +5,7 @@ import type { useEngineController } from '../../hooks/useEngineController';
 import type { useGameReviewController } from '../../hooks/useGameReviewController';
 import type { useLibraryController } from '../../hooks/useLibraryController';
 import type { useOpeningAndMistakesController } from '../../hooks/useOpeningAndMistakesController';
+import type { CloudSyncController } from '../../hooks/useCloudSyncController';
 import { startFenFromSession } from '../../sessionLoad';
 import type {
   ActiveModalId,
@@ -59,6 +60,7 @@ export interface BuildModalHostArgs {
   gameplay: ReturnType<typeof useBoardGameplayController>;
   link: ReturnType<typeof useLinkController>;
   review: ReturnType<typeof useGameReviewController>;
+  cloud: CloudSyncController;
   onClose: () => void;
   onOpenModal: (
     id: ActiveModalId,
@@ -224,5 +226,10 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onToggleLiveAnalysis: a.onToggleLiveAnalysis,
     onStartGameReview: a.review.openGameReviewAndStart,
     onAnalyzeThisGame: a.onAnalyzeThisGame,
+    cloud: a.cloud,
+    showCloudNudge: a.cloud.shouldShowLibraryNudge,
+    localLibraryGameCount: a.cloud.status?.localLibraryCount ?? a.lib.libraryGames.length,
+    onOpenCloudAccountModal: () => a.onOpenModal('account'),
+    onDismissCloudNudge: a.cloud.dismissNudge,
   };
 }

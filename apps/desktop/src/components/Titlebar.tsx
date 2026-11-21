@@ -1,12 +1,14 @@
 import React from 'react';
 import {
   BookOpen,
+  Cloud,
   Command,
   Eye,
   FileCode2,
   Link2,
   Moon,
-  SlidersHorizontal,
+  RefreshCw,
+  Settings,
   Sun,
   Volume2,
   VolumeX,
@@ -24,6 +26,9 @@ interface TitlebarProps {
   isConnected?: boolean;
   unreadConnectCount?: number;
   libraryCount?: number;
+  cloudSignedIn?: boolean;
+  cloudSyncing?: boolean;
+  cloudNickname?: string;
   onChangeWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (modal: ActiveModalId) => void;
   onToggleSound: () => void;
@@ -37,6 +42,9 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   isConnected = false,
   unreadConnectCount = 0,
   libraryCount = 0,
+  cloudSignedIn = false,
+  cloudSyncing = false,
+  cloudNickname,
   onChangeWorkspace,
   onOpenModal,
   onToggleSound,
@@ -93,7 +101,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
         })}
       </nav>
 
-      {/* Zone 3: 桌面右侧资源弹窗与系统工具（不设假登录/云同步按钮） */}
+      {/* Zone 3: 桌面右侧资源弹窗、可选云同步与系统工具 */}
       <div className="flex items-center gap-1 lg:gap-1.5 flex-wrap justify-end min-w-0">
         <button
           type="button"
@@ -184,11 +192,35 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
 
         <button
           type="button"
+          onClick={() => onOpenModal('account')}
+          title={
+            cloudSignedIn
+              ? `账号与云同步：${cloudNickname || '已登录'}${cloudSyncing ? '（同步中…）' : ''}`
+              : '登录并跨端同步棋谱（可选）'
+          }
+          className="relative p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
+        >
+          {cloudSyncing ? (
+            <RefreshCw className="w-4 h-4 text-[var(--xq-accent-jade)] animate-spin" />
+          ) : (
+            <Cloud
+              className={`w-4 h-4 ${
+                cloudSignedIn ? 'text-[var(--xq-accent-jade)]' : 'opacity-80'
+              }`}
+            />
+          )}
+          {cloudSignedIn && !cloudSyncing && (
+            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)]" />
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => onOpenModal('settings')}
           title="外观、引擎与关于设置"
           className="p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
         >
-          <SlidersHorizontal className="w-4 h-4 opacity-85" />
+          <Settings className="w-4 h-4 opacity-85" />
         </button>
       </div>
     </header>

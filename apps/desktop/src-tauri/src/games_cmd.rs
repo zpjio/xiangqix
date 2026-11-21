@@ -49,7 +49,7 @@ fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(data.join("games.sqlite"))
 }
 
-fn with_db<F, T>(app: &AppHandle, state: &GamesState, f: F) -> Result<T, String>
+pub(crate) fn with_db<F, T>(app: &AppHandle, state: &GamesState, f: F) -> Result<T, String>
 where
     F: FnOnce(&StorageDb) -> Result<T, String>,
 {

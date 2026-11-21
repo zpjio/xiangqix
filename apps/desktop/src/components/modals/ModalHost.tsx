@@ -6,6 +6,7 @@ import type { EngineSettingsModalProps } from './EngineSettingsModal';
 import type { GameLibraryModalProps } from './GameLibraryModal';
 import type { GameMetadataModalProps } from './GameMetadataModal';
 import type { ImportExportModalProps } from './ImportExportModal';
+import type { AccountSyncModalProps } from './AccountSyncModal';
 
 const CommandPaletteModal = React.lazy(() =>
   import('./CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
@@ -25,6 +26,9 @@ const GameMetadataModal = React.lazy(() =>
 const ImportExportModal = React.lazy(() =>
   import('./ImportExportModal').then((m) => ({ default: m.ImportExportModal })),
 );
+const AccountSyncModal = React.lazy(() =>
+  import('./AccountSyncModal').then((m) => ({ default: m.AccountSyncModal })),
+);
 
 export type ModalHostProps = {
   activeModal: ActiveModalId;
@@ -34,6 +38,7 @@ export type ModalHostProps = {
   ImportExportModalProps &
   LinkModalProps &
   GameMetadataModalProps &
+  AccountSyncModalProps &
   EngineSettingsModalProps;
 
 export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
@@ -67,6 +72,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
           {activeModal === 'fen-pgn' && <ImportExportModal {...props} />}
           {activeModal === 'link' && <LinkModal {...props} />}
           {activeModal === 'game-info' && <GameMetadataModal {...props} />}
+          {activeModal === 'account' && <AccountSyncModal {...props} />}
           {activeModal === 'settings' && <EngineSettingsModal {...props} />}
         </React.Suspense>
       </div>
