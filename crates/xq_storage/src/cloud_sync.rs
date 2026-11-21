@@ -1,6 +1,6 @@
 //! Cloud delta-sync bridge between desktop SQLite (`StorageDb`) and `xq_sync_proto`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -14,7 +14,10 @@ use xq_sync_proto::{
     MutationStatus, SyncRecord,
 };
 
-use crate::{headers_to_json, merge_column_headers, parse_headers_json, GameColumns, StorageDb};
+use crate::{
+    game_from_pgn, generate_uuid_v4, headers_to_json, merge_column_headers, parse_headers_json,
+    GameColumns, NewGameRow, StorageDb,
+};
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1412,4 +1415,243 @@ fn mistake_payload_to_desktop_json(
         "deletedAt": null,
     });
     serde_json::to_string(&obj).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CloudPackGameInput {
+    pub pgn: String,
+    pub title: String,
+    pub red_player: String,
+    pub black_player: String,
+    pub event: String,
+    pub game_date: String,
+    pub result: String,
+    pub opening_tag: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPackImportSummary {
+    pub folder_id: String,
+    pub imported: usize,
+    pub skipped_duplicates: usize,
+}
+
+impl StorageDb {
+    /// Imports official cloud curated pack games into a dedicated custom folder (`pack:{slug}`),
+    /// deduplicating against existing active library games via `game_fingerprint`.
+    pub fn import_cloud_pack_games(
+        &self,
+        pack_slug: &str,
+        pack_title: &str,
+        pack_version: i64,
+        pack_tags: &[String],
+        games: &[CloudPackGameInput],
+    ) -> Result<CloudPackImportSummary, String> {
+        let slug = pack_slug.trim();
+        let title = pack_title.trim();
+        if slug.is_empty() || title.is_empty() {
+            return Err("云端谱包 slug 与标题不能为空".into());
+        }
+
+        let folder_id = format!("pack:{slug}");
+        let folder_name = format!("云谱 · {title}");
+        self.upsert_folder(&folder_id, &folder_name)?;
+
+        self.with_savepoint("sp_import_cloud_pack", || {
+            let device_id = self.ensure_device_id()?;
+            let mut existing_fps: HashSet<String> = HashSet::new();
+            {
+                let mut stmt = self
+                    .conn
+                    .prepare(
+                        "SELECT start_fen, moves_uci FROM games WHERE source = 'library' AND deleted_at IS NULL",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                for row in rows {
+                    let (fen, uci) = row.map_err(|e| e.to_string())?;
+                    let mv_refs: Vec<&str> = uci.split_whitespace().collect();
+                    existing_fps.insert(game_fingerprint(&fen, &mv_refs));
+                }
+            }
+
+            let mut imported = 0usize;
+            let mut skipped_duplicates = 0usize;
+
+            for item in games {
+                let trees = match MoveTree::parse_multi(&item.pgn) {
+                    Ok(t) if !t.is_empty() => t,
+                    _ => continue,
+                };
+                for tree in &trees {
+                    let g = tree.to_game();
+                    let cols = game_from_pgn(&g);
+                    if cols.ply_count == 0 {
+                        continue;
+                    }
+                    let mv_refs: Vec<&str> = cols.moves_uci.split_whitespace().collect();
+                    let fp = game_fingerprint(&cols.start_fen, &mv_refs);
+                    if existing_fps.contains(&fp) {
+                        skipped_duplicates += 1;
+                        continue;
+                    }
+
+                    let red = if !cols.red.trim().is_empty() {
+                        cols.red
+                    } else if !item.red_player.trim().is_empty() {
+                        item.red_player.trim().to_string()
+                    } else {
+                        "红方".to_string()
+                    };
+                    let black = if !cols.black.trim().is_empty() {
+                        cols.black
+                    } else if !item.black_player.trim().is_empty() {
+                        item.black_player.trim().to_string()
+                    } else {
+                        "黑方".to_string()
+                    };
+                    let event = if !cols.event.trim().is_empty() && cols.event.trim() != "?" {
+                        cols.event
+                    } else if !item.event.trim().is_empty() {
+                        item.event.trim().to_string()
+                    } else {
+                        item.title.trim().to_string()
+                    };
+                    let date = if !cols.date.trim().is_empty() {
+                        cols.date
+                    } else if !item.game_date.trim().is_empty() {
+                        item.game_date.trim().to_string()
+                    } else {
+                        String::new()
+                    };
+                    let result = if !cols.result.trim().is_empty() && cols.result.trim() != "*" {
+                        cols.result
+                    } else if !item.result.trim().is_empty() {
+                        item.result.trim().to_string()
+                    } else {
+                        "*".to_string()
+                    };
+
+                    let mut headers = merge_column_headers(
+                        cols.headers,
+                        &red,
+                        &black,
+                        &event,
+                        &date,
+                        &result,
+                        &cols.start_fen,
+                    );
+                    if !item.opening_tag.trim().is_empty() && !headers.contains_key("Opening") {
+                        headers.insert("Opening".to_string(), item.opening_tag.trim().to_string());
+                    }
+                    headers.insert(
+                        "X-XiangqiX-Folders".to_string(),
+                        serde_json::to_string(&vec![folder_id.clone()])
+                            .unwrap_or_else(|_| "[]".to_string()),
+                    );
+
+                    let mut merged_tags: Vec<String> = vec!["云端精选".to_string()];
+                    for t in pack_tags.iter().chain(item.tags.iter()) {
+                        let clean = t.trim();
+                        if !clean.is_empty() && !merged_tags.iter().any(|x| x == clean) {
+                            merged_tags.push(clean.to_string());
+                        }
+                    }
+                    headers.insert(
+                        "X-XiangqiX-Tags".to_string(),
+                        serde_json::to_string(&merged_tags).unwrap_or_else(|_| "[]".to_string()),
+                    );
+
+                    let headers_json = headers_to_json(&headers);
+                    let tree_json_owned = if tree.has_rich_annotations() {
+                        Some(serde_json::to_string(tree).map_err(|e| e.to_string())?)
+                    } else {
+                        None
+                    };
+                    let uuid = generate_uuid_v4(&self.conn)?;
+                    let rev = self.next_revision()?;
+                    self.insert_game_row(&NewGameRow {
+                        uuid: &uuid,
+                        revision: rev,
+                        device_id: &device_id,
+                        source: "library",
+                        origin: "cloud_pack",
+                        pinned: false,
+                        red: &red,
+                        black: &black,
+                        event: &event,
+                        date: &date,
+                        result: &result,
+                        start_fen: &cols.start_fen,
+                        moves_uci: &cols.moves_uci,
+                        ply_count: cols.ply_count,
+                        headers_json: &headers_json,
+                        review_json: "",
+                        tree_json: tree_json_owned.as_deref(),
+                    })?;
+                    existing_fps.insert(fp);
+                    imported += 1;
+                }
+            }
+
+            self.set_sync_meta(
+                &format!("content.pack_ver.{slug}"),
+                &pack_version.to_string(),
+            )?;
+
+            Ok(CloudPackImportSummary {
+                folder_id,
+                imported,
+                skipped_duplicates,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod content_pack_tests {
+    use super::*;
+
+    #[test]
+    fn import_cloud_pack_games_is_idempotent_and_links_folder() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let games = vec![CloudPackGameInput {
+            pgn: "[Event \"橘中秘顺炮\"]\n[Red \"橘中秘\"]\n[Black \"古谱\"]\n[Result \"1-0\"]\n\n1. h2e2 h9g7 2. h0g2 1-0".into(),
+            title: "橘中秘顺炮".into(),
+            red_player: "橘中秘".into(),
+            black_player: "古谱".into(),
+            event: "《橘中秘》".into(),
+            game_date: "1632-01-01".into(),
+            result: "1-0".into(),
+            opening_tag: "顺炮".into(),
+            tags: vec!["顺炮".into()],
+        }];
+
+        let first = db
+            .import_cloud_pack_games("ancient-vol1", "古谱精编", 1, &["古谱".into()], &games)
+            .unwrap();
+        assert_eq!(first.folder_id, "pack:ancient-vol1");
+        assert_eq!(first.imported, 1);
+        assert_eq!(first.skipped_duplicates, 0);
+        assert_eq!(
+            db.get_sync_meta("content.pack_ver.ancient-vol1")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let folders = db.list_folders().unwrap();
+        assert!(folders.iter().any(|f| f.id == "pack:ancient-vol1"));
+
+        let second = db
+            .import_cloud_pack_games("ancient-vol1", "古谱精编", 2, &["古谱".into()], &games)
+            .unwrap();
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.skipped_duplicates, 1);
+        assert_eq!(db.cloud_count_local_library_games().unwrap(), 1);
+    }
 }

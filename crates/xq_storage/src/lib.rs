@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use xq_pgn::{Game, MoveTree, PgnDialect};
 use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
-pub use cloud_sync::CloudSyncApplyStats;
+pub use cloud_sync::{CloudPackGameInput, CloudPackImportSummary, CloudSyncApplyStats};
 
 pub const HISTORY_CAP: usize = 200;
 pub const SCHEMA_VERSION: i64 = 6;
@@ -2197,7 +2197,7 @@ impl StorageDb {
         })
     }
 
-    fn insert_game_row(&self, row: &NewGameRow<'_>) -> Result<i64, String> {
+    pub(crate) fn insert_game_row(&self, row: &NewGameRow<'_>) -> Result<i64, String> {
         let ts = now_secs();
         self.conn
             .execute(
@@ -2842,24 +2842,24 @@ fn extract_indexed_positions(
     out
 }
 
-struct NewGameRow<'a> {
-    uuid: &'a str,
-    revision: i64,
-    device_id: &'a str,
-    source: &'a str,
-    origin: &'a str,
-    pinned: bool,
-    red: &'a str,
-    black: &'a str,
-    event: &'a str,
-    date: &'a str,
-    result: &'a str,
-    start_fen: &'a str,
-    moves_uci: &'a str,
-    ply_count: i64,
-    headers_json: &'a str,
-    review_json: &'a str,
-    tree_json: Option<&'a str>,
+pub(crate) struct NewGameRow<'a> {
+    pub(crate) uuid: &'a str,
+    pub(crate) revision: i64,
+    pub(crate) device_id: &'a str,
+    pub(crate) source: &'a str,
+    pub(crate) origin: &'a str,
+    pub(crate) pinned: bool,
+    pub(crate) red: &'a str,
+    pub(crate) black: &'a str,
+    pub(crate) event: &'a str,
+    pub(crate) date: &'a str,
+    pub(crate) result: &'a str,
+    pub(crate) start_fen: &'a str,
+    pub(crate) moves_uci: &'a str,
+    pub(crate) ply_count: i64,
+    pub(crate) headers_json: &'a str,
+    pub(crate) review_json: &'a str,
+    pub(crate) tree_json: Option<&'a str>,
 }
 
 pub(crate) type GameColumns = PgnColumns;
@@ -2917,7 +2917,7 @@ pub(crate) fn game_from_pgn(g: &Game) -> PgnColumns {
     }
 }
 
-fn generate_uuid_v4(conn: &Connection) -> Result<String, String> {
+pub(crate) fn generate_uuid_v4(conn: &Connection) -> Result<String, String> {
     let mut b: Vec<u8> = conn
         .query_row("SELECT randomblob(16)", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;

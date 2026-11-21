@@ -195,3 +195,46 @@ export async function cloudRedeemCode(code: string): Promise<CloudRedeemResult> 
 export async function cloudLogout(allDevices = false): Promise<void> {
   await invoke<void>('cloud_logout', { allDevices });
 }
+
+export interface CloudContentPackSummary {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: string;
+  tier: 'free' | 'member' | string;
+  version: number;
+  tags: string[];
+  gameCount: number;
+  publishedAt?: number | null;
+  updatedAt: number;
+  entitled: boolean;
+  installedVersion?: number | null;
+  hasUpdate: boolean;
+}
+
+export interface CloudContentPackList {
+  packs: CloudContentPackSummary[];
+  latestVersion: number;
+  serverTimeMs: number;
+}
+
+export interface CloudContentPackDownloadReport {
+  packSlug: string;
+  packTitle: string;
+  packVersion: number;
+  folderId: string;
+  imported: number;
+  skippedDuplicates: number;
+}
+
+export async function cloudListContentPacks(): Promise<CloudContentPackList> {
+  return await invoke<CloudContentPackList>('cloud_list_content_packs');
+}
+
+export async function cloudDownloadContentPack(
+  packKey: string,
+): Promise<CloudContentPackDownloadReport> {
+  return await invoke<CloudContentPackDownloadReport>('cloud_download_content_pack', { packKey });
+}

@@ -11,6 +11,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
+use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
     AuthResponse, DevicesResponse, EmailSendRequest, EmailVerifyRequest, EntitlementsResponse,
     LogoutRequest, MetaResponse, MutationOp, Platform, ProblemDetails, PullResponse, PushRequest,
@@ -410,6 +411,24 @@ fn authorized_json<B: Serialize, R: DeserializeOwned>(
         }
         Err(err) => Err(err.message),
     }
+}
+
+fn optional_auth_get_json<R: DeserializeOwned>(ctx: CloudCtx<'_>, path: &str) -> Result<R, String> {
+    if TokenVault::load(ctx.app).is_some() {
+        match authorized_json::<(), R>(ctx, Method::GET, path, None) {
+            Ok(v) => return Ok(v),
+            Err(err) => {
+                // Only fall back to anonymous GET if tokens vanished/expired cleanly;
+                // propagate explicit server permission or network errors.
+                if TokenVault::load(ctx.app).is_some() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    let url = format!("{}{path}", ctx.api_base);
+    send_json_request::<(), R>(&ctx.cloud_state.http, Method::GET, &url, None, None)
+        .map_err(|e| e.message)
 }
 
 fn authorized_empty<B: Serialize>(
@@ -1066,6 +1085,217 @@ fn run_sync_blocking(
         Err(msg) => set_last_error(cloud_state, Some(msg.clone())),
     }
     result
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerPackSummary {
+    id: String,
+    slug: String,
+    title: String,
+    subtitle: String,
+    description: String,
+    category: String,
+    tier: String,
+    version: i64,
+    #[serde(default)]
+    tags: Vec<String>,
+    game_count: i32,
+    published_at: Option<i64>,
+    updated_at: i64,
+    entitled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerPackListResponse {
+    packs: Vec<ServerPackSummary>,
+    latest_version: i64,
+    server_time_ms: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerPackGame {
+    title: String,
+    red_player: String,
+    black_player: String,
+    event: String,
+    game_date: String,
+    result: String,
+    opening_tag: String,
+    pgn: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerPackGamesResponse {
+    pack: ServerPackSummary,
+    games: Vec<ServerPackGame>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudContentPackSummaryDto {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    pub category: String,
+    pub tier: String,
+    pub version: i64,
+    pub tags: Vec<String>,
+    pub game_count: i32,
+    pub published_at: Option<i64>,
+    pub updated_at: i64,
+    pub entitled: bool,
+    pub installed_version: Option<i64>,
+    pub has_update: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudContentPackListDto {
+    pub packs: Vec<CloudContentPackSummaryDto>,
+    pub latest_version: i64,
+    pub server_time_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudContentPackDownloadReportDto {
+    pub pack_slug: String,
+    pub pack_title: String,
+    pub pack_version: i64,
+    pub folder_id: String,
+    pub imported: usize,
+    pub skipped_duplicates: usize,
+}
+
+#[tauri::command]
+pub async fn cloud_list_content_packs(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+) -> Result<CloudContentPackListDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let resp: ServerPackListResponse = optional_auth_get_json(ctx, "/v1/content/packs")?;
+
+        let packs = with_db(&app, &games_state, |db| {
+            let mut out = Vec::with_capacity(resp.packs.len());
+            for p in resp.packs {
+                let installed_version = db
+                    .get_sync_meta(&format!("content.pack_ver.{}", p.slug))?
+                    .and_then(|s| s.parse::<i64>().ok());
+                let has_update = installed_version.is_some_and(|v| v < p.version);
+                out.push(CloudContentPackSummaryDto {
+                    id: p.id,
+                    slug: p.slug,
+                    title: p.title,
+                    subtitle: p.subtitle,
+                    description: p.description,
+                    category: p.category,
+                    tier: p.tier,
+                    version: p.version,
+                    tags: p.tags,
+                    game_count: p.game_count,
+                    published_at: p.published_at,
+                    updated_at: p.updated_at,
+                    entitled: p.entitled,
+                    installed_version,
+                    has_update,
+                });
+            }
+            Ok(out)
+        })?;
+
+        Ok(CloudContentPackListDto {
+            packs,
+            latest_version: resp.latest_version,
+            server_time_ms: resp.server_time_ms,
+        })
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_download_content_pack(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    pack_key: String,
+) -> Result<CloudContentPackDownloadReportDto, String> {
+    let clean_key = pack_key.trim().to_string();
+    if clean_key.is_empty() {
+        return Err("专题谱包标识不能为空".to_string());
+    }
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let path = format!("/v1/content/packs/{clean_key}/games");
+        let resp: ServerPackGamesResponse = optional_auth_get_json(ctx, &path)?;
+
+        let inputs: Vec<CloudPackGameInput> = resp
+            .games
+            .into_iter()
+            .map(|g| CloudPackGameInput {
+                pgn: g.pgn,
+                title: g.title,
+                red_player: g.red_player,
+                black_player: g.black_player,
+                event: g.event,
+                game_date: g.game_date,
+                result: g.result,
+                opening_tag: g.opening_tag,
+                tags: g.tags,
+            })
+            .collect();
+
+        let summary = with_db(&app, &games_state, |db| {
+            db.import_cloud_pack_games(
+                &resp.pack.slug,
+                &resp.pack.title,
+                resp.pack.version,
+                &resp.pack.tags,
+                &inputs,
+            )
+        })?;
+
+        Ok(CloudContentPackDownloadReportDto {
+            pack_slug: resp.pack.slug,
+            pack_title: resp.pack.title,
+            pack_version: resp.pack.version,
+            folder_id: summary.folder_id,
+            imported: summary.imported,
+            skipped_duplicates: summary.skipped_duplicates,
+        })
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[cfg(test)]

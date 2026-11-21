@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  Cloud,
   Database,
   Download,
   Edit3,
@@ -11,7 +12,9 @@ import {
   FolderOpen,
   FolderPlus,
   GitMerge,
+  Lock,
   Play,
+  RefreshCw,
   Search,
   Star,
   Tag,
@@ -20,6 +23,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  type CloudContentPackSummary,
+  cloudDownloadContentPack,
+  cloudListContentPacks,
+} from '../../cloudBridge';
 import type {
   BatchImportOutcome,
   LibraryBackupImportStrategy,
@@ -165,6 +173,10 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   const [isBatchImporting, setIsBatchImporting] = useState(false);
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [bookmarkFilter, setBookmarkFilter] = useState<'all' | BookmarkEntityType>('all');
+  const [cloudPacks, setCloudPacks] = useState<CloudContentPackSummary[]>([]);
+  const [cloudPacksLoading, setCloudPacksLoading] = useState(false);
+  const [cloudPacksError, setCloudPacksError] = useState<string | null>(null);
+  const [downloadingPackSlug, setDownloadingPackSlug] = useState<string | null>(null);
   const [dataMenuOpen, setDataMenuOpen] = useState(false);
   const dataMenuRef = useRef<HTMLDivElement | null>(null);
   const restoreBackupInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,6 +213,26 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
       active = false;
     };
   }, []);
+
+  const refreshCloudPacks = useCallback(async () => {
+    if (!inTauri) return;
+    setCloudPacksLoading(true);
+    setCloudPacksError(null);
+    try {
+      const res = await cloudListContentPacks();
+      setCloudPacks(res.packs);
+    } catch (err) {
+      setCloudPacksError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCloudPacksLoading(false);
+    }
+  }, [inTauri]);
+
+  useEffect(() => {
+    if (libCategory === 'cloud-packs') {
+      void refreshCloudPacks();
+    }
+  }, [libCategory, refreshCloudPacks]);
 
   const timersRef = useRef<number[]>([]);
   useEffect(() => {
@@ -402,7 +434,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   }, [positionSearchActive, libCategory, filteredPositionHits, selectedPreviewGameId]);
 
   const activePreviewGame = useMemo(() => {
-    if (libCategory === 'mistakes') return null;
+    if (libCategory === 'mistakes' || libCategory === 'cloud-packs') return null;
     if (positionSearchActive) return activePreviewHit?.game || null;
     return (
       filteredLibrary.find((g) => g.id === selectedPreviewGameId) || filteredLibrary[0] || null
@@ -864,6 +896,25 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   {bookmarks.length}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => setLibCategory('cloud-packs')}
+                className={`w-full px-2.5 py-1.5 rounded-md text-left text-[0.8125rem] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  libCategory === 'cloud-packs'
+                    ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'xq-text-secondary hover:bg-[var(--xq-bg-hover)] hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <span className="truncate flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                  <span className="truncate">云端精选谱包</span>
+                </span>
+                {cloudPacks.length > 0 && (
+                  <span className="font-mono-tabular text-xs xq-text-muted shrink-0">
+                    {cloudPacks.length}
+                  </span>
+                )}
+              </button>
             </div>
 
             <div className="pt-2 border-t xq-border space-y-1">
@@ -1282,6 +1333,221 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                         </div>
                       </div>
                     ))
+                )}
+              </div>
+            </>
+          ) : libCategory === 'cloud-packs' ? (
+            <>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="text-[0.8125rem] font-semibold xq-text-primary flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                    <span>云端精选谱包</span>
+                  </div>
+                  <p className="text-[11px] xq-text-muted mt-0.5">
+                    按需拉取官方专题谱包至本地 SQLite 棋谱库（指纹自动去重，下载后永久离线可看）
+                  </p>
+                </div>
+                {inTauri && (
+                  <button
+                    type="button"
+                    disabled={cloudPacksLoading}
+                    onClick={() => void refreshCloudPacks()}
+                    className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${cloudPacksLoading ? 'animate-spin' : ''}`} />
+                    <span>{cloudPacksLoading ? '刷新中' : '刷新目录'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto no-scrollbar space-y-2">
+                {!inTauri ? (
+                  <div className="py-10 text-center text-xs xq-text-muted">
+                    云端专题谱包按需拉取需在象棋X 桌面客户端运行后使用。
+                  </div>
+                ) : cloudPacksError ? (
+                  <div className="p-3 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-2 text-xs">
+                    <div className="text-[var(--xq-accent-crimson)] font-medium">
+                      暂未连接到云端谱库服务
+                    </div>
+                    <div className="xq-text-muted break-all">{cloudPacksError}</div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshCloudPacks()}
+                      className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer"
+                    >
+                      重试连接
+                    </button>
+                  </div>
+                ) : cloudPacksLoading && cloudPacks.length === 0 ? (
+                  <div className="py-10 text-center text-xs xq-text-muted">
+                    正在获取官方精选谱包目录…
+                  </div>
+                ) : cloudPacks.length === 0 ? (
+                  <div className="py-10 text-center text-xs xq-text-muted">
+                    云端暂无已发布的官方精选谱包，内置 44 局经典棋谱已全部可离线使用。
+                  </div>
+                ) : (
+                  cloudPacks.map((pack) => {
+                    const isDownloading = downloadingPackSlug === pack.slug;
+                    return (
+                      <div
+                        key={pack.id}
+                        className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[0.8125rem] font-semibold xq-text-primary flex items-center gap-1.5 flex-wrap">
+                              <span>{pack.title}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                  pack.tier === 'member'
+                                    ? 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
+                                    : 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                                }`}
+                              >
+                                {pack.tier === 'member' ? '会员专享' : '免费开放'}
+                              </span>
+                            </div>
+                            {pack.subtitle && (
+                              <div className="text-[11px] xq-text-secondary truncate">
+                                {pack.subtitle}
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-mono-tabular text-[11px] xq-text-muted shrink-0">
+                            {pack.gameCount} 局 · v{pack.version}
+                          </span>
+                        </div>
+
+                        {pack.description && (
+                          <p className="text-[11px] xq-text-muted leading-relaxed">
+                            {pack.description}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {pack.tags.slice(0, 4).map((t) => (
+                              <span
+                                key={t}
+                                className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] border xq-border text-[10px] xq-text-muted"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!pack.entitled ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCloudAccountModal?.()}
+                                className="px-2.5 py-1 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Lock className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                                <span>登录 / 升级会员解锁</span>
+                              </button>
+                            ) : pack.installedVersion == null ? (
+                              <button
+                                type="button"
+                                disabled={isDownloading}
+                                onClick={() => {
+                                  void (async () => {
+                                    setDownloadingPackSlug(pack.slug);
+                                    try {
+                                      const res = await cloudDownloadContentPack(pack.slug);
+                                      await onRefreshLibrary?.();
+                                      await refreshCloudPacks();
+                                      setLibBackupNotice(
+                                        `已导入专题「${res.packTitle}」：新增 ${res.imported} 局，跳过重复 ${res.skippedDuplicates} 局`,
+                                      );
+                                    } catch (err) {
+                                      setLibBackupNotice(
+                                        `下载失败：${err instanceof Error ? err.message : String(err)}`,
+                                      );
+                                    } finally {
+                                      setDownloadingPackSlug(null);
+                                    }
+                                  })();
+                                }}
+                                className="px-2.5 py-1 rounded xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{isDownloading ? '下载中…' : '下载到本地库'}</span>
+                              </button>
+                            ) : pack.hasUpdate ? (
+                              <button
+                                type="button"
+                                disabled={isDownloading}
+                                onClick={() => {
+                                  void (async () => {
+                                    setDownloadingPackSlug(pack.slug);
+                                    try {
+                                      const res = await cloudDownloadContentPack(pack.slug);
+                                      await onRefreshLibrary?.();
+                                      await refreshCloudPacks();
+                                      setLibBackupNotice(
+                                        `已增量更新「${res.packTitle}」(v${res.packVersion})：新增 ${res.imported} 局，跳过重复 ${res.skippedDuplicates} 局`,
+                                      );
+                                    } catch (err) {
+                                      setLibBackupNotice(
+                                        `更新失败：${err instanceof Error ? err.message : String(err)}`,
+                                      );
+                                    } finally {
+                                      setDownloadingPackSlug(null);
+                                    }
+                                  })();
+                                }}
+                                className="px-2.5 py-1 rounded xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>
+                                  {isDownloading
+                                    ? '更新中…'
+                                    : `增量更新 (v${pack.installedVersion} → v${pack.version})`}
+                                </span>
+                              </button>
+                            ) : (
+                              <>
+                                <span className="text-[11px] text-[var(--xq-accent-jade)] font-mono-tabular flex items-center gap-1">
+                                  <Check className="w-3 h-3" />
+                                  已同步 v{pack.version}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isDownloading}
+                                  onClick={() => {
+                                    void (async () => {
+                                      setDownloadingPackSlug(pack.slug);
+                                      try {
+                                        const res = await cloudDownloadContentPack(pack.slug);
+                                        await onRefreshLibrary?.();
+                                        await refreshCloudPacks();
+                                        setLibBackupNotice(
+                                          `已校验「${res.packTitle}」：补全 ${res.imported} 局，已存在 ${res.skippedDuplicates} 局`,
+                                        );
+                                      } catch (err) {
+                                        setLibBackupNotice(
+                                          `校验失败：${err instanceof Error ? err.message : String(err)}`,
+                                        );
+                                      } finally {
+                                        setDownloadingPackSlug(null);
+                                      }
+                                    })();
+                                  }}
+                                  className="px-2 py-0.5 rounded xq-btn-secondary text-[11px] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  {isDownloading ? '校验中…' : '重新校验'}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </>

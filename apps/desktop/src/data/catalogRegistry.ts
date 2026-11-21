@@ -144,7 +144,7 @@ function buildLinearChainWithVariations(
 }
 
 // ============================================================================
-// 1. 内置 8 盘完整古今名局（含 18~20 手实战进程、关键手精评与变着树）
+// 1. 内置 18 盘古今名局（10 盘现代大师赛局 + 8 盘古谱全局，含实战进程、变着与原创评注）
 // ============================================================================
 const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
   const specs: {
@@ -159,6 +159,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
     accuracyBlack: number;
     isFavorite: boolean;
     category: 'master' | 'ancient';
+    tags: string[];
     description: string;
     mainSteps: LinearStep[];
     variations?: VariationAttachment[];
@@ -175,6 +176,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: true,
       category: 'master',
+      tags: ['全国个人赛', '五七炮', '胡杨争霸'],
       description: '胡杨争霸经典对局：红方五七炮配合七路兵与过河车双翼压迫，步步紧凑夺先取胜。',
       mainSteps: [
         { from: [7, 7], to: [7, 4], evalScore: 0.3, quality: '优', comment: '架中炮抢占中路先机。' },
@@ -224,14 +226,15 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       id: 'lib-2',
       redPlayer: '王天一',
       blackPlayer: '郑惟桐',
-      event: '全国象棋个人锦标赛冠亚军决战',
-      date: '2026-11-11',
+      event: '2016年全国象棋个人锦标赛',
+      date: '2016-11-18',
       result: '红胜',
       opening: '中炮过河车对屏风马',
       accuracyRed: 0,
       accuracyBlack: 0,
       isFavorite: true,
       category: 'master',
+      tags: ['全国个人赛', '中炮过河车', '屏风马'],
       description: '中炮过河车强攻屏风马左翼，黑方误进孤炮后红方借双马过河车展开凌厉攻杀。',
       mainSteps: [
         { from: [7, 7], to: [7, 4], evalScore: 0.32, quality: '优', comment: '中炮开局，控制中路。' },
@@ -290,6 +293,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: false,
       category: 'master',
+      tags: ['五羊杯', '飞相局', '过宫炮'],
       description: '岭南双雄经典柔功对局：飞相局对过宫炮，子力调度细腻精微，中局平稳成和。',
       mainSteps: [
         { from: [9, 2], to: [7, 4], evalScore: 0.18, quality: '优', comment: '飞相局稳健开局，蓄势待发。' },
@@ -345,6 +349,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: false,
       category: 'master',
+      tags: ['象甲联赛', '仙人指路', '卒底炮'],
       description: '现代职业赛事最高频仙人指路对卒底炮布局：红还中炮急攻右翼，黑边马受制失先。',
       mainSteps: [
         { from: [6, 2], to: [5, 2], evalScore: 0.25, quality: '优', comment: '仙人指路投石问路，试探黑方应手方向。' },
@@ -400,6 +405,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: true,
       category: 'ancient',
+      tags: ['橘中秘', '古谱全局', '顺炮'],
       description: '明代名谱《橘中秘》最经典顺炮攻杀：红直车过河强压黑马，中路奇袭奠定胜局。',
       mainSteps: [
         { from: [7, 7], to: [7, 4], evalScore: 0.32, quality: '优', comment: '当头炮开局，古谱第一锋芒。' },
@@ -457,6 +463,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: false,
       category: 'ancient',
+      tags: ['梅花谱', '古谱全局', '屏风马'],
       description: '清初《梅花谱》王再越著：黑方以精妙屏风马兑车反制红过河车，反客为主确立胜势。',
       mainSteps: [
         { from: [7, 7], to: [7, 4], evalScore: 0.3, quality: '优', comment: '红架中炮。' },
@@ -512,6 +519,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: false,
       category: 'ancient',
+      tags: ['适情雅趣', '古谱全局', '过宫炮'],
       description: '明代万历刊本《适情雅趣》过宫炮名例：红方让出右翼直车通道，左炮集结右翼双子发力夺优。',
       mainSteps: [
         { from: [7, 7], to: [7, 3], evalScore: 0.28, quality: '优', comment: '过宫炮起手，二路炮平至六路士角侧。' },
@@ -567,6 +575,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: 0,
       isFavorite: false,
       category: 'ancient',
+      tags: ['竹香斋', '古谱全局', '士角炮'],
       description: '清代《竹香斋》士角炮布局名谱：红士角炮隐蔽调子，借中盘暗架中炮与双车穿插取势。',
       mainSteps: [
         { from: [7, 7], to: [7, 5], evalScore: 0.26, quality: '优', comment: '炮二平四架起士角炮，进可随时转中炮、退可护中路。' },
@@ -610,6 +619,560 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
         },
       ],
     },
+    {
+      id: 'lib-m5',
+      redPlayer: '柳大华',
+      blackPlayer: '李来群',
+      event: '1980年全国象棋个人锦标赛',
+      date: '1980-10-15',
+      result: '和棋',
+      opening: '中炮过河车对屏风马左马盘河',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['全国个人赛', '左马盘河', '大师名局'],
+      description: '中炮过河车对屏风马经典变例：黑方平炮亮车后左马盘河抢占河口，红双车呼应形成均势激战。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.3, quality: '优', comment: '架中炮先手控制中路。' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.24, quality: '优' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.32, quality: '优' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.26, quality: '优', comment: '挺7卒制红三路马。' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.35, quality: '优' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.28, quality: '优' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.36, quality: '优', comment: '挺七兵活马兼兑七卒。' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.28, quality: '优' },
+        { from: [9, 7], to: [3, 7], evalScore: 0.42, quality: '优', comment: '过河车进卒林压制黑右翼。' },
+        { from: [2, 7], to: [2, 8], evalScore: 0.3, quality: '优', comment: '平炮亮车准备反击。' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.32, quality: '优', comment: '出左正马巩固河口。' },
+        { from: [2, 6], to: [4, 5], evalScore: 0.18, quality: '妙', nag: '!', comment: '左马盘河！跃出河口既保中路又伺机踩兵攻象。' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.22, quality: '优' },
+        { from: [0, 6], to: [2, 4], evalScore: 0.16, quality: '优', comment: '飞象巩固底盘中路。' },
+        { from: [9, 3], to: [8, 4], evalScore: 0.2, quality: '良' },
+        { from: [0, 5], to: [1, 4], evalScore: 0.14, quality: '良' },
+        { from: [7, 1], to: [6, 1], evalScore: 0.18, quality: '良', comment: '升炮准备平边调子或兑车。' },
+        { from: [2, 1], to: [4, 1], evalScore: 0.12, quality: '优', comment: '炮2进2升巡河炮，防备红方兵力沿右翼渗透。' },
+        { from: [3, 7], to: [4, 7], evalScore: 0.1, quality: '良', comment: '过河车退巡河与黑盘河马对峙。' },
+        { from: [0, 0], to: [0, 1], evalScore: 0.08, quality: '优', comment: '亮右直车后子力平衡入局。' },
+      ],
+      variations: [
+        {
+          afterPly: 10,
+          branch: {
+            from: [3, 7],
+            to: [2, 7],
+            quality: '优',
+            evalScore: 0.28,
+            comment: '红方亦可直接车二进一强行兑车，避免黑马盘河反扑。',
+            children: [
+              {
+                from: [0, 7],
+                to: [2, 7],
+                quality: '优',
+                evalScore: 0.2,
+                comment: '兑车后节奏转入稳健中局较量。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-m6',
+      redPlayer: '胡荣华',
+      blackPlayer: '吕钦',
+      event: '第五届五羊杯全国象棋冠军赛',
+      date: '1985-01-18',
+      result: '红胜',
+      opening: '飞相局对士角炮',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['五羊杯', '飞相局', '士角炮'],
+      description: '胡司令先手飞相控局名作：稳中藏剑抢出双直车，黑横车占肋后红方顺势进车过河发难。',
+      mainSteps: [
+        { from: [9, 2], to: [7, 4], evalScore: 0.2, quality: '优', comment: '飞相局以静制动，先固中路。' },
+        { from: [2, 1], to: [2, 3], evalScore: 0.18, quality: '优', comment: '黑士角炮呼应双马。' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.24, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.18, quality: '优' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.28, quality: '优', comment: '车九平八先出左直车。' },
+        { from: [0, 0], to: [0, 1], evalScore: 0.2, quality: '优' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.26, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.22, quality: '优' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.3, quality: '优' },
+        { from: [0, 8], to: [1, 8], evalScore: 0.26, quality: '良', comment: '起横车欲平肋牵制红马炮。' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.38, quality: '优', comment: '亮右直车占肋，准备后续让开炮道过河。' },
+        { from: [1, 8], to: [1, 5], evalScore: 0.32, quality: '优', comment: '黑横车占六路肋道。' },
+        { from: [7, 7], to: [7, 8], evalScore: 0.44, quality: '优', comment: '炮二平一让开二路通道，随时准备出直车过河！' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.4, quality: '良' },
+        { from: [9, 7], to: [3, 7], evalScore: 0.62, quality: '妙', nag: '!', comment: '右车过河直插卒林，压制黑马抢占先手！' },
+        { from: [0, 2], to: [2, 4], evalScore: 0.56, quality: '良', comment: '飞3路象巩固中路，避开六肋横车遮眼。' },
+        { from: [9, 3], to: [8, 4], evalScore: 0.68, quality: '优' },
+        { from: [2, 7], to: [1, 7], evalScore: 0.76, quality: '良', comment: '黑退炮待兑，红方双车占优。' },
+      ],
+      variations: [
+        {
+          afterPly: 10,
+          branch: {
+            from: [9, 8],
+            to: [8, 8],
+            quality: '良',
+            evalScore: 0.24,
+            comment: '红若先起右横车对峙，双方转换节奏偏缓。',
+            children: [
+              {
+                from: [1, 8],
+                to: [1, 5],
+                quality: '优',
+                evalScore: 0.2,
+                comment: '黑仍占六路要肋保持平衡。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-m7',
+      redPlayer: '许银川',
+      blackPlayer: '吕钦',
+      event: '2003年全国象棋甲级联赛',
+      date: '2003-07-12',
+      result: '和棋',
+      opening: '仙人指路转飞相对卒底炮',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['象甲联赛', '仙人指路', '飞相局'],
+      description: '特大慢棋精细工笔对局：红仙人指路飞相化解卒底炮尖锋，黑起边马横车占肋巧取均势。',
+      mainSteps: [
+        { from: [6, 2], to: [5, 2], evalScore: 0.22, quality: '优', comment: '仙人指路投石问路。' },
+        { from: [2, 1], to: [2, 2], evalScore: 0.2, quality: '优', comment: '卒底炮对抗。' },
+        { from: [9, 6], to: [7, 4], evalScore: 0.24, quality: '优', comment: '飞相化解七路兵所受炮击。' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.18, quality: '优' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.26, quality: '优' },
+        { from: [0, 8], to: [1, 8], evalScore: 0.2, quality: '优', comment: '起横车图占六肋。' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.24, quality: '优' },
+        { from: [1, 8], to: [1, 5], evalScore: 0.18, quality: '优' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.22, quality: '优' },
+        { from: [0, 1], to: [2, 0], evalScore: 0.16, quality: '优', comment: '黑跳左路边马，避开七路阻塞并保留2路车通行空间。' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.22, quality: '优', comment: '红方亦亮出右翼直车。' },
+        { from: [0, 0], to: [0, 1], evalScore: 0.16, quality: '优' },
+        { from: [9, 5], to: [8, 4], evalScore: 0.22, quality: '良' },
+        { from: [0, 3], to: [1, 4], evalScore: 0.18, quality: '良' },
+        { from: [7, 1], to: [8, 1], evalScore: 0.18, quality: '良', comment: '退炮沉底准备平边护线。' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.15, quality: '良' },
+        { from: [7, 7], to: [5, 7], evalScore: 0.2, quality: '优', comment: '炮二进二升巡河瞄卒，随时平中调遣。' },
+        { from: [1, 5], to: [5, 5], evalScore: 0.12, quality: '优', comment: '黑车巡河控制要津，双方工稳平衡成和。' },
+      ],
+      variations: [
+        {
+          afterPly: 9,
+          branch: {
+            from: [0, 2],
+            to: [2, 4],
+            quality: '优',
+            evalScore: 0.18,
+            comment: '黑方亦可先行飞中象固防底盘，再决定左马走向。',
+            children: [
+              {
+                from: [9, 8],
+                to: [9, 7],
+                quality: '优',
+                evalScore: 0.24,
+                comment: '红亮直车抢占要道，静观黑马动向。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-m8',
+      redPlayer: '赵国荣',
+      blackPlayer: '徐天红',
+      event: '1992年全国象棋个人锦标赛',
+      date: '1992-10-20',
+      result: '红胜',
+      opening: '顺炮直车对缓开车',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['全国个人赛', '顺炮', '缓开车'],
+      description: '东北虎赵国荣代表作：面对缓开车体系果断过河压制并挺兵升炮，双线发力打开突破口。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.3, quality: '优' },
+        { from: [2, 7], to: [2, 4], evalScore: 0.24, quality: '优', comment: '顺炮迎战。' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.32, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.26, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.36, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.32, quality: '良', comment: '缓开车先跳正马。' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.42, quality: '优', comment: '挺七兵活马。' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.36, quality: '优', comment: '随后亮出直车对峙。' },
+        { from: [9, 7], to: [3, 7], evalScore: 0.56, quality: '妙', nag: '!', comment: '过河车深压黑右翼马炮线！' },
+        { from: [0, 0], to: [1, 0], evalScore: 0.52, quality: '优', comment: '起右翼横车欲平肋争夺要道。' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.62, quality: '优' },
+        { from: [1, 0], to: [1, 3], evalScore: 0.58, quality: '优' },
+        { from: [7, 1], to: [5, 1], evalScore: 0.78, quality: '优', comment: '巡河炮牵制黑车与卒林。' },
+        { from: [1, 3], to: [5, 3], evalScore: 0.72, quality: '良' },
+        { from: [9, 0], to: [8, 0], evalScore: 0.94, quality: '优' },
+        { from: [0, 5], to: [1, 4], evalScore: 0.98, quality: '良' },
+        { from: [8, 0], to: [8, 5], evalScore: 1.28, quality: '妙', nag: '!', comment: '左横车占肋蓄势，红方全线主动。' },
+        { from: [2, 1], to: [4, 1], evalScore: 1.35, quality: '良', comment: '黑升巡河炮应对肋道压力。' },
+      ],
+      variations: [
+        {
+          afterPly: 6,
+          branch: {
+            from: [6, 6],
+            to: [5, 6],
+            quality: '优',
+            evalScore: 0.36,
+            comment: '红亦常先挺三兵抢占先机，随后再决定进七兵或出直车过河。',
+            children: [
+              {
+                from: [0, 8],
+                to: [0, 7],
+                quality: '优',
+                evalScore: 0.32,
+                comment: '黑亮车迎战，转为双车对称局势。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-m9',
+      redPlayer: '郑惟桐',
+      blackPlayer: '王天一',
+      event: '2015年全国象棋个人锦标赛决赛',
+      date: '2015-11-28',
+      result: '和棋',
+      opening: '中炮七路马对屏风马双炮过河',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['全国个人赛', '双炮过河', '屏风马'],
+      description: '现代顶级对称攻防代表战：红布下七路马中炮稳进中兵，黑双炮亮翼强力牵制兵线，各展神通。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.28, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.24, quality: '优' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.3, quality: '优' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.24, quality: '优' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.32, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.26, quality: '优' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.34, quality: '优', comment: '先出七路正马巩固中腹。' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.26, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.32, quality: '优' },
+        { from: [2, 7], to: [4, 7], evalScore: 0.22, quality: '优', comment: '黑8路炮升两步阻挡红车直插卒林。' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.28, quality: '优' },
+        { from: [0, 6], to: [2, 4], evalScore: 0.2, quality: '优' },
+        { from: [9, 5], to: [8, 4], evalScore: 0.24, quality: '良' },
+        { from: [2, 1], to: [4, 1], evalScore: 0.16, quality: '优', comment: '双炮巡河成形，两翼火力对称钳制！' },
+        { from: [6, 4], to: [5, 4], evalScore: 0.22, quality: '优', comment: '挺五兵寻求中路发力。' },
+        { from: [0, 0], to: [0, 1], evalScore: 0.14, quality: '优' },
+        { from: [9, 7], to: [5, 7], evalScore: 0.16, quality: '优', comment: '车二进四巡河稳守兵线。' },
+        { from: [0, 5], to: [1, 4], evalScore: 0.1, quality: '优', comment: '黑补士固阵，双方严丝合缝。' },
+      ],
+      variations: [
+        {
+          afterPly: 9,
+          branch: {
+            from: [0, 6],
+            to: [2, 4],
+            quality: '优',
+            evalScore: 0.24,
+            comment: '黑亦常先飞7路象巩固中路，再考虑平炮或进炮防线。',
+            children: [
+              {
+                from: [9, 0],
+                to: [9, 1],
+                quality: '优',
+                evalScore: 0.28,
+                comment: '红紧接出九路直车保持先手。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-m10',
+      redPlayer: '洪智',
+      blackPlayer: '汪洋',
+      event: '碧桂园杯全国象棋冠军邀请赛',
+      date: '2018-12-06',
+      result: '红胜',
+      opening: '起马转中炮对挺卒',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'master',
+      tags: ['碧桂园杯', '起马局', '中炮对攻'],
+      description: '布局转攻典范：红方柔中带刚先起正马诱黑挺卒，随手转架左中炮并双车直插夺取先机。',
+      mainSteps: [
+        { from: [9, 7], to: [7, 6], evalScore: 0.24, quality: '优', comment: '起马局保留多种转调弹性。' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.22, quality: '优' },
+        { from: [7, 1], to: [7, 4], evalScore: 0.34, quality: '优', comment: '转架左中炮瞄准中路，出其不意加快进攻节奏。' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.28, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.36, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.3, quality: '优' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.42, quality: '优' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.34, quality: '优' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.46, quality: '优' },
+        { from: [0, 2], to: [2, 4], evalScore: 0.42, quality: '良', comment: '飞右象护中。' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.56, quality: '优' },
+        { from: [2, 7], to: [1, 7], evalScore: 0.58, quality: '良' },
+        { from: [9, 1], to: [3, 1], evalScore: 0.84, quality: '妙', nag: '!', comment: '八路直车迅速过河深插卒林，压制黑右翼！' },
+        { from: [1, 7], to: [1, 4], evalScore: 0.92, quality: '缓' },
+        { from: [7, 2], to: [5, 3], evalScore: 1.24, quality: '妙', nag: '!', comment: '马七进六盘河出击，威胁中兵与卧槽双线！' },
+        { from: [0, 0], to: [0, 1], evalScore: 1.32, quality: '良' },
+        { from: [7, 7], to: [7, 8], evalScore: 1.65, quality: '优', comment: '炮二平一让出二路通道，左翼车马即将再渡河强攻！' },
+        { from: [3, 2], to: [4, 2], evalScore: 1.8, quality: '良', comment: '黑挺3卒勉强解围，红方双翼子力全面占据优势。' },
+      ],
+      variations: [
+        {
+          afterPly: 3,
+          branch: {
+            from: [2, 7],
+            to: [2, 4],
+            quality: '优',
+            evalScore: 0.24,
+            comment: '面对左中炮，黑方亦常立即架中炮展开中路对攻。',
+            children: [
+              {
+                from: [9, 8],
+                to: [9, 7],
+                quality: '优',
+                evalScore: 0.3,
+                comment: '红先出直车保持边线压力。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-a5',
+      redPlayer: '橘中秘传谱',
+      blackPlayer: '古谱横车',
+      event: '《橘中秘》卷二 · 顺炮横车破直车',
+      date: '1632-01-01',
+      result: '黑胜',
+      opening: '顺炮横车对直车',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'ancient',
+      tags: ['橘中秘', '古谱全局', '顺炮横车'],
+      description: '《橘中秘》后手顺炮横车精解：黑起9路横车抢占四路肋道升巡河，先手扫兵捉马反客为主。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.28, quality: '优' },
+        { from: [2, 7], to: [2, 4], evalScore: 0.24, quality: '优' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.3, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.24, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.32, quality: '优', comment: '红出直车。' },
+        { from: [0, 8], to: [1, 8], evalScore: 0.2, quality: '优', comment: '黑起横车避直车正面交锋。' },
+        { from: [6, 2], to: [5, 2], evalScore: 0.26, quality: '良' },
+        { from: [1, 8], to: [1, 3], evalScore: 0.08, quality: '优', comment: '车9平4占肋准备直插河口。' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.14, quality: '良' },
+        { from: [1, 3], to: [5, 3], evalScore: -0.2, quality: '妙', nag: '!', comment: '黑车巡河抢先控线并牵制七路马！' },
+        { from: [9, 0], to: [8, 0], evalScore: -0.28, quality: '良' },
+        { from: [0, 1], to: [2, 2], evalScore: -0.35, quality: '优' },
+        { from: [8, 0], to: [8, 5], evalScore: -0.48, quality: '缓', comment: '红横车占肋却未护七兵。' },
+        { from: [0, 0], to: [0, 1], evalScore: -0.58, quality: '优', comment: '黑亮出右车形成双车联动。' },
+        { from: [9, 7], to: [3, 7], evalScore: -0.72, quality: '缓', comment: '过河车贪进后方防守不及。' },
+        { from: [5, 3], to: [5, 2], evalScore: -1.35, quality: '妙', nag: '!', comment: '车4平3扫吃红七兵捉马夺先，黑棋大优！' },
+      ],
+      variations: [
+        {
+          afterPly: 8,
+          branch: {
+            from: [9, 3],
+            to: [8, 4],
+            quality: '优',
+            evalScore: 0.18,
+            comment: '正着：红宜先补仕护中炮稳住阵脚，再图后续进马。',
+            children: [
+              {
+                from: [0, 1],
+                to: [2, 2],
+                quality: '优',
+                evalScore: 0.12,
+                comment: '黑跳正马形成对攻态势。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-a6',
+      redPlayer: '橘中秘传谱',
+      blackPlayer: '列手炮对攻',
+      event: '《橘中秘》卷三 · 列手炮对中炮',
+      date: '1632-01-01',
+      result: '红胜',
+      opening: '中炮对列手炮',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'ancient',
+      tags: ['橘中秘', '古谱全局', '列手炮'],
+      description: '古谱名阵「列手炮」（逆手炮）：双方中炮相对但分居左右两侧，重子出动速度与抢占肋道决定胜负。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.32, quality: '优' },
+        { from: [2, 1], to: [2, 4], evalScore: 0.28, quality: '优', comment: '逆架左中炮形成列手炮对攻！' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.38, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.3, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.44, quality: '优' },
+        { from: [0, 0], to: [1, 0], evalScore: 0.4, quality: '优', comment: '黑起横车欲占六路肋道。' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.52, quality: '优' },
+        { from: [1, 0], to: [1, 5], evalScore: 0.48, quality: '良' },
+        { from: [9, 7], to: [3, 7], evalScore: 0.72, quality: '妙', nag: '!', comment: '红方果断过河车强攻黑空虚左翼！' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.68, quality: '良' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.9, quality: '优', comment: '双直车齐发直指黑底线。' },
+        { from: [1, 5], to: [5, 5], evalScore: 0.96, quality: '良' },
+        { from: [9, 3], to: [8, 4], evalScore: 1.08, quality: '优' },
+        { from: [0, 5], to: [1, 4], evalScore: 1.12, quality: '良' },
+        { from: [6, 2], to: [5, 2], evalScore: 1.38, quality: '优', comment: '挺七兵活马助阵，红攻势凛冽占优。' },
+        { from: [0, 8], to: [0, 7], evalScore: 1.45, quality: '良', comment: '双方大子短兵相接，红占明显先手。' },
+      ],
+      variations: [
+        {
+          afterPly: 6,
+          branch: {
+            from: [6, 4],
+            to: [5, 4],
+            quality: '优',
+            evalScore: 0.48,
+            comment: '《橘中秘》急冲中兵变例：提前进五兵策应盘头马，中路火药味极浓。',
+            children: [
+              {
+                from: [0, 7],
+                to: [2, 6],
+                quality: '优',
+                evalScore: 0.4,
+                comment: '黑须迅速跳正马加固中防线。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-a7',
+      redPlayer: '梅花谱传谱',
+      blackPlayer: '过宫炮迎战',
+      event: '《梅花谱》当头炮破过宫炮',
+      date: '1690-01-01',
+      result: '红胜',
+      opening: '中炮对过宫炮',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'ancient',
+      tags: ['梅花谱', '古谱全局', '中炮破过宫炮'],
+      description: '《梅花谱》中炮破过宫炮名章：红方敏锐抓住黑中兵少护弱点，急冲中兵并以三路盘河马呼应夺优。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.34, quality: '优' },
+        { from: [2, 7], to: [2, 3], evalScore: 0.3, quality: '良', comment: '黑走后手过宫炮。' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.38, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.32, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.44, quality: '优' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.38, quality: '优' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.48, quality: '优' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.42, quality: '优' },
+        { from: [6, 4], to: [5, 4], evalScore: 0.65, quality: '妙', nag: '!', comment: '兵五进一强攻中路！瞄准黑过宫炮中防薄弱之处。' },
+        { from: [0, 6], to: [2, 4], evalScore: 0.6, quality: '良' },
+        { from: [5, 4], to: [4, 4], evalScore: 0.85, quality: '优', comment: '中兵渡河直逼中卒！' },
+        { from: [3, 4], to: [4, 4], evalScore: 0.8, quality: '良' },
+        { from: [7, 6], to: [6, 4], evalScore: 1.15, quality: '妙', nag: '!', comment: '马三进五跃上中路成盘头马！直扑中卒蓄势发难。' },
+        { from: [2, 1], to: [4, 1], evalScore: 1.22, quality: '良' },
+        { from: [9, 0], to: [9, 1], evalScore: 1.48, quality: '优' },
+        { from: [0, 5], to: [1, 4], evalScore: 1.56, quality: '良', comment: '红方中路双子与双直车形成强压之势。' },
+      ],
+      variations: [
+        {
+          afterPly: 8,
+          branch: {
+            from: [6, 2],
+            to: [5, 2],
+            quality: '优',
+            evalScore: 0.45,
+            comment: '若偏好稳健阵地战，亦可先挺七兵活马，不急于中路对兑。',
+            children: [
+              {
+                from: [0, 6],
+                to: [2, 4],
+                quality: '优',
+                evalScore: 0.4,
+                comment: '黑飞象补强中路后转入拉锯战。',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: 'lib-a8',
+      redPlayer: '无敌手传谱',
+      blackPlayer: '屏风马防守',
+      event: '《自出洞来无敌手》· 中炮盘头马',
+      date: '1600-01-01',
+      result: '红胜',
+      opening: '中炮盘头马对屏风马',
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'ancient',
+      tags: ['自出洞来无敌手', '古谱全局', '盘头马'],
+      description: '明清奇谱《自出洞来无敌手》经典中路阵法：挺起中兵后跃马盘头，配合直车双翼齐攻。',
+      mainSteps: [
+        { from: [7, 7], to: [7, 4], evalScore: 0.3, quality: '优' },
+        { from: [0, 7], to: [2, 6], evalScore: 0.25, quality: '优' },
+        { from: [9, 7], to: [7, 6], evalScore: 0.32, quality: '优' },
+        { from: [3, 6], to: [4, 6], evalScore: 0.26, quality: '优' },
+        { from: [9, 8], to: [9, 7], evalScore: 0.38, quality: '优' },
+        { from: [0, 8], to: [0, 7], evalScore: 0.3, quality: '优' },
+        { from: [6, 4], to: [5, 4], evalScore: 0.42, quality: '优', comment: '挺五兵为盘头马让道。' },
+        { from: [0, 1], to: [2, 2], evalScore: 0.36, quality: '优' },
+        { from: [7, 6], to: [6, 4], evalScore: 0.56, quality: '妙', nag: '!', comment: '马三进五跃成盘头马！直插中路火力十足。' },
+        { from: [0, 6], to: [2, 4], evalScore: 0.5, quality: '良' },
+        { from: [9, 1], to: [7, 2], evalScore: 0.62, quality: '优' },
+        { from: [2, 7], to: [2, 8], evalScore: 0.55, quality: '良' },
+        { from: [9, 0], to: [9, 1], evalScore: 0.72, quality: '优' },
+        { from: [2, 1], to: [4, 1], evalScore: 0.7, quality: '良' },
+        { from: [9, 7], to: [4, 7], evalScore: 0.92, quality: '优', comment: '直车进巡河看护中路盘头马，双线施压！' },
+        { from: [0, 0], to: [0, 1], evalScore: 0.95, quality: '良', comment: '黑亦速出左车，双方展开中路搏杀。' },
+      ],
+      variations: [
+        {
+          afterPly: 8,
+          branch: {
+            from: [9, 7],
+            to: [3, 7],
+            quality: '优',
+            evalScore: 0.5,
+            comment: '红亦可先出过河车压马，再伺机决定是否挺五兵跃马。',
+            children: [
+              {
+                from: [2, 7],
+                to: [2, 8],
+                quality: '优',
+                evalScore: 0.42,
+                comment: '黑平炮兑车走成常见中炮过河车对屏风马。',
+              },
+            ],
+          },
+        },
+      ],
+    },
   ];
 
   return specs.map((spec) => {
@@ -631,6 +1194,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
       accuracyBlack: spec.accuracyBlack,
       isFavorite: spec.isFavorite,
       category: spec.category,
+      tags: spec.tags,
       description: spec.description,
       baseFen: INITIAL_FEN,
       movesData: treeBundle.movesData,
@@ -640,7 +1204,7 @@ const MASTER_ANCIENT_GAMES: LibraryGameItem[] = (() => {
 })();
 
 // ============================================================================
-// 2. 12 道经典坐标核验残局题库（均含强制多步正着与误着反驳变着树）
+// 2. 14 道经典坐标核验残局题库（均含强制多步正着与误着反驳变着树）
 // ============================================================================
 interface EndgameSeed {
   id: string;
@@ -1558,15 +2122,164 @@ const ENDGAME_SEEDS: EndgameSeed[] = [
       },
     ],
   },
+  {
+    id: 'endgame-guajiaoma',
+    title: '挂角马绝杀',
+    sourceBook: '《适情雅趣》',
+    difficulty: '★☆☆ · 基础',
+    objective: '红先胜 · 沉车逼士封将位，挂角马借高兵一步封喉',
+    lore: '入门必修基础杀法：红车须先沉底逼黑士退底自堵出路，随即马跳宫角配以五路高兵成绝杀。',
+    pieces: [
+      { id: 'b-general', type: 'general', camp: 'black', row: 0, col: 4 },
+      { id: 'b-advisor-1', type: 'advisor', camp: 'black', row: 0, col: 3 },
+      { id: 'b-advisor-2', type: 'advisor', camp: 'black', row: 1, col: 4 },
+      { id: 'b-chariot-1', type: 'chariot', camp: 'black', row: 8, col: 1 },
+      { id: 'r-general', type: 'general', camp: 'red', row: 9, col: 4 },
+      { id: 'r-chariot-1', type: 'chariot', camp: 'red', row: 2, col: 8 },
+      { id: 'r-horse-1', type: 'horse', camp: 'red', row: 4, col: 4 },
+      { id: 'r-soldier-1', type: 'soldier', camp: 'red', row: 2, col: 4 },
+    ],
+    solutionBranches: [
+      {
+        from: [2, 8],
+        to: [0, 8],
+        quality: '妙',
+        nag: '!!',
+        evalScore: 8.6,
+        comment: '正解：车一进二沉底叫将，先卡死底线并迫使黑中士退六自阻退路。',
+        children: [
+          {
+            from: [1, 4],
+            to: [0, 5],
+            quality: '良',
+            evalScore: 9.4,
+            comment: '黑士5退6垫塞将军，同时封闭了黑将右逃之门。',
+            children: [
+              {
+                from: [4, 4],
+                to: [2, 3],
+                quality: '妙',
+                nag: '!!',
+                evalScore: 99,
+                comment: '马五进六跃至黑九宫角！高兵控(1,4)、黑双士左右自堵，挂角马绝杀！',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        from: [4, 4],
+        to: [2, 3],
+        quality: '败',
+        nag: '??',
+        evalScore: -2.0,
+        comment: '误着：若急于先跳挂角马，未封住底线时黑将顺势平六路轻松逃脱！',
+        children: [
+          {
+            from: [0, 4],
+            to: [0, 5],
+            quality: '优',
+            nag: '!',
+            evalScore: -2.5,
+            comment: '黑将安稳躲入六路并借底车伺机反扑，红失绝杀机会。',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'endgame-shuangchecuo',
+    title: '双车错绝杀',
+    sourceBook: '《橘中秘》',
+    difficulty: '★☆☆ · 基础',
+    objective: '红先胜 · 双车错位梯次紧逼，步步催杀至九宫绝境',
+    lore: '象棋最经典的「双车错」基本杀法：先以边车沉底锁将，再用二线车交替照将层层压缩空间。',
+    pieces: [
+      { id: 'b-general', type: 'general', camp: 'black', row: 0, col: 4 },
+      { id: 'b-advisor-1', type: 'advisor', camp: 'black', row: 0, col: 3 },
+      { id: 'b-chariot-1', type: 'chariot', camp: 'black', row: 8, col: 1 },
+      { id: 'b-soldier-1', type: 'soldier', camp: 'black', row: 7, col: 4 },
+      { id: 'r-general', type: 'general', camp: 'red', row: 9, col: 5 },
+      { id: 'r-chariot-1', type: 'chariot', camp: 'red', row: 2, col: 7 },
+      { id: 'r-chariot-2', type: 'chariot', camp: 'red', row: 3, col: 8 },
+    ],
+    solutionBranches: [
+      {
+        from: [3, 8],
+        to: [0, 8],
+        quality: '妙',
+        nag: '!!',
+        evalScore: 8.5,
+        comment: '正解：车一进三沉底叫将，先将黑将逐离底线！',
+        children: [
+          {
+            from: [0, 4],
+            to: [1, 4],
+            quality: '良',
+            evalScore: 9.2,
+            comment: '黑将唯一合法应着：将5进1被迫上二楼。',
+            children: [
+              {
+                from: [2, 7],
+                to: [1, 7],
+                quality: '妙',
+                nag: '!!',
+                evalScore: 9.6,
+                comment: '车二进一二线将军，配合底线红车继续向上驱赶黑将！',
+                children: [
+                  {
+                    from: [1, 4],
+                    to: [2, 4],
+                    quality: '良',
+                    evalScore: 9.8,
+                    comment: '黑将只能继续走上三楼顶线。',
+                    children: [
+                      {
+                        from: [0, 8],
+                        to: [2, 8],
+                        quality: '妙',
+                        nag: '!!',
+                        evalScore: 99,
+                        comment: '车一退二平拉三楼！二线红车稳控退路，双车错绝杀！',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        from: [2, 7],
+        to: [1, 7],
+        quality: '败',
+        nag: '??',
+        evalScore: -4.8,
+        comment: '误着：若缓着先上二线车而不叫将，黑底车立刻横平反将红帅夺去先机！',
+        children: [
+          {
+            from: [8, 1],
+            to: [8, 5],
+            quality: '优',
+            nag: '!',
+            evalScore: -5.5,
+            comment: '黑车8平4底线抽将并牵制全局，红方局势急转直下。',
+          },
+        ],
+      },
+    ],
+  },
 ];
 
 // ============================================================================
-// 3. 统一导出：古今名局 + 12 道残局变着树 + 11 套定式变着树
+// 3. 统一导出：18 盘古今名局 + 14 道残局变着树 + 12 套开局定式树（共 44 局）
 // ============================================================================
 export const MIGRATED_ENDGAME_GAMES: LibraryGameItem[] = ENDGAME_SEEDS.map(
   (seed, idx) => {
     const baseFen = piecesToFen(seed.pieces, 'red');
     const treeBundle = buildCompactTreeFromDsl(seed.solutionBranches, true);
+    const cleanSourceTag = seed.sourceBook.replace(/[《》]/g, '').trim();
     return {
       id: seed.id,
       redPlayer: `${seed.title}（红先）`,
@@ -1580,6 +2293,7 @@ export const MIGRATED_ENDGAME_GAMES: LibraryGameItem[] = ENDGAME_SEEDS.map(
       accuracyBlack: 0,
       isFavorite: idx < 2,
       category: 'endgame',
+      tags: [cleanSourceTag, '残局排局', '杀法正着'],
       description: `${seed.objective} · ${seed.lore}`,
       fen: baseFen,
       baseFen,
@@ -1589,8 +2303,91 @@ export const MIGRATED_ENDGAME_GAMES: LibraryGameItem[] = ENDGAME_SEEDS.map(
   }
 );
 
-export const MIGRATED_OPENING_GAMES: LibraryGameItem[] = OPENING_PRESETS.map(
-  (preset, idx) => {
+const EXTRA_BRANCHED_OPENING_GAMES: LibraryGameItem[] = (() => {
+  const branches = buildLinearChainWithVariations(
+    [
+      { from: [7, 7], to: [7, 4], quality: '优', evalScore: 0.28, comment: '中炮开局。' },
+      { from: [0, 7], to: [2, 6], quality: '优', evalScore: 0.24, comment: '屏风马护中卒。' },
+      { from: [9, 7], to: [7, 6], quality: '优', evalScore: 0.3 },
+      { from: [3, 6], to: [4, 6], quality: '优', evalScore: 0.25 },
+      { from: [6, 2], to: [5, 2], quality: '优', evalScore: 0.32, comment: '挺七兵活马。' },
+      { from: [0, 1], to: [2, 2], quality: '优', evalScore: 0.26 },
+      { from: [9, 1], to: [7, 2], quality: '优', evalScore: 0.34, comment: '七路马先行出动，保留右车直出时机。' },
+      { from: [0, 8], to: [0, 7], quality: '优', evalScore: 0.26 },
+      { from: [9, 8], to: [9, 7], quality: '优', evalScore: 0.32 },
+      { from: [2, 7], to: [6, 7], quality: '优', evalScore: 0.22, comment: '8路炮直接封锁红三路兵线！' },
+      { from: [9, 0], to: [9, 1], quality: '优', evalScore: 0.28 },
+      { from: [2, 1], to: [6, 1], quality: '优', evalScore: 0.18, comment: '2路炮对称过河，双炮过河阵型完成！' },
+      { from: [6, 6], to: [5, 6], quality: '优', evalScore: 0.2, comment: '挺三兵谋求拆解黑方炮架。' },
+      { from: [0, 6], to: [2, 4], quality: '优', evalScore: 0.16, comment: '飞象巩固中路，双方步入细致阵地较量。' },
+    ],
+    [
+      {
+        afterPly: 10,
+        branch: {
+          from: [7, 1],
+          to: [5, 1],
+          quality: '优',
+          evalScore: 0.28,
+          comment: '变着一：红先升巡河炮防范黑左翼封锁，随后再出左车。',
+          children: [
+            {
+              from: [0, 6],
+              to: [2, 4],
+              quality: '优',
+              evalScore: 0.2,
+              comment: '黑先飞7路象巩固中路。',
+            },
+          ],
+        },
+      },
+      {
+        afterPly: 12,
+        branch: {
+          from: [9, 5],
+          to: [8, 4],
+          quality: '良',
+          evalScore: 0.22,
+          comment: '变着二：红先补仕固防中路待变，试探黑方动向。',
+          children: [
+            {
+              from: [0, 6],
+              to: [2, 4],
+              quality: '优',
+              evalScore: 0.18,
+              comment: '黑依旧飞中象加强阵地稳固度。',
+            },
+          ],
+        },
+      },
+    ]
+  );
+  const treeBundle = buildCompactTreeFromDsl(branches, false);
+  return [
+    {
+      id: 'lib-opening-qiluma-shuangpao',
+      redPlayer: '中炮七路马（先手）',
+      blackPlayer: '屏风马双炮过河 · 进阶',
+      event: '开局定式体系 · 含双变着树',
+      date: '定式体系-12',
+      result: '和棋',
+      opening: '中炮七路马对屏风马双炮过河',
+      pliesCount: treeBundle.movesData.length,
+      accuracyRed: 0,
+      accuracyBlack: 0,
+      isFavorite: false,
+      category: 'opening',
+      tags: ['开局定式', '中炮体系', '双炮过河', '多分支'],
+      description: '现代职业慢棋核心分支树：黑方双炮过河压迫红方兵线，红可选择挺三兵兑解、升巡河炮或补仕待变（14手含2变着）。',
+      baseFen: INITIAL_FEN,
+      movesData: treeBundle.movesData,
+      moveTree: treeBundle.moveTree,
+    },
+  ];
+})();
+
+export const MIGRATED_OPENING_GAMES: LibraryGameItem[] = [
+  ...OPENING_PRESETS.map((preset, idx) => {
     const dslMoves: LinearStep[] = preset.moves.map((mv, stepIdx) => ({
       from: [mv.from.row, mv.from.col],
       to: [mv.to.row, mv.to.col],
@@ -1607,20 +2404,22 @@ export const MIGRATED_OPENING_GAMES: LibraryGameItem[] = OPENING_PRESETS.map(
       blackPlayer: `${preset.category} · ${preset.difficulty}`,
       event: `开局定式体系 · ${preset.category}`,
       date: `定式体系-${String(idx + 1).padStart(2, '0')}`,
-      result: '和棋',
+      result: '和棋' as const,
       opening: preset.title,
       pliesCount: preset.moves.length,
       accuracyRed: 0,
       accuracyBlack: 0,
       isFavorite: idx === 0,
-      category: 'opening',
+      category: 'opening' as const,
+      tags: ['开局定式', preset.category, preset.difficulty],
       description: preset.summary,
       baseFen: INITIAL_FEN,
       movesData: treeBundle.movesData,
       moveTree: treeBundle.moveTree,
     };
-  }
-);
+  }),
+  ...EXTRA_BRANCHED_OPENING_GAMES,
+];
 
 export const INITIAL_LIBRARY_GAMES: LibraryGameItem[] = [
   ...MASTER_ANCIENT_GAMES,
