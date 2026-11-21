@@ -1,0 +1,54 @@
+{
+  "name": "05_game_edit_beats_delete_revive",
+  "current": {
+    "entityType": "game",
+    "entityId": "game-del-01",
+    "serverVersion": 4,
+    "deleted": true,
+    "clientUpdatedAt": 1700000009000,
+    "deviceId": "dev-weapp",
+    "payload": null,
+    "payloadHash": null
+  },
+  "mutation": {
+    "mutationId": "11111111-1111-4111-8111-111111111105",
+    "entityType": "game",
+    "entityId": "game-del-01",
+    "baseVersion": 2,
+    "op": "upsert",
+    "clientUpdatedAt": 1700000006000,
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. c3c4 *",
+      "fingerprint": "99998888777766665555444433332222",
+      "title": "仙人指路",
+      "source": "study",
+      "pinned": false,
+      "folderIds": [],
+      "tags": [],
+      "createdAt": 1700000000000
+    }
+  },
+  "ctx": {
+    "serverNowMs": 1700000010000,
+    "deviceId": "dev-mac-1",
+    "allowReviewSync": false,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "apply",
+    "deleted": false,
+    "effectiveUpdatedAt": 1700000006000,
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. c3c4 *",
+      "fingerprint": "99998888777766665555444433332222",
+      "title": "仙人指路",
+      "source": "study",
+      "pinned": false,
+      "folderIds": [],
+      "tags": [],
+      "createdAt": 1700000000000
+    },
+    "payloadHash": "c7a003300f2abde077ae0000b5f85f890031cdf769b4b4b6ebcdd56dec6754d2",
+    "fingerprint": "99998888777766665555444433332222"
+  }
+}

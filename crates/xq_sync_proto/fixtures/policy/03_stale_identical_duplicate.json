@@ -1,0 +1,39 @@
+{
+  "name": "03_stale_identical_duplicate",
+  "current": {
+    "entityType": "folder",
+    "entityId": "folder-01",
+    "serverVersion": 5,
+    "deleted": false,
+    "clientUpdatedAt": 1700000005000,
+    "deviceId": "dev-weapp",
+    "payload": {
+      "name": "中炮专题",
+      "createdAt": 1700000000000
+    },
+    "payloadHash": "730d6cb1cc50bfba2f3ce8538c4d55361c25251a66c0023144afae818694d21b"
+  },
+  "mutation": {
+    "mutationId": "11111111-1111-4111-8111-111111111103",
+    "entityType": "folder",
+    "entityId": "folder-01",
+    "baseVersion": 2,
+    "op": "upsert",
+    "clientUpdatedAt": 1700000009000,
+    "payload": {
+      "createdAt": 1700000000000,
+      "name": "中炮专题"
+    }
+  },
+  "ctx": {
+    "serverNowMs": 1700000010000,
+    "deviceId": "dev-mac-1",
+    "allowReviewSync": false,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "duplicate",
+    "existingEntityId": "folder-01",
+    "existingServerVersion": 5
+  }
+}

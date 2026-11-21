@@ -1,0 +1,36 @@
+{
+  "name": "06_game_stale_delete_superseded",
+  "current": {
+    "entityType": "game",
+    "entityId": "game-live-02",
+    "serverVersion": 7,
+    "deleted": false,
+    "clientUpdatedAt": 1700000005000,
+    "deviceId": "dev-weapp",
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 *",
+      "fingerprint": "1234567890abcdef1234567890abcdef",
+      "source": "library",
+      "createdAt": 1700000000000
+    },
+    "payloadHash": "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
+  },
+  "mutation": {
+    "mutationId": "11111111-1111-4111-8111-111111111106",
+    "entityType": "game",
+    "entityId": "game-live-02",
+    "baseVersion": 3,
+    "op": "delete",
+    "clientUpdatedAt": 1700000010000
+  },
+  "ctx": {
+    "serverNowMs": 1700000012000,
+    "deviceId": "dev-mac-1",
+    "allowReviewSync": true,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "superseded",
+    "currentServerVersion": 7
+  }
+}

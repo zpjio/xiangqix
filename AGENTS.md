@@ -11,6 +11,7 @@ Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rul
 | [docs/desktop-parity.md](docs/desktop-parity.md) | Desktop capability boundaries and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
+| [docs/account-sync.md](docs/account-sync.md) | Multi-platform account, light membership, and cloud sync protocol |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
 | [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
 | [docs/link.md](docs/link.md) | Link / 自动连线架构、风控与验收 |
@@ -31,7 +32,7 @@ Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rul
 ## Layout
 
 ```
-crates/          # thin Rust: rules / pgn / uci / storage / book / cloudbook / link / wasm
+crates/          # thin Rust: rules / pgn / uci / storage / sync_proto / book / cloudbook / link / wasm
 apps/desktop/    # Tauri 2 + Vite + React
 fixtures/        # sample positions / PGN
 ```

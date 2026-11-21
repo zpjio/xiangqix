@@ -49,5 +49,5 @@
 
 - MXQ / CHE / CBL 原生读写；XQF / `.bin` / `.obk` 只读解析，不写回
 - 本地 `.bin` / `.obk` 开局库编辑器
-- 云同步与账号体系
+- 云同步客户端接入（协议与架构见 [account-sync.md](account-sync.md)，Phase 1 接入）
 - 移动端与小程序完整棋库（独立仓库开发）

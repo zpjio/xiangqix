@@ -1,0 +1,44 @@
+{
+  "name": "10_clock_skew_clamped",
+  "current": null,
+  "mutation": {
+    "mutationId": "11111111-1111-4111-8111-111111111110",
+    "entityType": "bookmark",
+    "entityId": "bm-01",
+    "baseVersion": 0,
+    "op": "upsert",
+    "clientUpdatedAt": 1700099999000,
+    "payload": {
+      "entityType": "position",
+      "targetRef": "pos-1",
+      "fen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1",
+      "title": "开局定式",
+      "folder": "收藏",
+      "tags": ["先手"],
+      "note": "实战常见",
+      "createdAt": 1700000000000
+    }
+  },
+  "ctx": {
+    "serverNowMs": 1700000000000,
+    "deviceId": "dev-weapp",
+    "allowReviewSync": false,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "apply",
+    "deleted": false,
+    "effectiveUpdatedAt": 1700000000000,
+    "payload": {
+      "entityType": "position",
+      "targetRef": "pos-1",
+      "fen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1",
+      "title": "开局定式",
+      "folder": "收藏",
+      "tags": ["先手"],
+      "note": "实战常见",
+      "createdAt": 1700000000000
+    },
+    "payloadHash": "f188cd9c14e2d936bf2a0218e905e579ae4fee4eba7b7bcdaef3ef7ef0167fc7"
+  }
+}

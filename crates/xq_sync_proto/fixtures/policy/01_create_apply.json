@@ -1,0 +1,53 @@
+{
+  "name": "01_create_apply",
+  "current": null,
+  "mutation": {
+    "mutationId": "11111111-1111-4111-8111-111111111101",
+    "entityType": "game",
+    "entityId": "game-01",
+    "baseVersion": 0,
+    "op": "upsert",
+    "clientUpdatedAt": 1700000001000,
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 h9g7 *",
+      "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "title": "中炮对屏风马",
+      "source": "library",
+      "pinned": true,
+      "folderIds": ["folder-openings"],
+      "tags": ["中炮"],
+      "createdAt": 1700000000000,
+      "review": {
+        "accuracyRed": 91.2,
+        "accuracyBlack": 88.4
+      }
+    }
+  },
+  "ctx": {
+    "serverNowMs": 1700000005000,
+    "deviceId": "dev-mac-1",
+    "allowReviewSync": true,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "apply",
+    "deleted": false,
+    "effectiveUpdatedAt": 1700000001000,
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 h9g7 *",
+      "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "title": "中炮对屏风马",
+      "source": "library",
+      "pinned": true,
+      "folderIds": ["folder-openings"],
+      "tags": ["中炮"],
+      "createdAt": 1700000000000,
+      "review": {
+        "accuracyRed": 91.2,
+        "accuracyBlack": 88.4
+      }
+    },
+    "payloadHash": "a1c690cc3ddaff76818f9c0cfc6d07c9164d00867e683c6fe7be53c52cba5a7a",
+    "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+  }
+}

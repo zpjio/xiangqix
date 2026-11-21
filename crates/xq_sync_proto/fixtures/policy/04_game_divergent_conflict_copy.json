@@ -1,0 +1,66 @@
+{
+  "name": "04_game_divergent_conflict_copy",
+  "current": {
+    "entityType": "game",
+    "entityId": "game-100",
+    "serverVersion": 3,
+    "deleted": false,
+    "clientUpdatedAt": 1700000005000,
+    "deviceId": "dev-weapp",
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 h9g7 2. b0c2 a9a8 *",
+      "fingerprint": "abcdef0123456789abcdef0123456789",
+      "title": "中炮盘头马",
+      "source": "library",
+      "pinned": false,
+      "folderIds": [],
+      "tags": [],
+      "createdAt": 1700000000000
+    },
+    "payloadHash": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    "fingerprint": "abcdef0123456789abcdef0123456789"
+  },
+  "mutation": {
+    "mutationId": "22222222-2222-4222-8222-222222222222",
+    "entityType": "game",
+    "entityId": "game-100",
+    "baseVersion": 1,
+    "op": "upsert",
+    "clientUpdatedAt": 1700000008000,
+    "payload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 h9g7 2. b0c2 a9b9 *",
+      "fingerprint": "11112222333344445555666677778888",
+      "title": "中炮过河车",
+      "source": "library",
+      "pinned": false,
+      "folderIds": [],
+      "tags": [],
+      "createdAt": 1700000000000
+    }
+  },
+  "ctx": {
+    "serverNowMs": 1700000010000,
+    "deviceId": "dev-mac-1",
+    "allowReviewSync": false,
+    "existingByFingerprint": null
+  },
+  "expected": {
+    "kind": "conflict_copy",
+    "copyEntityId": "cc-6001f9fd-7354-529c-a616-51a25ac0b67f",
+    "conflictOf": "game-100",
+    "effectiveUpdatedAt": 1700000008000,
+    "copyPayload": {
+      "pgn": "[Game \"Chinese Chess\"]\n[Format \"ICCS\"]\n1. h2e2 h9g7 2. b0c2 a9b9 *",
+      "fingerprint": "11112222333344445555666677778888",
+      "title": "中炮过河车（冲突副本）",
+      "source": "library",
+      "pinned": false,
+      "folderIds": [],
+      "tags": [],
+      "createdAt": 1700000000000,
+      "conflictOf": "game-100"
+    },
+    "copyPayloadHash": "82151b34a34fec43e80cd75404ab9c3c7c0b9f69c647042955bb68a0c23c1331",
+    "fingerprint": "11112222333344445555666677778888"
+  }
+}
