@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use xq_rules::{annotator_tag, Move, Position, START_FEN};
 
-use crate::{format_eval_cp, normalize_move_token, Game, TAG_ORDER};
+use crate::{
+    format_eval_cp, format_pgn_tag_line, normalize_move_token, parse_pgn_tag_value_token, Game,
+    TAG_ORDER,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PgnDialect {
@@ -317,10 +320,7 @@ impl MoveTree {
                 let inner = line.trim_start_matches('[').trim_end_matches(']').trim();
                 let mut parts = inner.splitn(2, char::is_whitespace);
                 let key = parts.next().unwrap_or("").to_string();
-                let mut val = parts.next().unwrap_or("").trim().to_string();
-                if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-                    val = val[1..val.len() - 1].to_string();
-                }
+                let val = parse_pgn_tag_value_token(parts.next().unwrap_or(""));
                 if key == "Result" {
                     result = Some(val.clone());
                 }
@@ -572,7 +572,7 @@ impl MoveTree {
         let mut written = HashSet::new();
         for key in TAG_ORDER {
             if let Some(v) = headers.get(*key) {
-                out.push_str(&format!("[{key} \"{v}\"]\n"));
+                out.push_str(&format_pgn_tag_line(key, v));
                 written.insert(*key);
             }
         }
@@ -580,7 +580,7 @@ impl MoveTree {
             if written.contains(k.as_str()) {
                 continue;
             }
-            out.push_str(&format!("[{k} \"{v}\"]\n"));
+            out.push_str(&format_pgn_tag_line(k, v));
         }
         out.push('\n');
 

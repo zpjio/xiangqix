@@ -145,7 +145,72 @@ fn normalize_api_base(raw: &str) -> Result<String, String> {
     if trimmed.len() <= 8 {
         return Err("服务器地址格式无效".to_string());
     }
+    let authority = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    if authority.contains('@') {
+        return Err("服务器地址不能包含用户名或密码".to_string());
+    }
     Ok(trimmed.to_string())
+}
+
+fn percent_encode_url_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn normalize_and_validate_email(raw: &str) -> Result<String, String> {
+    let email = raw.trim();
+    if email.is_empty() || email.len() > 254 {
+        return Err("请输入正确的邮箱地址".to_string());
+    }
+    if email.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("邮箱地址含有非法字符".to_string());
+    }
+    if email.matches('@').count() != 1 {
+        return Err("请输入正确的邮箱地址".to_string());
+    }
+    let (local, domain) = email.split_once('@').unwrap();
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
+        return Err("请输入正确的邮箱地址".to_string());
+    }
+    if !domain.contains('.') {
+        return Err("请输入正确的邮箱地址".to_string());
+    }
+    Ok(email.to_string())
+}
+
+fn normalize_otp_code(raw: &str) -> Result<String, String> {
+    let code = raw.trim();
+    if !(4..=8).contains(&code.len()) {
+        return Err("验证码格式无效".to_string());
+    }
+    if !code.chars().all(|c| c.is_ascii_digit()) {
+        return Err("验证码应为数字".to_string());
+    }
+    Ok(code.to_string())
+}
+
+fn validate_url_path_token(raw: &str, field: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 256 {
+        return Err(format!("{field}无效"));
+    }
+    if s.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '%' | '&' | '=')
+    }) {
+        return Err(format!("{field}含有非法字符"));
+    }
+    Ok(s.to_string())
 }
 
 fn fallback_tokens_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -508,6 +573,13 @@ fn persist_auth_session(
 
 fn resolve_qr_url(api_base: &str, raw_url: &str) -> String {
     let trimmed = raw_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("file:")
+        || lower.starts_with("vbscript:")
+    {
+        return String::new();
+    }
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("data:")
@@ -683,9 +755,13 @@ pub async fn cloud_qr_poll(
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let api_base = load_api_base(&app, &games_state)?;
-        let clean_ticket = ticket_id.trim();
-        let clean_secret = poll_secret.trim();
-        let url = format!("{api_base}/v1/auth/qr/tickets/{clean_ticket}?pollSecret={clean_secret}");
+        let clean_ticket = validate_url_path_token(&ticket_id, "登录票据")?;
+        let clean_secret = validate_url_path_token(&poll_secret, "轮询密钥")?;
+        let url = format!(
+            "{api_base}/v1/auth/qr/tickets/{}?pollSecret={}",
+            percent_encode_url_component(&clean_ticket),
+            percent_encode_url_component(&clean_secret)
+        );
         let resp: QrTicketPollResponse = send_json_request::<(), QrTicketPollResponse>(
             &cloud_state.http,
             Method::GET,
@@ -715,10 +791,7 @@ pub async fn cloud_email_send(
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let clean_email = email.trim().to_string();
-        if !clean_email.contains('@') {
-            return Err("请输入正确的邮箱地址".to_string());
-        }
+        let clean_email = normalize_and_validate_email(&email)?;
         let api_base = load_api_base(&app, &games_state)?;
         let url = format!("{api_base}/v1/auth/email/send");
         let req = EmailSendRequest {
@@ -747,8 +820,8 @@ pub async fn cloud_email_verify(
         let api_base = load_api_base(&app, &games_state)?;
         let device_id = with_db(&app, &games_state, |db| db.device_id())?;
         let req = EmailVerifyRequest {
-            email: email.trim().to_string(),
-            code: code.trim().to_string(),
+            email: normalize_and_validate_email(&email)?,
+            code: normalize_otp_code(&code)?,
             device_id,
             device_name: default_device_name(),
             platform: current_platform(),
@@ -852,8 +925,8 @@ pub async fn cloud_revoke_device(
             api_base: &api_base,
             device_id: &device_id,
         };
-        let clean = session_id.trim();
-        let path = format!("/v1/me/devices/{clean}");
+        let clean = validate_url_path_token(&session_id, "设备会话")?;
+        let path = format!("/v1/me/devices/{}", percent_encode_url_component(&clean));
         authorized_empty::<()>(ctx, Method::DELETE, &path, None)
     })
     .await
@@ -1240,10 +1313,7 @@ pub async fn cloud_download_content_pack(
     cloud: State<'_, CloudSyncState>,
     pack_key: String,
 ) -> Result<CloudContentPackDownloadReportDto, String> {
-    let clean_key = pack_key.trim().to_string();
-    if clean_key.is_empty() {
-        return Err("专题谱包标识不能为空".to_string());
-    }
+    let clean_key = validate_url_path_token(&pack_key, "专题谱包标识")?;
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1256,7 +1326,10 @@ pub async fn cloud_download_content_pack(
             api_base: &api_base,
             device_id: &device_id,
         };
-        let path = format!("/v1/content/packs/{clean_key}/games");
+        let path = format!(
+            "/v1/content/packs/{}/games",
+            percent_encode_url_component(&clean_key)
+        );
         let resp: ServerPackGamesResponse = optional_auth_get_json(ctx, &path)?;
 
         let inputs: Vec<CloudPackGameInput> = resp
@@ -1365,5 +1438,25 @@ mod tests {
             resolve_qr_url("https://api.xiangqix.com", "data:image/png;base64,AAA"),
             "data:image/png;base64,AAA"
         );
+        assert!(resolve_qr_url("https://api.xiangqix.com", "javascript:alert(1)").is_empty());
+    }
+
+    #[test]
+    fn email_and_otp_validation_rejects_injection_shapes() {
+        assert!(normalize_and_validate_email("a@b.com").is_ok());
+        assert!(normalize_and_validate_email("evil\n@b.com").is_err());
+        assert!(normalize_and_validate_email("no-at").is_err());
+        assert!(normalize_otp_code("123456").is_ok());
+        assert!(normalize_otp_code("12ab56").is_err());
+    }
+
+    #[test]
+    fn normalize_api_base_rejects_embedded_credentials() {
+        assert!(normalize_api_base("https://user:pass@api.xiangqix.com").is_err());
+    }
+
+    #[test]
+    fn percent_encode_url_component_escapes_specials() {
+        assert_eq!(percent_encode_url_component("ab/c?x=1"), "ab%2Fc%3Fx%3D1");
     }
 }
