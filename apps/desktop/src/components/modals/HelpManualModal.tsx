@@ -79,8 +79,8 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-engine',
     question: '打开就能直接用 AI 吗？想换成更强的外部引擎怎么办？',
     answer:
-      '可以开箱即用。象棋X 已内置自主研发的开源纯 Rust 象棋引擎 xiangqix-engine，装好软件即可直接拆棋、复盘和人机练棋。如果你需要更高强度的外部 UCI / UCCI 引擎，可在右上角「设置」中点击「前往 Pikafish 官网」下载官方压缩包（.7z / .zip），再用「导入压缩包」或「更换…」随时切换，也可一键切回内置引擎。',
-    keywords: '引擎 内置引擎 xiangqix-engine 皮卡鱼 pikafish 更换 下载 导入 安装 ai 离线',
+      '可以开箱即用。象棋X 已内置自主研发的开源纯 Rust 象棋引擎 xiangqix-engine，装好软件即可直接拆棋、复盘和人机练棋。如果你需要接入第三方 UCI / UCCI 外部引擎，可在右上角「设置」中点击「外部引擎指南」查看导入说明，下载官方压缩包（.7z / .zip）后用「导入压缩包」或「更换…」随时切换，也可一键切回内置引擎。',
+    keywords: '引擎 内置引擎 xiangqix-engine 外部引擎 第三方引擎 更换 下载 导入 安装 ai 离线',
     actionType: 'settings',
     actionLabel: '前往引擎设置',
   },
@@ -118,7 +118,7 @@ const FAQ_ITEMS: FaqItem[] = [
   },
   {
     id: 'faq-custom-engine-book',
-    question: '我自己有 Pikafish / 其他引擎（UCI/UCCI）或本地开局库怎么用？',
+    question: '我自己有第三方引擎（UCI/UCCI）或本地开局库怎么用？',
     answer:
       '在「设置 → 引擎配置」中可直接挑选本机任意 UCI 或 UCCI 引擎可执行文件，支持保存多份引擎档案或挂载第二引擎做「双擎对比」；也可通过环境变量 XIANGQIX_ENGINE 指定路径。若收集了 .bin 或 .obk 开局库，可在设置或右侧「定式参考 → 外挂库」直接挂载检索。',
     keywords: '自定义引擎 uci ucci 双擎 xiangqix_engine 开局库 bin obk 定式 外挂库',
@@ -154,7 +154,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     tabLabel: '快速上手',
     title: '开箱即用的内置引擎与外部引擎替换',
     summary: '软件已内置开源自研引擎 xiangqix-engine 开箱即用；资深用户也可在设置中导入外部引擎压缩包（.7z / .zip）或本地 UCI / UCCI 可执行文件。',
-    keywords: '引擎 内置 xiangqix-engine 安装 导入 压缩包 官网 pikafish ai 配置 设置',
+    keywords: '引擎 内置 xiangqix-engine 安装 导入 压缩包 官网 外部引擎 ai 配置 设置',
     actionType: 'settings',
     actionLabel: '去配置引擎',
   },
@@ -594,9 +594,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   </button>
                 </div>
                 <p className="text-xs xq-text-secondary">
-                  象棋X 已内置自主研发的开源引擎（<strong className="xq-text-primary font-medium">xiangqix-engine</strong>），开箱即用、完全离线；你也可以在设置中前往第三方官网自行下载开源引擎（如
-                  <strong className="xq-text-primary font-medium"> Pikafish</strong>
-                  ）压缩包，通过「导入压缩包（.7z / .zip）」或「选择本地引擎」切换使用。
+                  象棋X 已内置自主研发的开源引擎（<strong className="xq-text-primary font-medium">xiangqix-engine</strong>），开箱即用、完全离线；你也可以在设置中查看「外部引擎指南」，自行获取标准 UCI / UCCI 外部引擎压缩包后，通过「导入压缩包（.7z / .zip）」或「选择本地引擎」切换使用。
                 </p>
               </div>
             )}

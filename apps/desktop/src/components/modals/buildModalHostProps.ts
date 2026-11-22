@@ -209,7 +209,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeMultiPvCount: a.eng.setMultiPvCount,
     onChangeEngineDepth: a.eng.setEngineDepth,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
-    onOpenEngineOfficialPage: a.eng.handleOpenEngineOfficialPage,
+    onOpenEngineGuidePage: a.eng.handleOpenEngineGuidePage,
     onPickLocalEngine: a.eng.handlePickLocalEngine,
     onUseBuiltinEngine: a.eng.handleUseBuiltinEngine,
     onResetEngineMissing: a.eng.handleResetEngineMissing,

@@ -16,7 +16,7 @@ import { boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
-  openEngineDownloadPage,
+  openEngineGuidePage,
   resolveInitialEngineStatus,
   runImportEngineArchive,
   startLiveAnalysis,
@@ -254,14 +254,11 @@ export function useEngineController({
     })();
   }, [engineStatus, refreshEngineLabel, setStatusMessage]);
 
-  const handleOpenEngineOfficialPage = useCallback(
-    (source: 'official' | 'github' = 'official') => {
-      void openEngineDownloadPage(source).catch((e) => {
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '无法打开引擎官网');
-      });
-    },
-    [setStatusMessage],
-  );
+  const handleOpenEngineGuidePage = useCallback(() => {
+    void openEngineGuidePage().catch((e) => {
+      setStatusMessage(String(e).replace(/^Error:\s*/, '') || '无法打开外部引擎接入指南');
+    });
+  }, [setStatusMessage]);
 
   const handlePickLocalEngine = useCallback(() => {
     void (async () => {
@@ -967,7 +964,7 @@ export function useEngineController({
     liveAnalysisRef,
     pendingQualityRef,
     handleImportEngineArchive,
-    handleOpenEngineOfficialPage,
+    handleOpenEngineGuidePage,
     handlePickLocalEngine,
     handleUseBuiltinEngine,
     handleResetEngineMissing,

@@ -9,7 +9,7 @@ import {
   importEngineArchive,
   isTauriRuntime,
   onEngineInstallProgress,
-  openPikafishReleasePage,
+  openExternalEnginesGuidePage,
   probeEngine,
   setEngineConfig,
   stopEngine,
@@ -69,10 +69,8 @@ export async function runImportEngineArchive(
   }
 }
 
-export async function openEngineDownloadPage(
-  source: "official" | "github" = "official",
-): Promise<void> {
-  await openPikafishReleasePage(source);
+export async function openEngineGuidePage(): Promise<void> {
+  await openExternalEnginesGuidePage();
 }
 
 export type LiveAnalysis = {

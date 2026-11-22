@@ -16,9 +16,7 @@ use xq_uci_host_desktop::engine_dir;
 const IMPORTED_DIR_NAME: &str = "imported";
 /// Cap uncompressed payload while extracting an archive (zip-bomb guard).
 const MAX_EXTRACT_BYTES: u64 = 512 * 1024 * 1024;
-const PIKAFISH_OFFICIAL_URL: &str = "https://www.pikafish.com";
-const PIKAFISH_GITHUB_RELEASES_URL: &str =
-    "https://github.com/official-pikafish/Pikafish/releases/latest";
+const EXTERNAL_ENGINES_GUIDE_URL: &str = "https://xiangqix.com/engines";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,14 +116,11 @@ fn score_binary(path: &Path) -> i32 {
         .unwrap_or("")
         .to_ascii_lowercase();
     let mut score = 0;
-    if name.contains("pikafish") {
-        score += 1000;
-    }
     if name.contains("universal") {
         score += 100;
     }
-    if name == "pikafish" || name == "pikafish.exe" {
-        score += 50;
+    if name.contains("engine") {
+        score += 20;
     }
     #[cfg(windows)]
     if name.ends_with(".exe") {
@@ -138,7 +133,7 @@ fn score_binary(path: &Path) -> i32 {
     score
 }
 
-/// 压缩包（如 Pikafish 官方 7z）可能同时内含 Android / Linux / macOS / Windows 多个二进制，
+/// 多平台引擎压缩包（.7z / .zip）可能同时内含 Android / Linux / macOS / Windows 多个二进制，
 /// 这里按当前系统与架构筛选，避免选中其他平台的包。
 /// 返回 None 表示该文件名明确属于其他平台。
 fn binary_platform_rank(name: &str) -> Option<i32> {
@@ -244,7 +239,7 @@ fn find_binary(root: &Path) -> Option<PathBuf> {
 
 fn find_nnue(root: &Path) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
-    let mut found: Option<PathBuf> = None;
+    let mut best: Option<(u64, PathBuf)> = None;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -261,16 +256,18 @@ fn find_nnue(root: &Path) -> Option<PathBuf> {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if name.ends_with(".nnue") {
-                if name == "pikafish.nnue" {
-                    return Some(path);
-                }
-                if found.is_none() {
-                    found = Some(path);
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if best
+                    .as_ref()
+                    .map(|(best_size, _)| size > *best_size)
+                    .unwrap_or(true)
+                {
+                    best = Some((size, path));
                 }
             }
         }
     }
-    found
+    best.map(|(_, path)| path)
 }
 
 fn probe_install(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
@@ -536,13 +533,9 @@ pub async fn engine_import_archive(
 }
 
 #[tauri::command]
-pub fn engine_open_pikafish_page(app: AppHandle, source: Option<String>) -> Result<(), String> {
-    let url = match source.as_deref().map(str::trim) {
-        Some("github") => PIKAFISH_GITHUB_RELEASES_URL,
-        _ => PIKAFISH_OFFICIAL_URL,
-    };
+pub fn engine_open_guide_page(app: AppHandle) -> Result<(), String> {
     tauri_plugin_opener::OpenerExt::opener(&app)
-        .open_url(url, None::<&str>)
+        .open_url(EXTERNAL_ENGINES_GUIDE_URL, None::<&str>)
         .map_err(|e| format!("无法打开浏览器：{e}"))
 }
 
@@ -575,7 +568,7 @@ mod tests {
         {
             let f = File::create(&zip_path).unwrap();
             let mut zw = ZipWriter::new(f);
-            zw.start_file("sub/pikafish.nnue", SimpleFileOptions::default())
+            zw.start_file("sub/eval.nnue", SimpleFileOptions::default())
                 .unwrap();
             zw.write_all(b"nnue-bytes").unwrap();
             zw.finish().unwrap();
@@ -583,7 +576,7 @@ mod tests {
 
         extract_zip(&zip_path, &out_dir).expect("valid zip extracts");
         assert_eq!(
-            fs::read(out_dir.join("sub/pikafish.nnue")).unwrap(),
+            fs::read(out_dir.join("sub/eval.nnue")).unwrap(),
             b"nnue-bytes"
         );
 
@@ -604,46 +597,46 @@ mod tests {
     }
 
     #[test]
-    fn find_binary_prefers_pikafish_and_skips_docs_with_generic_fallback() {
+    fn find_binary_prefers_platform_universal_and_skips_docs() {
         let root = temp_test_dir("find_bin");
         fs::write(root.join("LICENSE"), "GPL").unwrap();
         fs::write(root.join("README.md"), "docs").unwrap();
-        fs::write(root.join("pikafish.nnue"), "weights").unwrap();
+        fs::write(root.join("eval.nnue"), "weights").unwrap();
 
         let generic_name = if cfg!(windows) {
-            "my-uci-engine.exe"
+            "my-uci-tool.exe"
         } else {
-            "my-uci-engine"
+            "my-uci-tool"
         };
         fs::write(root.join(generic_name), "bin").unwrap();
         assert_eq!(find_binary(&root), Some(root.join(generic_name)));
 
-        let pika_name = if cfg!(target_os = "macos") {
-            "Pikafish-MacOS-universal"
+        let universal_name = if cfg!(target_os = "macos") {
+            "uci-engine-MacOS-universal"
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            "Pikafish-Windows-x86-64-universal.exe"
+            "uci-engine-Windows-x86-64-universal.exe"
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            "Pikafish-Linux-x86-64-universal"
+            "uci-engine-Linux-x86-64-universal"
         } else if cfg!(windows) {
-            "pikafish.exe"
+            "uci-engine.exe"
         } else {
-            "pikafish"
+            "uci-engine"
         };
-        fs::write(root.join(pika_name), "pika").unwrap();
-        assert_eq!(find_binary(&root), Some(root.join(pika_name)));
+        fs::write(root.join(universal_name), "eng").unwrap();
+        assert_eq!(find_binary(&root), Some(root.join(universal_name)));
 
         let _ = fs::remove_dir_all(&root);
     }
 
-    const OFFICIAL: [&str; 4] = [
-        "Pikafish-Android-arm64-universal",
-        "Pikafish-Linux-x86-64-universal",
-        "Pikafish-MacOS-universal",
-        "Pikafish-Windows-x86-64-universal.exe",
+    const MULTI_PLATFORM_ARCHIVE: [&str; 4] = [
+        "uci-engine-Android-arm64-universal",
+        "uci-engine-Linux-x86-64-universal",
+        "uci-engine-MacOS-universal",
+        "uci-engine-Windows-x86-64-universal.exe",
     ];
 
     fn accepted() -> Vec<&'static str> {
-        OFFICIAL
+        MULTI_PLATFORM_ARCHIVE
             .iter()
             .copied()
             .filter(|n| binary_platform_rank(n).is_some())
@@ -651,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_at_most_one_official_binary() {
+    fn picks_at_most_one_platform_binary() {
         let picked = accepted();
         assert!(picked.len() <= 1, "accepted: {picked:?}");
     }
@@ -659,11 +652,11 @@ mod tests {
     #[test]
     fn matches_host_platform() {
         let expected = if cfg!(target_os = "macos") {
-            Some("Pikafish-MacOS-universal")
+            Some("uci-engine-MacOS-universal")
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            Some("Pikafish-Windows-x86-64-universal.exe")
+            Some("uci-engine-Windows-x86-64-universal.exe")
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            Some("Pikafish-Linux-x86-64-universal")
+            Some("uci-engine-Linux-x86-64-universal")
         } else {
             None
         };

@@ -63,7 +63,7 @@ interface EnginePanelProps {
   workspace?: WorkspaceMode;
   analysisBlockedReason?: string | null;
   onImportEngineArchive: () => void;
-  onOpenEngineOfficialPage: (source?: 'official' | 'github') => void;
+  onOpenEngineGuidePage: () => void;
   onOpenEngineSettings: () => void;
   onToggleAnalysis: () => void;
   onToggleThreatRadar: () => void;
@@ -108,7 +108,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   workspace = 'study',
   analysisBlockedReason = null,
   onImportEngineArchive,
-  onOpenEngineOfficialPage,
+  onOpenEngineGuidePage,
   onOpenEngineSettings,
   onToggleAnalysis,
   onToggleThreatRadar,
@@ -591,19 +591,18 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 未配置本地 UCI / UCCI 引擎
               </div>
               <p className="text-xs xq-text-secondary leading-relaxed">
-                局面评估与候选主变需由您自行配置本地 UCI / UCCI 引擎。第三方开源引擎如 Pikafish
-                源码适用 GPL-3.0，NNUE 权重受其官方非商业许可约束，与象棋X 无隶属关系。
+                局面评估与候选主变支持内置引擎或本地标准 UCI / UCCI 外部引擎。如需了解外部引擎获取与导入方式，可查看官网接入指南。
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
-                onClick={() => onOpenEngineOfficialPage('official')}
+                onClick={() => onOpenEngineGuidePage()}
                 className="py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>前往官网下载</span>
+                <span>外部引擎指南</span>
               </button>
 
               <button

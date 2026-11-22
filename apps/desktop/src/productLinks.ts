@@ -23,6 +23,9 @@ export const TERMS_URL = "https://xiangqix.com/terms";
 
 export const PRIVACY_URL = "https://xiangqix.com/privacy";
 
+/** External UCI / UCCI engines guide URL on the official website. */
+export const ENGINES_GUIDE_URL = "https://xiangqix.com/engines";
+
 /** Customer support / 联系客服 (mailto, chat page, or form). */
 export const SUPPORT_URL = "";
 

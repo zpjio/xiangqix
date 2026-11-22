@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { ENGINES_GUIDE_URL } from "./productLinks";
 
 export type AnalysisLine = {
   multipv: number;
@@ -69,12 +70,9 @@ export type EngineConfigDto = {
   detectedProtocol?: string | null;
 };
 
-/** 常见开源引擎的规范别名（界面紧凑显示用；第三方商业引擎保留其自身报告名称或文件名）。 */
+/** 内置引擎的规范别名（外部引擎优先显示其 UCI/UCCI `id name` 或可执行文件名）。 */
 const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
   [/xiangqix[- ]?engine/i, '象棋X 内置引擎'],
-  [/pikafish/i, 'Pikafish'],
-  [/fairy[- ]?stockfish/i, 'Fairy-Stockfish'],
-  [/stockfish/i, 'Stockfish'],
 ];
 
 /**
@@ -220,18 +218,12 @@ export async function importEngineArchive(): Promise<EngineConfigDto | null> {
   return invoke<EngineConfigDto | null>("engine_import_archive");
 }
 
-export async function openPikafishReleasePage(
-  source: "official" | "github" = "official",
-): Promise<void> {
-  const url =
-    source === "github"
-      ? "https://github.com/official-pikafish/Pikafish/releases/latest"
-      : "https://www.pikafish.com";
+export async function openExternalEnginesGuidePage(): Promise<void> {
   if (!inTauri()) {
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(ENGINES_GUIDE_URL, "_blank", "noopener,noreferrer");
     return;
   }
-  await invoke("engine_open_pikafish_page", { source });
+  await invoke("engine_open_guide_page");
 }
 
 export async function onEngineInstallProgress(

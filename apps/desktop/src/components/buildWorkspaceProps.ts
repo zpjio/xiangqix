@@ -256,7 +256,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onOpenModal: a.handleOpenModal,
     onToggleLectureSpoilerMask: a.opening.handleToggleLectureSpoilerMask,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
-    onOpenEngineOfficialPage: a.eng.handleOpenEngineOfficialPage,
+    onOpenEngineGuidePage: a.eng.handleOpenEngineGuidePage,
     onToggleLiveAnalysis: a.handleToggleLiveAnalysis,
     onToggleCompareMode: a.handleToggleCompareMode,
     onToggleThreatRadar: () => a.eng.setThreatRadarEnabled((p) => !p),

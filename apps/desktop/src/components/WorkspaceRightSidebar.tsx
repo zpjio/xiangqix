@@ -156,7 +156,7 @@ export interface WorkspaceRightSidebarProps {
   ) => void;
   onToggleLectureSpoilerMask: () => void;
   onImportEngineArchive: () => void;
-  onOpenEngineOfficialPage: (source?: 'official' | 'github') => void;
+  onOpenEngineGuidePage: () => void;
   onToggleLiveAnalysis: () => void;
   onToggleCompareMode: () => void;
   onToggleThreatRadar: () => void;
@@ -298,7 +298,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               : null
           }
           onImportEngineArchive={props.onImportEngineArchive}
-          onOpenEngineOfficialPage={props.onOpenEngineOfficialPage}
+          onOpenEngineGuidePage={props.onOpenEngineGuidePage}
           onOpenEngineSettings={() => props.onOpenModal('settings')}
           onToggleAnalysis={props.onToggleLiveAnalysis}
           onToggleCompare={props.onToggleCompareMode}

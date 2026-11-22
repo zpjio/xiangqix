@@ -78,7 +78,7 @@ export interface EngineSettingsModalProps {
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
   onImportEngineArchive: () => void;
-  onOpenEngineOfficialPage?: (source?: 'official' | 'github') => void;
+  onOpenEngineGuidePage?: () => void;
   onPickLocalEngine: () => void;
   onUseBuiltinEngine?: () => void;
   onResetEngineMissing?: () => void;
@@ -100,12 +100,6 @@ export interface EngineSettingsModalProps {
   onChangeCloudBookEnabled?: (enabled: boolean) => void;
   onChangeCloudBookEndpoint?: (endpoint: string) => void;
 }
-
-const PROTOCOL_OPTIONS: { id: EngineProtocolPref; label: string }[] = [
-  { id: 'auto', label: '自动探测' },
-  { id: 'uci', label: 'UCI' },
-  { id: 'ucci', label: 'UCCI' },
-];
 
 export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   appTheme,
@@ -129,8 +123,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   secondaryEngineName = '',
   secondaryStarted = false,
   compareMode = false,
-  engineProtocol = 'auto',
-  secondaryEngineProtocol = 'auto',
   engineDetectedProtocol = null,
   secondaryDetectedProtocol = null,
   splitDualResources = true,
@@ -157,7 +149,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeMultiPvCount,
   onChangeEngineDepth,
   onImportEngineArchive,
-  onOpenEngineOfficialPage,
+  onOpenEngineGuidePage,
   onPickLocalEngine,
   onUseBuiltinEngine,
   onResetEngineMissing: _onResetEngineMissing,
@@ -166,8 +158,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeHashMb,
   onPickSecondaryEngine,
   onClearSecondaryEngine,
-  onChangeEngineProtocol,
-  onChangeSecondaryProtocol,
   onChangeSplitDualResources,
   onSavePrimaryProfile,
   onSaveSecondaryProfile,
@@ -267,9 +257,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     ? installProgressMessage || `正在安装引擎组件 (${installProgress}%)…`
                     : '未检测到本地引擎'}
               </span>
-              <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
-                {engineDetectedProtocol || engineProtocol}
-              </span>
+              {!engineIsBuiltin && engineDetectedProtocol && (
+                <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                  {engineDetectedProtocol}
+                </span>
+              )}
               <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
                 主擎
               </span>
@@ -281,23 +273,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              {onChangeEngineProtocol && (
-                <div className="flex items-center gap-0.5 p-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)]">
-                  {PROTOCOL_OPTIONS.map((opt) => (
-                    <button
-                      key={`p1-${opt.id}`}
-                      type="button"
-                      onClick={() => onChangeEngineProtocol(opt.id)}
-                      className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer ${
-                        engineProtocol === opt.id ? 'xq-btn-option-active' : 'xq-text-muted'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {engineStatus === 'ready' ? (
                 <>
                   <button
@@ -316,14 +291,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     <FolderOpen className="w-3 h-3" />
                     <span>更换…</span>
                   </button>
-                  {onOpenEngineOfficialPage && (
+                  {onOpenEngineGuidePage && (
                     <button
                       type="button"
-                      onClick={() => onOpenEngineOfficialPage('official')}
+                      onClick={() => onOpenEngineGuidePage()}
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                     >
                       <ExternalLink className="w-3 h-3" />
-                      <span>前往 Pikafish 官网</span>
+                      <span>外部引擎指南</span>
                     </button>
                   )}
                   {!engineIsBuiltin && onUseBuiltinEngine && (
@@ -338,15 +313,15 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 </>
               ) : (
                 <>
-                  {onOpenEngineOfficialPage && (
+                  {onOpenEngineGuidePage && (
                     <button
                       type="button"
                       disabled={engineStatus === 'installing'}
-                      onClick={() => onOpenEngineOfficialPage('official')}
+                      onClick={() => onOpenEngineGuidePage()}
                       className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
                     >
                       <ExternalLink className="w-3 h-3" />
-                      <span>前往 Pikafish 官网</span>
+                      <span>外部引擎指南</span>
                     </button>
                   )}
                   <button
@@ -389,32 +364,17 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   ? `${secondaryEngineName || '第二引擎'}${secondaryStarted ? '' : '（待就绪）'}`
                   : '未指定（可选）'}
               </span>
-              <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
-                {secondaryDetectedProtocol || secondaryEngineProtocol}
-              </span>
+              {secondaryEnginePath && secondaryDetectedProtocol && (
+                <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                  {secondaryDetectedProtocol}
+                </span>
+              )}
               <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-azure)] text-[#F4EFE2] shrink-0">
                 副擎
               </span>
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              {onChangeSecondaryProtocol && (
-                <div className="flex items-center gap-0.5 p-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)]">
-                  {PROTOCOL_OPTIONS.map((opt) => (
-                    <button
-                      key={`p2-${opt.id}`}
-                      type="button"
-                      onClick={() => onChangeSecondaryProtocol(opt.id)}
-                      className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer ${
-                        secondaryEngineProtocol === opt.id ? 'xq-btn-option-active' : 'xq-text-muted'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {onSaveSecondaryProfile && secondaryEnginePath && (
                 <button
                   type="button"
@@ -461,7 +421,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     className="font-medium hover:text-[var(--xq-accent-gold)] cursor-pointer"
                     title={`点击设为主引擎：${prof.path}`}
                   >
-                    {prof.name} ({prof.protocol.toUpperCase()})
+                    {prof.name}
                   </button>
                   {onActivateSecondaryProfile && (
                     <button
@@ -488,27 +448,20 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           )}
         </div>
 
-        <div className="text-xs xq-text-muted leading-relaxed space-y-1">
-          <div>
-            说明：支持标准 <span className="font-mono-tabular">UCI</span> 与{' '}
-            <span className="font-mono-tabular">UCCI</span> 协议本地引擎，软件会自动将引擎所在目录设为工作目录，以确保同目录的开局库 /{' '}
-            <span className="font-mono-tabular">.ini</span> / 权重文件正常加载。
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span>
-              第三方开源引擎（如 Pikafish）源码适用 GPL-3.0，其 NNUE 权重受官方非商业许可约束，请从官方页面自行获取后导入；与象棋X 无隶属关系。
-            </span>
-            {onOpenEngineOfficialPage && (
-              <button
-                type="button"
-                onClick={() => onOpenEngineOfficialPage('github')}
-                className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>备选：GitHub Releases</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </button>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] xq-text-muted leading-relaxed">
+          <span>
+            支持导入本地 UCI / UCCI 引擎（.7z/.zip 或可执行文件），自动识别协议与同目录权重；第三方引擎许可归原项目所有。
+          </span>
+          {onOpenEngineGuidePage && (
+            <button
+              type="button"
+              onClick={() => onOpenEngineGuidePage()}
+              className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+            >
+              <span>外部引擎指南</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -582,7 +535,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </div>
         ) : (
           <p className="text-xs xq-text-muted leading-relaxed">
-            支持导入您本地收集的 Polyglot `.bin` 或未加密 `.obk` 开局库，在「定式参考 → 外挂库」页签进行 Zobrist 离线检索（不捆绑三方库）。
+            支持导入本地 .bin / .obk 开局库，挂载后可在「定式参考 → 外挂库」离线查询。
           </p>
         )}
 
@@ -596,7 +549,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     启用公开云库只读参考（默认关闭）
                   </div>
                   <div className="text-[11px] xq-text-muted">
-                    仅在打开「定式参考 → 云库」时按需请求当前 FEN 推荐着法；断网时本地库 100% 独立运行
+                    仅在打开「定式参考 → 云库」时按需查询，不影响离线使用。
                   </div>
                 </div>
               </div>

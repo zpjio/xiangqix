@@ -25,7 +25,7 @@ use engine_cmd::{
     rules_apply_move, rules_legal_moves, rules_replay, rules_replay_all, rules_start_fen,
     rules_tactical_threats, EngineState,
 };
-use engine_install::{engine_import_archive, engine_install_status, engine_open_pikafish_page};
+use engine_install::{engine_import_archive, engine_install_status, engine_open_guide_page};
 use games_cmd::{
     bookmarks_delete, bookmarks_list, bookmarks_upsert, games_delete, games_export_pgn,
     games_export_pgn_file, games_get, games_import_pgn, games_import_pgn_file, games_list,
@@ -113,7 +113,7 @@ pub fn run() {
             engine_pick_eval_file,
             engine_install_status,
             engine_import_archive,
-            engine_open_pikafish_page,
+            engine_open_guide_page,
             engine_stop,
             engine_new_game,
             engine_set_secondary_program,

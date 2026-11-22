@@ -402,7 +402,8 @@ impl EngineHost {
     fn handshake_single(
         &mut self,
         proto: EngineProtocol,
-        timeout: Duration,
+        initial_timeout: Duration,
+        max_timeout: Duration,
     ) -> Result<(), HostError> {
         self.options.clear();
         let init_cmd = match proto {
@@ -410,12 +411,18 @@ impl EngineHost {
             EngineProtocol::Ucci => "ucci",
         };
         self.write_line(init_cmd)?;
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let mut deadline = started + initial_timeout;
+        let max_deadline = started + max_timeout;
         loop {
             let line = self.recv_until_inner(deadline, false, |_| true)?;
             match line {
-                EngineLine::Option(opt) => self.options.push(opt),
+                EngineLine::Option(opt) => {
+                    deadline = max_deadline;
+                    self.options.push(opt);
+                }
                 EngineLine::Id { key, value } => {
+                    deadline = max_deadline;
                     if key == "name" {
                         self.engine_name = Some(value);
                     }
@@ -434,7 +441,7 @@ impl EngineHost {
         {
             self.write_line("setoption usemillisec true")?;
         }
-        self.wait_ready_for_protocol(deadline)?;
+        self.wait_ready_for_protocol(max_deadline)?;
         Ok(())
     }
 
@@ -460,10 +467,10 @@ impl EngineHost {
 
     fn handshake(&mut self, timeout: Duration) -> Result<(), HostError> {
         if let Some(proto) = self.config.protocol_preference {
-            return self.handshake_single(proto, timeout);
+            return self.handshake_single(proto, timeout, timeout);
         }
-        let uci_timeout = timeout.min(Duration::from_millis(1500));
-        match self.handshake_single(EngineProtocol::Uci, uci_timeout) {
+        let uci_probe_timeout = timeout.min(Duration::from_millis(1500));
+        match self.handshake_single(EngineProtocol::Uci, uci_probe_timeout, timeout) {
             Ok(()) => Ok(()),
             Err(HostError::Timeout | HostError::Protocol(_)) => {
                 // Always restart before trying UCCI so a slow pure-UCI process
@@ -471,9 +478,9 @@ impl EngineHost {
                 self.clear_process();
                 self.spawn()?;
                 let ucci_timeout = timeout
-                    .saturating_sub(uci_timeout)
+                    .saturating_sub(uci_probe_timeout)
                     .max(Duration::from_millis(2500));
-                self.handshake_single(EngineProtocol::Ucci, ucci_timeout)
+                self.handshake_single(EngineProtocol::Ucci, ucci_timeout, ucci_timeout)
             }
             Err(e) => Err(e),
         }
@@ -1200,6 +1207,37 @@ done
         assert!(content.contains("setoption threads 4"), "{content}");
         assert!(content.contains("uccinewgame"), "{content}");
         assert!(content.contains("go time 150 movestogo 1"), "{content}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_uci_nnue_init_extends_auto_detect_deadline() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci)
+      echo "id name SlowNNUE"
+      echo "uciok"
+      ;;
+    isready)
+      sleep 1.7
+      echo "readyok"
+      ;;
+    ucci)
+      echo "id name WrongUCCI"
+      echo "ucciok"
+      ;;
+    quit) exit 0 ;;
+  esac
+done
+"#;
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script.to_string()];
+        let host =
+            EngineHost::start(cfg).expect("slow UCI init must succeed without UCCI fallback");
+        assert_eq!(host.protocol(), EngineProtocol::Uci);
+        assert_eq!(host.engine_name(), Some("SlowNNUE"));
+        let _ = host.quit();
     }
 
     #[test]
