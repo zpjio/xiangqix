@@ -10,6 +10,87 @@ use xq_rules::{annotator_tag, Move, Position};
 pub mod tree;
 pub use tree::{BoardShape, MoveNode, MoveTree, PgnDialect};
 
+/// Escape a PGN tag value per common PGN backslash rules (`\`, `"`, control/newline).
+pub(crate) fn escape_pgn_tag_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Unescape a quoted PGN tag value (`\\` and `\"`).
+pub(crate) fn unescape_pgn_tag_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn sanitize_pgn_tag_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return "Tag".to_string();
+    }
+    trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn format_pgn_tag_line(key: &str, value: &str) -> String {
+    format!(
+        "[{} \"{}\"]\n",
+        sanitize_pgn_tag_key(key),
+        escape_pgn_tag_value(value)
+    )
+}
+
+/// Parse the value token after a tag key (`"escaped value"` or bare token).
+pub(crate) fn parse_pgn_tag_value_token(rest: &str) -> String {
+    let rest = rest.trim();
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let mut val = String::new();
+        let mut chars = stripped.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    val.push(n);
+                }
+            } else if c == '"' {
+                break;
+            } else {
+                val.push(c);
+            }
+        }
+        val
+    } else if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
+        unescape_pgn_tag_value(&rest[1..rest.len() - 1])
+    } else {
+        rest.to_string()
+    }
+}
+
 const TAG_ORDER: &[&str] = &[
     "Game",
     "Event",
@@ -88,7 +169,7 @@ impl Game {
         let mut written = std::collections::HashSet::new();
         for key in TAG_ORDER {
             if let Some(v) = headers.get(*key) {
-                out.push_str(&format!("[{key} \"{v}\"]\n"));
+                out.push_str(&format_pgn_tag_line(key, v));
                 written.insert(*key);
             }
         }
@@ -96,7 +177,7 @@ impl Game {
             if written.contains(k.as_str()) {
                 continue;
             }
-            out.push_str(&format!("[{k} \"{v}\"]\n"));
+            out.push_str(&format_pgn_tag_line(k, v));
         }
         out.push('\n');
 
@@ -282,6 +363,20 @@ mod tests {
         assert_eq!(games[0].result.as_deref(), Some("1-0"));
         assert_eq!(games[1].header("Event"), Some("B"));
         assert_eq!(games[1].moves, vec!["h2e2", "h7e7"]);
+    }
+
+    #[test]
+    fn export_escapes_malicious_tag_values() {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Red".into(),
+            "甲\"]\n[FEN \"rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w".into(),
+        );
+        let text = Game::from_moves(vec!["h2e2".into()], Some("*".into()), headers).export();
+        assert!(!text.contains("\n[FEN "));
+        let back = Game::parse(&text).unwrap();
+        assert!(back.header("Red").unwrap_or("").contains("甲"));
+        assert!(!back.headers.contains_key("FEN"));
     }
 
     #[test]
