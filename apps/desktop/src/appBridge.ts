@@ -29,6 +29,182 @@ export type UpdateCheckResult = {
 
 const FALLBACK_VERSION = "1.0.0";
 
+export function sanitizeHttpsUrl(url?: string | null): string | null {
+  if (typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseSemver(v: string): [number, number, number] | null {
+  const core = v.trim().replace(/^[vV]/, "").split(/[-+]/)[0] ?? "";
+  if (!core) return null;
+  const parts = core.split(".");
+  const parsePart = (s: string | undefined): number | null => {
+    if (s === undefined) return 0;
+    if (!/^\d+$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isSafeInteger(n) ? n : null;
+  };
+  const major = parts[0] !== undefined && /^\d+$/.test(parts[0]) ? Number(parts[0]) : null;
+  const minor = parsePart(parts[1]);
+  const patch = parsePart(parts[2]);
+  if (major === null || !Number.isSafeInteger(major) || minor === null || patch === null) {
+    return null;
+  }
+  return [major, minor, patch];
+}
+
+export function isNewerVersion(latest: string, current: string): boolean {
+  const l = parseSemver(latest);
+  const c = parseSemver(current);
+  if (l && c) {
+    if (l[0] !== c[0]) return l[0] > c[0];
+    if (l[1] !== c[1]) return l[1] > c[1];
+    return l[2] > c[2];
+  }
+  const lt = latest.trim();
+  const ct = current.trim();
+  return lt.length > 0 && lt !== ct;
+}
+
+export function resolveUpdateDownloadUrl(
+  updateInfo: UpdateCheckResult | null,
+  links?: ProductLinks,
+): string {
+  return (
+    sanitizeHttpsUrl(updateInfo?.downloadUrl) ??
+    sanitizeHttpsUrl(links?.downloadUrl) ??
+    sanitizeHttpsUrl(links?.websiteUrl) ??
+    sanitizeHttpsUrl(DOWNLOAD_URL) ??
+    WEBSITE_URL
+  );
+}
+
+function detectBrowserPlatform(): "macos" | "windows" | "linux" | null {
+  if (typeof navigator === "undefined") return null;
+  const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
+  if (ua.includes("mac")) return "macos";
+  if (ua.includes("win")) return "windows";
+  if (ua.includes("linux") || ua.includes("x11")) return "linux";
+  return null;
+}
+
+export function parseUpdateManifest(
+  current: string,
+  raw: unknown,
+  platform: "macos" | "windows" | "linux" | null = detectBrowserPlatform(),
+): UpdateCheckResult {
+  const fallbackDownload = sanitizeHttpsUrl(DOWNLOAD_URL);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      current,
+      latest: null,
+      hasUpdate: false,
+      downloadUrl: fallbackDownload,
+      notes: null,
+      status: "error",
+      message: "版本清单格式无效",
+    };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const latest = typeof obj.version === "string" ? obj.version.trim() : "";
+  if (!latest) {
+    return {
+      current,
+      latest: null,
+      hasUpdate: false,
+      downloadUrl: fallbackDownload,
+      notes: null,
+      status: "error",
+      message: "版本清单缺少有效版本号",
+    };
+  }
+
+  const notes =
+    typeof obj.notes === "string" && obj.notes.trim() ? obj.notes.trim() : null;
+
+  let platformDownload: string | null = null;
+  if (platform && obj.platforms && typeof obj.platforms === "object" && !Array.isArray(obj.platforms)) {
+    const platObj = obj.platforms as Record<string, unknown>;
+    const rawPlat = platObj[platform];
+    if (typeof rawPlat === "string") {
+      platformDownload = sanitizeHttpsUrl(rawPlat);
+    }
+  }
+
+  const directDownload =
+    typeof obj.downloadUrl === "string" ? sanitizeHttpsUrl(obj.downloadUrl) : null;
+  const downloadUrl = platformDownload ?? directDownload ?? fallbackDownload;
+
+  const hasUpdate = isNewerVersion(latest, current);
+  if (!hasUpdate) {
+    return {
+      current,
+      latest,
+      hasUpdate: false,
+      downloadUrl,
+      notes,
+      status: "up_to_date",
+      message: "已是最新版本",
+    };
+  }
+
+  const displayVer = /^[vV]/.test(latest) ? latest : `v${latest}`;
+  return {
+    current,
+    latest,
+    hasUpdate: true,
+    downloadUrl,
+    notes,
+    status: "ok",
+    message: downloadUrl
+      ? `发现新版本 ${displayVer}`
+      : `发现新版本 ${displayVer}（下载地址暂未开放）`,
+  };
+}
+
+export const DAILY_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export type CachedAutoUpdateState = {
+  lastCheckedAt: number;
+  result: UpdateCheckResult | null;
+};
+
+export function shouldRunDailyUpdateCheck(
+  lastCheckedAtMs: number | null,
+  nowMs = Date.now(),
+  intervalMs = DAILY_UPDATE_CHECK_INTERVAL_MS,
+): boolean {
+  if (lastCheckedAtMs === null || !Number.isFinite(lastCheckedAtMs) || lastCheckedAtMs <= 0) {
+    return true;
+  }
+  if (nowMs < lastCheckedAtMs) {
+    return true;
+  }
+  return nowMs - lastCheckedAtMs >= intervalMs;
+}
+
+export function getValidCachedUpdate(
+  cached: CachedAutoUpdateState | null,
+  currentVersion: string,
+): UpdateCheckResult | null {
+  const res = cached?.result;
+  if (!res || !res.hasUpdate || !res.latest) return null;
+  if (!isNewerVersion(res.latest, currentVersion)) return null;
+  return {
+    ...res,
+    current: currentVersion,
+    downloadUrl: sanitizeHttpsUrl(res.downloadUrl) ?? sanitizeHttpsUrl(DOWNLOAD_URL),
+  };
+}
+
 export async function getAppVersion(): Promise<string> {
   if (!inTauri()) return FALLBACK_VERSION;
   try {
@@ -81,7 +257,8 @@ export async function openExternalUrl(url: string): Promise<void> {
 
 export async function checkAppUpdate(): Promise<UpdateCheckResult> {
   if (!inTauri()) {
-    if (!UPDATE_MANIFEST_URL.trim()) {
+    const manifestUrl = sanitizeHttpsUrl(UPDATE_MANIFEST_URL);
+    if (!manifestUrl) {
       return {
         current: FALLBACK_VERSION,
         latest: null,
@@ -92,15 +269,28 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
         message: "更新检查暂未配置（版本清单地址后期补充）",
       };
     }
-    return {
-      current: FALLBACK_VERSION,
-      latest: null,
-      hasUpdate: false,
-      downloadUrl: null,
-      notes: null,
-      status: "error",
-      message: "浏览器预览无法检查更新，请在桌面壳中使用",
-    };
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(manifestUrl, { signal: controller.signal });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const json: unknown = await resp.json();
+      return parseUpdateManifest(FALLBACK_VERSION, json);
+    } catch {
+      return {
+        current: FALLBACK_VERSION,
+        latest: null,
+        hasUpdate: false,
+        downloadUrl: DOWNLOAD_URL,
+        notes: null,
+        status: "error",
+        message: "无法连接更新服务，可前往官网查看最新版本",
+      };
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
   }
   return invoke<UpdateCheckResult>("app_check_update");
 }

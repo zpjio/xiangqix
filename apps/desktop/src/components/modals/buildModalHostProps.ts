@@ -5,6 +5,7 @@ import type { useEngineController } from '../../hooks/useEngineController';
 import type { useGameReviewController } from '../../hooks/useGameReviewController';
 import type { useLibraryController } from '../../hooks/useLibraryController';
 import type { useOpeningAndMistakesController } from '../../hooks/useOpeningAndMistakesController';
+import type { useAppVersionAndUpdate } from '../../hooks/useAppVersionAndUpdate';
 import type { CloudSyncController } from '../../hooks/useCloudSyncController';
 import { startFenFromSession } from '../../sessionLoad';
 import type {
@@ -15,6 +16,7 @@ import type {
   Camp,
   FontScale,
   GameMetadata,
+  HelpManualTab,
   MoveRecord,
   MoveTreeState,
   Piece,
@@ -29,6 +31,7 @@ export interface BuildModalHostArgs {
   activeModal: ActiveModalId;
   importTab: 'fen-pgn' | 'image';
   exportTab: 'import' | 'export';
+  helpTab: HelpManualTab;
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -61,10 +64,16 @@ export interface BuildModalHostArgs {
   link: ReturnType<typeof useLinkController>;
   review: ReturnType<typeof useGameReviewController>;
   cloud: CloudSyncController;
+  appUpdate: ReturnType<typeof useAppVersionAndUpdate>;
   onClose: () => void;
   onOpenModal: (
     id: ActiveModalId,
-    opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export'; libraryCategory?: string },
+    opts?: {
+      importMode?: 'fen-pgn' | 'image';
+      ioTab?: 'import' | 'export';
+      libraryCategory?: string;
+      helpTab?: HelpManualTab;
+    },
   ) => void;
   onSaveMetadata: React.Dispatch<React.SetStateAction<GameMetadata>>;
   onTogglePositionSearchMode: React.Dispatch<React.SetStateAction<boolean>>;
@@ -231,5 +240,22 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     localLibraryGameCount: a.cloud.status?.localLibraryCount ?? a.lib.libraryGames.length,
     onOpenCloudAccountModal: () => a.onOpenModal('account'),
     onDismissCloudNudge: a.cloud.dismissNudge,
+    initialHelpTab: a.helpTab,
+    appVersion: a.appUpdate.appVersion,
+    websiteUrl: a.appUpdate.productLinks.websiteUrl,
+    updateInfo: a.appUpdate.updateInfo,
+    updateChecking: a.appUpdate.updateChecking,
+    hasManualCheckResult: a.appUpdate.hasManualCheckResult,
+    lastCheckedAt: a.appUpdate.lastCheckedAt,
+    onCheckForUpdates: () => {
+      void a.appUpdate.checkForUpdates({ manual: true });
+    },
+    onOpenWebsite: () => {
+      void a.appUpdate.openWebsite();
+    },
+    onOpenDownloadPage: () => {
+      void a.appUpdate.openDownloadPage();
+    },
+    onOpenSettingsFromHelp: () => a.onOpenModal('settings'),
   };
 }

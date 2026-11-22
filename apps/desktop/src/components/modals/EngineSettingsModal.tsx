@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
   Cloud,
   Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   Info,
@@ -13,8 +14,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { checkAppUpdate, getAppVersion } from '../../appBridge';
+import type { UpdateCheckResult } from '../../appBridge';
 import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
+import { WEBSITE_LABEL } from '../../productLinks';
 import { computeDualQuotaPreview } from '../../state/workspaceSessions';
 import type {
   AppTheme,
@@ -55,6 +57,14 @@ export interface EngineSettingsModalProps {
   externalBooks?: ExternalOpeningBookDataset[];
   cloudBookEnabled?: boolean;
   cloudBookEndpoint?: string;
+  appVersion?: string;
+  websiteUrl?: string;
+  updateInfo?: UpdateCheckResult | null;
+  updateChecking?: boolean;
+  hasManualCheckResult?: boolean;
+  onCheckForUpdates?: () => void;
+  onOpenWebsite?: () => void;
+  onOpenDownloadPage?: () => void;
   onClose: () => void;
   onChangeAppTheme: (theme: AppTheme) => void;
   onChangeFontScale: (scale: FontScale) => void;
@@ -120,6 +130,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   externalBooks = [],
   cloudBookEnabled = false,
   cloudBookEndpoint = DEFAULT_CLOUD_BOOK_ENDPOINT,
+  appVersion = '1.0.0',
+  websiteUrl = '',
+  updateInfo = null,
+  updateChecking = false,
+  hasManualCheckResult = false,
+  onCheckForUpdates,
+  onOpenWebsite,
+  onOpenDownloadPage,
   onClose,
   onChangeAppTheme,
   onChangeFontScale,
@@ -149,16 +167,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeCloudBookEnabled,
   onChangeCloudBookEndpoint,
 }) => {
-  const [appVersion, setAppVersion] = useState('1.0.0');
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
-  const [updateCheckStatus, setUpdateCheckStatus] = useState<
-    'idle' | 'checking' | 'latest' | 'message'
-  >('idle');
-  const [updateCheckMessage, setUpdateCheckMessage] = useState('');
-
-  useEffect(() => {
-    void getAppVersion().then(setAppVersion);
-  }, []);
 
   const quotaPreview = useMemo(
     () =>
@@ -170,6 +179,17 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       }),
     [threads, hashMb, splitDualResources, compareMode],
   );
+
+  const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
+  const versionLabel = /^[vV]/.test(appVersion.trim())
+    ? appVersion.trim()
+    : `v${appVersion.trim() || '1.0.0'}`;
+  const latestLabel = updateInfo?.latest
+    ? /^[vV]/.test(updateInfo.latest.trim())
+      ? updateInfo.latest.trim()
+      : `v${updateInfo.latest.trim()}`
+    : '';
+  const displaySiteUrl = websiteUrl.trim() || `https://${WEBSITE_LABEL}`;
 
   return (
     <div className="p-5 space-y-3 text-[0.8125rem]">
@@ -797,58 +817,80 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       </div>
 
       {/* 底部内嵌关于栏 + 完成按钮 */}
-      <div className="pt-2.5 border-t xq-border flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center flex-wrap gap-2 text-xs xq-text-muted">
-          <Info className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-          <span>
-            关于：象棋X Desktop v{appVersion}
-            {updateCheckMessage ? ` · ${updateCheckMessage}` : ''}
-          </span>
-          <span>·</span>
+      <div className="pt-2.5 border-t xq-border space-y-1.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center flex-wrap gap-2 text-xs xq-text-muted">
+            <Info className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="font-mono-tabular">关于：象棋X Desktop {versionLabel}</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={onOpenWebsite}
+              title={`访问官网 ${displaySiteUrl}`}
+              className="hover:text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{WEBSITE_LABEL}</span>
+              <ExternalLink className="w-3 h-3" />
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              disabled={updateChecking}
+              onClick={onCheckForUpdates}
+              className="text-[var(--xq-accent-gold)] font-medium hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            >
+              {updateChecking && <RefreshCw className="w-3 h-3 animate-spin" />}
+              <span>
+                {updateChecking
+                  ? '正在检查…'
+                  : hasManualCheckResult && updateInfo?.status === 'up_to_date'
+                    ? '✓ 已是最新版本'
+                    : '检查更新'}
+              </span>
+            </button>
+            {hasUpdate && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[var(--xq-accent-gold)] font-semibold font-mono-tabular">
+                  发现新版本 {latestLabel}
+                </span>
+                {onOpenDownloadPage && (
+                  <button
+                    type="button"
+                    onClick={onOpenDownloadPage}
+                    className="px-2 py-0.5 rounded xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>前往下载</span>
+                  </button>
+                )}
+              </>
+            )}
+            {!hasUpdate &&
+              hasManualCheckResult &&
+              updateInfo &&
+              updateInfo.status !== 'up_to_date' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[var(--xq-accent-amber)]">{updateInfo.message}</span>
+                </>
+              )}
+          </div>
+
           <button
             type="button"
-            onClick={() => {
-              setUpdateCheckStatus('checking');
-              setUpdateCheckMessage('');
-              void (async () => {
-                try {
-                  const r = await checkAppUpdate();
-                  if (r.hasUpdate) {
-                    setUpdateCheckStatus('message');
-                    setUpdateCheckMessage(`有新版本 ${r.latest ?? ''}`);
-                  } else if (r.status === 'unconfigured') {
-                    setUpdateCheckStatus('message');
-                    setUpdateCheckMessage(r.message || '更新检查暂未配置');
-                  } else {
-                    setUpdateCheckStatus('latest');
-                    setUpdateCheckMessage('');
-                  }
-                } catch (e) {
-                  setUpdateCheckStatus('message');
-                  setUpdateCheckMessage(String(e).replace(/^Error:\s*/, ''));
-                }
-              })();
-            }}
-            className="text-[var(--xq-accent-gold)] font-medium hover:underline flex items-center gap-1 cursor-pointer"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-md xq-btn-primary text-[0.8125rem] cursor-pointer shrink-0"
           >
-            {updateCheckStatus === 'checking' && <RefreshCw className="w-3 h-3 animate-spin" />}
-            <span>
-              {updateCheckStatus === 'latest'
-                ? '✓ 已是最新版本'
-                : updateCheckStatus === 'checking'
-                  ? '正在检查…'
-                  : '检查更新'}
-            </span>
+            完成
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="px-4 py-1.5 rounded-md xq-btn-primary text-[0.8125rem] cursor-pointer shrink-0"
-        >
-          完成
-        </button>
+        {hasUpdate && updateInfo?.notes && (
+          <div className="text-[11px] xq-text-secondary truncate" title={updateInfo.notes}>
+            新版本说明：{updateInfo.notes}
+          </div>
+        )}
       </div>
     </div>
   );

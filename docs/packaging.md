@@ -59,20 +59,25 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ## 应用更新清单（轻量检查）
 
-桌面端 **配置 → 关于 → 检查更新** 会 GET 远程 JSON（常量 `UPDATE_MANIFEST_URL`，与 `apps/desktop/src/productLinks.ts` / `src-tauri/src/app_update.rs` 同步；发版前填入）。
+桌面端每 24 小时自动静默检查更新（含启动检查及长期驻留/休眠唤醒跨天检查，发现新版本并缓存结果），亦可在 **顶部 `?` 帮助与用户手册 → 关于与更新** 或 **设置 → 关于** 手动点击 **检查更新**（GET 远程 JSON；默认地址 `https://xiangqix.com/version.json`，与 `apps/desktop/src/productLinks.ts` / `src-tauri/src/app_update.rs` 同步，桌面端亦支持通过环境变量 `XIANGQIX_UPDATE_MANIFEST_URL` 覆盖为自定义 `https://` 清单地址）。
 
 约定字段：
 
 ```json
 {
   "version": "1.0.1",
-  "downloadUrl": "",
+  "downloadUrl": "https://xiangqix.com",
+  "platforms": {
+    "macos": "https://xiangqix.com/dl/XiangqiX-1.0.1.dmg",
+    "windows": "https://xiangqix.com/dl/XiangqiX-1.0.1-setup.exe",
+    "linux": "https://xiangqix.com/dl/XiangqiX-1.0.1.AppImage"
+  },
   "notes": ""
 }
 ```
 
-- `version`：最新 semver；高于本机则提示有更新
-- `downloadUrl`：可选；非空时覆盖本地 `DOWNLOAD_URL`；皆空则只提示、不跳转
+- `version`：最新 semver；高于本机则触发顶部横幅与关于页下载提示
+- `platforms.<os>` / `downloadUrl`：可选 `https://` 下载地址（按 `platforms.<当前系统>` → `downloadUrl` → 默认 `DOWNLOAD_URL` `https://xiangqix.com` 顺序回退；非 `https://` 地址会被忽略）
 - `notes`：可选短说明
 
-官网 / 客服 / 默认下载页同在上述常量文件中占位，后期补齐即可。
+官网与默认下载页常量均已指向 `https://xiangqix.com`；客服通道 `SUPPORT_URL` 仍留空占位。

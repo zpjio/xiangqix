@@ -22,6 +22,7 @@ import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
+import { useAppVersionAndUpdate } from './hooks/useAppVersionAndUpdate';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
 import { subscribeXqWasmStatus } from './wasm/xqCoreWasm';
@@ -38,6 +39,7 @@ import type {
   FontScheme,
   GameMetadata,
   GameTerminalState,
+  HelpManualTab,
   ImpactEffect,
   MistakeCardItem,
   MistakeDrillState,
@@ -95,6 +97,7 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
+  const [helpTab, setHelpTab] = useState<HelpManualTab>('quickstart');
   const [initialLibrarySearch, setInitialLibrarySearch] = useState<string | null>(null);
   const [libraryPositionSearchActive, setLibraryPositionSearchActive] = useState(false);
   const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
@@ -282,6 +285,10 @@ export default function App() {
 
   const cloud = useCloudSyncController({
     onDataSynced: lib.refreshLibrary,
+    onStatusMessage: setStatusMessage,
+  });
+
+  const appUpdate = useAppVersionAndUpdate({
     onStatusMessage: setStatusMessage,
   });
 
@@ -489,7 +496,12 @@ export default function App() {
   const handleOpenModal = useCallback(
     (
       id: ActiveModalId,
-      opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export'; libraryCategory?: string },
+      opts?: {
+        importMode?: 'fen-pgn' | 'image';
+        ioTab?: 'import' | 'export';
+        libraryCategory?: string;
+        helpTab?: HelpManualTab;
+      },
     ) => {
       if (id === 'library') {
         setInitialLibrarySearch(opts?.libraryCategory ? `category:${opts.libraryCategory}` : null);
@@ -497,6 +509,8 @@ export default function App() {
       } else if (id === 'fen-pgn') {
         setImportTab(opts?.importMode ?? 'fen-pgn');
         setExportTab(opts?.ioTab ?? 'import');
+      } else if (id === 'help') {
+        setHelpTab(opts?.helpTab ?? 'quickstart');
       }
       setActiveModal(id);
     },
@@ -626,6 +640,7 @@ export default function App() {
     activeModal,
     importTab,
     exportTab,
+    helpTab,
     appTheme,
     fontScale,
     soundEnabled,
@@ -658,6 +673,7 @@ export default function App() {
     link,
     review,
     cloud,
+    appUpdate,
     onClose: () => setActiveModal(null),
     onOpenModal: handleOpenModal,
     onSaveMetadata: sess.setMetadata,
@@ -754,6 +770,8 @@ export default function App() {
         cloudSignedIn={Boolean(cloud.status?.signedIn)}
         cloudSyncing={cloud.syncing}
         cloudNickname={cloud.status?.user?.nickname}
+        hasUpdate={appUpdate.hasUpdate}
+        latestVersion={appUpdate.updateInfo?.latest ?? null}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
         onToggleSound={() => setSoundEnabled((prev) => !prev)}
@@ -767,6 +785,15 @@ export default function App() {
         onEmergencyPauseAutoPlay={() => {
           void link.pauseSession();
         }}
+        showUpdateBanner={appUpdate.showUpdateBanner}
+        currentVersion={appUpdate.appVersion}
+        latestVersion={appUpdate.updateInfo?.latest ?? null}
+        updateNotes={appUpdate.updateInfo?.notes ?? null}
+        onOpenUpdateDownload={() => {
+          void appUpdate.openDownloadPage();
+        }}
+        onOpenUpdateDetails={() => handleOpenModal('help', { helpTab: 'about' })}
+        onDismissUpdateBanner={appUpdate.dismissUpdateBanner}
         hasShareSession={Boolean(initialShareParsed.session)}
         shareBannerDismissed={shareBannerDismissed}
         currentPly={sess.currentPly}
@@ -818,6 +845,16 @@ export default function App() {
         setupPiecesCount={sess.pieces.length}
         setupValid={gameplay.setupValidation.isValid}
         wasmFallbackHint={wasmFallbackHint}
+        appVersion={appUpdate.appVersion}
+        hasUpdate={appUpdate.hasUpdate}
+        latestVersion={appUpdate.updateInfo?.latest ?? null}
+        onOpenWebsite={() => {
+          void appUpdate.openWebsite();
+        }}
+        onOpenVersionAbout={() => handleOpenModal('help', { helpTab: 'about' })}
+        onOpenUpdateDownload={() => {
+          void appUpdate.openDownloadPage();
+        }}
       />
 
       <ModalHost {...modalHostProps} />

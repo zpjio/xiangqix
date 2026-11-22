@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BookOpen,
+  CircleHelp,
   Cloud,
   Command,
   Eye,
@@ -29,6 +30,8 @@ interface TitlebarProps {
   cloudSignedIn?: boolean;
   cloudSyncing?: boolean;
   cloudNickname?: string;
+  hasUpdate?: boolean;
+  latestVersion?: string | null;
   onChangeWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (modal: ActiveModalId) => void;
   onToggleSound: () => void;
@@ -45,6 +48,8 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   cloudSignedIn = false,
   cloudSyncing = false,
   cloudNickname,
+  hasUpdate = false,
+  latestVersion = null,
   onChangeWorkspace,
   onOpenModal,
   onToggleSound,
@@ -216,11 +221,28 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
 
         <button
           type="button"
-          onClick={() => onOpenModal('settings')}
-          title="外观、引擎与关于设置"
+          onClick={() => onOpenModal('help')}
+          title="帮助与用户手册 (F1 / ?)"
+          aria-label="帮助与用户手册"
           className="p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
         >
+          <CircleHelp className="w-4 h-4 opacity-85" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenModal('settings')}
+          title={
+            hasUpdate && latestVersion
+              ? `外观、引擎与关于设置（发现新版本 ${/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`}）`
+              : '外观、引擎与关于设置'
+          }
+          className="relative p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
+        >
           <Settings className="w-4 h-4 opacity-85" />
+          {hasUpdate && (
+            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-gold)]" />
+          )}
         </button>
       </div>
     </header>

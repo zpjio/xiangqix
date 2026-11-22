@@ -192,7 +192,15 @@ export type ActiveModalId =
   | 'link'
   | 'game-info'
   | 'account'
+  | 'help'
   | 'settings';
+
+export type HelpManualTab =
+  | 'quickstart'
+  | 'study-play'
+  | 'library-link'
+  | 'shortcuts'
+  | 'about';
 
 export interface GameMetadata {
   redPlayer: string;

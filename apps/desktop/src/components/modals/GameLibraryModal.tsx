@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpFromLine,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -676,7 +675,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                       }}
                       className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
                     >
-                      <ArrowUpFromLine className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      <Download className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--xq-accent-jade)]" />
                       <div className="min-w-0">
                         <div className="text-[0.8125rem] font-medium xq-text-primary leading-snug">
                           导出同步文件
@@ -2133,7 +2132,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                     title="下载标准 .pgn 棋谱文件"
                     className="p-1.5 rounded-md xq-btn-secondary cursor-pointer"
                   >
-                    <ArrowUpFromLine className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5" />
                   </button>
                 )}
                 <button

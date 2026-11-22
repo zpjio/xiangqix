@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldAlert, Upload, X } from 'lucide-react';
+import { Download, ShieldAlert, Upload, X } from 'lucide-react';
 import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
@@ -12,6 +12,13 @@ export interface AppTopBannersProps {
   isAutoPlayActive?: boolean;
   emergencyHotkey?: string;
   onEmergencyPauseAutoPlay?: () => void;
+  showUpdateBanner?: boolean;
+  currentVersion?: string;
+  latestVersion?: string | null;
+  updateNotes?: string | null;
+  onOpenUpdateDownload?: () => void;
+  onOpenUpdateDetails?: () => void;
+  onDismissUpdateBanner?: () => void;
   hasShareSession: boolean;
   shareBannerDismissed: boolean;
   currentPly: number;
@@ -34,11 +41,24 @@ export interface AppTopBannersProps {
   onDismissImportBanner: () => void;
 }
 
+function formatVer(v?: string | null): string {
+  const t = (v ?? '').trim();
+  if (!t) return '';
+  return /^[vV]/.test(t) ? t : `v${t}`;
+}
+
 export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   isRootFileDragging,
   isAutoPlayActive = false,
   emergencyHotkey = 'CommandOrControl+Alt+P',
   onEmergencyPauseAutoPlay,
+  showUpdateBanner = false,
+  currentVersion = '1.0.0',
+  latestVersion = null,
+  updateNotes = null,
+  onOpenUpdateDownload,
+  onOpenUpdateDetails,
+  onDismissUpdateBanner,
   hasShareSession,
   shareBannerDismissed,
   currentPly,
@@ -51,6 +71,51 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onDismissImportBanner,
 }) => (
   <>
+    {showUpdateBanner && latestVersion && (
+      <div className="px-6 py-1.5 border-b border-[var(--xq-accent-gold)]/55 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-3 text-xs shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Download className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+          <span className="font-medium xq-text-primary shrink-0">
+            发现象棋X新版本 {formatVer(latestVersion)}（当前 {formatVer(currentVersion)}）
+          </span>
+          {updateNotes && (
+            <span className="xq-text-secondary truncate" title={updateNotes}>
+              · {updateNotes}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenUpdateDetails && (
+            <button
+              type="button"
+              onClick={onOpenUpdateDetails}
+              className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer"
+            >
+              查看详情
+            </button>
+          )}
+          {onOpenUpdateDownload && (
+            <button
+              type="button"
+              onClick={onOpenUpdateDownload}
+              className="px-2.5 py-0.5 rounded xq-btn-primary cursor-pointer"
+            >
+              立即下载
+            </button>
+          )}
+          {onDismissUpdateBanner && (
+            <button
+              type="button"
+              onClick={onDismissUpdateBanner}
+              aria-label="暂不提示此版本"
+              className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    )}
     {isAutoPlayActive && (
       <div className="px-6 py-1.5 border-b border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/15 flex items-center justify-between gap-2 text-xs shrink-0">
         <span className="flex items-center gap-1.5 text-[var(--xq-accent-crimson)] font-semibold truncate">

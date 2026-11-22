@@ -7,6 +7,7 @@ import type { GameLibraryModalProps } from './GameLibraryModal';
 import type { GameMetadataModalProps } from './GameMetadataModal';
 import type { ImportExportModalProps } from './ImportExportModal';
 import type { AccountSyncModalProps } from './AccountSyncModal';
+import type { HelpManualModalProps } from './HelpManualModal';
 
 const CommandPaletteModal = React.lazy(() =>
   import('./CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
@@ -29,6 +30,9 @@ const ImportExportModal = React.lazy(() =>
 const AccountSyncModal = React.lazy(() =>
   import('./AccountSyncModal').then((m) => ({ default: m.AccountSyncModal })),
 );
+const HelpManualModal = React.lazy(() =>
+  import('./HelpManualModal').then((m) => ({ default: m.HelpManualModal })),
+);
 
 export type ModalHostProps = {
   activeModal: ActiveModalId;
@@ -39,6 +43,7 @@ export type ModalHostProps = {
   LinkModalProps &
   GameMetadataModalProps &
   AccountSyncModalProps &
+  HelpManualModalProps &
   EngineSettingsModalProps;
 
 export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
@@ -59,7 +64,10 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
         className={`w-full ${
           activeModal === 'library'
             ? 'max-w-5xl'
-            : activeModal === 'settings' || activeModal === 'fen-pgn' || activeModal === 'link'
+            : activeModal === 'settings' ||
+                activeModal === 'fen-pgn' ||
+                activeModal === 'link' ||
+                activeModal === 'help'
               ? 'max-w-3xl'
               : 'max-w-2xl'
         } max-h-[90vh] overflow-y-auto rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
@@ -73,6 +81,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
           {activeModal === 'link' && <LinkModal {...props} />}
           {activeModal === 'game-info' && <GameMetadataModal {...props} />}
           {activeModal === 'account' && <AccountSyncModal {...props} />}
+          {activeModal === 'help' && <HelpManualModal {...props} />}
           {activeModal === 'settings' && <EngineSettingsModal {...props} />}
         </React.Suspense>
       </div>

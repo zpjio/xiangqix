@@ -1,4 +1,5 @@
 import React from 'react';
+import { WEBSITE_LABEL } from '../productLinks';
 import { Camp, DrawRuleStatus, GameTerminalState, PlayOpponentMode, WorkspaceMode } from '../types/xiangqi';
 
 interface StatusBarProps {
@@ -25,6 +26,12 @@ interface StatusBarProps {
   setupPiecesCount?: number;
   setupValid?: boolean;
   wasmFallbackHint?: string | null;
+  appVersion?: string;
+  hasUpdate?: boolean;
+  latestVersion?: string | null;
+  onOpenWebsite?: () => void;
+  onOpenVersionAbout?: () => void;
+  onOpenUpdateDownload?: () => void;
 }
 
 function formatTerminalLabel(outcome: GameTerminalState): string {
@@ -74,6 +81,12 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   setupPiecesCount = 32,
   setupValid = true,
   wasmFallbackHint = null,
+  appVersion = '1.0.0',
+  hasUpdate = false,
+  latestVersion = null,
+  onOpenWebsite,
+  onOpenVersionAbout,
+  onOpenUpdateDownload,
 }) => {
   const resource =
     typeof engineThreads === 'number' &&
@@ -208,6 +221,34 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
               </span>
             </>
           )
+        )}
+        <span className="w-px h-3 bg-[var(--xq-border-subtle)] shrink-0" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={onOpenWebsite}
+          title="访问象棋X官网 https://xiangqix.com"
+          className="hover:text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+        >
+          {WEBSITE_LABEL}
+        </button>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={onOpenVersionAbout}
+          title="查看版本与检查更新"
+          className="hover:text-[var(--xq-text-primary)] cursor-pointer"
+        >
+          {/^[vV]/.test(appVersion.trim()) ? appVersion.trim() : `v${appVersion.trim() || '1.0.0'}`}
+        </button>
+        {hasUpdate && latestVersion && (
+          <button
+            type="button"
+            onClick={onOpenUpdateDownload}
+            title={`下载新版本 ${/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`}`}
+            className="text-[var(--xq-accent-gold)] font-semibold hover:underline cursor-pointer"
+          >
+            ↑ {/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`} 下载
+          </button>
         )}
       </div>
     </footer>

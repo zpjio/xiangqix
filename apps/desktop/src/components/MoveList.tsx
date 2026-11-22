@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownToLine,
   ArrowUp,
   BookmarkPlus,
   BookMarked,
@@ -19,6 +18,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { MOVE_NAG_OPTIONS } from '../constants/xiangqiConstants';
@@ -1160,7 +1160,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                       onClick={onOpenImportModal}
                       className="px-2 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <ArrowDownToLine className="w-3.5 h-3.5 opacity-85" />
+                      <Upload className="w-3.5 h-3.5 opacity-85" />
                       <span>导入 / 识盘</span>
                     </button>
                     <button

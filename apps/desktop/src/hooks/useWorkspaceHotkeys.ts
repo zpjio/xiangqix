@@ -6,6 +6,7 @@ import type {
   Camp,
   EngineInstallStatus,
   GameTerminalState,
+  HelpManualTab,
   MoveRecord,
   MoveTreeState,
   MultiPVLine,
@@ -41,6 +42,7 @@ export interface UseWorkspaceHotkeysParams {
       importMode?: 'fen-pgn' | 'image';
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
+      helpTab?: HelpManualTab;
     },
   ) => void;
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
@@ -154,6 +156,9 @@ export function useWorkspaceHotkeys({
           e.preventDefault();
           onToggleCompareMode();
           setActiveModal(null);
+        } else if (e.key === '?') {
+          e.preventDefault();
+          onOpenModal('help');
         }
         return;
       }
@@ -212,6 +217,9 @@ export function useWorkspaceHotkeys({
       } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setShowBoardCoordinates((prev) => !prev);
+      } else if (e.key === 'F1' || (!e.metaKey && !e.ctrlKey && e.key === '?')) {
+        e.preventDefault();
+        onOpenModal('help');
       } else if (
         e.key === ' ' &&
         workspace === 'study' &&

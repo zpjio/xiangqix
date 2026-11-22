@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { ActiveModalId, AppTheme, WorkspaceMode } from '../../types/xiangqi';
+import type { ActiveModalId, AppTheme, HelpManualTab, WorkspaceMode } from '../../types/xiangqi';
 
 export interface CommandPaletteModalProps {
   appTheme: AppTheme;
@@ -16,6 +16,7 @@ export interface CommandPaletteModalProps {
       importMode?: 'fen-pgn' | 'image';
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
+      helpTab?: HelpManualTab;
     },
   ) => void;
   onToggleLectureSpoilerMask?: () => void;
@@ -27,6 +28,8 @@ export interface CommandPaletteModalProps {
   onMirrorStudyTree?: () => void;
   onChangeAppTheme: (theme: AppTheme) => void;
   onChangeShowBoardCoordinates: (show: boolean) => void;
+  onOpenWebsite?: () => void;
+  onCheckForUpdates?: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -47,6 +50,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onMirrorStudyTree,
   onChangeAppTheme,
   onChangeShowBoardCoordinates,
+  onOpenWebsite,
+  onCheckForUpdates,
 }) => {
   const [cmdQuery, setCmdQuery] = useState('');
 
@@ -245,6 +250,30 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onClose();
         },
       },
+      {
+        id: 'cmd-help-manual',
+        label: '打开「帮助与用户手册」（界面导览、快捷键与版本更新）',
+        shortcut: '?',
+        action: () => {
+          onOpenModal('help');
+        },
+      },
+      {
+        id: 'cmd-open-website',
+        label: '访问象棋X官网（xiangqix.com）',
+        action: () => {
+          onOpenWebsite?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-check-update',
+        label: '检查应用新版本与下载更新',
+        action: () => {
+          onOpenModal('help', { helpTab: 'about' });
+          onCheckForUpdates?.();
+        },
+      },
     ];
     const q = cmdQuery.trim().toLowerCase();
     return q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
@@ -267,6 +296,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onMirrorStudyTree,
     onChangeAppTheme,
     onChangeShowBoardCoordinates,
+    onOpenWebsite,
+    onCheckForUpdates,
   ]);
 
   return (

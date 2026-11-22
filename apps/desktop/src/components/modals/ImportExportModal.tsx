@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Check,
   Copy,
   Download,
@@ -9,6 +7,7 @@ import {
   Image as ImageIcon,
   Link2,
   Share2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -329,7 +328,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <ArrowDownToLine className="w-3.5 h-3.5" />
+                <Upload className="w-3.5 h-3.5" />
                 <span>导入至复盘</span>
               </button>
               <button
@@ -515,7 +514,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     }}
                     className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <ArrowUpFromLine className="w-3.5 h-3.5 opacity-85" />
+                    <Download className="w-3.5 h-3.5 opacity-85" />
                     <span>.fen</span>
                   </button>
                 </div>
@@ -636,7 +635,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 }}
                 className="px-4 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <ArrowUpFromLine className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" />
                 <span>{exportFormat === 'wechat' ? '下载 .txt 文本' : '下载 .pgn'}</span>
               </button>
             </div>
@@ -696,7 +695,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <ArrowDownToLine className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+                  <Upload className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
                   <div className="text-left min-w-0">
                     <div className="font-semibold text-[0.8125rem] xq-text-primary">
                       拖入或点击上传 .pgn / .xqf / .fen / .json 文件
