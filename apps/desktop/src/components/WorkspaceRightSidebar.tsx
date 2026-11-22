@@ -155,7 +155,8 @@ export interface WorkspaceRightSidebarProps {
     opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' },
   ) => void;
   onToggleLectureSpoilerMask: () => void;
-  onInstallEngine: () => void;
+  onImportEngineArchive: () => void;
+  onOpenEngineOfficialPage: (source?: 'official' | 'github') => void;
   onToggleLiveAnalysis: () => void;
   onToggleCompareMode: () => void;
   onToggleThreatRadar: () => void;
@@ -296,7 +297,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               ? '棋谱分析进行中，请先取消后再开始实时分析'
               : null
           }
-          onInstallEngine={props.onInstallEngine}
+          onImportEngineArchive={props.onImportEngineArchive}
+          onOpenEngineOfficialPage={props.onOpenEngineOfficialPage}
           onOpenEngineSettings={() => props.onOpenModal('settings')}
           onToggleAnalysis={props.onToggleLiveAnalysis}
           onToggleCompare={props.onToggleCompareMode}

@@ -66,16 +66,11 @@ export type EngineConfigDto = {
   detectedProtocol?: string | null;
 };
 
-/** 常见引擎的中文/规范别名（界面紧凑显示用）。 */
+/** 常见开源引擎的规范别名（界面紧凑显示用；第三方商业引擎保留其自身报告名称或文件名）。 */
 const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
-  [/pikafish/i, '皮卡鱼'],
-  [/天机|tianji|xqms/i, '天机'],
-  [/旋风|cyclone/i, '象棋旋风'],
-  [/佳佳|jiajia/i, '佳佳象棋'],
-  [/名手|mingshou/i, '象棋名手'],
+  [/pikafish/i, 'Pikafish'],
   [/fairy[- ]?stockfish/i, 'Fairy-Stockfish'],
   [/stockfish/i, 'Stockfish'],
-  [/elephant/i, 'ElephantFish'],
 ];
 
 /**
@@ -213,20 +208,22 @@ export async function getEngineInstallStatus(): Promise<EngineInstallStatus | nu
   }
 }
 
-export async function installRecommendedEngine(): Promise<EngineConfigDto> {
-  return invoke<EngineConfigDto>("engine_install_recommended");
+export async function importEngineArchive(): Promise<EngineConfigDto | null> {
+  return invoke<EngineConfigDto | null>("engine_import_archive");
 }
 
-export async function openPikafishReleasePage(): Promise<void> {
+export async function openPikafishReleasePage(
+  source: "official" | "github" = "official",
+): Promise<void> {
+  const url =
+    source === "github"
+      ? "https://github.com/official-pikafish/Pikafish/releases/latest"
+      : "https://www.pikafish.com";
   if (!inTauri()) {
-    window.open(
-      "https://github.com/official-pikafish/Pikafish/releases/latest",
-      "_blank",
-      "noopener,noreferrer",
-    );
+    window.open(url, "_blank", "noopener,noreferrer");
     return;
   }
-  await invoke("engine_open_pikafish_page");
+  await invoke("engine_open_pikafish_page", { source });
 }
 
 export async function onEngineInstallProgress(

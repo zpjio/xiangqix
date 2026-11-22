@@ -79,8 +79,8 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-engine',
     question: '点了「开始分析」没反应，或提示未配置引擎怎么办？',
     answer:
-      '为了让安装包保持轻量干净，象棋X 不内置第三方 AI 引擎二进制。打开右上角「设置」，点击「一键下载并安装引擎」即可自动装好开源顶尖引擎 Pikafish；装好后完全离线、永久免费使用，不会用模拟结果顶替分析。',
-    keywords: '引擎 皮卡鱼 pikafish 没反应 未配置 下载 安装 ai 离线',
+      '为了让安装包保持轻量与许可清晰，象棋X 不内置或自动下载第三方 AI 引擎。请在右上角「设置」中点击「前往 Pikafish 官网」下载官方压缩包（.7z / .zip），再用「导入压缩包」或「选择本地引擎」完成配置（第三方引擎需遵守其官方许可协议）；装好后完全离线使用，不会用模拟结果顶替分析。',
+    keywords: '引擎 皮卡鱼 pikafish 没反应 未配置 下载 导入 安装 ai 离线',
     actionType: 'settings',
     actionLabel: '前往配置引擎',
   },
@@ -152,9 +152,9 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-engine-install',
     tab: 'quickstart',
     tabLabel: '快速上手',
-    title: '1 分钟装好 AI 引擎（Pikafish / 皮卡鱼）',
-    summary: '安装包轻量不捆绑引擎，在设置中点击「一键下载并安装引擎」即可离线免费使用，也可指定本机已有引擎。',
-    keywords: '引擎 安装 下载 皮卡鱼 pikafish ai 配置 设置',
+    title: '1 分钟配置本地 AI 引擎（支持 .7z / .zip 压缩包导入）',
+    summary: '安装包不捆绑引擎，在设置中前往官网获取官方压缩包后一键导入，或直接指定本机已有的 UCI / UCCI 引擎。',
+    keywords: '引擎 安装 导入 压缩包 官网 pikafish ai 配置 设置',
     actionType: 'settings',
     actionLabel: '去配置引擎',
   },
@@ -563,9 +563,9 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="flex items-start gap-2.5 min-w-0">
                   <RefreshCw className="w-4 h-4 text-[var(--xq-accent-gold)] animate-spin shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <div className="font-semibold xq-text-primary">AI 引擎正在下载安装中…</div>
+                    <div className="font-semibold xq-text-primary">AI 引擎正在解压导入中…</div>
                     <p className="text-xs xq-text-secondary">
-                      安装完成后即可离线使用 AI 分析与人机对弈，你可以先浏览下方的界面玩法说明。
+                      导入完成后即可离线使用 AI 分析与人机对弈，你可以先浏览下方的界面玩法说明。
                     </p>
                   </div>
                 </div>
@@ -582,7 +582,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
                     <Cpu className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-                    <span>第 1 步：1 分钟装好 AI 引擎（推荐首次使用先做）</span>
+                    <span>第 1 步：配置本地 AI 引擎（推荐首次使用先做）</span>
                   </div>
                   <button
                     type="button"
@@ -590,13 +590,14 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                     className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>去一键安装引擎</span>
+                    <span>前往设置导入引擎</span>
                   </button>
                 </div>
                 <p className="text-xs xq-text-secondary">
-                  为了让软件保持轻量干净，安装包本身不捆绑第三方 AI。点一下上方按钮即可自动安装开源顶尖象棋 AI
-                  <strong className="xq-text-primary font-medium"> Pikafish（皮卡鱼）</strong>，装好后
-                  <strong className="xq-text-primary font-medium">完全离线、永久免费使用</strong>；若电脑里已有自己的引擎，也可以在设置里直接选择。
+                  为了让软件保持轻量与许可清晰，安装包不捆绑或自动下载第三方引擎。你可在设置中点击前往官方页面自行获取开源引擎（如
+                  <strong className="xq-text-primary font-medium"> Pikafish</strong>
+                  ）压缩包，再通过「导入压缩包（.7z / .zip）」或「选择本地引擎」完成配置，配置后即可
+                  <strong className="xq-text-primary font-medium">完全离线使用</strong>。
                 </p>
               </div>
             )}

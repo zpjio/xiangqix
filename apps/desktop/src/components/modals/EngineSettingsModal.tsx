@@ -76,7 +76,8 @@ export interface EngineSettingsModalProps {
   onChangeShowBoardCoordinates: (show: boolean) => void;
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
-  onInstallEngine: () => void;
+  onImportEngineArchive: () => void;
+  onOpenEngineOfficialPage?: (source?: 'official' | 'github') => void;
   onPickLocalEngine: () => void;
   onResetEngineMissing: () => void;
   onToggleCompareMode?: () => void;
@@ -152,7 +153,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeShowBoardCoordinates,
   onChangeMultiPvCount,
   onChangeEngineDepth,
-  onInstallEngine,
+  onImportEngineArchive,
+  onOpenEngineOfficialPage,
   onPickLocalEngine,
   onResetEngineMissing,
   onToggleCompareMode,
@@ -224,7 +226,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onSavePrimaryProfile}
-                title="将当前主引擎保存到快捷档案，方便在 Pikafish / 旋风 / 天机之间一键切换"
+                title="将当前主引擎保存到快捷档案，方便在不同本地引擎之间一键切换"
                 className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
               >
                 <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
@@ -308,17 +310,28 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 </>
               ) : (
                 <>
+                  {onOpenEngineOfficialPage && (
+                    <button
+                      type="button"
+                      disabled={engineStatus === 'installing'}
+                      onClick={() => onOpenEngineOfficialPage('official')}
+                      className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>前往 Pikafish 官网</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={engineStatus === 'installing'}
-                    onClick={onInstallEngine}
-                    className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    onClick={onImportEngineArchive}
+                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
                   >
-                    <Download className="w-3 h-3" />
+                    <Upload className="w-3 h-3" />
                     <span>
                       {engineStatus === 'installing'
-                        ? `安装中 ${installProgress}%`
-                        : '一键下载 Pikafish'}
+                        ? `导入中 ${installProgress}%`
+                        : '导入压缩包 (.7z/.zip)'}
                     </span>
                   </button>
                   <button
@@ -447,10 +460,27 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           )}
         </div>
 
-        <div className="text-xs xq-text-muted leading-relaxed">
-          说明：支持标准 <span className="font-mono-tabular">UCI</span>（如 Pikafish）与{' '}
-          <span className="font-mono-tabular">UCCI</span>（如象棋旋风 Cyclone、天机 XQMS Pro），宿主会自动将引擎所在目录设为工作目录以确保同目录开局库 /{' '}
-          <span className="font-mono-tabular">.ini</span> / 权重文件正常加载。
+        <div className="text-xs xq-text-muted leading-relaxed space-y-1">
+          <div>
+            说明：支持标准 <span className="font-mono-tabular">UCI</span> 与{' '}
+            <span className="font-mono-tabular">UCCI</span> 协议本地引擎，软件会自动将引擎所在目录设为工作目录，以确保同目录的开局库 /{' '}
+            <span className="font-mono-tabular">.ini</span> / 权重文件正常加载。
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span>
+              第三方开源引擎（如 Pikafish）源码适用 GPL-3.0，其 NNUE 权重受官方非商业许可约束，请从官方页面自行获取后导入；与象棋X 无隶属关系。
+            </span>
+            {onOpenEngineOfficialPage && (
+              <button
+                type="button"
+                onClick={() => onOpenEngineOfficialPage('github')}
+                className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <span>备选：GitHub Releases</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

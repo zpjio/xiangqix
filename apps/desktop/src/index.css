@@ -344,7 +344,7 @@ html[data-font-scale="xlarge"] {
 
 @layer base {
   body {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
     background-color: var(--xq-bg-canvas);
     color: var(--xq-text-primary);
     overflow: hidden;
@@ -386,21 +386,21 @@ html[data-font-scale="xlarge"] {
   background-color: var(--xq-text-muted);
 }
 
-/* 字体工具类 */
+/* 字体工具类（纯本地系统字体栈，不外链远程字体 CDN） */
 .font-calligraphy {
-  font-family: "Ma Shan Zheng", "Kaiti SC", "STKaiti", serif;
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", "FangSong", "Noto Serif CJK SC", serif;
 }
 
 .font-cursive {
-  font-family: "Zhi Mang Xing", "Ma Shan Zheng", cursive, serif;
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", cursive, serif;
 }
 
 .font-serif-sc {
-  font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", serif;
 }
 
 .font-mono-tabular {
-  font-family: "JetBrains Mono", monospace;
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
 

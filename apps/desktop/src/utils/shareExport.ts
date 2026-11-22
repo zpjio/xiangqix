@@ -531,7 +531,7 @@ function drawPosterPiece(
   // Piece character
   ctx.save();
   ctx.fillStyle = textColor;
-  ctx.font = `900 ${Math.round(radius * 0.96)}px "Noto Serif SC", "Songti SC", "STSong", "KaiTi", serif`;
+  ctx.font = `900 ${Math.round(radius * 0.96)}px "Songti SC", "STSong", "Noto Serif CJK SC", "KaiTi", serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(char, cx, cy + 1.5);
@@ -575,7 +575,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.fillStyle = '#9E2A2B';
   ctx.fill();
   ctx.fillStyle = '#F6F1E7';
-  ctx.font = '700 24px "Noto Serif SC", "Songti SC", serif';
+  ctx.font = '700 24px "Songti SC", "STSong", "Noto Serif CJK SC", serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('象', headerX + 22, headerY + 23);
@@ -583,12 +583,12 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = pal.headerText;
-  ctx.font = '700 26px "Noto Serif SC", "Songti SC", sans-serif';
+  ctx.font = '700 26px "Songti SC", "STSong", "Noto Serif CJK SC", sans-serif';
   const titleText = options.metadata.opening || '象棋对局战报';
   ctx.fillText(truncateCanvasText(ctx, titleText, 640), headerX + 58, headerY + 24);
 
   ctx.fillStyle = pal.mutedText;
-  ctx.font = '500 17px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = '500 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   const subParts = [
     '象棋X 战报',
     options.metadata.event || '棋局研习',
@@ -605,11 +605,11 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
       : '轮黑方行棋';
   ctx.textAlign = 'right';
   ctx.fillStyle = '#CFA952';
-  ctx.font = '700 22px "Noto Serif SC", "Songti SC", sans-serif';
+  ctx.font = '700 22px "Songti SC", "STSong", "Noto Serif CJK SC", sans-serif';
   ctx.fillText(resultLabel, W - 56, headerY + 24);
 
   ctx.fillStyle = pal.mutedText;
-  ctx.font = '600 16px "JetBrains Mono", monospace';
+  ctx.font = '600 16px ui-monospace, "SF Mono", "Consolas", monospace';
   ctx.fillText(
     `第 ${options.currentPly} / ${options.totalPlies} 手`,
     W - 56,
@@ -646,7 +646,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
     ctx.stroke();
 
     ctx.fillStyle = isRed ? '#E05347' : '#EFE6D8';
-    ctx.font = '700 15px "Noto Serif SC", serif';
+    ctx.font = '700 15px "Songti SC", "STSong", "Noto Serif CJK SC", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(isRed ? '红' : '黑', 72, yCenter + 0.5);
@@ -676,14 +676,14 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
       const rightStr = rightTokens.join(' · ');
       ctx.textAlign = 'right';
       ctx.fillStyle = isTurnNow ? '#CFA952' : pal.mutedText;
-      ctx.font = '600 17px "JetBrains Mono", "Noto Serif SC", monospace';
+      ctx.font = '600 17px ui-monospace, "SF Mono", "Consolas", "Songti SC", monospace';
       rightTextWidth = ctx.measureText(rightStr).width + 24;
       ctx.fillText(rightStr, W - 56, yCenter + 1);
     }
 
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.headerText;
-    ctx.font = '700 22px "Noto Serif SC", system-ui, sans-serif';
+    ctx.font = '700 22px "Songti SC", "STSong", system-ui, sans-serif';
     const maxNameWidth = Math.max(220, W - 56 - 98 - rightTextWidth);
     ctx.fillText(truncateCanvasText(ctx, playerName, maxNameWidth), 98, yCenter + 1);
     ctx.restore();
@@ -760,7 +760,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
     ctx.save();
     ctx.fillStyle = pal.inkLine;
     ctx.globalAlpha = 0.78;
-    ctx.font = `700 ${Math.round(22 * scaleX)}px "Noto Serif SC", monospace`;
+    ctx.font = `700 ${Math.round(22 * scaleX)}px "Songti SC", "STSong", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let c = 0; c < 9; c++) {
@@ -879,7 +879,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.save();
   ctx.fillStyle = pal.riverText;
   ctx.globalAlpha = 0.85;
-  ctx.font = `700 ${Math.round(48 * scaleX)}px "Ma Shan Zheng", "KaiTi", "STKaiti", "Noto Serif SC", serif`;
+  ctx.font = `700 ${Math.round(48 * scaleX)}px "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(
@@ -902,7 +902,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.globalAlpha = 0.85;
   ctx.fill();
   ctx.fillStyle = '#F4EFE6';
-  ctx.font = `700 ${Math.round(10 * scaleX)}px "Noto Serif SC", serif`;
+  ctx.font = `700 ${Math.round(10 * scaleX)}px "Songti SC", "STSong", serif`;
   ctx.fillText('觀棋', sealX + sealSize / 2, sealY + sealSize * 0.32);
   ctx.fillText('不語', sealX + sealSize / 2, sealY + sealSize * 0.72);
   ctx.restore();
@@ -998,14 +998,14 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   const currentFenStr = piecesToFen(options.pieces, options.turn);
   const annCount = options.annotations.arrows.length + options.annotations.circles.length;
   ctx.fillStyle = pal.mutedText;
-  ctx.font = '500 14px "JetBrains Mono", monospace';
+  ctx.font = '500 14px ui-monospace, "SF Mono", "Consolas", monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const fenPreview = currentFenStr.length > 52 ? `${currentFenStr.slice(0, 52)}…` : currentFenStr;
   ctx.fillText(`FEN: ${fenPreview}`, 56, footerY);
 
   ctx.textAlign = 'right';
-  ctx.font = '500 15px "Plus Jakarta Sans", "Noto Serif SC", sans-serif';
+  ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
   const rightMeta =
     annCount > 0 ? `含 ${annCount} 处战术标注 · 象棋X 棋盘战报` : '象棋X · 九路十线棋谱战报';
   ctx.fillText(rightMeta, W - 56, footerY);

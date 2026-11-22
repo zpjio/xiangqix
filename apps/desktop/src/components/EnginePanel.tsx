@@ -3,7 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -13,6 +13,7 @@ import {
   Play,
   Radar,
   Square,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { useEngineTelemetry } from '../state/engineTelemetryStore';
@@ -61,7 +62,8 @@ interface EnginePanelProps {
   onPickSecondaryEngine?: () => void;
   workspace?: WorkspaceMode;
   analysisBlockedReason?: string | null;
-  onInstallEngine: () => void;
+  onImportEngineArchive: () => void;
+  onOpenEngineOfficialPage: (source?: 'official' | 'github') => void;
   onOpenEngineSettings: () => void;
   onToggleAnalysis: () => void;
   onToggleThreatRadar: () => void;
@@ -105,7 +107,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onPickSecondaryEngine,
   workspace = 'study',
   analysisBlockedReason = null,
-  onInstallEngine,
+  onImportEngineArchive,
+  onOpenEngineOfficialPage,
   onOpenEngineSettings,
   onToggleAnalysis,
   onToggleThreatRadar,
@@ -585,29 +588,31 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/60">
             <div className="space-y-1">
               <div className="text-[0.8125rem] font-semibold xq-text-primary">
-                首次使用或未检测到本地 Pikafish (皮卡鱼) 引擎
+                未配置本地 UCI / UCCI 引擎
               </div>
               <p className="text-xs xq-text-secondary leading-relaxed">
-                局面评估与候选主变需依赖 UCI 象棋引擎（包含{' '}
-                <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
-                  pikafish
-                </code>{' '}
-                主程序与{' '}
-                <code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px]">
-                  pikafish.nnue
-                </code>{' '}
-                权重文件）。
+                局面评估与候选主变需由您自行配置本地 UCI / UCCI 引擎。第三方开源引擎如 Pikafish
+                源码适用 GPL-3.0，NNUE 权重受其官方非商业许可约束，与象棋X 无隶属关系。
               </p>
             </div>
 
-            <div className="flex items-center gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
-                onClick={onInstallEngine}
-                className="flex-1 py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                onClick={() => onOpenEngineOfficialPage('official')}
+                className="py-1.5 px-3 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>一键下载并安装引擎</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>前往官网下载</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onImportEngineArchive}
+                className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 opacity-85" />
+                <span>导入压缩包</span>
               </button>
 
               <button
@@ -616,7 +621,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <FolderOpen className="w-3.5 h-3.5 opacity-80" />
-                <span>手动指定 / 说明</span>
+                <span>设置 / 手动选择</span>
               </button>
             </div>
           </div>

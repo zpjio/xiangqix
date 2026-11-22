@@ -14,8 +14,9 @@ import { boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
+  openEngineDownloadPage,
   resolveInitialEngineStatus,
-  runRecommendedInstall,
+  runImportEngineArchive,
   startLiveAnalysis,
   startSecondaryLiveAnalysis,
   stopLiveAnalysis,
@@ -199,7 +200,7 @@ export function useEngineController({
       } else {
         setStatusMessage(
           isTauriRuntime()
-            ? '未检测到引擎 · 请安装 Pikafish'
+            ? '未检测到本地引擎 · 请前往设置导入或选择'
             : '浏览器预览无法进行引擎分析，请使用桌面客户端',
         );
       }
@@ -210,30 +211,46 @@ export function useEngineController({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleInstallEngine = useCallback(() => {
+  const handleImportEngineArchive = useCallback(() => {
     if (engineStatus === 'installing') return;
     setEngineStatus('installing');
-    setInstallProgress(4);
-    setInstallProgressMessage('开始安装…');
+    setInstallProgress(8);
+    setInstallProgressMessage('等待选择引擎压缩包…');
     void (async () => {
       try {
-        await runRecommendedInstall((pct, msg) => {
+        const imported = await runImportEngineArchive((pct, msg) => {
           setInstallProgress(pct);
           if (msg) setInstallProgressMessage(msg);
         });
+        if (!imported) {
+          setEngineStatus('missing');
+          setInstallProgress(0);
+          setInstallProgressMessage('');
+          setStatusMessage('未选择引擎压缩包');
+          return;
+        }
         setEngineStatus('ready');
         setIsAnalyzing(true);
         setInstallProgressMessage('');
         await refreshEngineLabel();
-        setStatusMessage('引擎已启用');
+        setStatusMessage('引擎压缩包导入成功并已启用');
       } catch (e) {
         setEngineStatus('missing');
         setInstallProgress(0);
         setInstallProgressMessage('');
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎安装失败');
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入引擎压缩包失败');
       }
     })();
   }, [engineStatus, refreshEngineLabel, setStatusMessage]);
+
+  const handleOpenEngineOfficialPage = useCallback(
+    (source: 'official' | 'github' = 'official') => {
+      void openEngineDownloadPage(source).catch((e) => {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '无法打开引擎官网');
+      });
+    },
+    [setStatusMessage],
+  );
 
   const handlePickLocalEngine = useCallback(() => {
     void (async () => {
@@ -918,7 +935,8 @@ export function useEngineController({
     secondaryPvArrow,
     liveAnalysisRef,
     pendingQualityRef,
-    handleInstallEngine,
+    handleImportEngineArchive,
+    handleOpenEngineOfficialPage,
     handlePickLocalEngine,
     handleResetEngineMissing,
     handlePickSecondaryEngine,

@@ -191,7 +191,7 @@ export function useGameReviewController({
       const fens = await replayAllFens(startFen, uciMoves);
       if (gen !== reviewGenRef.current) return;
       if (!fens || fens.length !== uciMoves.length + 1) {
-        setStatusMessage('复盘中断：无法按宿主棋规批量重放棋谱');
+        setStatusMessage('复盘中断：无法按象棋规则批量重放棋谱');
         setReviewRuntime((prev) =>
           prev && prev.gen === gen ? { ...prev, status: 'cancelled' } : prev,
         );

@@ -393,7 +393,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       }
 
       if (!isTauriRuntime()) {
-        setStatusMessage('PGN 无法按中文记谱解析，浏览器预览也不能走宿主解析');
+        setStatusMessage('PGN 无法按中文记谱解析，浏览器预览也不支持本地客户端解析');
         return false;
       }
       const parsed = await parsePgn(text);
@@ -415,7 +415,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       const startFen = parsed.startFen || INITIAL_FEN;
       const rebuilt = await uciMovesToRecords(startFen, parsed.moves);
       if (!rebuilt) {
-        setStatusMessage('PGN 着法无法按宿主棋规重放');
+        setStatusMessage('PGN 着法无法按象棋规则重放');
         return false;
       }
       const baseT = campFromFen(startFen);

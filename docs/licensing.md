@@ -16,9 +16,10 @@
 
 ## 引擎（终用户）
 
-- **安装包不捆绑** Pikafish / NNUE
-- 桌面端可提供 **一键下载**：从官方 GitHub Release 拉取到用户本机数据目录并自动配置（非随包分发）
-- 若日后安装包内捆绑 Pikafish：须附 GPLv3 **源码要约**（source offer）及版本钉扎
+- **安装包不捆绑且不内置自动下载** Pikafish / NNUE，亦不在运行时修补或重签第三方二进制
+- 桌面端仅提供指向第三方官方页面（如 `https://www.pikafish.com` / GitHub Releases）的外链，用户可自行获取官方发布压缩包（`.7z` / `.zip`）后在客户端内直接导入配置，或手动选择本地 UCI / UCCI 引擎可执行文件
+- 第三方许可注意：Pikafish 引擎源码适用 **GPL-3.0**，而官方 `pikafish.nnue` 神经网络权重适用其单独的非商业许可条款；终端用户自行从官方渠道下载供个人使用，象棋X 不再分发或镜像托管第三方权重/二进制
+- 若日后安装包内捆绑开源引擎：须附 GPLv3 **源码要约**（source offer）、对应商业权重授权（如含 NNUE）及版本钉扎
 - 不分发第三方商业象棋软件的二进制或预置方案包
 
 ## 商标与素材
@@ -27,7 +28,7 @@
 
 ## 字体与图标
 
-- 桌面 UI 使用 Google Fonts CDN 加载 Noto Serif SC / JetBrains Mono 等（SIL OFL / 各字体许可）
+- 桌面 UI 仅使用本地/系统字体栈（不加载 Google Fonts 等外部字体 CDN）
 - 图标：**Lucide**（ISC / 兼容许可），依赖 `lucide-react`
 
 ## 脚手架参考

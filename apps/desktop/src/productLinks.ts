@@ -18,6 +18,11 @@ export const WEBSITE_URL = "https://xiangqix.com";
 
 export const WEBSITE_LABEL = "xiangqix.com";
 
+/** Legal terms & privacy policy URLs (用户协议 / 隐私政策). */
+export const TERMS_URL = "https://xiangqix.com/terms";
+
+export const PRIVACY_URL = "https://xiangqix.com/privacy";
+
 /** Customer support / 联系客服 (mailto, chat page, or form). */
 export const SUPPORT_URL = "";
 

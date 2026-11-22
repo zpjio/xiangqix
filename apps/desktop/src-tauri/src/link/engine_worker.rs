@@ -196,7 +196,7 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .and_then(|g| g.clone())
         .filter(|p| p.exists());
     let program = resolve_engine(explicit.as_deref()).ok_or_else(|| {
-        "未配置可用象棋引擎（请在设置中一键安装或选择 Pikafish 可执行文件）".to_string()
+        "未配置可用象棋引擎（请在设置中导入引擎压缩包或选择本地 UCI/UCCI 可执行文件）".to_string()
     })?;
     let working_dir = engine_state
         .primary

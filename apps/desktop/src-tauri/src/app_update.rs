@@ -8,6 +8,11 @@ use tauri::AppHandle;
 
 /// Official website (官网).
 const WEBSITE_URL: &str = "https://xiangqix.com";
+/// Legal terms & privacy policy URLs — mirrored in `apps/desktop/src/productLinks.ts`.
+#[allow(dead_code)]
+const TERMS_URL: &str = "https://xiangqix.com/terms";
+#[allow(dead_code)]
+const PRIVACY_URL: &str = "https://xiangqix.com/privacy";
 /// Customer support / 联系客服.
 const SUPPORT_URL: &str = "";
 /// Fallback download page when the manifest has no `downloadUrl`.

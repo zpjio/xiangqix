@@ -16,10 +16,11 @@ describing the origin of the work.
 
 Independent product. No registration gate.
 
-Engines (e.g. Pikafish) are NOT bundled with this release.
-If you obtain and run a GPLv3 engine yourself, that engine's license
-applies to the engine binary/weights you download — not to this shell.
+Engines (e.g. Pikafish) are NOT bundled with or auto-downloaded by this release.
+Users may obtain compatible third-party UCI/UCCI engines from their respective
+official websites and import local archives or binaries. If you obtain and run a
+GPLv3 engine or non-commercial NNUE weights yourself, those upstream licenses
+apply to the engine/weights you obtain — not to this shell.
 See docs/licensing.md and docs/user-guide.md.
 
-Desktop UI fonts (Noto Serif SC / JetBrains Mono, etc.) may be loaded
-from Google Fonts CDN under their respective licenses (SIL OFL / OFL-compatible).
+Desktop UI uses local/system font stacks only and does not load external font CDNs.

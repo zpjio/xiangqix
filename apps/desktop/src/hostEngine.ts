@@ -6,7 +6,7 @@ import {
   analyzeFenChannel,
   analyzeSecondaryFenChannel,
   getEngineInstallStatus,
-  installRecommendedEngine,
+  importEngineArchive,
   isTauriRuntime,
   onEngineInstallProgress,
   openPikafishReleasePage,
@@ -43,30 +43,36 @@ export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus>
   return "missing";
 }
 
-export async function runRecommendedInstall(
+export async function runImportEngineArchive(
   onProgress: (pct: number, message?: string) => void,
-): Promise<void> {
+): Promise<boolean> {
   if (!isTauriRuntime()) {
-    throw new Error("浏览器预览无法安装引擎，请使用桌面客户端");
+    throw new Error("浏览器预览无法导入引擎，请使用桌面客户端");
   }
   const unlisten = await onEngineInstallProgress((p) => {
     const pct =
       p.total > 0
         ? Math.max(0, Math.min(100, Math.round((100 * p.loaded) / p.total)))
-        : 8;
+        : 20;
     const msg = [p.phase, p.message].filter(Boolean).join(" · ");
     onProgress(pct, msg || undefined);
   });
   try {
-    await installRecommendedEngine();
-    onProgress(100, "安装完成");
+    const res = await importEngineArchive();
+    if (!res) {
+      return false;
+    }
+    onProgress(100, "导入完成");
+    return true;
   } finally {
     unlisten?.();
   }
 }
 
-export async function openEngineDownloadPage(): Promise<void> {
-  await openPikafishReleasePage();
+export async function openEngineDownloadPage(
+  source: "official" | "github" = "official",
+): Promise<void> {
+  await openPikafishReleasePage(source);
 }
 
 export type LiveAnalysis = {

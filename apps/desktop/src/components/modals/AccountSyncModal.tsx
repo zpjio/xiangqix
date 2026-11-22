@@ -13,8 +13,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { openExternalUrl } from '../../appBridge';
 import type { CloudSyncController } from '../../hooks/useCloudSyncController';
 import type { CloudQrTicket } from '../../cloudBridge';
+import { PRIVACY_URL, TERMS_URL } from '../../productLinks';
 
 export interface AccountSyncModalProps {
   cloud: CloudSyncController;
@@ -109,6 +111,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
 
   const startQrFlow = async () => {
     if (!cloud.isTauri) return;
+    if (!agreedLegal) {
+      setLocalError('请先勾选同意《用户协议》与《隐私政策》');
+      setQrTicket(null);
+      setQrStateText('idle');
+      return;
+    }
     setQrStateText('loading');
     setQrNotice(null);
     setLocalError(null);
@@ -125,13 +133,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   };
 
   useEffect(() => {
-    if (signedIn || loginTab !== 'qr' || !cloud.isTauri) return;
+    if (signedIn || loginTab !== 'qr' || !cloud.isTauri || !agreedLegal) return;
     if (meta && !meta.features.qrWeappLoginEnabled) return;
     if (qrStateText === 'idle') {
       void startQrFlow();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, loginTab, cloud.isTauri, meta?.features.qrWeappLoginEnabled]);
+  }, [signedIn, loginTab, cloud.isTauri, agreedLegal, meta?.features.qrWeappLoginEnabled]);
 
   useEffect(() => {
     if (signedIn || loginTab !== 'qr' || !qrTicket) return;
@@ -472,7 +480,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
 
             {loginTab === 'qr' ? (
               <div className="p-4 rounded-xl border xq-border xq-elevated flex flex-col items-center text-center space-y-3">
-                {qrStateText === 'loading' ? (
+                {!agreedLegal ? (
+                  <div className="py-6 px-3 space-y-2 max-w-md">
+                    <div className="text-xs xq-text-secondary">
+                      请先阅读并勾选下方《用户协议》与《隐私政策》，即可生成微信扫码登录小程序码。
+                    </div>
+                  </div>
+                ) : qrStateText === 'loading' ? (
                   <div className="h-44 w-44 flex items-center justify-center text-xs xq-text-muted">
                     正在生成小程序码…
                   </div>
@@ -580,11 +594,43 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               <input
                 type="checkbox"
                 checked={agreedLegal}
-                onChange={(e) => setAgreedLegal(e.target.checked)}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAgreedLegal(next);
+                  if (next) setLocalError(null);
+                }}
                 className="mt-0.5 accent-[var(--xq-accent-jade)]"
               />
               <span>
-                我已阅读并同意《用户协议》与《隐私政策》（版本号 {LEGAL_VERSION}），仅同步我主动保存的棋谱与学习记录。
+                我已阅读并同意
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void openExternalUrl(TERMS_URL).catch((err) =>
+                      setLocalError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }}
+                  className="mx-0.5 text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                >
+                  《用户协议》
+                </button>
+                与
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void openExternalUrl(PRIVACY_URL).catch((err) =>
+                      setLocalError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }}
+                  className="mx-0.5 text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                >
+                  《隐私政策》
+                </button>
+                （版本号 {LEGAL_VERSION}），仅同步我主动保存的棋谱与学习记录。
               </span>
             </label>
           </>
