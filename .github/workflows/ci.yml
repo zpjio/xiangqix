@@ -1,15 +1,31 @@
 name: ci
+# Note: `apps/desktop/src-tauri/Cargo.toml` consumes sibling repo `../xiangqix-engine` (`zpjio/xiangqix-engine`).
+# Desktop Tauri CI jobs expect `xiangqix/` and `xiangqix-engine/` checked out side-by-side.
 
 on:
   push:
     branches: [main, "cursor/**"]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rust:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xiangqix
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: xiangqix
+      - uses: actions/checkout@v4
+        with:
+          repository: zpjio/xiangqix-engine
+          path: xiangqix-engine
+          token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -58,8 +74,18 @@ jobs:
 
   desktop-tauri:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xiangqix
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: xiangqix
+      - uses: actions/checkout@v4
+        with:
+          repository: zpjio/xiangqix-engine
+          path: xiangqix-engine
+          token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -67,7 +93,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: xiangqix/apps/desktop/package-lock.json
       - name: install linux tauri deps
         run: |
           sudo apt-get update -qq
@@ -77,28 +103,38 @@ jobs:
       - name: build wasm core
         run: ./scripts/build-wasm.sh
       - name: npm install
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         run: npm install
       - name: tauri rust clippy & test
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: tauri build
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         run: npm run tauri build
       - name: upload linux bundles
         uses: actions/upload-artifact@v4
         with:
           name: xiangqix-linux-bundles
           path: |
-            apps/desktop/src-tauri/target/release/bundle/deb
-            apps/desktop/src-tauri/target/release/bundle/appimage
+            xiangqix/apps/desktop/src-tauri/target/release/bundle/deb
+            xiangqix/apps/desktop/src-tauri/target/release/bundle/appimage
           if-no-files-found: warn
 
   desktop-windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: xiangqix
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: xiangqix
+      - uses: actions/checkout@v4
+        with:
+          repository: zpjio/xiangqix-engine
+          path: xiangqix-engine
+          token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -106,33 +142,43 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: xiangqix/apps/desktop/package-lock.json
       - name: build wasm core
         shell: bash
         run: ./scripts/build-wasm.sh
       - name: test win32 link crates
         run: cargo test -p xq_link_capture -p xq_link_input -p xq_link_core
       - name: npm install
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         run: npm install
       - name: tauri rust clippy & test
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: tauri build
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         run: npm run tauri build
       - name: upload windows nsis
         uses: actions/upload-artifact@v4
         with:
           name: xiangqix-windows-nsis
-          path: apps/desktop/src-tauri/target/release/bundle/nsis
+          path: xiangqix/apps/desktop/src-tauri/target/release/bundle/nsis
           if-no-files-found: warn
 
   desktop-macos:
     runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: xiangqix
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: xiangqix
+      - uses: actions/checkout@v4
+        with:
+          repository: zpjio/xiangqix-engine
+          path: xiangqix-engine
+          token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -140,20 +186,20 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: xiangqix/apps/desktop/package-lock.json
       - name: build wasm core
         run: ./scripts/build-wasm.sh
       - name: test macos link crates
         run: cargo test -p xq_link_capture -p xq_link_input -p xq_link_core
       - name: npm install
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         run: npm install
       - name: tauri rust clippy & test
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: tauri build (dmg)
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
         # Optional signing/notarization secrets: APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
         # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID.
         run: npm run tauri build
@@ -161,5 +207,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: xiangqix-macos-dmg
-          path: apps/desktop/src-tauri/target/release/bundle/dmg
+          path: xiangqix/apps/desktop/src-tauri/target/release/bundle/dmg
           if-no-files-found: warn
