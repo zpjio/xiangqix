@@ -38,7 +38,11 @@ export interface UseAppSideEffectsArgs {
   engineMoveTimeMs: 3000 | 5000;
   engineThreads: string;
   engineHashMb: string;
+  enginePath: string;
+  engineWorkDir: string;
+  evalFile: string;
   secondaryEnginePath: string;
+  compareMode: boolean;
   engineProtocol: EngineProtocolPref;
   secondaryEngineProtocol: EngineProtocolPref;
   splitDualResources: boolean;
@@ -73,7 +77,8 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
   const {
     appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
     multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
-    secondaryEnginePath, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
+    enginePath, engineWorkDir, evalFile,
+    secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
     cloudBookEnabled, cloudBookEndpoint, impactEffect, setImpactEffect,
     importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
@@ -104,7 +109,11 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       engineMoveTimeMs,
       threads: engineThreads,
       hashMb: engineHashMb,
+      enginePath,
+      engineWorkDir,
+      evalFile,
       secondaryEnginePath,
+      compareMode,
       engineProtocol,
       secondaryEngineProtocol,
       splitDualResources,
@@ -120,7 +129,8 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
   }, [
     appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
     multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
-    secondaryEnginePath, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
+    enginePath, engineWorkDir, evalFile,
+    secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
     cloudBookEnabled, cloudBookEndpoint,
   ]);

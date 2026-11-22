@@ -24,7 +24,9 @@ import {
 } from './storage';
 import {
   createInitialPieces,
+  getPieceAt,
   getPositionKeyFromPieces,
+  getSafeLegalMovesForPiece,
   parseFenToPieces,
   piecesToFen,
   replayCompactMoves,
@@ -645,4 +647,28 @@ export function createMistakeCardFromMove(params: {
     updatedAt: nowIso,
     syncStatus: 'local-only',
   };
+}
+
+/**
+ * 解析错题卡片盘面与执子方：以参考正着/误着起始棋子的真实阵营为准，
+ * 避免历史数据 FEN 缺省或写错行棋方导致盲测时无法选中己方棋子。
+ */
+export function resolveMistakeCardBoardState(card: MistakeCardItem): {
+  pieces: Piece[];
+  turn: Camp;
+  bestMoveLegal: boolean;
+} | null {
+  const parsed = parseFenToPieces(card.fen);
+  if (!parsed) return null;
+  const bestPiece = getPieceAt(parsed.pieces, card.bestMove.from.row, card.bestMove.from.col);
+  const wrongPiece = getPieceAt(parsed.pieces, card.wrongMove.from.row, card.wrongMove.from.col);
+  const turn: Camp = bestPiece?.camp ?? wrongPiece?.camp ?? parsed.turn;
+  const bestMoveLegal = Boolean(
+    bestPiece &&
+      bestPiece.camp === turn &&
+      getSafeLegalMovesForPiece(bestPiece, parsed.pieces).some(
+        (m) => m.row === card.bestMove.to.row && m.col === card.bestMove.to.col,
+      ),
+  );
+  return { pieces: parsed.pieces, turn, bestMoveLegal };
 }

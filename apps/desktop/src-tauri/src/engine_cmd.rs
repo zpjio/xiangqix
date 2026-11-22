@@ -11,6 +11,7 @@ use xq_pgn::Game;
 use xq_rules::{Move, Position, START_FEN};
 use xq_uci_host_desktop::{
     engine_dir, resolve_default_engine, EngineConfig, EngineControl, EngineHost, EngineProtocol,
+    HostError,
 };
 use xq_uci_wire::{EngineLine, EngineOption, Score, ScoreBound};
 
@@ -241,6 +242,125 @@ fn compute_slot_allocation(
     }
 }
 
+fn validate_external_engine_path(slot_label: &str, path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("{slot_label}路径不存在：{}", path.display()));
+    }
+    if !path.is_file() {
+        return Err(format!(
+            "{slot_label}路径不是可执行文件：{}",
+            path.display()
+        ));
+    }
+    if let Some(ext) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    {
+        match ext.as_str() {
+            "7z" | "zip" | "rar" | "tar" | "gz" => {
+                return Err(format!(
+                    "{slot_label}不能直接运行压缩包（.{ext}），请先解压并选择其中的引擎可执行文件，或使用「导入压缩包」：{}",
+                    path.display()
+                ));
+            }
+            "nnue" => {
+                return Err(format!(
+                    "{slot_label}需要选择引擎可执行文件，而不是 .nnue 权重文件（请将权重与引擎置于同一目录）：{}",
+                    path.display()
+                ));
+            }
+            "txt" | "md" | "pdf" | "pgn" => {
+                return Err(format!(
+                    "{slot_label}不支持文档或棋谱文件（.{ext}），请选择本地 UCI / UCCI 引擎可执行文件：{}",
+                    path.display()
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ensure_external_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if (perms.mode() & 0o111) == 0 {
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_external_executable(_path: &std::path::Path) {}
+
+fn host_platform_label() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    format!("{os} ({})", std::env::consts::ARCH)
+}
+
+fn format_engine_start_error(slot_label: &str, _desc: &str, err: HostError) -> String {
+    let platform = host_platform_label();
+    match err {
+        HostError::Timeout => format!(
+            "{slot_label}启动或协议握手超时，请确认文件为当前 {platform} 可用的 UCI / UCCI 引擎，且同目录包含所需权重文件（如 pikafish.nnue）"
+        ),
+        HostError::Io(io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => format!(
+            "{slot_label}无执行权限或被系统安全策略拦截（{platform}）：{io_err}"
+        ),
+        HostError::Io(io_err)
+            if matches!(
+                io_err.raw_os_error(),
+                Some(8) | Some(86) | Some(193) | Some(216)
+            ) =>
+        {
+            format!(
+                "{slot_label}可执行文件格式与当前系统 {platform} 不兼容（{io_err}），请更换对应平台与 CPU 架构的构建"
+            )
+        }
+        HostError::Protocol(msg) => {
+            if msg.contains("signal 4")
+                || msg.contains("code -1073741795")
+                || msg.contains("code 3221225501")
+            {
+                format!(
+                    "{slot_label}触发非法指令（SIGILL / CPU 指令集不兼容，当前 {platform}）：请改用 AVX2、BMI2 或通用版构建（避免 AVX-512 版本），或点击「排查指南」"
+                )
+            } else if msg.contains("signal 9")
+                || (cfg!(target_os = "macos") && msg.contains("engine exited (None)"))
+            {
+                if cfg!(target_os = "macos") {
+                    format!(
+                        "{slot_label}被系统安全策略拦截终止（SIGKILL / {platform}）：请在访达右键该文件选择「打开」放行后重试，或使用「导入压缩包」"
+                    )
+                } else {
+                    format!(
+                        "{slot_label}被系统强制终止（SIGKILL / {platform}）：请检查安全软件拦截或系统内存限制"
+                    )
+                }
+            } else if msg.contains("signal 11")
+                || msg.contains("signal 6")
+                || msg.contains("code -1073741819")
+            {
+                format!(
+                    "{slot_label}运行异常崩溃（{platform} / {msg}）：请检查同目录权重文件（如 .nnue）是否完整并确认引擎版本兼容"
+                )
+            } else {
+                format!("{slot_label}协议握手或运行异常：{msg}")
+            }
+        }
+        other => format!("{slot_label}启动失败：{other}"),
+    }
+}
+
 impl EngineState {
     pub(crate) fn slot(&self, id: SlotId) -> &EngineSlot {
         match id {
@@ -290,13 +410,7 @@ impl EngineState {
             return read_slot_config_dto(slot);
         }
         let path = PathBuf::from(trimmed);
-        if !path.exists() {
-            return Err(format!(
-                "{}路径不存在：{}",
-                slot.slot.label(),
-                path.display()
-            ));
-        }
+        validate_external_engine_path(slot.slot.label(), &path)?;
         let proto_pref = if let Some(ref p) = args.protocol {
             parse_protocol_pref(Some(p))?
         } else {
@@ -479,6 +593,9 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
         ResolvedEngine::Builtin => BUILTIN_ENGINE_ID.to_string(),
         ResolvedEngine::External(p) => p.display().to_string(),
     };
+    if let ResolvedEngine::External(ref p) = target {
+        ensure_external_executable(p);
+    }
 
     slot.stream_gen.fetch_add(1, Ordering::SeqCst);
     stop_ctrl(&slot.ctrl);
@@ -491,7 +608,8 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
         *c = None;
     }
 
-    let mut host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
+    let mut host = EngineHost::start(cfg)
+        .map_err(|e| format_engine_start_error(slot.slot.label(), &desc, e))?;
     if matches!(target, ResolvedEngine::External(_)) {
         if let Some(ef) = eval {
             if !ef.is_empty() {
@@ -646,7 +764,7 @@ pub struct ResourceBudgetResult {
     pub is_split: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineConfigDto {
     pub path: Option<String>,
@@ -1893,5 +2011,184 @@ mod tests {
 
             assert_eq!(eng_moves, oracle_moves, "parity mismatch on FEN: {fen}");
         }
+    }
+
+    #[test]
+    fn configure_slot_rejects_directories_archives_and_nnue() {
+        let state = EngineState::default();
+        let pid = std::process::id();
+        let base_dir = std::env::temp_dir().join(format!("xiangqix_slot_val_{pid}"));
+        std::fs::create_dir_all(&base_dir).unwrap();
+
+        let dir_err = state
+            .configure_slot_sync(
+                SlotId::Secondary,
+                EngineConfigArgs {
+                    path: base_dir.display().to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: None,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            dir_err.contains("不是可执行文件"),
+            "unexpected error: {dir_err}"
+        );
+
+        let archive_path = base_dir.join("Pikafish.7z");
+        std::fs::write(&archive_path, b"7z").unwrap();
+        let archive_err = state
+            .configure_slot_sync(
+                SlotId::Secondary,
+                EngineConfigArgs {
+                    path: archive_path.display().to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: None,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            archive_err.contains("压缩包"),
+            "unexpected error: {archive_err}"
+        );
+
+        let nnue_path = base_dir.join("pikafish.nnue");
+        std::fs::write(&nnue_path, b"nnue").unwrap();
+        let nnue_err = state
+            .configure_slot_sync(
+                SlotId::Secondary,
+                EngineConfigArgs {
+                    path: nnue_path.display().to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: None,
+                },
+            )
+            .unwrap_err();
+        assert!(nnue_err.contains(".nnue"), "unexpected error: {nnue_err}");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn builtin_primary_and_external_secondary_slots_stay_isolated() {
+        let state = EngineState::default();
+        let pid = std::process::id();
+        let ext_bin = std::env::temp_dir().join(format!("xiangqix_sec_stub_{pid}"));
+        std::fs::write(&ext_bin, b"#!/bin/sh\n").unwrap();
+
+        let primary_dto = state
+            .configure_slot_sync(
+                SlotId::Primary,
+                EngineConfigArgs {
+                    path: BUILTIN_ENGINE_ID.to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: Some("uci".to_string()),
+                },
+            )
+            .unwrap();
+        assert!(primary_dto.is_builtin);
+        assert_eq!(primary_dto.resolved.as_deref(), Some(BUILTIN_ENGINE_ID));
+
+        let secondary_dto = state
+            .configure_slot_sync(
+                SlotId::Secondary,
+                EngineConfigArgs {
+                    path: ext_bin.display().to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: None,
+                },
+            )
+            .unwrap();
+        assert!(!secondary_dto.is_builtin);
+        assert!(secondary_dto.available);
+        assert_eq!(
+            secondary_dto.resolved.as_deref(),
+            Some(ext_bin.to_string_lossy().as_ref())
+        );
+
+        assert_eq!(
+            state.primary.resolve_target().unwrap(),
+            ResolvedEngine::Builtin
+        );
+        assert_eq!(
+            state.secondary.resolve_target().unwrap(),
+            ResolvedEngine::External(ext_bin.clone())
+        );
+
+        ensure_external_executable(&ext_bin);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&ext_bin).unwrap().permissions().mode();
+            assert_ne!(mode & 0o111, 0, "expected executable bit to be set");
+        }
+
+        let _ = std::fs::remove_file(&ext_bin);
+    }
+
+    #[test]
+    fn format_start_error_explains_sigill_sigkill_and_bad_exec_format() {
+        let sigill_msg = format_engine_start_error(
+            "第二引擎",
+            "/tmp/pikafish",
+            HostError::Protocol("engine exited (signal 4)".into()),
+        );
+        assert!(
+            sigill_msg.contains("SIGILL"),
+            "unexpected msg: {sigill_msg}"
+        );
+        assert!(
+            sigill_msg.contains("CPU 指令集不兼容"),
+            "unexpected msg: {sigill_msg}"
+        );
+
+        let sigkill_msg = format_engine_start_error(
+            "第二引擎",
+            "/tmp/pikafish",
+            HostError::Protocol("engine exited (signal 9)".into()),
+        );
+        if cfg!(target_os = "macos") {
+            assert!(
+                sigkill_msg.contains("访达右键"),
+                "unexpected msg: {sigkill_msg}"
+            );
+        } else {
+            assert!(
+                sigkill_msg.contains("SIGKILL"),
+                "unexpected msg: {sigkill_msg}"
+            );
+        }
+
+        let legacy_none_msg = format_engine_start_error(
+            "第二引擎",
+            "/tmp/pikafish",
+            HostError::Protocol("engine exited (None)".into()),
+        );
+        if cfg!(target_os = "macos") {
+            assert!(
+                legacy_none_msg.contains("访达右键"),
+                "unexpected msg: {legacy_none_msg}"
+            );
+        } else {
+            assert!(
+                legacy_none_msg.contains("协议握手或运行异常"),
+                "unexpected msg: {legacy_none_msg}"
+            );
+        }
+
+        let enoexec_msg = format_engine_start_error(
+            "第二引擎",
+            "/tmp/pikafish.exe",
+            HostError::Io(std::io::Error::from_raw_os_error(8)),
+        );
+        assert!(
+            enoexec_msg.contains("不兼容"),
+            "unexpected msg: {enoexec_msg}"
+        );
     }
 }

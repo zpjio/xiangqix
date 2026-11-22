@@ -48,11 +48,19 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
   }
 
   const points = [
-    { ply: 0, score: startScore as number, quality: undefined as MoveRecord['quality'] },
+    {
+      ply: 0,
+      score: startScore as number,
+      quality: undefined as MoveRecord['quality'],
+      camp: undefined as MoveRecord['piece']['camp'] | undefined,
+      notation: undefined as string | undefined,
+    },
     ...moves.map((m) => ({
       ply: m.ply,
       score: typeof m.evalScore === 'number' ? m.evalScore : (startScore as number),
       quality: m.quality,
+      camp: m.piece.camp,
+      notation: m.notation,
     })),
   ];
 
@@ -135,6 +143,13 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
             const cy = toY(pt.score);
             const isCurrent = pt.ply === currentPly;
             const isMistake = pt.quality === '缓' || pt.quality === '败';
+            const signedScore = `${pt.score >= 0 ? '+' : ''}${pt.score.toFixed(2)}`;
+            const tooltip =
+              pt.ply === 0
+                ? `开局局面 · 评分 ${signedScore}`
+                : `第${pt.ply}手（${pt.camp === 'red' ? '红方' : '黑方'}）${pt.notation ?? ''}${
+                    pt.quality ? ` · ${pt.quality}着` : ''
+                  } · 评分 ${signedScore}`;
 
             return (
               <g
@@ -142,6 +157,7 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
                 className="cursor-pointer"
                 onClick={() => onSelectPly(pt.ply)}
               >
+                <title>{tooltip}</title>
                 <circle cx={cx} cy={cy} r={8} fill="transparent" />
                 <circle
                   cx={cx}

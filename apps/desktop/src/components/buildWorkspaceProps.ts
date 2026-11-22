@@ -16,6 +16,7 @@ import type {
   FontScale,
   FontScheme,
   GameMetadata,
+  HelpManualTab,
   ImpactEffect,
   MoveRecord,
   MultiPVArrow,
@@ -78,7 +79,12 @@ export interface BuildWorkspacePropsArgs {
   setLibraryPositionSearchActive: React.Dispatch<React.SetStateAction<boolean>>;
   handleOpenModal: (
     id: ActiveModalId,
-    opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export'; libraryCategory?: string },
+    opts?: {
+      importMode?: 'fen-pgn' | 'image';
+      ioTab?: 'import' | 'export';
+      libraryCategory?: string;
+      helpTab?: HelpManualTab;
+    },
   ) => void;
   handleToggleLiveAnalysis: () => void;
   handleToggleCompareMode: () => void;
@@ -125,6 +131,7 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
     checkAttackLines: a.gameplay.checkAttackLines,
     checkSealEffect: a.gameplay.checkSealEffect,
     illegalCheckCamp: a.gameplay.illegalCheckCamp,
+    illegalMoveWarning: a.gameplay.illegalMoveWarning,
     effectiveTerminal: a.gameplay.effectiveTerminal,
     terminalDismissed: a.terminalDismissed,
     drawClaimPrompt: a.gameplay.drawClaimPrompt,
@@ -196,6 +203,10 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     freshSecondaryLines: a.eng.freshSecondaryLines,
     secondaryEngineName: a.eng.secondaryEngineName,
     secondaryEnginePath: a.eng.secondaryEnginePath,
+    secondaryStarted: a.eng.secondaryStarted,
+    secondaryStarting: a.eng.secondaryStarting,
+    secondaryError: a.eng.secondaryError,
+    primaryError: a.eng.primaryError,
     isStudySpoilerMasked: a.isStudySpoilerMasked,
     mistakeDrillState: a.opening.mistakeDrillState,
     activeDrillCard: a.opening.activeDrillCard,
@@ -256,6 +267,8 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onOpenModal: a.handleOpenModal,
     onToggleLectureSpoilerMask: a.opening.handleToggleLectureSpoilerMask,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
+    onImportSecondaryEngineArchive: a.eng.handleImportSecondaryEngineArchive,
+    onUseBuiltinSecondaryEngine: a.eng.handleUseBuiltinSecondaryEngine,
     onOpenEngineGuidePage: a.eng.handleOpenEngineGuidePage,
     onToggleLiveAnalysis: a.handleToggleLiveAnalysis,
     onToggleCompareMode: a.handleToggleCompareMode,
@@ -263,6 +276,8 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onChangeSearchMode: a.eng.setEngineSearchMode,
     onChangeMoveTimeMs: a.eng.setEngineMoveTimeMs,
     onPickSecondaryEngine: a.eng.handlePickSecondaryEngine,
+    onRetryPrimaryEngine: a.eng.handleRetryPrimaryEngine,
+    onRetrySecondaryEngine: a.eng.handleRetrySecondaryEngine,
     onExecuteMoveOnBoard: a.gameplay.executeMoveOnBoard,
     onPlayMultiPVStep: a.gameplay.handlePlayMultiPVStep,
     onInsertMultiPVLine: a.gameplay.handleInsertMultiPVLine,
@@ -323,8 +338,9 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
       a.gameplay.handleJumpPly(Math.max(0, mistakeMove.ply - 1), false);
       a.review.setRetryMistakePly(mistakeMove.ply);
       if (mistakeMove.bestFrom && mistakeMove.bestTo && mistakeMove.bestAlternative) {
+        const sideLabel = mistakeMove.piece.camp === 'red' ? '红方' : '黑方';
         a.review.setRetryTargetMove({ from: mistakeMove.bestFrom, to: mistakeMove.bestTo, notation: mistakeMove.bestAlternative });
-        a.review.setRetryFeedback(`已回到第 ${mistakeMove.ply} 手失误前！请在左侧棋盘尝试走出正着（提示：${mistakeMove.bestAlternative}）`);
+        a.review.setRetryFeedback(`已回到第 ${mistakeMove.ply} 手（${sideLabel}）失误前！请在左侧棋盘尝试走出正着（提示：${mistakeMove.bestAlternative}）`);
       }
     },
     onDemoBestAlternative: a.review.handleDemoBestAlternative,

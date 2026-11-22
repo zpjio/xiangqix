@@ -85,6 +85,21 @@ const FAQ_ITEMS: FaqItem[] = [
     actionLabel: '前往引擎设置',
   },
   {
+    id: 'faq-engine-compat',
+    question: '外部引擎启动失败、格式不兼容、提示 SIGILL / SIGKILL 或闪退怎么办？',
+    answer: [
+      '请按以下 4 点逐项排查（推荐优先使用设置里的「导入压缩包」自动挑选兼容构建与权限）：',
+      '1. 系统与架构匹配：macOS 请选 Mach-O（arm64 / x86_64 / universal），Windows 请选 .exe（勿选 .7z / .zip 压缩包或 .nnue 权重文件），Linux 请选对应 x86_64 / arm64 可执行文件。',
+      '2. CPU 指令集不兼容（SIGILL / 信号 4 / 退出码 132）：若较老处理器运行高指令集构建（如 AVX-512 / VNNI）会直接崩溃，请换用 AVX2、BMI2 或通用（universal / generic）编译版本；如在 macOS x86_64 机型上，可优先选用兼容 AVX2 的历史稳定版本。',
+      '3. macOS 系统隔离拦截（SIGKILL / 信号 9）：浏览器单独下载的未签名引擎会在启动时被系统拦截。请在「访达」中右键该引擎文件选「打开」放行（或在系统设置「隐私与安全性」中点击「仍要打开」），放行后点「重试启动」即可。',
+      '4. 权限与权重缺失：Linux / macOS 需具备可执行权限（chmod +x），Windows 若被杀毒软件拦截请加入白名单；若引擎依赖独立权重文件（如 pikafish.nnue），请确保权重文件就在引擎同一目录下且完整未损坏。',
+    ].join('\n'),
+    keywords:
+      '外部引擎 启动失败 格式不兼容 sigill sigkill 132 avx2 avx512 bmi2 通用版 universal macos windows linux arm64 x86_64 gatekeeper 隐私与安全性 放行 权重 nnue 副引擎 闪退 信号4 信号9',
+    actionType: 'settings',
+    actionLabel: '前往引擎设置',
+  },
+  {
     id: 'faq-score',
     question: '棋盘旁的 红+1.50、黑+2.00、杀3 是什么意思？',
     answer:
@@ -542,7 +557,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <CheckCircle2 className="w-4 h-4 text-[var(--xq-accent-jade)] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-semibold xq-text-primary">
-                      AI 引擎已就绪（{engineLabel || '象棋X 内置引擎'}）
+                      AI 引擎已就绪（{engineLabel || '象棋X 引擎'}）
                     </div>
                     <p className="text-xs xq-text-secondary">
                       内置自研开源引擎（xiangqix-engine）已就绪，可直接拆棋分析、生成复盘报告或在「实战对弈」中和电脑下棋；如需切换外部引擎，可随时打开引擎设置。
@@ -940,7 +955,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   </button>
                   {isOpen && (
                     <div className="px-3 pb-3 pt-0.5 space-y-2 border-t xq-border text-xs xq-text-secondary">
-                      <p className="pt-2 leading-relaxed">{item.answer}</p>
+                      <p className="pt-2 leading-relaxed whitespace-pre-line">{item.answer}</p>
                       {item.actionType && item.actionLabel && canRunAction(item.actionType) && (
                         <button
                           type="button"

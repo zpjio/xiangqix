@@ -67,6 +67,7 @@ export interface WorkspaceCenterStageProps {
   checkAttackLines: CheckAttackLine[];
   checkSealEffect: CheckSealEffect | null;
   illegalCheckCamp: Camp | null;
+  illegalMoveWarning?: string | null;
   effectiveTerminal: GameTerminalState | null;
   terminalDismissed: boolean;
   drawClaimPrompt: {
@@ -166,6 +167,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
     checkAttackLines,
     checkSealEffect,
     illegalCheckCamp,
+    illegalMoveWarning = null,
     effectiveTerminal,
     terminalDismissed,
     drawClaimPrompt,
@@ -279,6 +281,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             checkAttackLines={checkAttackLines}
             checkSealEffect={checkSealEffect}
             illegalCheckCamp={illegalCheckCamp}
+            illegalMoveWarning={illegalMoveWarning}
             terminalOutcome={effectiveTerminal}
             terminalDismissed={terminalDismissed}
             onDismissTerminal={props.onDismissTerminal}

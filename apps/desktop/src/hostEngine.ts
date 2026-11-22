@@ -5,6 +5,7 @@ import {
   analyzeFen,
   analyzeFenChannel,
   analyzeSecondaryFenChannel,
+  BUILTIN_ENGINE_PATH,
   getEngineInstallStatus,
   importEngineArchive,
   isTauriRuntime,
@@ -14,22 +15,57 @@ import {
   setEngineConfig,
   stopEngine,
   stopSecondaryEngine,
+  useBuiltinEngine,
   type AnalysisLine,
+  type EngineConfigDto,
+  type EngineImportSlot,
 } from "./engineBridge";
 import { analysisLinesToMultiPv, boardFen } from "./fenAdapter";
 import type { Camp, EngineInstallStatus, MultiPVArrow, MultiPVLine, Piece } from "./types/xiangqi";
 
-export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus> {
+export type InitialEnginePrefs = {
+  enginePath?: string;
+  engineWorkDir?: string;
+  evalFile?: string;
+  engineProtocol?: string;
+};
+
+export async function resolveInitialEngineStatus(
+  saved?: InitialEnginePrefs,
+): Promise<EngineInstallStatus> {
   if (!isTauriRuntime()) {
     return "missing";
   }
   try {
+    const savedPath = saved?.enginePath?.trim() || "";
+    if (savedPath === BUILTIN_ENGINE_PATH) {
+      await useBuiltinEngine();
+      return "ready";
+    }
+    if (savedPath) {
+      try {
+        await setEngineConfig({
+          path: savedPath,
+          workingDir: saved?.engineWorkDir?.trim() || undefined,
+          evalFile: saved?.evalFile?.trim() || undefined,
+          protocol: saved?.engineProtocol || undefined,
+        });
+        return "ready";
+      } catch {
+        /* saved external binary may have been moved/deleted; fall back to discovery */
+      }
+    }
+
     const st = await getEngineInstallStatus();
     if (st?.installed && st.path) {
       // Apply the installed binary + NNUE so the host spawns this exact
       // engine regardless of process CWD (CWD-relative fallback is dev-only).
       try {
-        await setEngineConfig({ path: st.path, evalFile: st.evalFile ?? undefined });
+        await setEngineConfig({
+          path: st.path,
+          evalFile: st.evalFile ?? undefined,
+          protocol: saved?.engineProtocol || undefined,
+        });
       } catch {
         /* fall through to probe */
       }
@@ -45,7 +81,8 @@ export async function resolveInitialEngineStatus(): Promise<EngineInstallStatus>
 
 export async function runImportEngineArchive(
   onProgress: (pct: number, message?: string) => void,
-): Promise<boolean> {
+  slot: EngineImportSlot = "primary",
+): Promise<EngineConfigDto | null> {
   if (!isTauriRuntime()) {
     throw new Error("浏览器预览无法导入引擎，请使用桌面客户端");
   }
@@ -58,12 +95,12 @@ export async function runImportEngineArchive(
     onProgress(pct, msg || undefined);
   });
   try {
-    const res = await importEngineArchive();
+    const res = await importEngineArchive(slot);
     if (!res) {
-      return false;
+      return null;
     }
     onProgress(100, "导入完成");
-    return true;
+    return res;
   } finally {
     unlisten?.();
   }

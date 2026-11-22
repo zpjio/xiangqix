@@ -311,25 +311,36 @@ impl EngineHost {
         self.control().write_cmd(cmd)
     }
 
-    fn capture_exit_code(&mut self, fallback: Option<i32>) -> Option<i32> {
+    fn capture_exit_info(&mut self, fallback: Option<i32>) -> (Option<i32>, Option<i32>) {
         if fallback.is_some() {
-            return fallback;
+            return (fallback, None);
         }
-        self.child
-            .as_mut()
-            .and_then(|c| {
-                c.wait_timeout_soft(Duration::from_millis(80))
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|s| s.code())
+        let status = self.child.as_mut().and_then(|c| {
+            c.wait_timeout_soft(Duration::from_millis(80))
+                .ok()
+                .flatten()
+        });
+        let code = status.as_ref().and_then(|s| s.code());
+        #[cfg(unix)]
+        let signal = status
+            .as_ref()
+            .and_then(std::os::unix::process::ExitStatusExt::signal);
+        #[cfg(not(unix))]
+        let signal = None;
+        (code, signal)
     }
 
-    fn format_exit_message(&self, code: Option<i32>, restarted: bool) -> String {
+    fn format_exit_message(
+        &self,
+        code: Option<i32>,
+        signal: Option<i32>,
+        restarted: bool,
+    ) -> String {
         let tail = self.stderr_tail();
-        let mut msg = match code {
-            Some(c) => format!("engine exited (code {c})"),
-            None => "engine exited (None)".to_string(),
+        let mut msg = match (code, signal) {
+            (Some(c), _) => format!("engine exited (code {c})"),
+            (None, Some(sig)) => format!("engine exited (signal {sig})"),
+            (None, None) => "engine exited (None)".to_string(),
         };
         if restarted {
             msg.push_str("; restarted");
@@ -371,23 +382,14 @@ impl EngineHost {
                     }
                 }
                 Ok(ReaderMsg::Exited(code)) => {
-                    let real_code = self.capture_exit_code(code);
-                    let tail = self.stderr_tail();
+                    let (real_code, real_sig) = self.capture_exit_info(code);
+                    let msg = self.format_exit_message(real_code, real_sig, allow_restart);
                     self.clear_process();
                     if allow_restart {
                         self.spawn()?;
                         // Handshake & replay use allow_restart=false so a crashing binary cannot recurse.
                         self.handshake(Duration::from_secs(10))?;
                         self.replay_applied_options()?;
-                        let mut msg = format!("engine exited ({real_code:?}); restarted");
-                        if !tail.is_empty() {
-                            msg.push_str(&format!(" | stderr: {tail}"));
-                        }
-                        return Err(HostError::Protocol(msg));
-                    }
-                    let mut msg = format!("engine exited ({real_code:?})");
-                    if !tail.is_empty() {
-                        msg.push_str(&format!(" | stderr: {tail}"));
                     }
                     return Err(HostError::Protocol(msg));
                 }
@@ -717,8 +719,8 @@ impl EngineHost {
                 Ok(Some(parsed))
             }
             Ok(ReaderMsg::Exited(code)) => {
-                let real_code = self.capture_exit_code(code);
-                let msg = self.format_exit_message(real_code, false);
+                let (real_code, real_sig) = self.capture_exit_info(code);
+                let msg = self.format_exit_message(real_code, real_sig, false);
                 self.clear_process();
                 Err(HostError::Protocol(msg))
             }
@@ -1279,5 +1281,18 @@ done
         assert!(matches!(err, HostError::Protocol(_)));
         let err_cr = ctrl.write_cmd("stop\rquit").unwrap_err();
         assert!(matches!(err_cr, HostError::Protocol(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_exit_reports_signal_number_instead_of_none() {
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), "kill -9 $$".to_string()];
+        let err = match EngineHost::start(cfg) {
+            Ok(_) => panic!("expected signal exit error"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("signal 9"), "unexpected error message: {msg}");
     }
 }

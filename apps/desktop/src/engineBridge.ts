@@ -72,7 +72,7 @@ export type EngineConfigDto = {
 
 /** 内置引擎的规范别名（外部引擎优先显示其 UCI/UCCI `id name` 或可执行文件名）。 */
 const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
-  [/xiangqix[- ]?engine/i, '象棋X 内置引擎'],
+  [/xiangqix[- ]?engine/i, '象棋X 引擎'],
 ];
 
 /**
@@ -214,8 +214,12 @@ export async function getEngineInstallStatus(): Promise<EngineInstallStatus | nu
   }
 }
 
-export async function importEngineArchive(): Promise<EngineConfigDto | null> {
-  return invoke<EngineConfigDto | null>("engine_import_archive");
+export type EngineImportSlot = "primary" | "secondary";
+
+export async function importEngineArchive(
+  slot: EngineImportSlot = "primary",
+): Promise<EngineConfigDto | null> {
+  return invoke<EngineConfigDto | null>("engine_import_archive", { slot });
 }
 
 export async function openExternalEnginesGuidePage(): Promise<void> {

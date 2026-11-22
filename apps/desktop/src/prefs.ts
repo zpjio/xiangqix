@@ -64,6 +64,7 @@ export type DesktopPrefs = {
   engineMoveTimeMs: 3000 | 5000;
   /** User-picked second UCI/UCCI binary. Absent or empty means no second engine. */
   secondaryEnginePath: string;
+  compareMode: boolean;
   engineProtocol: EngineProtocolPref;
   secondaryEngineProtocol: EngineProtocolPref;
   splitDualResources: boolean;
@@ -105,6 +106,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   engineSearchMode: "depth",
   engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
+  compareMode: false,
   engineProtocol: "auto",
   secondaryEngineProtocol: "auto",
   splitDualResources: true,
@@ -244,6 +246,7 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.secondaryEnginePath === "string"
           ? parsed.secondaryEnginePath
           : "",
+      compareMode: Boolean(parsed.compareMode && parsed.secondaryEnginePath),
       engineProtocol: parseProtocolPref(parsed.engineProtocol),
       secondaryEngineProtocol: parseProtocolPref(parsed.secondaryEngineProtocol),
       splitDualResources:

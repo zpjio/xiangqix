@@ -8,6 +8,7 @@ import {
   setEngineConfig,
   setEngineResourceBudget,
   setSecondaryEngineConfig,
+  startEngine,
   startSecondaryEngine,
   stopSecondaryEngine,
   useBuiltinEngine,
@@ -85,13 +86,18 @@ export function useEngineController({
   const [engineStatus, setEngineStatus] = useState<EngineInstallStatus>('missing');
   const [installProgress, setInstallProgress] = useState<number>(0);
   const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
-  const [engineLabel, setEngineLabel] = useState<string>('象棋X 内置引擎');
+  const [engineLabel, setEngineLabel] = useState<string>('象棋X 引擎');
   const [engineFullName, setEngineFullName] = useState<string>('');
   const [engineIsBuiltin, setEngineIsBuiltin] = useState<boolean>(true);
+  const [enginePath, setEnginePath] = useState<string>(initialPrefs.enginePath);
+  const [engineWorkDir, setEngineWorkDir] = useState<string>(initialPrefs.engineWorkDir);
+  const [evalFile, setEvalFile] = useState<string>(initialPrefs.evalFile);
+  const [primaryConfigNonce, setPrimaryConfigNonce] = useState<number>(0);
   const [engineProtocol, setEngineProtocol] = useState<EngineProtocolPref>(
     initialPrefs.engineProtocol,
   );
   const [engineDetectedProtocol, setEngineDetectedProtocol] = useState<string | null>(null);
+  const [primaryError, setPrimaryError] = useState<string | null>(null);
 
   const [secondaryEnginePath, setSecondaryEnginePath] = useState(
     initialPrefs.secondaryEnginePath,
@@ -103,8 +109,12 @@ export function useEngineController({
   const [secondaryDetectedProtocol, setSecondaryDetectedProtocol] = useState<string | null>(null);
   const [secondaryEngineReportedName, setSecondaryEngineReportedName] = useState<string>('');
   const [secondaryStarted, setSecondaryStarted] = useState(false);
+  const [secondaryStarting, setSecondaryStarting] = useState(false);
+  const [secondaryError, setSecondaryError] = useState<string | null>(null);
   const [secondaryRestartNonce, setSecondaryRestartNonce] = useState(0);
-  const [compareMode, setCompareMode] = useState(false);
+  const [compareMode, setCompareMode] = useState(
+    Boolean(initialPrefs.compareMode && initialPrefs.secondaryEnginePath),
+  );
 
   const [engineThreads, setEngineThreads] = useState(initialPrefs.threads);
   const [engineHashMb, setEngineHashMb] = useState(initialPrefs.hashMb);
@@ -179,8 +189,8 @@ export function useEngineController({
         return;
       }
       if (isBuiltin) {
-        setEngineFullName('XiangqiX Engine 0.1.0 (builtin)');
-        setEngineLabel('象棋X 内置引擎');
+        setEngineFullName('XiangqiX Engine (builtin)');
+        setEngineLabel('象棋X 引擎');
         return;
       }
       if (cfg?.path) {
@@ -201,7 +211,12 @@ export function useEngineController({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const st = await resolveInitialEngineStatus();
+      const st = await resolveInitialEngineStatus({
+        enginePath: initialPrefs.enginePath,
+        engineWorkDir: initialPrefs.engineWorkDir,
+        evalFile: initialPrefs.evalFile,
+        engineProtocol: initialPrefs.engineProtocol,
+      });
       if (cancelled) return;
       setEngineStatus(st);
       if (st === 'ready') {
@@ -227,12 +242,13 @@ export function useEngineController({
     setEngineStatus('installing');
     setInstallProgress(8);
     setInstallProgressMessage('等待选择引擎压缩包…');
+    setPrimaryError(null);
     void (async () => {
       try {
         const imported = await runImportEngineArchive((pct, msg) => {
           setInstallProgress(pct);
           if (msg) setInstallProgressMessage(msg);
-        });
+        }, 'primary');
         if (!imported) {
           setEngineStatus('missing');
           setInstallProgress(0);
@@ -240,19 +256,37 @@ export function useEngineController({
           setStatusMessage('未选择引擎压缩包');
           return;
         }
+        setEnginePath(imported.path ?? imported.resolved ?? '');
+        setEngineWorkDir(imported.workingDir ?? '');
+        setEvalFile(imported.evalFile ?? '');
+        setPrimaryConfigNonce((n) => n + 1);
         setEngineStatus('ready');
-        setIsAnalyzing(true);
-        setInstallProgressMessage('');
-        await refreshEngineLabel();
-        setStatusMessage('引擎压缩包导入成功并已启用');
+        setInstallProgressMessage('正在启动引擎并握手…');
+        try {
+          await startEngine();
+          setPrimaryError(null);
+          setIsAnalyzing(workspaceRef.current === 'study');
+          setInstallProgressMessage('');
+          await refreshEngineLabel();
+          setStatusMessage('引擎压缩包导入成功并已启用');
+        } catch (startErr) {
+          const msg =
+            String(startErr).replace(/^Error:\s*/, '') || '引擎已导入但无法启动（格式或平台不兼容）';
+          setPrimaryError(msg);
+          setIsAnalyzing(false);
+          setInstallProgressMessage('');
+          await refreshEngineLabel();
+          setStatusMessage(msg);
+        }
       } catch (e) {
         setEngineStatus('missing');
         setInstallProgress(0);
         setInstallProgressMessage('');
+        setPrimaryError(null);
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入引擎压缩包失败');
       }
     })();
-  }, [engineStatus, refreshEngineLabel, setStatusMessage]);
+  }, [engineStatus, refreshEngineLabel, setStatusMessage, workspaceRef]);
 
   const handleOpenEngineGuidePage = useCallback(() => {
     void openEngineGuidePage().catch((e) => {
@@ -272,16 +306,32 @@ export function useEngineController({
           setStatusMessage('未选择引擎文件');
           return;
         }
-        await setEngineConfig({ path, protocol: engineProtocol });
+        const dto = await setEngineConfig({ path, protocol: engineProtocol });
+        setEnginePath(dto.path ?? path);
+        setEngineWorkDir(dto.workingDir ?? '');
+        setEvalFile(dto.evalFile ?? '');
+        setPrimaryConfigNonce((n) => n + 1);
         setEngineStatus('ready');
-        await refreshEngineLabel();
-        setIsAnalyzing(true);
-        setStatusMessage(`已使用本地引擎：${path}`);
+        setPrimaryError(null);
+        try {
+          await startEngine();
+          setPrimaryError(null);
+          await refreshEngineLabel();
+          setIsAnalyzing(workspaceRef.current === 'study');
+          setStatusMessage(`已使用本地引擎：${path}`);
+        } catch (startErr) {
+          const msg =
+            String(startErr).replace(/^Error:\s*/, '') || '引擎已配置但无法启动（格式或平台不兼容）';
+          setPrimaryError(msg);
+          setIsAnalyzing(false);
+          await refreshEngineLabel();
+          setStatusMessage(msg);
+        }
       } catch (e) {
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '配置引擎失败');
       }
     })();
-  }, [engineProtocol, refreshEngineLabel, setStatusMessage]);
+  }, [engineProtocol, refreshEngineLabel, setStatusMessage, workspaceRef]);
 
   const handleUseBuiltinEngine = useCallback(() => {
     void (async () => {
@@ -291,11 +341,16 @@ export function useEngineController({
       }
       try {
         await useBuiltinEngine();
+        setEnginePath(BUILTIN_ENGINE_PATH);
+        setEngineWorkDir('');
+        setEvalFile('');
         setEngineProtocol('uci');
+        setPrimaryConfigNonce((n) => n + 1);
         setEngineStatus('ready');
+        setPrimaryError(null);
         await refreshEngineLabel();
         if (workspaceRef.current === 'study') setIsAnalyzing(true);
-        setStatusMessage('已切换至象棋X 内置引擎');
+        setStatusMessage('已切换至象棋X 引擎');
       } catch (e) {
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换内置引擎失败');
       }
@@ -306,12 +361,39 @@ export function useEngineController({
     setEngineStatus('missing');
     setInstallProgress(0);
     setInstallProgressMessage('');
+    setPrimaryError(null);
     setIsAnalyzing(false);
     setThreatRadarEnabled(false);
     setMultiPvData({ lines: [], arrows: [] });
     void stopLiveAnalysis();
     setStatusMessage('已标记为未安装（未删除本机文件）');
   }, [setStatusMessage]);
+
+  const handleRetryPrimaryEngine = useCallback(() => {
+    if (engineStatus !== 'ready') {
+      setStatusMessage('主引擎未就绪，请先导入或选择引擎');
+      return;
+    }
+    setPrimaryError(null);
+    setPrimaryConfigNonce((n) => n + 1);
+    if (workspaceRef.current === 'study') {
+      setIsAnalyzing(true);
+      setStatusMessage('正在重新启动主引擎…');
+    } else {
+      void (async () => {
+        try {
+          await startEngine();
+          setPrimaryError(null);
+          setStatusMessage('主引擎已重新启动');
+          await refreshEngineLabel();
+        } catch (e) {
+          const msg = String(e).replace(/^Error:\s*/, '') || '主引擎启动失败';
+          setPrimaryError(msg);
+          setStatusMessage(msg);
+        }
+      })();
+    }
+  }, [engineStatus, refreshEngineLabel, setStatusMessage, workspaceRef]);
 
   const handlePickSecondaryEngine = useCallback(() => {
     void (async () => {
@@ -324,15 +406,86 @@ export function useEngineController({
       setSecondaryEvalFile(undefined);
       setSecondaryDetectedProtocol(null);
       setSecondaryEngineReportedName('');
+      setSecondaryError(null);
       setSecondaryStarted(false);
       setSecondaryEnginePath(path);
       setSecondaryRestartNonce((n) => n + 1);
+      if (engineStatus === 'ready') {
+        setCompareMode(true);
+        if (workspaceRef.current === 'study' && !primaryError) setIsAnalyzing(true);
+      }
     })();
-  }, [setStatusMessage]);
+  }, [engineStatus, primaryError, setStatusMessage, workspaceRef]);
+
+  const handleImportSecondaryEngineArchive = useCallback(() => {
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法导入副引擎 · 请使用桌面客户端');
+        return;
+      }
+      setStatusMessage('等待选择副引擎压缩包…');
+      try {
+        const imported = await runImportEngineArchive((_pct, msg) => {
+          if (msg) setStatusMessage(msg);
+        }, 'secondary');
+        if (!imported) {
+          setStatusMessage('未选择副引擎压缩包');
+          return;
+        }
+        const path = imported.path ?? imported.resolved ?? '';
+        if (!path) {
+          setStatusMessage('副引擎压缩包导入后未解析到可执行文件');
+          return;
+        }
+        setSecondaryEvalFile(imported.evalFile ?? undefined);
+        setSecondaryDetectedProtocol(null);
+        setSecondaryEngineReportedName('');
+        setSecondaryError(null);
+        setSecondaryStarted(false);
+        setSecondaryEnginePath(path);
+        setSecondaryRestartNonce((n) => n + 1);
+        if (engineStatus === 'ready') {
+          setCompareMode(true);
+          if (workspaceRef.current === 'study' && !primaryError) setIsAnalyzing(true);
+        }
+        setStatusMessage('副引擎压缩包导入成功，正在启动…');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入副引擎压缩包失败');
+      }
+    })();
+  }, [engineStatus, primaryError, setStatusMessage, workspaceRef]);
+
+  const handleUseBuiltinSecondaryEngine = useCallback(() => {
+    if (!isTauriRuntime()) {
+      setStatusMessage('浏览器预览不支持内置原生引擎 · 请使用桌面客户端');
+      return;
+    }
+    setSecondaryEvalFile(undefined);
+    setSecondaryEngineProtocol('uci');
+    setSecondaryDetectedProtocol(null);
+    setSecondaryEngineReportedName('象棋X 引擎');
+    setSecondaryError(null);
+    setSecondaryStarted(false);
+    setSecondaryEnginePath(BUILTIN_ENGINE_PATH);
+    setSecondaryRestartNonce((n) => n + 1);
+    if (engineStatus === 'ready') {
+      setCompareMode(true);
+      if (workspaceRef.current === 'study' && !primaryError) setIsAnalyzing(true);
+    }
+    setStatusMessage('已将副引擎设为象棋X 内置引擎');
+  }, [engineStatus, primaryError, setStatusMessage, workspaceRef]);
+
+  const handleRetrySecondaryEngine = useCallback(() => {
+    setSecondaryError(null);
+    setSecondaryStarted(false);
+    setSecondaryRestartNonce((n) => n + 1);
+  }, []);
 
   const handleClearSecondaryEngine = useCallback(() => {
     setCompareMode(false);
     setSecondaryStarted(false);
+    setSecondaryStarting(false);
+    setSecondaryError(null);
     setSecondaryEnginePath('');
     setSecondaryEvalFile(undefined);
     setSecondaryDetectedProtocol(null);
@@ -361,6 +514,7 @@ export function useEngineController({
             evalFile: cfg?.evalFile ?? undefined,
             protocol: nextProto,
           });
+          setPrimaryConfigNonce((n) => n + 1);
           setEngineDetectedProtocol(null);
           await refreshEngineLabel();
           setStatusMessage(`已切换主引擎协议模式为 ${nextProto.toUpperCase()}`);
@@ -437,16 +591,32 @@ export function useEngineController({
       void (async () => {
         try {
           setEngineProtocol(profile.protocol);
-          await setEngineConfig({
+          const dto = await setEngineConfig({
             path: profile.path,
             evalFile: profile.evalFile,
             protocol: profile.protocol,
           });
+          setEnginePath(dto.path ?? profile.path);
+          setEngineWorkDir(dto.workingDir ?? '');
+          setEvalFile(dto.evalFile ?? profile.evalFile ?? '');
+          setPrimaryConfigNonce((n) => n + 1);
           setEngineStatus('ready');
           setEngineDetectedProtocol(null);
-          await refreshEngineLabel();
-          if (workspaceRef.current === 'study') setIsAnalyzing(true);
-          setStatusMessage(`已切换主引擎至档案「${profile.name}」`);
+          setPrimaryError(null);
+          try {
+            await startEngine();
+            setPrimaryError(null);
+            await refreshEngineLabel();
+            if (workspaceRef.current === 'study') setIsAnalyzing(true);
+            setStatusMessage(`已切换主引擎至档案「${profile.name}」`);
+          } catch (startErr) {
+            const msg =
+              String(startErr).replace(/^Error:\s*/, '') || '引擎档案已加载但无法启动';
+            setPrimaryError(msg);
+            setIsAnalyzing(false);
+            await refreshEngineLabel();
+            setStatusMessage(msg);
+          }
         } catch (e) {
           setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换档案失败');
         }
@@ -465,6 +635,7 @@ export function useEngineController({
       setSecondaryEvalFile(profile.evalFile);
       setSecondaryDetectedProtocol(null);
       setSecondaryEngineReportedName('');
+      setSecondaryError(null);
       setSecondaryStarted(false);
       setSecondaryEnginePath(profile.path);
       setSecondaryRestartNonce((n) => n + 1);
@@ -515,9 +686,13 @@ export function useEngineController({
   useEffect(() => {
     if (!secondaryEnginePath || !isTauriRuntime()) {
       setSecondaryStarted(false);
+      setSecondaryStarting(false);
+      setSecondaryError(null);
       return;
     }
     let cancelled = false;
+    setSecondaryStarting(true);
+    setSecondaryError(null);
     void (async () => {
       try {
         await setSecondaryEngineConfig({
@@ -533,14 +708,19 @@ export function useEngineController({
           setSecondaryEngineReportedName(
             secCfg?.engineName ? friendlyEngineName(secCfg.engineName) : '',
           );
+          setSecondaryStarting(false);
+          setSecondaryError(null);
           setSecondaryStarted(true);
         }
       } catch (e) {
         if (!cancelled) {
+          const msg = String(e).replace(/^Error:\s*/, '') || '第二引擎未能启动';
+          setSecondaryStarting(false);
           setSecondaryStarted(false);
           setSecondaryDetectedProtocol(null);
           setSecondaryEngineReportedName('');
-          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎未能启动');
+          setSecondaryError(msg);
+          setStatusMessage(msg);
         }
       }
     })();
@@ -624,9 +804,12 @@ export function useEngineController({
               setMultiPvData({ lines: [], arrows: [] });
               setAnalysisFen('');
               resetEngineTelemetry('primary');
-              setStatusMessage(`主引擎异常退出：${msg}`);
+              const text = `主引擎异常退出：${msg}`;
+              setPrimaryError(text);
+              setStatusMessage(text);
             },
           });
+          setPrimaryError(null);
           void refreshEngineLabel();
         } catch (e) {
           if (!cancelled) {
@@ -634,7 +817,9 @@ export function useEngineController({
             setMultiPvData({ lines: [], arrows: [] });
             setAnalysisFen('');
             resetEngineTelemetry('primary');
-            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '分析失败');
+            const msg = String(e).replace(/^Error:\s*/, '') || '分析失败';
+            setPrimaryError(msg);
+            setStatusMessage(msg);
           }
         }
       })();
@@ -662,6 +847,7 @@ export function useEngineController({
     engineThreads,
     engineHashMb,
     effectiveDualSplit,
+    primaryConfigNonce,
     refreshEngineLabel,
     setStatusMessage,
   ]);
@@ -719,6 +905,7 @@ export function useEngineController({
             onUpdate: (data) => {
               if (cancelled) return;
               if (data.lines.length > 0) {
+                setSecondaryError((prev) => (prev ? null : prev));
                 publishEngineTelemetry('secondary', {
                   depth: Math.max(...data.lines.map((l) => l.depth)),
                   selDepth: Math.max(...data.lines.map((l) => l.selDepth ?? l.depth)),
@@ -754,7 +941,7 @@ export function useEngineController({
               setSecondaryLines([]);
               setSecondaryAnalysisFen('');
               resetEngineTelemetry('secondary');
-              setCompareMode(false);
+              setSecondaryError(msg || '第二引擎意外退出');
               setStatusMessage(`第二引擎异常退出：${msg}`);
             },
           });
@@ -767,11 +954,12 @@ export function useEngineController({
           }
         } catch (e) {
           if (!cancelled) {
+            const msg = String(e).replace(/^Error:\s*/, '') || '第二引擎分析失败';
             setSecondaryLines([]);
             setSecondaryAnalysisFen('');
             resetEngineTelemetry('secondary');
-            setCompareMode(false);
-            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎分析失败');
+            setSecondaryError(msg);
+            setStatusMessage(msg);
           }
         }
       })();
@@ -869,11 +1057,14 @@ export function useEngineController({
   const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
   const secondaryFresh = secondaryAnalysisFen !== '' && secondaryAnalysisFen === liveFen;
   const freshSecondaryLines = secondaryFresh ? secondaryLines : [];
+  const secondaryIsBuiltin = secondaryEnginePath === BUILTIN_ENGINE_PATH;
   const secondaryEngineName =
     secondaryEngineReportedName ||
-    (secondaryEnginePath
-      ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
-      : '');
+    (secondaryIsBuiltin
+      ? '象棋X 引擎'
+      : secondaryEnginePath
+        ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
+        : '');
   const compareReason =
     engineStatus !== 'ready' ? '主引擎未就绪，请先安装或配置主引擎' : null;
 
@@ -916,18 +1107,25 @@ export function useEngineController({
   return {
     engineStatus,
     setEngineStatus,
+    primaryError,
     installProgress,
     installProgressMessage,
     engineLabel,
     engineFullName,
     engineIsBuiltin,
+    enginePath,
+    engineWorkDir,
+    evalFile,
     engineProtocol,
     engineDetectedProtocol,
     secondaryEnginePath,
     secondaryEngineName,
+    secondaryIsBuiltin,
     secondaryEngineProtocol,
     secondaryDetectedProtocol,
     secondaryStarted,
+    secondaryStarting,
+    secondaryError,
     bothEnginesReady,
     compareMode,
     setCompareMode,
@@ -964,11 +1162,15 @@ export function useEngineController({
     liveAnalysisRef,
     pendingQualityRef,
     handleImportEngineArchive,
+    handleImportSecondaryEngineArchive,
+    handleUseBuiltinSecondaryEngine,
     handleOpenEngineGuidePage,
     handlePickLocalEngine,
     handleUseBuiltinEngine,
     handleResetEngineMissing,
+    handleRetryPrimaryEngine,
     handlePickSecondaryEngine,
+    handleRetrySecondaryEngine,
     handleClearSecondaryEngine,
     handleChangeEngineProtocol,
     handleChangeSecondaryProtocol,

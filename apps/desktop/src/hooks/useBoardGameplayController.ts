@@ -58,6 +58,7 @@ import {
   serializeMoveTreeToCompact,
   updateNodeMetadataInTree,
 } from '../utils/moveTree';
+import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
 import {
   computeDrawRuleStatus,
   createInitialPieces,
@@ -76,6 +77,9 @@ import {
 } from '../utils/xiangqiRules';
 import { usePlayClockAndArchive } from './usePlayClockAndArchive';
 import { useSetupController } from './useSetupController';
+
+/** 人机对弈：引擎回着后至少留一点可读间隔，再播 FLIP 滑移 */
+const BOT_REPLY_MIN_PAD_MS = 280;
 
 export interface UseBoardGameplayParams {
   workspace: WorkspaceMode;
@@ -141,7 +145,11 @@ export interface UseBoardGameplayParams {
   setLectureSpoilerMask: React.Dispatch<React.SetStateAction<boolean>>;
   mistakeDrillState: MistakeDrillState | null;
   setMistakeDrillState: React.Dispatch<React.SetStateAction<MistakeDrillState | null>>;
-  checkDrillMoveOnBoard: (from: Position, to: Position, notation: string) => { rejected: boolean };
+  checkDrillMoveOnBoard: (
+    from: Position,
+    to: Position,
+    notation: string,
+  ) => { rejected: boolean; feedback?: string };
   selectedPieceId: string | null;
   setSelectedPieceId: React.Dispatch<React.SetStateAction<string | null>>;
   legalTargets: Position[];
@@ -365,7 +373,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
 
   useEffect(() => {
     if (!illegalMoveWarning) return;
-    const timer = window.setTimeout(() => setIllegalMoveWarning(null), 2200);
+    const timer = window.setTimeout(() => setIllegalMoveWarning(null), 3000);
     return () => window.clearTimeout(timer);
   }, [illegalMoveWarning]);
 
@@ -784,6 +792,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       }
       const gen = ++botSearchGenRef.current;
       setIsBotThinking(true);
+      const thinkStartedAt = Date.now();
       void (async () => {
         try {
           const diffId = skillTierToPlayDifficulty(skillTier);
@@ -833,8 +842,31 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
                 inCheck: botInCheck,
                 piecesSnapshot: afterBot,
               };
-              playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
+
+              // 引擎回着过快时补一点可读间隔，再落子播 FLIP 滑移
+              const padMs = Math.max(0, BOT_REPLY_MIN_PAD_MS - (Date.now() - thinkStartedAt));
+              if (padMs > 0) {
+                await new Promise<void>((resolve) => {
+                  window.setTimeout(resolve, padMs);
+                });
+              }
+              if (gen !== botSearchGenRef.current) return;
+
+              const impactId = Date.now();
+              setImpactEffect({
+                id: impactId,
+                row: parsed.to.row,
+                col: parsed.to.col,
+                camp: botCamp,
+                isCapture: !!botCap,
+              });
               setPieces(afterBot);
+              // 落子音对齐 FLIP 滑移落地，避免「瞬移+早响」
+              window.setTimeout(() => {
+                if (gen !== botSearchGenRef.current) return;
+                playWoodClackSound(!!botCap, parsed.to.row, parsed.to.col, soundEnabled);
+              }, PIECE_GLIDE_MS);
+
               const recordsAfterBot = [...(recordsBeforeBot || []).slice(0, afterPly), botRec];
               const botTerminal = publishTone(afterBot, nextTurnAfterBot);
               let botPerpetualCamp: Camp | null = null;
@@ -902,6 +934,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       botSearchGenRef,
       setIsBotThinking,
       setPieces,
+      setImpactEffect,
       workspaceRef,
       getPlaySetupConfig,
       playOpponentMode,
@@ -949,7 +982,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   ]);
 
   const executeMoveOnBoard = useCallback(
-    (from: Position, to: Position) => {
+    (from: Position, to: Position, opts?: { viaDrag?: boolean }) => {
       const moving = getPieceAt(pieces, from.row, from.col);
       if (!moving || moving.camp !== turn) return;
 
@@ -985,7 +1018,16 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       };
 
       const drillRes = checkDrillMoveOnBoard(from, to, notation);
-      if (drillRes.rejected) return;
+      if (drillRes.rejected) {
+        if (drillRes.feedback) {
+          setIllegalMoveWarning(drillRes.feedback);
+          setStatusMessage(drillRes.feedback);
+        }
+        return;
+      }
+      if (drillRes.feedback) {
+        setStatusMessage(drillRes.feedback);
+      }
 
       {
         const { fen: liveF, lines: liveLines } = liveAnalysisRef.current;
@@ -1017,7 +1059,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         }
       }
 
-      playWoodClackSound(!!captured, to.row, to.col, soundEnabled);
       setImpactEffect({
         id: Date.now(),
         row: to.row,
@@ -1025,11 +1066,20 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         camp: moving.camp,
         isCapture: !!captured,
       });
+      // 拖拽落子时棋子已在目标位，立刻响；点选走子对齐 FLIP 滑移落地
+      if (opts?.viaDrag) {
+        playWoodClackSound(!!captured, to.row, to.col, soundEnabled);
+      } else {
+        window.setTimeout(() => {
+          playWoodClackSound(!!captured, to.row, to.col, soundEnabled);
+        }, PIECE_GLIDE_MS);
+      }
 
       setSelectedPieceId(null);
       setLegalTargets([]);
       setHintArrow(null);
       setPlayActionNotice(null);
+      setIllegalMoveWarning(null);
       const terminal = publishTone(nextPieces, nextSide);
 
       if (retryMistakePly !== null && retryTargetMove) {
@@ -1149,6 +1199,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       activeClockPreset.incrementMs,
       clockStoreRef,
       requestEngineReply,
+      setStatusMessage,
     ],
   );
 
@@ -1569,10 +1620,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       if (isBotThinking || workspace === 'setup' || effectiveTerminal) return;
       if (workspace === 'play' && playOpponentMode === 'ai' && turn !== playHumanCamp) return;
       const moving = getPieceAt(pieces, from.row, from.col);
-      if (!moving || moving.camp !== turn) return;
+      if (!moving || moving.camp !== turn) {
+        if (moving && workspace === 'study' && mistakeDrillState?.active && !effectiveTerminal) {
+          setIllegalMoveWarning(
+            `当前错题轮到${turn === 'red' ? '红方' : '黑方'}执子答题，请移动${turn === 'red' ? '红' : '黑'}方棋子`,
+          );
+        }
+        return;
+      }
       const legal = getSafeLegalMovesForPiece(moving, pieces);
       if (legal.some((m) => m.row === to.row && m.col === to.col)) {
-        executeMoveOnBoard(from, to);
+        executeMoveOnBoard(from, to, { viaDrag: true });
         return;
       }
       const pseudoLegal = getLegalMovesForPiece(moving, pieces);
@@ -1600,6 +1658,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       executeMoveOnBoard,
       soundEnabled,
       setSelectedPieceId,
+      mistakeDrillState?.active,
     ],
   );
 
@@ -1633,6 +1692,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         setSelectedPieceId(clickedPiece.id === selectedPieceId ? null : clickedPiece.id);
       } else {
         setSelectedPieceId(null);
+        if (
+          workspace === 'study' &&
+          mistakeDrillState?.active &&
+          !effectiveTerminal &&
+          clickedPiece &&
+          clickedPiece.camp !== turn
+        ) {
+          setIllegalMoveWarning(
+            `当前错题轮到${turn === 'red' ? '红方' : '黑方'}执子答题，请移动${turn === 'red' ? '红' : '黑'}方棋子`,
+          );
+        }
       }
     },
     [
@@ -1649,6 +1719,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       pieces,
       selectedPieceId,
       setSelectedPieceId,
+      mistakeDrillState?.active,
     ],
   );
 

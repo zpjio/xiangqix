@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CircleHelp,
   Clock,
   ExternalLink,
   Eye,
@@ -12,6 +13,7 @@ import {
   Layers,
   Play,
   Radar,
+  RefreshCw,
   Square,
   Upload,
   Zap,
@@ -55,11 +57,20 @@ interface EnginePanelProps {
   secondaryLines?: MultiPVLine[];
   secondaryEngineName?: string;
   hasSecondaryEngine?: boolean;
+  secondaryStarted?: boolean;
+  secondaryStarting?: boolean;
+  secondaryError?: string | null;
+  primaryError?: string | null;
   masked?: boolean;
   maskedReasonText?: string;
   onRevealMasked?: () => void;
   onToggleCompare?: () => void;
   onPickSecondaryEngine?: () => void;
+  onImportSecondaryEngineArchive?: () => void;
+  onUseBuiltinSecondaryEngine?: () => void;
+  onRetrySecondaryEngine?: () => void;
+  onRetryPrimaryEngine?: () => void;
+  onOpenEngineHelp?: () => void;
   workspace?: WorkspaceMode;
   analysisBlockedReason?: string | null;
   onImportEngineArchive: () => void;
@@ -100,11 +111,20 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   secondaryLines = [],
   secondaryEngineName = '',
   hasSecondaryEngine = false,
+  secondaryStarted = false,
+  secondaryStarting = false,
+  secondaryError = null,
+  primaryError = null,
   masked = false,
   maskedReasonText,
   onRevealMasked,
   onToggleCompare,
   onPickSecondaryEngine,
+  onImportSecondaryEngineArchive,
+  onUseBuiltinSecondaryEngine,
+  onRetrySecondaryEngine,
+  onRetryPrimaryEngine,
+  onOpenEngineHelp,
   workspace = 'study',
   analysisBlockedReason = null,
   onImportEngineArchive,
@@ -168,6 +188,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   const secondaryDepthReached =
     !compareMode ||
     !hasSecondaryEngine ||
+    !secondaryStarted ||
+    Boolean(secondaryError) ||
     (searchMode === 'depth' &&
       Math.max(secondaryTelemetry.depth, secondaryTop?.depth ?? 0) >= targetDepth);
   const depthReached = primaryDepthReached && secondaryDepthReached;
@@ -417,10 +439,20 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               {!compareMode ? (
                 <span
                   className="text-xs xq-text-muted flex items-center gap-1 min-w-0"
-                  title={`${engineFullName || engineLabel} 已就绪`}
+                  title={
+                    primaryError
+                      ? primaryError
+                      : `${engineFullName || engineLabel} 已就绪`
+                  }
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                  <span className="truncate font-medium xq-text-secondary">{engineLabel}</span>
+                  {primaryError ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-crimson)] shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                  )}
+                  <span className="truncate font-medium xq-text-secondary">
+                    {primaryError ? `${engineLabel}（启动失败）` : engineLabel}
+                  </span>
                 </span>
               ) : (
                 <span className="text-[0.8125rem] font-medium text-[var(--xq-accent-gold)] truncate">
@@ -568,15 +600,38 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 {secondaryEngineName || '第二引擎'}
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
-                title="选择本地第二 UCI 引擎可执行文件"
-                className="px-2 py-0.5 rounded border border-dashed border-[var(--xq-accent-azure)]/55 bg-[var(--xq-accent-azure)]/8 hover:bg-[var(--xq-accent-azure)]/15 text-xs text-[var(--xq-accent-azure)] font-medium flex items-center gap-1 cursor-pointer truncate transition-colors"
-              >
-                <FolderOpen className="w-3 h-3 shrink-0" />
-                <span className="truncate">选择第二引擎</span>
-              </button>
+              <div className="flex items-center gap-1 min-w-0">
+                {onUseBuiltinSecondaryEngine && (
+                  <button
+                    type="button"
+                    onClick={onUseBuiltinSecondaryEngine}
+                    title="将象棋X 内置引擎挂载为副擎"
+                    className="px-2 py-0.5 rounded border border-dashed border-[var(--xq-accent-azure)]/55 bg-[var(--xq-accent-azure)]/8 hover:bg-[var(--xq-accent-azure)]/15 text-xs text-[var(--xq-accent-azure)] font-medium flex items-center gap-1 cursor-pointer truncate transition-colors"
+                  >
+                    <span className="truncate">使用内置</span>
+                  </button>
+                )}
+                {onImportSecondaryEngineArchive && (
+                  <button
+                    type="button"
+                    onClick={onImportSecondaryEngineArchive}
+                    title="导入副引擎压缩包（.7z / .zip）"
+                    className="px-2 py-0.5 rounded border border-dashed border-[var(--xq-accent-azure)]/55 bg-[var(--xq-accent-azure)]/8 hover:bg-[var(--xq-accent-azure)]/15 text-xs text-[var(--xq-accent-azure)] font-medium flex items-center gap-1 cursor-pointer truncate transition-colors"
+                  >
+                    <Upload className="w-3 h-3 shrink-0" />
+                    <span className="truncate">导入压缩包</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                  title="选择本地第二 UCI 引擎可执行文件"
+                  className="px-2 py-0.5 rounded border border-dashed border-[var(--xq-accent-azure)]/55 bg-[var(--xq-accent-azure)]/8 hover:bg-[var(--xq-accent-azure)]/15 text-xs text-[var(--xq-accent-azure)] font-medium flex items-center gap-1 cursor-pointer truncate transition-colors"
+                >
+                  <FolderOpen className="w-3 h-3 shrink-0" />
+                  <span className="truncate">选择…</span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -662,6 +717,43 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 <span>揭晓分析</span>
               </button>
             )}
+          </div>
+        ) : primaryError && !isAnalyzing ? (
+          <div className="p-3.5 space-y-2 bg-[var(--xq-bg-canvas)]/60">
+            <div className="flex items-start gap-1.5 text-[0.8125rem] text-[var(--xq-accent-crimson)]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="leading-snug break-all">{primaryError}</span>
+            </div>
+            <div className="flex items-center flex-wrap gap-1.5">
+              {onRetryPrimaryEngine && (
+                <button
+                  type="button"
+                  onClick={onRetryPrimaryEngine}
+                  className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>重试启动</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenEngineSettings}
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>更换引擎</span>
+              </button>
+              {onOpenEngineHelp && (
+                <button
+                  type="button"
+                  onClick={onOpenEngineHelp}
+                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <CircleHelp className="w-3 h-3" />
+                  <span>排查指南</span>
+                </button>
+              )}
+            </div>
           </div>
         ) : !isAnalyzing && !(compareMode && !hasSecondaryEngine) ? (
           <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-[0.8125rem] xq-text-muted bg-[var(--xq-bg-canvas)]/40">
@@ -865,28 +957,40 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                         副擎
                       </span>
                       <span className="font-semibold xq-text-primary truncate">
-                        尚未挂载外部第二引擎
+                        尚未挂载第二引擎
                       </span>
                     </div>
                   </div>
                   <p className="text-xs xq-text-secondary leading-relaxed">
-                    软件不捆绑预装第三方引擎。您可自行选择本机 UCI / UCCI 象棋引擎可执行文件，挂载后即可与主引擎同盘对比推演。
+                    可将象棋X 内置引擎挂为副擎，或导入 / 选择本机 UCI / UCCI 外部引擎，与主擎同盘对比推演。
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center flex-wrap gap-2">
+                    {onUseBuiltinSecondaryEngine && (
+                      <button
+                        type="button"
+                        onClick={onUseBuiltinSecondaryEngine}
+                        className="py-1.5 px-2.5 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>使用内置引擎</span>
+                      </button>
+                    )}
+                    {onImportSecondaryEngineArchive && (
+                      <button
+                        type="button"
+                        onClick={onImportSecondaryEngineArchive}
+                        className="py-1.5 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>导入压缩包</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
-                      className="flex-1 py-1.5 px-2.5 rounded-md xq-btn-primary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="py-1.5 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>选择本地第二引擎</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onOpenEngineSettings}
-                      className="py-1.5 px-2.5 rounded-md xq-btn-secondary text-xs cursor-pointer whitespace-nowrap"
-                    >
-                      引擎设置
+                      <span>选择本地引擎</span>
                     </button>
                   </div>
                 </div>
@@ -925,7 +1029,78 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     )}
                   </div>
 
-                  {secondaryLines.length > 0 ? (
+                  {secondaryError ? (
+                    <div className="space-y-1.5 pt-0.5 text-xs">
+                      <div className="flex items-start gap-1.5 text-[var(--xq-accent-crimson)]">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span className="leading-snug break-all">{secondaryError}</span>
+                      </div>
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        {onRetrySecondaryEngine && (
+                          <button
+                            type="button"
+                            onClick={onRetrySecondaryEngine}
+                            className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>重试启动</span>
+                          </button>
+                        )}
+                        {onImportSecondaryEngineArchive && (
+                          <button
+                            type="button"
+                            onClick={onImportSecondaryEngineArchive}
+                            className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>导入压缩包</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                          className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>更换引擎</span>
+                        </button>
+                        {onOpenEngineHelp && (
+                          <button
+                            type="button"
+                            onClick={onOpenEngineHelp}
+                            className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <CircleHelp className="w-3 h-3" />
+                            <span>排查指南</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : !secondaryStarted ? (
+                    <div className="py-1 flex items-center justify-between gap-2 text-xs xq-text-muted">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-azure)] shrink-0 ${
+                            secondaryStarting ? 'animate-pulse' : 'opacity-60'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          {secondaryStarting ? '副引擎正在启动并握手…' : '副引擎尚未就绪'}
+                        </span>
+                      </div>
+                      {!secondaryStarting && onRetrySecondaryEngine && (
+                        <button
+                          type="button"
+                          onClick={onRetrySecondaryEngine}
+                          className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>启动副引擎</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : secondaryLines.length > 0 ? (
                     <div className="space-y-1.5">
                       {secondaryLines.map((line) =>
                         renderPvCard(line, 'secondary', secondaryLines.length > 1),

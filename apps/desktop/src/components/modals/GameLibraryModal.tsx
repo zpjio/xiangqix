@@ -1874,6 +1874,9 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="xq-text-muted">
                       原局误着：<strong className="xq-text-primary">{activePreviewMistake.wrongMove.notation}</strong>
+                      <span className="ml-1.5 text-[11px] xq-text-secondary">
+                        （{activePreviewMistakePieces.turn === 'red' ? '红方执子' : '黑方执子'}）
+                      </span>
                     </span>
                     <button
                       type="button"

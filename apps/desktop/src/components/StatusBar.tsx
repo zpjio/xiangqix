@@ -21,6 +21,7 @@ interface StatusBarProps {
   illegalMoveWarning?: string | null;
   isVariationActive: boolean;
   isLectureMasked?: boolean;
+  isMistakeDrillActive?: boolean;
   advantageSummary: string;
   setupTurn?: Camp;
   setupPiecesCount?: number;
@@ -76,6 +77,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   illegalMoveWarning = null,
   isVariationActive,
   isLectureMasked = false,
+  isMistakeDrillActive = false,
   advantageSummary,
   setupTurn = 'red',
   setupPiecesCount = 32,
@@ -105,6 +107,9 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
     }
     if (workspace === 'setup') {
       return '局面编辑 · 点选右侧子力库布子，点击盘面已有棋子可移除，支持镜像、上下翻转 (F) 与 FEN 载入';
+    }
+    if (isMistakeDrillActive) {
+      return `错题盲测抽考中 · 当前由${turn === 'red' ? '红方' : '黑方'}执子，请在棋盘走出最佳正着（非正着将自动退回）`;
     }
     if (isLectureMasked) {
       return '讲棋防剧透遮罩已开启 · 隐去后续着法、引擎分值与画线 · 可自由试走（按 G 展开）';

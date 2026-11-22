@@ -21,6 +21,7 @@ import {
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
+import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
 import {
   BLACK_ROAD_NUMERALS,
   RED_ROAD_NUMERALS,
@@ -47,6 +48,7 @@ interface BoardProps {
   checkAttackLines?: CheckAttackLine[];
   checkSealEffect?: CheckSealEffect | null;
   illegalCheckCamp?: Camp | null;
+  illegalMoveWarning?: string | null;
   terminalOutcome?: GameTerminalState | null;
   terminalDismissed?: boolean;
   onDismissTerminal?: () => void;
@@ -1140,7 +1142,7 @@ const IntersectionCell: React.FC<{
                       ? 'translate3d(0, 0, 0)'
                       : `translate3d(${glideOffset.dxPct}%, ${glideOffset.dyPct}%, 0)`,
                     transition: glideSettling
-                      ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      ? `transform ${PIECE_GLIDE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
                       : 'none',
                     willChange: 'transform',
                   }
@@ -1204,6 +1206,7 @@ export const Board: React.FC<BoardProps> = React.memo(
     checkAttackLines = [],
     checkSealEffect = null,
     illegalCheckCamp = null,
+    illegalMoveWarning = null,
     terminalOutcome = null,
     terminalDismissed = false,
     onDismissTerminal,
@@ -1344,7 +1347,7 @@ export const Board: React.FC<BoardProps> = React.memo(
       const clearTimer = window.setTimeout(() => {
         setGlideOffsets({});
         setGlideSettling(false);
-      }, 210);
+      }, PIECE_GLIDE_MS + 40);
 
       return () => {
         window.cancelAnimationFrame(raf1);
@@ -1858,6 +1861,20 @@ export const Board: React.FC<BoardProps> = React.memo(
                         </button>
                       )}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 棋盘非法走子 / 错题盲测反馈浮条（全穿透点击，不遮挡走子） */}
+              {!terminalOutcome && illegalMoveWarning && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute top-3 left-1/2 -translate-x-1/2 z-50 max-w-[92%] pointer-events-none"
+                >
+                  <div className="px-3 py-1 rounded-md border border-[var(--xq-accent-amber)]/75 bg-[#1B1613]/92 text-[#EED38A] text-xs font-medium shadow-lg flex items-center gap-1.5 whitespace-nowrap max-w-full">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-amber)]" />
+                    <span className="truncate">{illegalMoveWarning}</span>
                   </div>
                 </div>
               )}

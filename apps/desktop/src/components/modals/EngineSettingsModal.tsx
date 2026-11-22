@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
+  CircleHelp,
   Cloud,
   Download,
   ExternalLink,
@@ -46,9 +47,13 @@ export interface EngineSettingsModalProps {
   installProgressMessage?: string;
   threads?: string;
   hashMb?: string;
+  primaryError?: string | null;
   secondaryEnginePath?: string;
   secondaryEngineName?: string;
+  secondaryIsBuiltin?: boolean;
   secondaryStarted?: boolean;
+  secondaryStarting?: boolean;
+  secondaryError?: string | null;
   compareMode?: boolean;
   engineProtocol?: EngineProtocolPref;
   secondaryEngineProtocol?: EngineProtocolPref;
@@ -78,6 +83,8 @@ export interface EngineSettingsModalProps {
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
   onImportEngineArchive: () => void;
+  onImportSecondaryEngineArchive?: () => void;
+  onUseBuiltinSecondaryEngine?: () => void;
   onOpenEngineGuidePage?: () => void;
   onPickLocalEngine: () => void;
   onUseBuiltinEngine?: () => void;
@@ -86,6 +93,9 @@ export interface EngineSettingsModalProps {
   onChangeThreads?: (value: string) => void;
   onChangeHashMb?: (value: string) => void;
   onPickSecondaryEngine?: () => void;
+  onRetryPrimaryEngine?: () => void;
+  onRetrySecondaryEngine?: () => void;
+  onOpenEngineHelp?: () => void;
   onClearSecondaryEngine?: () => void;
   onChangeEngineProtocol?: (proto: EngineProtocolPref) => void;
   onChangeSecondaryProtocol?: (proto: EngineProtocolPref) => void;
@@ -113,15 +123,19 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   engineDepth,
   engineStatus,
   installProgress,
-  engineLabel = '象棋X 内置引擎',
+  engineLabel = '象棋X 引擎',
   engineFullName = '',
   engineIsBuiltin = false,
   installProgressMessage,
   threads = '',
   hashMb = '',
+  primaryError = null,
   secondaryEnginePath = '',
   secondaryEngineName = '',
+  secondaryIsBuiltin = false,
   secondaryStarted = false,
+  secondaryStarting = false,
+  secondaryError = null,
   compareMode = false,
   engineDetectedProtocol = null,
   secondaryDetectedProtocol = null,
@@ -149,6 +163,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeMultiPvCount,
   onChangeEngineDepth,
   onImportEngineArchive,
+  onImportSecondaryEngineArchive,
+  onUseBuiltinSecondaryEngine,
   onOpenEngineGuidePage,
   onPickLocalEngine,
   onUseBuiltinEngine,
@@ -157,6 +173,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeThreads,
   onChangeHashMb,
   onPickSecondaryEngine,
+  onRetryPrimaryEngine,
+  onRetrySecondaryEngine,
+  onOpenEngineHelp,
   onClearSecondaryEngine,
   onChangeSplitDualResources,
   onSavePrimaryProfile,
@@ -243,168 +262,273 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
 
         <div className="space-y-1.5">
           {/* 主引擎 */}
-          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              {engineStatus === 'ready' ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-              )}
-              <span className="font-semibold truncate" title={engineFullName || engineLabel}>
-                {engineStatus === 'ready'
-                  ? engineLabel
-                  : engineStatus === 'installing'
-                    ? installProgressMessage || `正在安装引擎组件 (${installProgress}%)…`
-                    : '未检测到本地引擎'}
-              </span>
-              {!engineIsBuiltin && engineDetectedProtocol && (
-                <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
-                  {engineDetectedProtocol}
+          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-1.5 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {engineStatus === 'ready' && !primaryError ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                ) : (
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      primaryError ? 'text-[var(--xq-accent-crimson)]' : 'text-[var(--xq-accent-gold)]'
+                    }`}
+                  />
+                )}
+                <span className="font-semibold truncate" title={engineFullName || engineLabel}>
+                  {engineStatus === 'ready'
+                    ? `${engineLabel}${primaryError ? '（启动失败）' : ''}`
+                    : engineStatus === 'installing'
+                      ? installProgressMessage || `正在安装引擎组件 (${installProgress}%)…`
+                      : '未检测到本地引擎'}
                 </span>
-              )}
-              <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
-                主擎
-              </span>
-              {engineStatus === 'ready' && (
-                <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
-                  {engineIsBuiltin ? '内置' : '外部'}
+                {!engineIsBuiltin && engineDetectedProtocol && (
+                  <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                    {engineDetectedProtocol}
+                  </span>
+                )}
+                <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
+                  主擎
                 </span>
-              )}
+                {engineStatus === 'ready' && (
+                  <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
+                    {engineIsBuiltin ? '内置' : '外部'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                {engineStatus === 'ready' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onImportEngineArchive}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>导入压缩包</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onPickLocalEngine}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>更换…</span>
+                    </button>
+                    {onOpenEngineGuidePage && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEngineGuidePage()}
+                        className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>外部引擎指南</span>
+                      </button>
+                    )}
+                    {!engineIsBuiltin && onUseBuiltinEngine && (
+                      <button
+                        type="button"
+                        onClick={onUseBuiltinEngine}
+                        className="px-2 py-0.5 rounded text-xs text-[var(--xq-accent-jade)] hover:underline cursor-pointer"
+                      >
+                        切回内置引擎
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {onOpenEngineGuidePage && (
+                      <button
+                        type="button"
+                        disabled={engineStatus === 'installing'}
+                        onClick={() => onOpenEngineGuidePage()}
+                        className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>外部引擎指南</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={engineStatus === 'installing'}
+                      onClick={onImportEngineArchive}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>
+                        {engineStatus === 'installing'
+                          ? `导入中 ${installProgress}%`
+                          : '导入压缩包 (.7z/.zip)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={engineStatus === 'installing'}
+                      onClick={onPickLocalEngine}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>选择本地引擎</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              {engineStatus === 'ready' ? (
-                <>
+            {engineStatus === 'ready' && primaryError && (
+              <div className="flex items-start justify-between gap-2 pt-1 border-t xq-border text-[var(--xq-accent-crimson)]">
+                <span className="min-w-0 leading-snug" title={primaryError}>
+                  {primaryError}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenEngineHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenEngineHelp}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <CircleHelp className="w-3 h-3" />
+                      <span>排查指南</span>
+                    </button>
+                  )}
+                  {onRetryPrimaryEngine && (
+                    <button
+                      type="button"
+                      onClick={onRetryPrimaryEngine}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>重试</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 副引擎（双擎对比用） */}
+          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-1.5 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {secondaryEnginePath && secondaryStarted ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
+                ) : (
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      secondaryError ? 'text-[var(--xq-accent-crimson)]' : 'text-[var(--xq-accent-gold)]'
+                    }`}
+                  />
+                )}
+                <span className="font-semibold truncate" title={secondaryEnginePath || '未指定可执行文件'}>
+                  {secondaryEnginePath
+                    ? `${secondaryEngineName || '第二引擎'}${
+                        secondaryStarted
+                          ? ''
+                          : secondaryStarting
+                            ? '（启动中…）'
+                            : secondaryError
+                              ? '（启动失败）'
+                              : '（待就绪）'
+                      }`
+                    : '未指定（可选）'}
+                </span>
+                {secondaryEnginePath && secondaryDetectedProtocol && !secondaryIsBuiltin && (
+                  <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
+                    {secondaryDetectedProtocol}
+                  </span>
+                )}
+                <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-azure)] text-[#F4EFE2] shrink-0">
+                  副擎
+                </span>
+                {secondaryEnginePath && (
+                  <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
+                    {secondaryIsBuiltin ? '内置' : '外部'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                {onSaveSecondaryProfile && secondaryEnginePath && (
                   <button
                     type="button"
-                    onClick={onImportEngineArchive}
+                    onClick={onSaveSecondaryProfile}
+                    title="将当前副引擎保存到快捷档案"
+                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-azure)]" />
+                    <span>存档案</span>
+                  </button>
+                )}
+
+                {onImportSecondaryEngineArchive && (
+                  <button
+                    type="button"
+                    onClick={() => onImportSecondaryEngineArchive()}
+                    title="导入副引擎压缩包（.7z / .zip）"
                     className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                   >
                     <Upload className="w-3 h-3" />
                     <span>导入压缩包</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={onPickLocalEngine}
-                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    <span>更换…</span>
-                  </button>
-                  {onOpenEngineGuidePage && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenEngineGuidePage()}
-                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>外部引擎指南</span>
-                    </button>
-                  )}
-                  {!engineIsBuiltin && onUseBuiltinEngine && (
-                    <button
-                      type="button"
-                      onClick={onUseBuiltinEngine}
-                      className="px-2 py-0.5 rounded text-xs text-[var(--xq-accent-jade)] hover:underline cursor-pointer"
-                    >
-                      切回内置引擎
-                    </button>
-                  )}
-                </>
-              ) : (
-                <>
-                  {onOpenEngineGuidePage && (
-                    <button
-                      type="button"
-                      disabled={engineStatus === 'installing'}
-                      onClick={() => onOpenEngineGuidePage()}
-                      className="px-2.5 py-0.5 rounded text-xs xq-btn-primary flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>外部引擎指南</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={engineStatus === 'installing'}
-                    onClick={onImportEngineArchive}
-                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>
-                      {engineStatus === 'installing'
-                        ? `导入中 ${installProgress}%`
-                        : '导入压缩包 (.7z/.zip)'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={engineStatus === 'installing'}
-                    onClick={onPickLocalEngine}
-                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    <span>选择本地引擎</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* 副引擎（双擎对比用） */}
-          <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              {secondaryEnginePath && secondaryStarted ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-              )}
-              <span className="font-semibold truncate" title={secondaryEnginePath || '未指定可执行文件'}>
-                {secondaryEnginePath
-                  ? `${secondaryEngineName || '第二引擎'}${secondaryStarted ? '' : '（待就绪）'}`
-                  : '未指定（可选）'}
-              </span>
-              {secondaryEnginePath && secondaryDetectedProtocol && (
-                <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
-                  {secondaryDetectedProtocol}
-                </span>
-              )}
-              <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-azure)] text-[#F4EFE2] shrink-0">
-                副擎
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              {onSaveSecondaryProfile && secondaryEnginePath && (
+                )}
                 <button
                   type="button"
-                  onClick={onSaveSecondaryProfile}
-                  title="将当前副引擎保存到快捷档案"
+                  onClick={() => onPickSecondaryEngine?.()}
                   className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                 >
-                  <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-azure)]" />
-                  <span>存档案</span>
+                  <FolderOpen className="w-3 h-3" />
+                  <span>{secondaryEnginePath ? '更换…' : '选择…'}</span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onPickSecondaryEngine?.()}
-                className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-              >
-                <FolderOpen className="w-3 h-3" />
-                <span>{secondaryEnginePath ? '更换…' : '选择…'}</span>
-              </button>
-              {secondaryEnginePath && (
-                <button
-                  type="button"
-                  onClick={() => onClearSecondaryEngine?.()}
-                  className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
-                >
-                  清除
-                </button>
-              )}
+                {onUseBuiltinSecondaryEngine && !secondaryIsBuiltin && (
+                  <button
+                    type="button"
+                    onClick={() => onUseBuiltinSecondaryEngine()}
+                    className="px-2 py-0.5 rounded text-xs text-[var(--xq-accent-azure)] hover:underline cursor-pointer"
+                  >
+                    {secondaryEnginePath ? '切回内置引擎' : '使用内置引擎'}
+                  </button>
+                )}
+                {secondaryEnginePath && (
+                  <button
+                    type="button"
+                    onClick={() => onClearSecondaryEngine?.()}
+                    className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
             </div>
+
+            {secondaryEnginePath && secondaryError && (
+              <div className="flex items-start justify-between gap-2 pt-1 border-t xq-border text-[var(--xq-accent-crimson)]">
+                <span className="min-w-0 leading-snug" title={secondaryError}>
+                  {secondaryError}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenEngineHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenEngineHelp}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <CircleHelp className="w-3 h-3" />
+                      <span>排查指南</span>
+                    </button>
+                  )}
+                  {onRetrySecondaryEngine && (
+                    <button
+                      type="button"
+                      onClick={onRetrySecondaryEngine}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>重试</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {engineProfiles.length > 0 && (

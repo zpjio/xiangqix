@@ -7,6 +7,9 @@ import {
   PieceType,
 } from '../types/xiangqi';
 
+/** 点选 / 引擎走子的棋子 FLIP 滑移时长（ms）；拖拽落子会跳过此动画 */
+export const PIECE_GLIDE_MS = 380;
+
 export const INITIAL_FEN =
   'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
 

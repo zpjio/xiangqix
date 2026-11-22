@@ -36,6 +36,7 @@ import {
 import {
   computeMistakeDedupKey,
   createMistakeCardFromMove,
+  resolveMistakeCardBoardState,
 } from '../utils/libraryRepository';
 import { buildMoveTreeFromLinearMoves, serializeMoveTreeToCompact } from '../utils/moveTree';
 import {
@@ -50,7 +51,8 @@ import { searchLibraryByPosition } from '../utils/positionSearch';
 import { readStoredMistakeCards, writeStoredMistakeCards } from '../utils/storage';
 import {
   createInitialPieces,
-  parseFenToPieces,
+  getPieceAt,
+  getSafeLegalMovesForPiece,
   piecesToFen,
   playInvalidWarningSound,
   replayCompactMoves,
@@ -82,6 +84,8 @@ export interface UseOpeningAndMistakesParams {
   setSelectedPieceId: React.Dispatch<React.SetStateAction<string | null>>;
   setLegalTargets: React.Dispatch<React.SetStateAction<Position[]>>;
   setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
+  setSidebarCollapsed?: React.Dispatch<React.SetStateAction<boolean>>;
+  setStatusMessage?: React.Dispatch<React.SetStateAction<string>>;
 }
 
 export function useOpeningAndMistakesController({
@@ -110,6 +114,8 @@ export function useOpeningAndMistakesController({
   setSelectedPieceId,
   setLegalTargets,
   setImportBannerMessage,
+  setSidebarCollapsed,
+  setStatusMessage,
 }: UseOpeningAndMistakesParams) {
   const [openingSourceMode, setOpeningSourceMode] = useState<OpeningSourceMode>('builtin');
   const [privateTreeFolderId, setPrivateTreeFolderId] = useState<string>('all');
@@ -642,37 +648,41 @@ export function useOpeningAndMistakesController({
   }, []);
 
   const loadMistakeCardToStudy = useCallback(
-    (card: MistakeCardItem) => {
-      const parsed = parseFenToPieces(card.fen);
-      if (!parsed) return;
+    (card: MistakeCardItem): boolean => {
+      const resolved = resolveMistakeCardBoardState(card);
+      if (!resolved) {
+        setStatusMessage?.('该错题局面 FEN 无效，无法载入盲测');
+        return false;
+      }
       const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
       commitStudySession(
         {
-          pieces: parsed.pieces,
-          basePieces: parsed.pieces,
-          baseTurn: parsed.turn,
-          turn: parsed.turn,
+          pieces: resolved.pieces,
+          basePieces: resolved.pieces,
+          baseTurn: resolved.turn,
+          turn: resolved.turn,
           mainMoves: [],
           variationMoves: null,
           branchOriginPly: null,
           ply: 0,
           metadata: {
             ...DEFAULT_STUDY_METADATA,
-            redPlayer: parsed.turn === 'red' ? '红方执子答题' : '红方',
-            blackPlayer: parsed.turn === 'black' ? '黑方执子答题' : '黑方',
+            redPlayer: resolved.turn === 'red' ? '红方执子答题' : '红方',
+            blackPlayer: resolved.turn === 'black' ? '黑方执子答题' : '黑方',
             event: '错题盲测抽考',
             opening: card.openingTag,
             result: '进行中',
             isFavorite: false,
           },
           activeLibraryGameId: null,
-          flipped: parsed.turn === 'black',
+          flipped: resolved.turn === 'black',
           moveTree: serializeMoveTreeToCompact(freshTree),
         },
         `错题抽考：${card.openingTag}`,
       );
+      return true;
     },
-    [commitStudySession],
+    [commitStudySession, setStatusMessage],
   );
 
   const handleStartMistakeDrill = useCallback(
@@ -686,7 +696,8 @@ export function useOpeningAndMistakesController({
       const firstCard = mistakeCards.find((c) => c.id === effectiveQueue[0]);
       if (!firstCard) return;
 
-      loadMistakeCardToStudy(firstCard);
+      if (!loadMistakeCardToStudy(firstCard)) return;
+      setSidebarCollapsed?.(false);
       setMistakeDrillState({
         active: true,
         queueIds: effectiveQueue,
@@ -697,7 +708,7 @@ export function useOpeningAndMistakesController({
         solvedInSession: 0,
       });
     },
-    [mistakeCards, loadMistakeCardToStudy],
+    [mistakeCards, loadMistakeCardToStudy, setSidebarCollapsed],
   );
 
   const handleAdvanceMistakeDrill = useCallback(() => {
@@ -717,7 +728,12 @@ export function useOpeningAndMistakesController({
       setMistakeDrillState(null);
       return;
     }
-    loadMistakeCardToStudy(nextCard);
+    if (!loadMistakeCardToStudy(nextCard)) {
+      setMistakeDrillState(null);
+      setHintArrow(null);
+      setFlipped(false);
+      return;
+    }
     setMistakeDrillState((prev) =>
       prev
         ? {
@@ -769,7 +785,11 @@ export function useOpeningAndMistakesController({
   }, [setIsReplaying, setHintArrow, setHoveredArrow]);
 
   const checkDrillMoveOnBoard = useCallback(
-    (from: Position, to: Position, notation: string): { rejected: boolean } => {
+    (
+      from: Position,
+      to: Position,
+      notation: string,
+    ): { rejected: boolean; feedback?: string } => {
       if (
         workspace !== 'study' ||
         !mistakeDrillState?.active ||
@@ -781,6 +801,25 @@ export function useOpeningAndMistakesController({
       const activeCardId = mistakeDrillState.queueIds[mistakeDrillState.currentIndex];
       const activeCard = mistakeCards.find((c) => c.id === activeCardId);
       if (!activeCard) return { rejected: false };
+
+      const bestPiece = getPieceAt(
+        pieces,
+        activeCard.bestMove.from.row,
+        activeCard.bestMove.from.col,
+      );
+      const bestMoveReachable = Boolean(
+        bestPiece &&
+          bestPiece.camp === turn &&
+          getSafeLegalMovesForPiece(bestPiece, pieces).some(
+            (sq) => sq.row === activeCard.bestMove.to.row && sq.col === activeCard.bestMove.to.col,
+          ),
+      );
+      if (!bestMoveReachable) {
+        const fb = '该错题参考正着与当前盘面不一致，已放行自由走子';
+        setMistakeDrillState((prev) => (prev ? { ...prev, lastAttemptFeedback: fb } : null));
+        return { rejected: false, feedback: fb };
+      }
+
       const isDrillMatch =
         from.row === activeCard.bestMove.from.row &&
         from.col === activeCard.bestMove.from.col &&
@@ -788,6 +827,7 @@ export function useOpeningAndMistakesController({
         to.col === activeCard.bestMove.to.col;
       const nowIso = new Date().toISOString();
       if (!isDrillMatch) {
+        const feedback = `试走「${notation}」并非最佳正着，请再思考或查看提示`;
         playInvalidWarningSound(soundEnabled);
         setSelectedPieceId(null);
         setLegalTargets([]);
@@ -803,13 +843,14 @@ export function useOpeningAndMistakesController({
             ? {
                 ...prev,
                 lastAttemptStatus: 'wrong',
-                lastAttemptFeedback: `试走「${notation}」并非最佳正着，请再思考或查看提示`,
+                lastAttemptFeedback: feedback,
               }
             : null,
         );
-        return { rejected: true };
+        return { rejected: true, feedback };
       }
 
+      const feedback = `正解！走出「${notation}」已掌握此题`;
       setMistakeCards((prev) =>
         prev.map((c) =>
           c.id === activeCard.id
@@ -828,7 +869,7 @@ export function useOpeningAndMistakesController({
           ? {
               ...prev,
               lastAttemptStatus: 'correct',
-              lastAttemptFeedback: `正解！走出「${notation}」已掌握此题`,
+              lastAttemptFeedback: feedback,
               solvedInSession:
                 prev.lastAttemptStatus === 'correct'
                   ? prev.solvedInSession
@@ -836,13 +877,15 @@ export function useOpeningAndMistakesController({
             }
           : null,
       );
-      return { rejected: false };
+      return { rejected: false, feedback };
     },
     [
       workspace,
       mistakeDrillState,
       currentPly,
       mistakeCards,
+      pieces,
+      turn,
       soundEnabled,
       setSelectedPieceId,
       setLegalTargets,

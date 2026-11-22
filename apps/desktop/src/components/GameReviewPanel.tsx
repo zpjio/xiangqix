@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -49,6 +49,8 @@ interface GameReviewPanelProps {
   onRevealMasked?: () => void;
 }
 
+type MistakeCampFilter = 'all' | 'red' | 'black';
+
 function formatAccuracy(v: number | null): string {
   if (v == null) return '—';
   return `${v}%`;
@@ -89,6 +91,8 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   masked = false,
   onRevealMasked,
 }) => {
+  const [mistakeCampFilter, setMistakeCampFilter] = useState<MistakeCampFilter>('all');
+
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
 
@@ -100,16 +104,28 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
     () => (reviewed ? moves.filter((m) => m.quality === '缓' || m.quality === '败') : []),
     [reviewed, moves]
   );
+  const redMistakeCount = useMemo(
+    () => criticalMistakes.filter((m) => m.piece.camp === 'red').length,
+    [criticalMistakes]
+  );
+  const blackMistakeCount = useMemo(
+    () => criticalMistakes.filter((m) => m.piece.camp === 'black').length,
+    [criticalMistakes]
+  );
+  const filteredMistakes = useMemo(() => {
+    if (mistakeCampFilter === 'all') return criticalMistakes;
+    return criticalMistakes.filter((m) => m.piece.camp === mistakeCampFilter);
+  }, [criticalMistakes, mistakeCampFilter]);
   const engineUnavailable = reviewStatus === 'unavailable';
 
   const collectableUnsavedMistakes = useMemo(
     () =>
-      criticalMistakes.filter(
+      filteredMistakes.filter(
         (m) =>
           Boolean(m.bestFrom && m.bestTo && m.bestAlternative) &&
           !(isMistakeSaved && isMistakeSaved(m))
       ),
-    [criticalMistakes, isMistakeSaved]
+    [filteredMistakes, isMistakeSaved]
   );
 
   if (masked) {
@@ -283,57 +299,65 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
 
       {/* 1. 红黑双方整局精准度对比 (Accuracy %) */}
       <div className="grid grid-cols-2 gap-3">
-        <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="xq-text-secondary font-medium">红方精准度</span>
-          </div>
-          <div className="text-xl font-mono-tabular font-bold text-[var(--xq-accent-crimson)]">
-            {reviewed ? formatAccuracy(accuracyRed) : '—'}
-          </div>
-          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
-            {reviewed ? (
-              <>
-                <span>妙 {countQuality(redMoves, '妙')}</span>
-                <span>·</span>
-                <span>优 {countQuality(redMoves, '优')}</span>
-                <span>·</span>
-                <span>良 {countQuality(redMoves, '良')}</span>
-                <span>·</span>
-                <span>
-                  失误 {countQuality(redMoves, '缓') + countQuality(redMoves, '败')}
-                </span>
-              </>
-            ) : (
-              <span>完成引擎复盘后统计</span>
-            )}
-          </div>
-        </div>
-
-        <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="xq-text-secondary font-medium">黑方精准度</span>
-          </div>
-          <div className="text-xl font-mono-tabular font-bold xq-text-primary">
-            {reviewed ? formatAccuracy(accuracyBlack) : '—'}
-          </div>
-          <div className="text-[11px] xq-text-muted flex items-center gap-2 font-mono-tabular flex-wrap">
-            {reviewed ? (
-              <>
-                <span>妙 {countQuality(blackMoves, '妙')}</span>
-                <span>·</span>
-                <span>优 {countQuality(blackMoves, '优')}</span>
-                <span>·</span>
-                <span>良 {countQuality(blackMoves, '良')}</span>
-                <span>·</span>
-                <span className="text-[var(--xq-badge-blunder)]">
-                  失误 {countQuality(blackMoves, '缓') + countQuality(blackMoves, '败')}
-                </span>
-              </>
-            ) : (
-              <span>完成引擎复盘后统计</span>
-            )}
-          </div>
-        </div>
+        {(
+          [
+            {
+              camp: 'red',
+              title: '红方精准度',
+              accuracy: accuracyRed,
+              accuracyClass: 'text-[var(--xq-accent-crimson)]',
+              sideMoves: redMoves,
+            },
+            {
+              camp: 'black',
+              title: '黑方精准度',
+              accuracy: accuracyBlack,
+              accuracyClass: 'xq-text-primary',
+              sideMoves: blackMoves,
+            },
+          ] as const
+        ).map((side) => {
+          const inaccuracies = countQuality(side.sideMoves, '缓');
+          const blunders = countQuality(side.sideMoves, '败');
+          return (
+            <div
+              key={side.camp}
+              className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1"
+            >
+              <div className="flex items-center justify-between">
+                <span className="xq-text-secondary font-medium">{side.title}</span>
+              </div>
+              <div className={`text-xl font-mono-tabular font-bold ${side.accuracyClass}`}>
+                {reviewed ? formatAccuracy(side.accuracy) : '—'}
+              </div>
+              <div className="text-[11px] xq-text-muted flex items-center gap-1.5 font-mono-tabular flex-wrap">
+                {reviewed ? (
+                  <>
+                    <span>妙 {countQuality(side.sideMoves, '妙')}</span>
+                    <span>·</span>
+                    <span>优 {countQuality(side.sideMoves, '优')}</span>
+                    <span>·</span>
+                    <span>良 {countQuality(side.sideMoves, '良')}</span>
+                    <span>·</span>
+                    <span className={inaccuracies > 0 ? 'text-[var(--xq-badge-inaccuracy)]' : ''}>
+                      缓 {inaccuracies}
+                    </span>
+                    <span>·</span>
+                    <span
+                      className={
+                        blunders > 0 ? 'text-[var(--xq-badge-blunder)] font-semibold' : ''
+                      }
+                    >
+                      败 {blunders}
+                    </span>
+                  </>
+                ) : (
+                  <span>完成引擎复盘后统计</span>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* 开 / 中 / 残分段简报 */}
@@ -406,7 +430,13 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                 className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                <span>全部收入错题 ({collectableUnsavedMistakes.length})</span>
+                <span>
+                  {mistakeCampFilter === 'all'
+                    ? `全部收入错题 (${collectableUnsavedMistakes.length})`
+                    : mistakeCampFilter === 'red'
+                    ? `收入红方错题 (${collectableUnsavedMistakes.length})`
+                    : `收入黑方错题 (${collectableUnsavedMistakes.length})`}
+                </span>
               </button>
             )}
             {onStartMistakeVaultDrill && mistakeVaultUnmasteredCount > 0 && (
@@ -422,15 +452,43 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
           </div>
         </div>
 
+        {reviewed && criticalMistakes.length > 0 && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                { id: 'all', label: `全部 (${criticalMistakes.length})` },
+                { id: 'red', label: `红方 (${redMistakeCount})` },
+                { id: 'black', label: `黑方 (${blackMistakeCount})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMistakeCampFilter(opt.id)}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-mono-tabular cursor-pointer ${
+                  mistakeCampFilter === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {!reviewed && reviewStatus !== 'running' ? (
           <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出缓着与败着。</p>
         ) : criticalMistakes.length === 0 && reviewed ? (
           <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-[0.8125rem] xq-text-muted text-center">
             当前着法中暂未发现明显「缓着」或「败着」，双方应对稳健。
           </div>
+        ) : filteredMistakes.length === 0 && reviewed ? (
+          <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-[0.8125rem] xq-text-muted text-center">
+            {mistakeCampFilter === 'red' ? '红方' : '黑方'}本局暂无明显「缓着」或「败着」，应对稳健。
+          </div>
         ) : (
-          criticalMistakes.map((m) => {
+          filteredMistakes.map((m) => {
             const isRetryingThis = retryMistakePly === m.ply;
+            const isRed = m.piece.camp === 'red';
             const hasBestRef = Boolean(m.bestFrom && m.bestTo && m.bestAlternative);
             const alreadySaved = Boolean(isMistakeSaved && isMistakeSaved(m));
             return (
@@ -439,20 +497,31 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                 className={`p-3 rounded-lg border transition-colors space-y-2 ${
                   isRetryingThis
                     ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
-                    : 'xq-border bg-[var(--xq-bg-canvas)]'
+                    : isRed
+                    ? 'xq-border bg-[var(--xq-bg-canvas)] border-l-2 border-l-[var(--xq-accent-crimson)]'
+                    : 'xq-border bg-[var(--xq-bg-canvas)] border-l-2 border-l-[var(--xq-border-strong)]'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => onJumpPly(m.ply)}
-                    className="flex items-center gap-2 text-left hover:underline cursor-pointer flex-wrap"
+                    className="flex items-center gap-1.5 text-left hover:underline cursor-pointer flex-wrap"
                   >
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border leading-none shrink-0 ${
+                        isRed
+                          ? 'bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/40'
+                          : 'bg-[var(--xq-eval-black)] text-[#EFE6D8] border-[var(--xq-border-strong)]'
+                      }`}
+                    >
+                      {isRed ? '红方' : '黑方'}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border leading-none shrink-0 ${
                         m.quality === '败'
-                          ? 'bg-[var(--xq-eval-red)] text-[#F4EFE2]'
-                          : 'bg-[var(--xq-accent-amber)]/20 text-[var(--xq-accent-amber)] border border-[var(--xq-accent-amber)]/45'
+                          ? 'bg-[var(--xq-badge-blunder)]/15 text-[var(--xq-badge-blunder)] border-[var(--xq-badge-blunder)]/50'
+                          : 'bg-[var(--xq-badge-inaccuracy)]/15 text-[var(--xq-badge-inaccuracy)] border-[var(--xq-badge-inaccuracy)]/45'
                       }`}
                     >
                       {m.quality}着
@@ -460,9 +529,18 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     <span className="font-mono-tabular text-[11px] xq-text-muted">
                       第{m.ply}手
                     </span>
-                    <span className="font-serif-sc font-bold text-sm">{m.notation}</span>
+                    <span
+                      className={`font-serif-sc font-bold text-sm ${
+                        isRed ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-primary'
+                      }`}
+                    >
+                      {m.notation}
+                    </span>
                     {typeof m.evalScore === 'number' && (
-                      <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-crimson)]">
+                      <span
+                        title="走后局面分（正值红优，负值黑优）"
+                        className="font-mono-tabular text-[11px] xq-text-secondary"
+                      >
                         (评分 {m.evalScore >= 0 ? '+' : ''}
                         {m.evalScore.toFixed(2)})
                       </span>

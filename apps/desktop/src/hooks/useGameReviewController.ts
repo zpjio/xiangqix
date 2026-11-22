@@ -412,8 +412,9 @@ export function useGameReviewController({
       setHintArrow(null);
       setRetryMistakePly(null);
       setRetryTargetMove(null);
+      const sideLabel = mistakeMove.piece.camp === 'red' ? '红方' : '黑方';
       setRetryFeedback(
-        `已在棋盘演示第 ${mistakeMove.ply} 手推荐正着「${notation}」（变着已保存至谱面树，可点击下方「回主谱」继续查看报告）`,
+        `已在棋盘演示第 ${mistakeMove.ply} 手（${sideLabel}）推荐正着「${notation}」（变着已保存至谱面树，可点击下方「回主谱」继续查看报告）`,
       );
       const treeAtOrigin = selectPlyInTree(studyMoveTree, originPly, true);
       const appended = appendOrSelectMoveInTree(treeAtOrigin, demoRecord);

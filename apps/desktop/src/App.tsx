@@ -56,11 +56,15 @@ import {
 } from './utils/moveTree';
 import { DEFAULT_CLOUD_BOOK_ENDPOINT } from './utils/openingSources';
 import { parseShareHashFromLocation } from './utils/shareExport';
+import { bindAudioUnlockOnGesture, unlockAudioContext } from './utils/soundEffects';
 import { calculateMaterialAndCaptures, isCampInCheck } from './utils/xiangqiRules';
 
 export default function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const initialShareParsed = useMemo(() => parseShareHashFromLocation(), []);
+
+  // Unlock WebAudio on first gesture (WKWebView / Tauri often starts suspended).
+  useEffect(() => bindAudioUnlockOnGesture(), []);
 
   // 1. 外观与系统设置
   const [appTheme, setAppTheme] = useState<AppTheme>(initialPrefs.uiTheme);
@@ -204,6 +208,22 @@ export default function App() {
   const commitStudySession = useCallback(
     (snap: StudySnapshot, message: string) => {
       review.cancelActiveGameReview();
+      const wasBotActive = pendingEngineReplyRef.current || isBotThinking;
+      botSearchGenRef.current += 1;
+      setIsBotThinking(false);
+      pendingEngineReplyRef.current = false;
+      if (wasBotActive) {
+        void stopLiveAnalysis();
+      }
+      sess.setClockPaused(true);
+      setSelectedPieceId(null);
+      setLegalTargets([]);
+      setHintArrow(null);
+      setHoveredArrow(null);
+      setIsReplaying(false);
+      review.setRetryMistakePly(null);
+      review.setRetryTargetMove(null);
+      review.setRetryFeedback(null);
       sess.applyStudySnapshot(snap);
       sess.studySnapRef.current = snap;
       saveStudySnapshot(snap);
@@ -217,7 +237,7 @@ export default function App() {
       review.setReviewAccuracy({ red: null, black: null });
       setStatusMessage(message);
     },
-    [review, sess, eng],
+    [review, sess, eng, isBotThinking],
   );
 
   const matchedOpeningNameRef = useRef<string | undefined>(undefined);
@@ -320,6 +340,8 @@ export default function App() {
     setSelectedPieceId,
     setLegalTargets,
     setImportBannerMessage,
+    setSidebarCollapsed,
+    setStatusMessage,
   });
 
   setMistakeDrillRef.current = opening.setMistakeDrillState;
@@ -462,7 +484,11 @@ export default function App() {
     engineMoveTimeMs: eng.engineMoveTimeMs,
     engineThreads: eng.engineThreads,
     engineHashMb: eng.engineHashMb,
+    enginePath: eng.enginePath,
+    engineWorkDir: eng.engineWorkDir,
+    evalFile: eng.evalFile,
     secondaryEnginePath: eng.secondaryEnginePath,
+    compareMode: eng.compareMode,
     engineProtocol: eng.engineProtocol,
     secondaryEngineProtocol: eng.secondaryEngineProtocol,
     splitDualResources: eng.splitDualResources,
@@ -524,6 +550,9 @@ export default function App() {
       setStatusMessage('已关闭双擎对比，恢复单引擎视图');
     } else if (eng.engineStatus === 'ready') {
       eng.setCompareMode(true);
+      if (eng.secondaryEnginePath && !eng.secondaryStarted && !eng.secondaryStarting) {
+        eng.handleRetrySecondaryEngine();
+      }
       if (workspace === 'study' && !eng.isAnalyzing && review.reviewRuntime?.status !== 'running') {
         eng.setIsAnalyzing(true);
       }
@@ -541,7 +570,16 @@ export default function App() {
     if (workspace !== 'study') return setStatusMessage('请在「拆棋复盘」中使用实时分析');
     if (eng.engineStatus !== 'ready') return setStatusMessage('引擎未就绪，无法开始分析');
     if (review.reviewRuntime?.status === 'running') return setStatusMessage('棋谱分析进行中，请先取消');
-    eng.setIsAnalyzing((prev) => !prev);
+    if (eng.isAnalyzing) {
+      eng.setIsAnalyzing(false);
+      return;
+    }
+    if (eng.primaryError) {
+      eng.handleRetryPrimaryEngine();
+      return;
+    }
+    setStatusMessage('正在启动实时分析…');
+    eng.setIsAnalyzing(true);
   }, [workspace, eng, review.reviewRuntime?.status]);
 
   const handleAnalyzeThisGame = useCallback(() => {
@@ -708,7 +746,10 @@ export default function App() {
     onTogglePositionSearchMode: setLibraryPositionSearchActive,
     onChangeAppTheme: setAppTheme,
     onChangeFontScale: setFontScale,
-    onChangeSoundEnabled: setSoundEnabled,
+    onChangeSoundEnabled: (enabled: boolean) => {
+      unlockAudioContext();
+      setSoundEnabled(enabled);
+    },
     onChangeBoardTheme: setBoardTheme,
     onChangeCraftStyle: setCraftStyle,
     onChangeUseTraditionalChar: setUseTraditionalChar,
@@ -802,7 +843,10 @@ export default function App() {
         latestVersion={appUpdate.updateInfo?.latest ?? null}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
-        onToggleSound={() => setSoundEnabled((prev) => !prev)}
+        onToggleSound={() => {
+          unlockAudioContext();
+          setSoundEnabled((prev) => !prev);
+        }}
         onToggleTheme={() => setAppTheme((p) => (p === 'dark' ? 'light' : p === 'light' ? 'eyecare' : 'dark'))}
       />
 
@@ -868,6 +912,7 @@ export default function App() {
         illegalMoveWarning={gameplay.illegalMoveWarning}
         isVariationActive={!!sess.variationMoves}
         isLectureMasked={isStudySpoilerMasked}
+        isMistakeDrillActive={workspace === 'study' && Boolean(opening.mistakeDrillState?.active)}
         advantageSummary={materialStats.advantageSummary}
         playOpponentMode={gameplay.playOpponentMode}
         playHumanCamp={gameplay.playHumanCamp}

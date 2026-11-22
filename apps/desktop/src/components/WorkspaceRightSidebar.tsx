@@ -15,6 +15,7 @@ import type {
   GameMetadata,
   GameTerminalState,
   HandicapType,
+  HelpManualTab,
   LibraryFolder,
   MistakeCardItem,
   MistakeDrillState,
@@ -83,6 +84,10 @@ export interface WorkspaceRightSidebarProps {
   freshSecondaryLines: MultiPVLine[];
   secondaryEngineName: string;
   secondaryEnginePath: string;
+  secondaryStarted: boolean;
+  secondaryStarting: boolean;
+  secondaryError: string | null;
+  primaryError: string | null;
   isStudySpoilerMasked: boolean;
   mistakeDrillState: MistakeDrillState | null;
   activeDrillCard: MistakeCardItem | null;
@@ -152,10 +157,17 @@ export interface WorkspaceRightSidebarProps {
   onChangeRightTab: (tab: 'moves' | 'review' | 'opening') => void;
   onOpenModal: (
     id: ActiveModalId,
-    opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' },
+    opts?: {
+      importMode?: 'fen-pgn' | 'image';
+      ioTab?: 'import' | 'export';
+      libraryCategory?: string;
+      helpTab?: HelpManualTab;
+    },
   ) => void;
   onToggleLectureSpoilerMask: () => void;
   onImportEngineArchive: () => void;
+  onImportSecondaryEngineArchive: () => void;
+  onUseBuiltinSecondaryEngine: () => void;
   onOpenEngineGuidePage: () => void;
   onToggleLiveAnalysis: () => void;
   onToggleCompareMode: () => void;
@@ -163,6 +175,8 @@ export interface WorkspaceRightSidebarProps {
   onChangeSearchMode: (m: EngineSearchMode) => void;
   onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
   onPickSecondaryEngine: () => void;
+  onRetryPrimaryEngine: () => void;
+  onRetrySecondaryEngine: () => void;
   onExecuteMoveOnBoard: (from: Position, to: Position) => void;
   onPlayMultiPVStep: (line: MultiPVLine, stepIndex: number) => void;
   onInsertMultiPVLine: (line: MultiPVLine) => void;
@@ -282,7 +296,16 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           secondaryLines={props.freshSecondaryLines}
           secondaryEngineName={props.secondaryEngineName}
           hasSecondaryEngine={props.secondaryEnginePath.length > 0}
+          secondaryStarted={props.secondaryStarted}
+          secondaryStarting={props.secondaryStarting}
+          secondaryError={props.secondaryError}
+          primaryError={props.primaryError}
           onPickSecondaryEngine={props.onPickSecondaryEngine}
+          onImportSecondaryEngineArchive={props.onImportSecondaryEngineArchive}
+          onUseBuiltinSecondaryEngine={props.onUseBuiltinSecondaryEngine}
+          onRetryPrimaryEngine={props.onRetryPrimaryEngine}
+          onRetrySecondaryEngine={props.onRetrySecondaryEngine}
+          onOpenEngineHelp={() => props.onOpenModal('help', { helpTab: 'faq' })}
           masked={props.isStudySpoilerMasked}
           maskedReasonText={
             props.mistakeDrillState?.active
@@ -365,20 +388,39 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           {props.mistakeDrillState?.active && props.activeDrillCard && (
             <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-accent-gold)]/12 space-y-1.5 text-xs shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[var(--xq-accent-gold)]">
-                  错题盲测第 {props.mistakeDrillState.currentIndex + 1}/
-                  {props.mistakeDrillState.queueIds.length} 题 · {props.activeDrillCard.openingTag}
-                </span>
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="font-semibold text-[var(--xq-accent-gold)]">
+                    错题盲测第 {props.mistakeDrillState.currentIndex + 1}/
+                    {props.mistakeDrillState.queueIds.length} 题 · {props.activeDrillCard.openingTag}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border leading-none whitespace-nowrap ${
+                      props.turn === 'red'
+                        ? 'bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/40'
+                        : 'bg-[var(--xq-eval-black)] text-[#EFE6D8] border-[var(--xq-border-strong)]'
+                    }`}
+                  >
+                    轮到{props.turn === 'red' ? '红方' : '黑方'}执子
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={props.onExitMistakeDrill}
-                  className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer whitespace-nowrap"
+                  className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer whitespace-nowrap shrink-0"
                 >
                   退出抽考
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="xq-text-secondary truncate">
+                <span
+                  className={`leading-relaxed ${
+                    props.mistakeDrillState.lastAttemptStatus === 'wrong'
+                      ? 'text-[var(--xq-accent-crimson)] font-medium'
+                      : props.mistakeDrillState.lastAttemptStatus === 'correct'
+                        ? 'text-[var(--xq-accent-jade)] font-medium'
+                        : 'xq-text-secondary'
+                  }`}
+                >
                   {props.mistakeDrillState.lastAttemptFeedback ||
                     `原局${props.activeDrillCard.quality}着：${props.activeDrillCard.wrongMove.notation}，请在左侧盘面找出更佳正着`}
                 </span>

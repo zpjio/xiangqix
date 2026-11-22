@@ -58,7 +58,24 @@ fn engines_root(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn install_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(engines_root(app)?.join(IMPORTED_DIR_NAME))
+    install_dir_for_slot(app, SlotId::Primary)
+}
+
+fn install_dir_for_slot(app: &AppHandle, slot: SlotId) -> Result<PathBuf, String> {
+    let name = match slot {
+        SlotId::Primary => IMPORTED_DIR_NAME,
+        // Keep secondary extracts isolated so re-import does not wipe the primary binary.
+        SlotId::Secondary => "imported-secondary",
+    };
+    Ok(engines_root(app)?.join(name))
+}
+
+fn parse_import_slot(raw: Option<&str>) -> Result<SlotId, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("primary") => Ok(SlotId::Primary),
+        Some("secondary") => Ok(SlotId::Secondary),
+        Some(other) => Err(format!("未知引擎槽位：{other}（仅支持 primary / secondary）")),
+    }
 }
 
 fn is_non_executable_name(lower: &str) -> bool {
@@ -460,11 +477,12 @@ fn ensure_executable(_path: &Path) -> Result<(), String> {
 
 fn apply_config(
     state: &EngineState,
+    slot: SlotId,
     path: &Path,
     eval_file: Option<&Path>,
 ) -> Result<EngineConfigDto, String> {
     state.configure_slot_sync(
-        SlotId::Primary,
+        slot,
         EngineConfigArgs {
             path: path.display().to_string(),
             working_dir: Some(engine_dir(path).display().to_string()),
@@ -478,6 +496,7 @@ fn import_archive_sync(
     app: &AppHandle,
     state: &EngineState,
     archive: &Path,
+    slot: SlotId,
 ) -> Result<EngineConfigDto, String> {
     let ext = archive
         .extension()
@@ -488,8 +507,18 @@ fn import_archive_sync(
         return Err("仅支持 .7z 或 .zip 引擎压缩包；若已解压请点击「选择本地引擎」".to_string());
     }
 
-    let dir = install_dir(app)?;
-    emit_progress(app, "extract", "正在解压引擎压缩包…", 0, 1);
+    let dir = install_dir_for_slot(app, slot)?;
+    let slot_label = match slot {
+        SlotId::Primary => "主引擎",
+        SlotId::Secondary => "副引擎",
+    };
+    emit_progress(
+        app,
+        "extract",
+        &format!("正在解压{slot_label}压缩包…"),
+        0,
+        1,
+    );
     if ext == "7z" {
         extract_7z(archive, &dir)?;
     } else {
@@ -499,22 +528,28 @@ fn import_archive_sync(
 
     let (bin, nnue) = probe_install(&dir).ok_or_else(|| {
         format!(
-            "压缩包中未找到适用于当前系统的引擎可执行文件（已解压至 {}），请点击「选择本地引擎」手动指定。",
+            "压缩包中未找到适用于当前系统的引擎可执行文件（已解压至 {}），请点击「选择…」手动指定。",
             dir.display()
         )
     })?;
     ensure_executable(&bin)?;
-    emit_progress(app, "ready", "正在启用引擎…", 1, 1);
-    apply_config(state, &bin, nnue.as_deref())
+    emit_progress(app, "ready", &format!("正在启用{slot_label}…"), 1, 1);
+    apply_config(state, slot, &bin, nnue.as_deref())
 }
 
 #[tauri::command]
 pub async fn engine_import_archive(
     app: AppHandle,
     state: State<'_, Arc<EngineState>>,
+    slot: Option<String>,
 ) -> Result<Option<EngineConfigDto>, String> {
+    let target_slot = parse_import_slot(slot.as_deref())?;
+    let title = match target_slot {
+        SlotId::Primary => "选择主引擎压缩包（.7z / .zip）",
+        SlotId::Secondary => "选择副引擎压缩包（.7z / .zip）",
+    };
     let picked = rfd::AsyncFileDialog::new()
-        .set_title("选择引擎压缩包（.7z / .zip）")
+        .set_title(title)
         .add_filter("引擎压缩包", &["7z", "zip"])
         .pick_file()
         .await;
@@ -525,7 +560,7 @@ pub async fn engine_import_archive(
     let app2 = app.clone();
     let state2 = Arc::clone(state.inner());
     let dto = tauri::async_runtime::spawn_blocking(move || {
-        import_archive_sync(&app2, &state2, &archive_path)
+        import_archive_sync(&app2, &state2, &archive_path, target_slot)
     })
     .await
     .map_err(|e| format!("导入引擎任务失败：{e}"))??;

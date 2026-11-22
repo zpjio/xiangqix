@@ -79,7 +79,7 @@ export interface BuildModalHostArgs {
   onTogglePositionSearchMode: React.Dispatch<React.SetStateAction<boolean>>;
   onChangeAppTheme: React.Dispatch<React.SetStateAction<AppTheme>>;
   onChangeFontScale: React.Dispatch<React.SetStateAction<FontScale>>;
-  onChangeSoundEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeSoundEnabled: (enabled: boolean) => void;
   onChangeBoardTheme: React.Dispatch<React.SetStateAction<BoardTheme>>;
   onChangeCraftStyle: React.Dispatch<React.SetStateAction<PieceCraftStyle>>;
   onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
@@ -131,6 +131,10 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     secondaryEnginePath: a.eng.secondaryEnginePath,
     secondaryEngineName: a.eng.secondaryEngineName,
     secondaryStarted: a.eng.secondaryStarted,
+    secondaryStarting: a.eng.secondaryStarting,
+    primaryError: a.eng.primaryError,
+    secondaryIsBuiltin: a.eng.secondaryIsBuiltin,
+    secondaryError: a.eng.secondaryError,
     compareMode: a.eng.compareMode,
     uiState: a.link.uiState,
     linkConfig: a.link.config,
@@ -209,6 +213,9 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeMultiPvCount: a.eng.setMultiPvCount,
     onChangeEngineDepth: a.eng.setEngineDepth,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
+    onImportSecondaryEngineArchive: a.eng.handleImportSecondaryEngineArchive,
+    onUseBuiltinSecondaryEngine: a.eng.handleUseBuiltinSecondaryEngine,
+    onRetryPrimaryEngine: a.eng.handleRetryPrimaryEngine,
     onOpenEngineGuidePage: a.eng.handleOpenEngineGuidePage,
     onPickLocalEngine: a.eng.handlePickLocalEngine,
     onUseBuiltinEngine: a.eng.handleUseBuiltinEngine,
@@ -217,6 +224,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeThreads: a.eng.setEngineThreads,
     onChangeHashMb: a.eng.setEngineHashMb,
     onPickSecondaryEngine: a.eng.handlePickSecondaryEngine,
+    onRetrySecondaryEngine: a.eng.handleRetrySecondaryEngine,
+    onOpenEngineHelp: () => a.onOpenModal('help', { helpTab: 'faq' }),
     onClearSecondaryEngine: a.eng.handleClearSecondaryEngine,
     onChangeEngineProtocol: a.eng.handleChangeEngineProtocol,
     onChangeSecondaryProtocol: a.eng.handleChangeSecondaryProtocol,
