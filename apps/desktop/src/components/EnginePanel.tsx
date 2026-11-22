@@ -117,14 +117,17 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onHoverMultiPVMove,
 }) => {
   const liveTelemetry = useEngineTelemetry('primary');
+  const secondaryTelemetry = useEngineTelemetry('secondary');
   const activeTelemetry =
     liveTelemetry.depth > 0 || liveTelemetry.elapsedMs > 0 || liveTelemetry.nodes > 0
       ? liveTelemetry
       : streamTelemetry;
   const primaryLine = lines[0];
+  const secondaryTop = secondaryLines[0];
   const liveAnalysisHidden = workspace === 'play';
   const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
-  const isWaitingFirstLine = engineStatus === 'ready' && isAnalyzing && !primaryLine && !masked;
+  const isWaitingFirstLine =
+    engineStatus === 'ready' && isAnalyzing && !compareMode && !primaryLine && !masked;
   const [showLoadingSkeleton, setShowLoadingSkeleton] = React.useState(false);
 
   React.useEffect(() => {
@@ -140,19 +143,35 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
 
   const formatScore = (cp: number) => {
     if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return '均势';
+    if (Math.abs(cp) >= 900) {
+      const steps = Math.max(1, Math.round(1000 - Math.abs(cp)));
+      return cp > 0 ? `红杀${steps}` : `黑杀${steps}`;
+    }
     return cp > 0 ? `红+${cp.toFixed(2)}` : `黑+${Math.abs(cp).toFixed(2)}`;
+  };
+  const formatLineScore = (line: MultiPVLine) => {
+    if (line.mate !== undefined) {
+      const steps = Math.max(1, Math.abs(line.mate));
+      return line.mate >= 0 ? `红杀${steps}` : `黑杀${steps}`;
+    }
+    return formatScore(line.scoreCp);
   };
   const scoreColorClass = (cp: number) => {
     if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return 'xq-text-muted';
     return cp > 0 ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-secondary';
   };
-  const depthReached =
+  const primaryDepthReached =
     searchMode === 'depth' && activeTelemetry.depth >= targetDepth;
+  const secondaryDepthReached =
+    !compareMode ||
+    !hasSecondaryEngine ||
+    (searchMode === 'depth' &&
+      Math.max(secondaryTelemetry.depth, secondaryTop?.depth ?? 0) >= targetDepth);
+  const depthReached = primaryDepthReached && secondaryDepthReached;
   const timeReached =
     searchMode === 'movetime' && activeTelemetry.elapsedMs >= moveTimeMs;
   const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
 
-  const secondaryTop = secondaryLines[0];
   const isConsensus =
     compareMode &&
     !!primaryLine &&
@@ -163,18 +182,45 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     primaryLine.firstMove.to.col === secondaryTop.firstMove.to.col;
   const evalDiff =
     primaryLine && secondaryTop
-      ? Math.abs(primaryLine.scoreCp - secondaryTop.scoreCp).toFixed(2)
-      : '0.00';
+      ? primaryLine.mate !== undefined || secondaryTop.mate !== undefined
+        ? primaryLine.mate !== undefined &&
+          secondaryTop.mate !== undefined &&
+          primaryLine.mate * secondaryTop.mate > 0
+          ? '同判杀棋'
+          : `${formatLineScore(primaryLine)} / ${formatLineScore(secondaryTop)}`
+        : `Δ${Math.abs(primaryLine.scoreCp - secondaryTop.scoreCp).toFixed(2)}`
+      : 'Δ0.00';
 
+  const primaryStatusSummary = `${engineFullName || engineLabel} · d=${activeTelemetry.depth}/${
+    activeTelemetry.selDepth || activeTelemetry.depth
+  }${activeTelemetry.nodes > 0 ? ` · ${formatNodeCount(activeTelemetry.nodes)} 节点` : ''}${
+    activeTelemetry.nps > 0 ? ` · ${activeTelemetry.nps}k/s` : ''
+  }${primaryLine && primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · ${(
+    activeTelemetry.elapsedMs / 1000
+  ).toFixed(1)}s`;
+  const secondaryStatusSummary =
+    compareMode && hasSecondaryEngine && (secondaryTelemetry.depth > 0 || secondaryTop)
+      ? ` | ${secondaryEngineName || '第二引擎'} · d=${
+          secondaryTelemetry.depth || secondaryTop?.depth || 0
+        }/${
+          secondaryTelemetry.selDepth ||
+          secondaryTelemetry.depth ||
+          secondaryTop?.selDepth ||
+          secondaryTop?.depth ||
+          0
+        }${
+          secondaryTelemetry.nodes > 0
+            ? ` · ${formatNodeCount(secondaryTelemetry.nodes)} 节点`
+            : ''
+        }${
+          (secondaryTelemetry.nps || secondaryTop?.nps || 0) > 0
+            ? ` · ${secondaryTelemetry.nps || secondaryTop?.nps}k/s`
+            : ''
+        }`
+      : '';
   const statusTooltip = !isAnalyzing
     ? '分析已暂停'
-    : `${engineFullName || engineLabel} · d=${activeTelemetry.depth}/${
-        activeTelemetry.selDepth || activeTelemetry.depth
-      }${activeTelemetry.nodes > 0 ? ` · ${formatNodeCount(activeTelemetry.nodes)} 节点` : ''}${
-        activeTelemetry.nps > 0 ? ` · ${activeTelemetry.nps}k/s` : ''
-      }${primaryLine && primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · ${(
-        activeTelemetry.elapsedMs / 1000
-      ).toFixed(1)}s`;
+    : `${primaryStatusSummary}${secondaryStatusSummary}`;
 
   const renderPvCard = (
     line: MultiPVLine,
@@ -237,7 +283,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 line.scoreCp,
               )}`}
             >
-              {formatScore(line.scoreCp)}
+              {formatLineScore(line)}
             </span>
             <span className={`font-serif-sc font-bold text-sm shrink-0 group-hover:underline ${firstMoveColor}`}>
               {line.firstMove.notation}
@@ -613,7 +659,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               </button>
             )}
           </div>
-        ) : !isAnalyzing ? (
+        ) : !isAnalyzing && !(compareMode && !hasSecondaryEngine) ? (
           <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-[0.8125rem] xq-text-muted bg-[var(--xq-bg-canvas)]/40">
             <span className="truncate">
               {analysisBlockedReason
@@ -624,7 +670,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               待命中
             </span>
           </div>
-        ) : !primaryLine ? (
+        ) : !compareMode && !primaryLine ? (
           <div
             role="status"
             aria-live="polite"
@@ -668,11 +714,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               </div>
             )}
           </div>
-        ) : !compareMode ? (
+        ) : !compareMode && primaryLine ? (
           /* ==================== 单引擎标准模式 ==================== */
           <div className="p-2.5 space-y-1.5">
             <div
-              title={`深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatScore(primaryLine.scoreCp)}`}
+              title={`深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatLineScore(primaryLine)}`}
               className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 text-[0.8125rem]"
             >
               <div className="flex items-center gap-1.5 min-w-0">
@@ -693,7 +739,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     primaryLine.scoreCp,
                   )}`}
                 >
-                  {formatScore(primaryLine.scoreCp)}
+                  {formatLineScore(primaryLine)}
                 </span>
               </div>
             </div>
@@ -705,7 +751,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
         ) : (
           /* ==================== 双擎对比并行模式 ==================== */
           <div className="p-2.5 space-y-2">
-            {hasSecondaryEngine && secondaryTop ? (
+            {hasSecondaryEngine && primaryLine && secondaryTop ? (
               isConsensus ? (
                 <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 flex items-center justify-between gap-2 text-[0.8125rem]">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -721,7 +767,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     </span>
                   </div>
                   <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
-                    分差 Δ{evalDiff}
+                    分差 {evalDiff}
                   </span>
                 </div>
               ) : (
@@ -743,7 +789,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     </span>
                   </div>
                   <span className="font-mono-tabular text-xs xq-text-secondary shrink-0">
-                    Δ{evalDiff}
+                    {evalDiff}
                   </span>
                 </div>
               )
@@ -752,7 +798,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             {/* 主擎卡片 */}
             <div className="rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-bg-canvas)] p-2 space-y-1.5">
               <div
-                title={`深度 ${primaryLine.depth} · 评分 ${formatScore(primaryLine.scoreCp)}`}
+                title={
+                  primaryLine
+                    ? `深度 ${primaryLine.depth} · 评分 ${formatLineScore(primaryLine)}`
+                    : '等待主引擎推演'
+                }
                 className="flex items-center justify-between gap-2 text-[0.8125rem]"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -763,24 +813,42 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     {engineLabel}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-xs font-mono-tabular xq-text-muted">
-                    d={primaryLine.depth}
-                    {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
-                  </span>
-                  <span
-                    className={`min-w-[4.2rem] text-right font-mono-tabular font-bold ${scoreColorClass(
-                      primaryLine.scoreCp,
-                    )}`}
-                  >
-                    {formatScore(primaryLine.scoreCp)}
-                  </span>
-                </div>
+                {primaryLine && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-mono-tabular xq-text-muted">
+                      d={primaryLine.depth}
+                      {primaryLine.nps > 0 ? `·${primaryLine.nps}k` : ''}
+                    </span>
+                    <span
+                      className={`min-w-[4.2rem] text-right font-mono-tabular font-bold ${scoreColorClass(
+                        primaryLine.scoreCp,
+                      )}`}
+                    >
+                      {formatLineScore(primaryLine)}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <div className="space-y-1.5">
-                {lines.slice(0, 2).map((line) => renderPvCard(line, 'primary', false))}
-              </div>
+              {lines.length > 0 ? (
+                <div className="space-y-1.5">
+                  {lines.map((line) => renderPvCard(line, 'primary', lines.length > 1))}
+                </div>
+              ) : (
+                <div className="py-1.5 flex items-center gap-1.5 text-xs xq-text-muted">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0 ${
+                      isAnalyzing ? 'animate-pulse' : 'opacity-60'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isAnalyzing
+                      ? '主引擎正在同步当前局面推演…'
+                      : '主引擎已就绪 · 点击上方「开始分析」推演当前局面'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* 副擎卡片 */}
@@ -798,7 +866,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     </div>
                   </div>
                   <p className="text-xs xq-text-secondary leading-relaxed">
-                    软件不捆绑预装第三方引擎。您可自行选择本机 UCI 象棋引擎可执行文件，挂载后即可与主引擎同盘对比推演。
+                    软件不捆绑预装第三方引擎。您可自行选择本机 UCI / UCCI 象棋引擎可执行文件，挂载后即可与主引擎同盘对比推演。
                   </p>
                   <div className="flex items-center gap-2">
                     <button
@@ -823,7 +891,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                   <div
                     title={
                       secondaryTop
-                        ? `深度 ${secondaryTop.depth} · 评分 ${formatScore(secondaryTop.scoreCp)}`
+                        ? `深度 ${secondaryTop.depth} · 评分 ${formatLineScore(secondaryTop)}`
                         : '等待副引擎推演'
                     }
                     className="flex items-center justify-between gap-2 text-[0.8125rem]"
@@ -847,7 +915,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                             secondaryTop.scoreCp,
                           )}`}
                         >
-                          {formatScore(secondaryTop.scoreCp)}
+                          {formatLineScore(secondaryTop)}
                         </span>
                       </div>
                     )}
@@ -855,17 +923,23 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
 
                   {secondaryLines.length > 0 ? (
                     <div className="space-y-1.5">
-                      {secondaryLines
-                        .slice(0, 2)
-                        .map((line) => renderPvCard(line, 'secondary', false))}
+                      {secondaryLines.map((line) =>
+                        renderPvCard(line, 'secondary', secondaryLines.length > 1),
+                      )}
                     </div>
                   ) : (
                     <div className="py-1.5 flex items-center gap-1.5 text-xs xq-text-muted">
                       <span
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-azure)] animate-pulse shrink-0"
+                        className={`w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-azure)] shrink-0 ${
+                          isAnalyzing ? 'animate-pulse' : 'opacity-60'
+                        }`}
                         aria-hidden="true"
                       />
-                      <span>副引擎正在同步当前局面推演…</span>
+                      <span>
+                        {isAnalyzing
+                          ? '副引擎正在同步当前局面推演…'
+                          : '副引擎已就绪 · 点击上方「开始分析」推演当前局面'}
+                      </span>
                     </div>
                   )}
                 </>

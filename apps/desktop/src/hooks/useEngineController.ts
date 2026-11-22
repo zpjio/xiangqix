@@ -92,12 +92,14 @@ export function useEngineController({
   const [secondaryEnginePath, setSecondaryEnginePath] = useState(
     initialPrefs.secondaryEnginePath,
   );
+  const [secondaryEvalFile, setSecondaryEvalFile] = useState<string | undefined>(undefined);
   const [secondaryEngineProtocol, setSecondaryEngineProtocol] = useState<EngineProtocolPref>(
     initialPrefs.secondaryEngineProtocol,
   );
   const [secondaryDetectedProtocol, setSecondaryDetectedProtocol] = useState<string | null>(null);
   const [secondaryEngineReportedName, setSecondaryEngineReportedName] = useState<string>('');
   const [secondaryStarted, setSecondaryStarted] = useState(false);
+  const [secondaryRestartNonce, setSecondaryRestartNonce] = useState(0);
   const [compareMode, setCompareMode] = useState(false);
 
   const [engineThreads, setEngineThreads] = useState(initialPrefs.threads);
@@ -127,6 +129,7 @@ export function useEngineController({
     [],
   );
   const analysisStartedAtRef = useRef(0);
+  const secondaryStartedAtRef = useRef(0);
   const [multiPvData, setMultiPvData] = useState<{
     lines: MultiPVLine[];
     arrows: MultiPVArrow[];
@@ -136,6 +139,10 @@ export function useEngineController({
   const [secondaryAnalysisFen, setSecondaryAnalysisFen] = useState('');
 
   const liveAnalysisRef = useRef<{ fen: string; lines: MultiPVLine[] }>({
+    fen: '',
+    lines: [],
+  });
+  const secondaryLiveRef = useRef<{ fen: string; lines: MultiPVLine[] }>({
     fen: '',
     lines: [],
   });
@@ -270,8 +277,12 @@ export function useEngineController({
       }
       const path = await pickEngineBinary();
       if (!path) return;
-      setSecondaryEnginePath(path);
+      setSecondaryEvalFile(undefined);
+      setSecondaryDetectedProtocol(null);
+      setSecondaryEngineReportedName('');
       setSecondaryStarted(false);
+      setSecondaryEnginePath(path);
+      setSecondaryRestartNonce((n) => n + 1);
     })();
   }, [setStatusMessage]);
 
@@ -279,9 +290,16 @@ export function useEngineController({
     setCompareMode(false);
     setSecondaryStarted(false);
     setSecondaryEnginePath('');
+    setSecondaryEvalFile(undefined);
     setSecondaryDetectedProtocol(null);
     setSecondaryEngineReportedName('');
+    setSecondaryLines([]);
+    setSecondaryAnalysisFen('');
+    resetEngineTelemetry('secondary');
     void stopSecondaryEngine().catch(() => {});
+    if (isTauriRuntime()) {
+      void setSecondaryEngineConfig({ path: '' }).catch(() => {});
+    }
   }, []);
 
   const handleChangeEngineProtocol = useCallback(
@@ -338,6 +356,34 @@ export function useEngineController({
     })();
   }, [engineLabel, engineProtocol, setStatusMessage]);
 
+  const handleSaveSecondaryProfile = useCallback(() => {
+    if (!secondaryEnginePath) {
+      setStatusMessage('当前未配置第二引擎路径，无法保存档案');
+      return;
+    }
+    const displayName =
+      secondaryEngineReportedName ||
+      friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || secondaryEnginePath);
+    const nextProfile: EngineProfilePref = {
+      id: `prof-${Date.now()}`,
+      name: displayName,
+      path: secondaryEnginePath,
+      protocol: secondaryEngineProtocol,
+      evalFile: secondaryEvalFile,
+    };
+    setEngineProfiles((prev) => {
+      const filtered = prev.filter((p) => p.path !== nextProfile.path);
+      return [nextProfile, ...filtered];
+    });
+    setStatusMessage(`已将副引擎保存为档案「${nextProfile.name}」`);
+  }, [
+    secondaryEnginePath,
+    secondaryEngineReportedName,
+    secondaryEngineProtocol,
+    secondaryEvalFile,
+    setStatusMessage,
+  ]);
+
   const handleActivateProfile = useCallback(
     (profile: EngineProfilePref) => {
       if (!isTauriRuntime()) {
@@ -356,13 +402,35 @@ export function useEngineController({
           setEngineDetectedProtocol(null);
           await refreshEngineLabel();
           if (workspaceRef.current === 'study') setIsAnalyzing(true);
-          setStatusMessage(`已切换至引擎档案「${profile.name}」`);
+          setStatusMessage(`已切换主引擎至档案「${profile.name}」`);
         } catch (e) {
           setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换档案失败');
         }
       })();
     },
     [refreshEngineLabel, setStatusMessage, workspaceRef],
+  );
+
+  const handleActivateSecondaryProfile = useCallback(
+    (profile: EngineProfilePref) => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览无法切换本地引擎档案');
+        return;
+      }
+      setSecondaryEngineProtocol(profile.protocol);
+      setSecondaryEvalFile(profile.evalFile);
+      setSecondaryDetectedProtocol(null);
+      setSecondaryEngineReportedName('');
+      setSecondaryStarted(false);
+      setSecondaryEnginePath(profile.path);
+      setSecondaryRestartNonce((n) => n + 1);
+      if (engineStatus === 'ready') {
+        setCompareMode(true);
+        if (workspaceRef.current === 'study') setIsAnalyzing(true);
+      }
+      setStatusMessage(`已将档案「${profile.name}」挂载为副引擎`);
+    },
+    [engineStatus, setStatusMessage, workspaceRef],
   );
 
   const handleRemoveProfile = useCallback((id: string) => {
@@ -377,6 +445,15 @@ export function useEngineController({
     turn: deferredTurn,
   });
 
+  const dualStreamActive =
+    compareMode &&
+    isAnalyzing &&
+    workspace === 'study' &&
+    bothEnginesReady &&
+    !linkActive &&
+    !reviewBusy;
+  const effectiveDualSplit = dualStreamActive && splitDualResources;
+
   // Resource budget allocation & dual-engine automatic half split (only while both slots actively stream)
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -386,19 +463,9 @@ export function useEngineController({
       threads: Number.isFinite(parsedT) && parsedT > 0 ? parsedT : null,
       hashMb: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
       splitOnDual: splitDualResources,
-      dualActive:
-        compareMode && isAnalyzing && workspace === 'study' && bothEnginesReady && !linkActive,
+      dualActive: dualStreamActive,
     });
-  }, [
-    engineThreads,
-    engineHashMb,
-    splitDualResources,
-    compareMode,
-    isAnalyzing,
-    workspace,
-    bothEnginesReady,
-    linkActive,
-  ]);
+  }, [engineThreads, engineHashMb, splitDualResources, dualStreamActive]);
 
   // Configure & warm-start secondary engine when path or protocol preference changes
   useEffect(() => {
@@ -411,6 +478,7 @@ export function useEngineController({
       try {
         await setSecondaryEngineConfig({
           path: secondaryEnginePath,
+          evalFile: secondaryEvalFile,
           protocol: secondaryEngineProtocol,
         });
         await startSecondaryEngine();
@@ -426,6 +494,8 @@ export function useEngineController({
       } catch (e) {
         if (!cancelled) {
           setSecondaryStarted(false);
+          setSecondaryDetectedProtocol(null);
+          setSecondaryEngineReportedName('');
           setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎未能启动');
         }
       }
@@ -433,7 +503,13 @@ export function useEngineController({
     return () => {
       cancelled = true;
     };
-  }, [secondaryEnginePath, secondaryEngineProtocol, setStatusMessage]);
+  }, [
+    secondaryEnginePath,
+    secondaryEvalFile,
+    secondaryEngineProtocol,
+    secondaryRestartNonce,
+    setStatusMessage,
+  ]);
 
   // Primary engine live MultiPV stream
   useEffect(() => {
@@ -487,6 +563,7 @@ export function useEngineController({
                     p.multipv === n.multipv &&
                     p.depth === n.depth &&
                     p.scoreCp === n.scoreCp &&
+                    p.mate === n.mate &&
                     p.summaryText === n.summaryText &&
                     p.pvMoves.length === n.pvMoves.length &&
                     p.pvMoves.every((m, mi) => m === n.pvMoves[mi])
@@ -538,6 +615,9 @@ export function useEngineController({
     engineDepth,
     engineSearchMode,
     engineMoveTimeMs,
+    engineThreads,
+    engineHashMb,
+    effectiveDualSplit,
     refreshEngineLabel,
     setStatusMessage,
   ]);
@@ -552,10 +632,14 @@ export function useEngineController({
     )
       return;
     const timer = window.setInterval(() => {
-      patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
+      const now = Date.now();
+      patchEngineElapsed('primary', now - analysisStartedAtRef.current);
+      if (compareMode && secondaryStarted) {
+        patchEngineElapsed('secondary', now - secondaryStartedAtRef.current);
+      }
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isAnalyzing, engineStatus, workspace, linkActive, reviewBusy]);
+  }, [isAnalyzing, engineStatus, workspace, linkActive, reviewBusy, compareMode, secondaryStarted]);
 
   // Secondary compare stream
   useEffect(() => {
@@ -569,11 +653,14 @@ export function useEngineController({
     ) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
+      resetEngineTelemetry('secondary');
       void stopSecondaryLiveAnalysis();
       return;
     }
     let stop: (() => void) | undefined;
     let cancelled = false;
+    secondaryStartedAtRef.current = Date.now();
+    resetEngineTelemetry('secondary');
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
@@ -587,13 +674,42 @@ export function useEngineController({
             moveTimeMs: engineMoveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
-              setSecondaryAnalysisFen(data.fen);
-              setSecondaryLines(data.lines);
+              if (data.lines.length > 0) {
+                publishEngineTelemetry('secondary', {
+                  depth: Math.max(...data.lines.map((l) => l.depth)),
+                  selDepth: Math.max(...data.lines.map((l) => l.selDepth ?? l.depth)),
+                  nodes: Math.max(...data.lines.map((l) => l.nodes ?? 0)),
+                  nps: Math.max(...data.lines.map((l) => l.nps)),
+                  hashfull: Math.max(...data.lines.map((l) => l.hashfull ?? 0)),
+                  elapsedMs: Date.now() - secondaryStartedAtRef.current,
+                });
+              }
+              const prev = secondaryLiveRef.current;
+              const linesUnchanged =
+                prev.fen === data.fen &&
+                prev.lines.length === data.lines.length &&
+                prev.lines.every((p, idx) => {
+                  const n = data.lines[idx];
+                  return (
+                    p.multipv === n.multipv &&
+                    p.depth === n.depth &&
+                    p.scoreCp === n.scoreCp &&
+                    p.mate === n.mate &&
+                    p.summaryText === n.summaryText &&
+                    p.pvMoves.length === n.pvMoves.length &&
+                    p.pvMoves.every((m, mi) => m === n.pvMoves[mi])
+                  );
+                });
+              if (!linesUnchanged) {
+                setSecondaryAnalysisFen(data.fen);
+                setSecondaryLines(data.lines);
+              }
             },
             onError: (msg) => {
               if (cancelled) return;
               setSecondaryLines([]);
               setSecondaryAnalysisFen('');
+              resetEngineTelemetry('secondary');
               setCompareMode(false);
               setStatusMessage(`第二引擎异常退出：${msg}`);
             },
@@ -609,6 +725,7 @@ export function useEngineController({
           if (!cancelled) {
             setSecondaryLines([]);
             setSecondaryAnalysisFen('');
+            resetEngineTelemetry('secondary');
             setCompareMode(false);
             setStatusMessage(String(e).replace(/^Error:\s*/, '') || '第二引擎分析失败');
           }
@@ -636,6 +753,9 @@ export function useEngineController({
     engineDepth,
     engineSearchMode,
     engineMoveTimeMs,
+    engineThreads,
+    engineHashMb,
+    effectiveDualSplit,
     setStatusMessage,
   ]);
 
@@ -649,6 +769,10 @@ export function useEngineController({
   useEffect(() => {
     liveAnalysisRef.current = { fen: analysisFen, lines: multiPvData.lines };
   }, [analysisFen, multiPvData]);
+
+  useEffect(() => {
+    secondaryLiveRef.current = { fen: secondaryAnalysisFen, lines: secondaryLines };
+  }, [secondaryAnalysisFen, secondaryLines]);
 
   // Real-time move quality annotation when post-move top-1 arrives
   useEffect(() => {
@@ -706,17 +830,14 @@ export function useEngineController({
     (secondaryEnginePath
       ? friendlyEngineName(secondaryEnginePath.split(/[/\\]/).pop() || '')
       : '');
-  const compareReason = !secondaryEnginePath
-    ? '未指定第二引擎可执行文件'
-    : engineStatus !== 'ready'
-      ? '主引擎未就绪'
-      : !secondaryStarted
-        ? '第二引擎尚未启动'
-        : null;
+  const compareReason =
+    engineStatus !== 'ready' ? '主引擎未就绪，请先安装或配置主引擎' : null;
 
   const primaryArrow = analysisFresh ? multiPvData.arrows[0] : undefined;
-  const secondaryFirst = freshSecondaryLines[0]?.firstMove;
+  const secondaryTopLine = freshSecondaryLines[0];
+  const secondaryFirst = secondaryTopLine?.firstMove;
   const movesAgree =
+    compareMode &&
     !!primaryArrow &&
     !!secondaryFirst &&
     primaryArrow.from.row === secondaryFirst.from.row &&
@@ -730,20 +851,23 @@ export function useEngineController({
         : [],
     [analysisFresh, primaryArrow, movesAgree, freshSecondaryLines.length],
   );
-  const secondaryPvArrow = useMemo(
-    () =>
-      analysisFresh && secondaryFirst && !movesAgree
-        ? {
-            rank: 2,
-            from: secondaryFirst.from,
-            to: secondaryFirst.to,
-            scoreText: freshSecondaryLines[0]?.summaryText || '',
-            notation: secondaryFirst.notation,
-            isSecondaryEngine: true,
-          }
-        : null,
-    [analysisFresh, secondaryFirst, movesAgree, freshSecondaryLines],
-  );
+  const secondaryPvArrow = useMemo(() => {
+    if (!compareMode || !secondaryFresh || !secondaryFirst || !secondaryTopLine || movesAgree) {
+      return null;
+    }
+    const scoreText =
+      secondaryTopLine.mate !== undefined
+        ? `${secondaryTopLine.mate >= 0 ? '红杀' : '黑杀'}${Math.max(1, Math.abs(secondaryTopLine.mate))}`
+        : `${secondaryTopLine.scoreCp >= 0 ? '+' : ''}${secondaryTopLine.scoreCp.toFixed(2)}`;
+    return {
+      rank: 2,
+      from: secondaryFirst.from,
+      to: secondaryFirst.to,
+      scoreText,
+      notation: secondaryFirst.notation,
+      isSecondaryEngine: true,
+    };
+  }, [compareMode, secondaryFresh, secondaryFirst, secondaryTopLine, movesAgree]);
 
   return {
     engineStatus,
@@ -802,7 +926,9 @@ export function useEngineController({
     handleChangeEngineProtocol,
     handleChangeSecondaryProtocol,
     handleSavePrimaryProfile,
+    handleSaveSecondaryProfile,
     handleActivateProfile,
+    handleActivateSecondaryProfile,
     handleRemoveProfile,
     refreshEngineLabel,
   };

@@ -7,6 +7,7 @@ import {
 } from '../../linkBridge';
 import type { BoardGeometryDto, LinkUiState, Orientation, ProfileSummaryDto } from '../../types/link';
 import { INITIAL_FEN } from '../../utils/xiangqiRules';
+import { ThemeSelect } from '../ThemeSelect';
 
 export interface LinkCalibrateViewProps {
   uiState: LinkUiState;
@@ -178,28 +179,34 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-          <label className="space-y-1">
+          <div className="space-y-1">
             <span className="text-[0.7rem] xq-text-muted block">棋盘朝向</span>
-            <select
+            <ThemeSelect<Orientation>
               value={orient}
-              onChange={(e) => setOrient(e.target.value as Orientation)}
-              className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-            >
-              <option value="red_bottom">红方在下</option>
-              <option value="black_bottom">黑方在下</option>
-            </select>
-          </label>
-          <label className="space-y-1">
+              options={[
+                { value: 'red_bottom', label: '红方在下' },
+                { value: 'black_bottom', label: '黑方在下' },
+              ]}
+              onChange={setOrient}
+              ariaLabel="棋盘朝向"
+              containerClassName="w-full"
+              triggerClassName="px-2 py-1 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
             <span className="text-[0.7rem] xq-text-muted block">我方执色</span>
-            <select
+            <ThemeSelect<'red' | 'black'>
               value={ourSide}
-              onChange={(e) => setOurSide(e.target.value as 'red' | 'black')}
-              className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-            >
-              <option value="red">红方</option>
-              <option value="black">黑方</option>
-            </select>
-          </label>
+              options={[
+                { value: 'red', label: '红方' },
+                { value: 'black', label: '黑方' },
+              ]}
+              onChange={setOurSide}
+              ariaLabel="我方执色"
+              containerClassName="w-full"
+              triggerClassName="px-2 py-1 text-xs"
+            />
+          </div>
           <label className="space-y-1">
             <span className="text-[0.7rem] xq-text-muted block">模板方案名</span>
             <input

@@ -28,6 +28,7 @@ import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
 import { subscribeXqWasmStatus } from './wasm/xqCoreWasm';
 import { loadPrefs } from './prefs';
 import { useEngineScheduler } from './state/engineScheduler';
+import { computeDualQuotaPreview } from './state/workspaceSessions';
 import { saveStudySnapshot, type StudySnapshot } from './studySession';
 import type {
   ActiveModalId,
@@ -518,10 +519,23 @@ export default function App() {
   );
 
   const handleToggleCompareMode = useCallback(() => {
-    if (eng.compareMode) eng.setCompareMode(false);
-    else if (eng.bothEnginesReady) eng.setCompareMode(true);
-    else setStatusMessage(eng.compareReason || '双引擎对照需要主引擎与已启动的第二引擎');
-  }, [eng]);
+    if (eng.compareMode) {
+      eng.setCompareMode(false);
+      setStatusMessage('已关闭双擎对比，恢复单引擎视图');
+    } else if (eng.engineStatus === 'ready') {
+      eng.setCompareMode(true);
+      if (workspace === 'study' && !eng.isAnalyzing && review.reviewRuntime?.status !== 'running') {
+        eng.setIsAnalyzing(true);
+      }
+      setStatusMessage(
+        eng.bothEnginesReady
+          ? `已开启双擎并行对比：${eng.engineLabel} vs ${eng.secondaryEngineName || '第二引擎'}`
+          : '已开启双擎对比视图 · 请在右侧分析舱或设置中心选择本地第二引擎',
+      );
+    } else {
+      setStatusMessage(eng.compareReason || '主引擎未就绪，请先安装或配置主引擎');
+    }
+  }, [eng, workspace, review.reviewRuntime?.status]);
 
   const handleToggleLiveAnalysis = useCallback(() => {
     if (workspace !== 'study') return setStatusMessage('请在「拆棋复盘」中使用实时分析');
@@ -634,8 +648,22 @@ export default function App() {
     return { ...sess.metadata, result: res, event: '实战对弈' };
   }, [workspace, sess.metadata, gameplay.effectiveTerminal]);
 
-  const threadCount = Number(eng.engineThreads);
-  const hashCount = Number(eng.engineHashMb);
+  const activeQuota = useMemo(
+    () =>
+      computeDualQuotaPreview({
+        threadsStr: eng.engineThreads,
+        hashStr: eng.engineHashMb,
+        splitOnDual: eng.splitDualResources,
+        dualActive: eng.compareMode && eng.bothEnginesReady,
+      }),
+    [
+      eng.engineThreads,
+      eng.engineHashMb,
+      eng.splitDualResources,
+      eng.compareMode,
+      eng.bothEnginesReady,
+    ],
+  );
   const modalHostProps = buildModalHostProps({
     activeModal,
     importTab,
@@ -825,11 +853,13 @@ export default function App() {
           eng.isAnalyzing &&
           !link.uiState.active
         }
-        compareMode={eng.compareMode && eng.bothEnginesReady}
+        compareMode={eng.compareMode}
         primaryEngineName={eng.engineLabel || '主引擎'}
-        secondaryEngineName={eng.compareMode ? eng.secondaryEngineName : ''}
-        engineThreads={threadCount > 0 ? threadCount : undefined}
-        engineHashMb={hashCount > 0 ? hashCount : undefined}
+        secondaryEngineName={
+          eng.compareMode && eng.bothEnginesReady ? eng.secondaryEngineName || '第二引擎' : ''
+        }
+        engineThreads={activeQuota.threadsPerSlot ?? undefined}
+        engineHashMb={activeQuota.hashMbPerSlot ?? undefined}
         turn={sess.turn}
         currentPly={sess.currentPly}
         totalPlies={activeMovesList.length}

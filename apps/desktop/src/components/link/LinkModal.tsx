@@ -20,6 +20,7 @@ import type {
   SourceSpecDto,
   TargetsListDto,
 } from '../../types/link';
+import { ThemeSelect } from '../ThemeSelect';
 import { AutoPlayConfirmModal } from './AutoPlayConfirmModal';
 import { LinkCalibrateView } from './LinkCalibrateView';
 import { LinkSettings } from './LinkSettings';
@@ -282,18 +283,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
         <div className="flex items-center gap-2 text-xs">
           <span className="xq-text-muted">方案:</span>
-          <select
+          <ThemeSelect
             value={selectedProfileId ?? ''}
-            onChange={(e) => setSelectedProfileId(e.target.value || null)}
-            className="px-2 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary text-xs"
-          >
-            <option value="">自动识别（零配置）</option>
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: '自动识别（零配置）' },
+              ...profiles.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+            onChange={(next) => setSelectedProfileId(next || null)}
+            ariaLabel="模板方案"
+            menuAlign="right"
+            triggerClassName="px-2.5 py-1 text-xs"
+          />
         </div>
       </div>
 

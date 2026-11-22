@@ -9,6 +9,7 @@ import {
 } from '../../linkBridge';
 import type { ProfileSummaryDto, StaticRecognitionResultDto } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
+import { ThemeSelect } from '../ThemeSelect';
 
 export interface RecognizeImageModalProps {
   onApplyFen: (fen: string) => boolean;
@@ -137,32 +138,34 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       </p>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <label className="space-y-1">
+        <div className="space-y-1">
           <span className="xq-text-muted block">参考模板方案</span>
-          <select
+          <ThemeSelect
             value={profileId}
-            onChange={(e) => setProfileId(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-          >
-            <option value="">自动（AI 模型 / 开局自举）</option>
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1">
+            options={[
+              { value: '', label: '自动（AI 模型 / 开局自举）' },
+              ...profiles.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+            onChange={setProfileId}
+            ariaLabel="参考模板方案"
+            containerClassName="w-full"
+            triggerClassName="px-2.5 py-1.5 text-xs"
+          />
+        </div>
+        <div className="space-y-1">
           <span className="xq-text-muted block">轮走方</span>
-          <select
+          <ThemeSelect<'red' | 'black'>
             value={sideToMove}
-            onChange={(e) => setSideToMove(e.target.value as 'red' | 'black')}
-            className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-          >
-            <option value="red">红方先行</option>
-            <option value="black">黑方先行</option>
-          </select>
-        </label>
+            options={[
+              { value: 'red', label: '红方先行' },
+              { value: 'black', label: '黑方先行' },
+            ]}
+            onChange={setSideToMove}
+            ariaLabel="轮走方"
+            containerClassName="w-full"
+            triggerClassName="px-2.5 py-1.5 text-xs"
+          />
+        </div>
       </div>
 
       <div className="rounded-lg border border-dashed xq-border p-4 flex flex-col items-center justify-center gap-2 bg-[var(--xq-bg-canvas)]">

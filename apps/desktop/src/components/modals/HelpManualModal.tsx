@@ -1,16 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
   CircleHelp,
+  Cloud,
+  Cpu,
   Download,
   ExternalLink,
   Globe,
+  Link2,
   RefreshCw,
+  Search,
   Settings,
+  Sparkles,
+  Swords,
+  Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { UpdateCheckResult } from '../../appBridge';
 import { WEBSITE_LABEL } from '../../productLinks';
-import type { HelpManualTab } from '../../types/xiangqi';
+import type {
+  ActiveModalId,
+  EngineInstallStatus,
+  HelpManualTab,
+  WorkspaceMode,
+} from '../../types/xiangqi';
 
 export interface HelpManualModalProps {
   initialHelpTab?: HelpManualTab;
@@ -20,19 +37,231 @@ export interface HelpManualModalProps {
   updateChecking: boolean;
   hasManualCheckResult: boolean;
   lastCheckedAt?: number | null;
+  engineStatus?: EngineInstallStatus;
+  engineLabel?: string;
   onCheckForUpdates: () => void;
   onOpenWebsite: () => void;
   onOpenDownloadPage: () => void;
   onOpenSettingsFromHelp: () => void;
+  onSwitchWorkspace?: (ws: WorkspaceMode) => void;
+  onOpenModal?: (
+    id: ActiveModalId,
+    opts?: {
+      importMode?: 'fen-pgn' | 'image';
+      ioTab?: 'import' | 'export';
+      libraryCategory?: string;
+      helpTab?: HelpManualTab;
+    },
+  ) => void;
   onClose: () => void;
 }
 
 const TABS: { id: HelpManualTab; label: string }[] = [
   { id: 'quickstart', label: '快速上手' },
   { id: 'study-play', label: '拆棋与对弈' },
-  { id: 'library-link', label: '棋谱・连线・同步' },
-  { id: 'shortcuts', label: '快捷键一览' },
+  { id: 'library-link', label: '棋谱与连线' },
+  { id: 'faq', label: '常见问题' },
+  { id: 'shortcuts', label: '快捷键' },
   { id: 'about', label: '关于与更新' },
+];
+
+interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  keywords: string;
+  actionType?: 'settings' | 'library' | 'link' | 'import' | 'account';
+  actionLabel?: string;
+}
+
+const FAQ_ITEMS: FaqItem[] = [
+  {
+    id: 'faq-engine',
+    question: '点了「开始分析」没反应，或提示未配置引擎怎么办？',
+    answer:
+      '为了让安装包保持轻量干净，象棋X 不内置第三方 AI 引擎二进制。打开右上角「设置」，点击「一键下载并安装引擎」即可自动装好开源顶尖引擎 Pikafish；装好后完全离线、永久免费使用，不会用模拟结果顶替分析。',
+    keywords: '引擎 皮卡鱼 pikafish 没反应 未配置 下载 安装 ai 离线',
+    actionType: 'settings',
+    actionLabel: '前往配置引擎',
+  },
+  {
+    id: 'faq-score',
+    question: '棋盘旁的 红+1.50、黑+2.00、杀3 是什么意思？',
+    answer:
+      '数字代表 AI 评估的盘面优势（单位近似「兵」）：「均势」表示双方基本持平；「红+1.00」或「黑+1.00」说明对应方约领先一兵或明显先手，通常超过 +3.00 已属胜势；出现「杀3」表示 AI 已算清 3 步内必杀绝杀着法。',
+    keywords: '评分 分数 评估条 红+ 黑+ 杀棋 杀3 均势 胜势 怎么看',
+  },
+  {
+    id: 'faq-analysis-diff',
+    question: '「开始分析」和「复盘报告」有什么区别？我该用哪一个？',
+    answer:
+      '「开始分析」像老师坐在旁边，随时对当前这一步给出最佳着法箭头与多路候选推演（MultiPV），点一下即可边走边看；「复盘报告」则是给整盘棋做一次全面体检，逐手评分并画出局势起伏图，自动标出漏招与败着，还支持错题重练。',
+    keywords: '开始分析 复盘报告 区别 棋谱分析 multipv 局势图 败着 漏招',
+  },
+  {
+    id: 'faq-link-perm',
+    question: '连线识别不到棋盘，或提示没有屏幕录制 / 辅助功能权限怎么办？',
+    answer:
+      '在 macOS 上首次使用连线，需前往「系统设置 → 隐私与安全性」为象棋X 开启「屏幕录制」（观棋识窗必需），若要开启自动走棋还需开启「辅助功能」。Windows 下如目标棋盘软件以管理员权限运行，请让象棋X 也保持同权限；Linux 在 X11 下开箱可用，Wayland 下支持观棋并会按桌面限制自动降级。若是深色或非标皮肤棋盘识别不准，可在连线设置「识别模型」中按需下载轻量 ONNX 模型。',
+    keywords: '连线 识别不到 权限 mac 屏幕录制 辅助功能 windows linux wayland 深色皮肤 onnx 模型',
+    actionType: 'link',
+    actionLabel: '打开连线设置',
+  },
+  {
+    id: 'faq-offline-backup',
+    question: '不登录账号可以用吗？换电脑或重装系统棋谱会丢吗？',
+    answer:
+      '可以。所有分析、对弈、本地棋谱库、错题本和连线功能均永久离线可用，不设注册锁。所有自存棋谱保存在本机数据库中；需要换电脑搬家时，打开「棋谱库 → 备份与同步」即可导出全库 JSON 备份或跨设备同步文件；如需与手机小程序互通，也可按需开启账号云同步。',
+    keywords: '登录 账号 离线 免费 换电脑 重装 备份 同步 搬家 小程序 云同步',
+    actionType: 'library',
+    actionLabel: '打开棋谱库',
+  },
+  {
+    id: 'faq-custom-engine-book',
+    question: '我自己有 Pikafish / 其他引擎（UCI/UCCI）或本地开局库怎么用？',
+    answer:
+      '在「设置 → 引擎配置」中可直接挑选本机任意 UCI 或 UCCI 引擎可执行文件，支持保存多份引擎档案或挂载第二引擎做「双擎对比」；也可通过环境变量 XIANGQIX_ENGINE 指定路径。若收集了 .bin 或 .obk 开局库，可在设置或右侧「定式参考 → 外挂库」直接挂载检索。',
+    keywords: '自定义引擎 uci ucci 双擎 xiangqix_engine 开局库 bin obk 定式 外挂库',
+    actionType: 'settings',
+    actionLabel: '打开设置',
+  },
+  {
+    id: 'faq-encoding-format',
+    question: '导入网上下载的老棋谱（.pgn / .xqf）会乱码吗？支持哪些格式？',
+    answer:
+      '支持直接将 .pgn（含嵌套变着与画线标注）、.xqf（含变着树）、.fen、.txt 及象棋X 的 .json 备份拖入窗口导入。系统会自动识别 UTF-8 与老棋谱常见的 GB18030 中文编码，减少乱码；若是网页或聊天里的棋局截图，可在「导入 / 识盘 → 图片识别局面」直接识图摆盘。',
+    keywords: '乱码 编码 gbk gb18030 utf8 导入 格式 pgn xqf fen 截图 识图 拖拽',
+    actionType: 'import',
+    actionLabel: '打开导入 / 识盘',
+  },
+];
+
+interface SearchEntry {
+  id: string;
+  tab: HelpManualTab;
+  tabLabel: string;
+  title: string;
+  summary: string;
+  keywords: string;
+  actionType?: 'settings' | 'library' | 'link' | 'import' | 'export' | 'account' | 'study' | 'play' | 'setup';
+  actionLabel?: string;
+}
+
+const SEARCH_ENTRIES: SearchEntry[] = [
+  {
+    id: 's-engine-install',
+    tab: 'quickstart',
+    tabLabel: '快速上手',
+    title: '1 分钟装好 AI 引擎（Pikafish / 皮卡鱼）',
+    summary: '安装包轻量不捆绑引擎，在设置中点击「一键下载并安装引擎」即可离线免费使用，也可指定本机已有引擎。',
+    keywords: '引擎 安装 下载 皮卡鱼 pikafish ai 配置 设置',
+    actionType: 'settings',
+    actionLabel: '去配置引擎',
+  },
+  {
+    id: 's-workspaces',
+    tab: 'quickstart',
+    tabLabel: '快速上手',
+    title: '三大模式：拆棋复盘 / 实战对弈 / 局面编辑',
+    summary: '顶栏中间随时切换：拆棋看 AI 推荐与变着、实战和电脑或朋友对下、局面编辑摆残局或导入 FEN。',
+    keywords: '工作空间 拆棋 复盘 对弈 人机 双人 局面编辑 摆残局',
+    actionType: 'study',
+    actionLabel: '去拆棋复盘',
+  },
+  {
+    id: 's-score-meaning',
+    tab: 'quickstart',
+    tabLabel: '快速上手',
+    title: '看懂 AI 评分与「开始分析 vs 复盘报告」',
+    summary: '红+/黑+ 表示约领先多少兵，杀N 表示 N 步绝杀；「开始分析」看当前步，「复盘报告」扫描整盘棋找漏招。',
+    keywords: '评分 分数 杀棋 均势 开始分析 复盘报告 区别 局势图',
+  },
+  {
+    id: 's-tree-annotation',
+    tab: 'study-play',
+    tabLabel: '拆棋与对弈',
+    title: '着法树分支、右键画线标注、讲棋防剧透与镜像',
+    summary: '历史手改走自动生分支（↑/↓切换，可升为主变）；右键拖拽画箭头/单击标圈并可写批注；G 开关防剧透遮罩，X 镜像整谱。',
+    keywords: '分支 变着 主变 画线 箭头 圆圈 批注 讲棋 防剧透 镜像 g x',
+    actionType: 'study',
+    actionLabel: '去拆棋复盘',
+  },
+  {
+    id: 's-engine-modes',
+    tab: 'study-play',
+    tabLabel: '拆棋与对弈',
+    title: '限深 / 限时 / 无限思考模式与双擎对比',
+    summary: '分析舱顶部可切限深(18/24/30)、限时(3s/5s)或无限；悬停候选着法预览，Space 走最佳着，C 开启双擎对比。',
+    keywords: '限深 限时 无限 深度 秒数 双擎对比 最佳着 space 存入变着',
+  },
+  {
+    id: 's-play-book',
+    tab: 'study-play',
+    tabLabel: '拆棋与对弈',
+    title: '人机让子对弈、加秒棋钟与四源开局定式参考',
+    summary: '可选执红/黑、让先/让左马/让双马、棋力与 5+3/10+5/20+10 棋钟；定式支持内置库、私人树、外挂 .bin/.obk 与可选云库。',
+    keywords: '实战 人机 让子 棋钟 定式 开局库 私人树 外挂库 云库 bin obk',
+    actionType: 'play',
+    actionLabel: '去实战对弈',
+  },
+  {
+    id: 's-import-ocr',
+    tab: 'library-link',
+    tabLabel: '棋谱与连线',
+    title: '拖拽导入棋谱与截图识盘',
+    summary: '把 .pgn/.xqf/.fen/.txt/.json 直接拖进窗口即可导入（自动兼容 GB18030 防乱码），也支持截图识别局面。',
+    keywords: '导入 拖拽 pgn xqf fen 截图 识盘 图片识别 乱码',
+    actionType: 'import',
+    actionLabel: '打开导入 / 识盘',
+  },
+  {
+    id: 's-library-mistakes',
+    tab: 'library-link',
+    tabLabel: '棋谱与连线',
+    title: '棋谱库、搜同形（含镜像）与错题本盲走特训',
+    summary: '内置名局古谱与自存数据库，支持文件夹、标签、按当前局面全库搜同形，以及错题本盲走纠错练习。',
+    keywords: '棋谱库 古谱 残局 搜同形 镜像 错题本 盲走 文件夹',
+    actionType: 'library',
+    actionLabel: '打开棋谱库',
+  },
+  {
+    id: 's-share-export',
+    tab: 'library-link',
+    tabLabel: '棋谱与连线',
+    title: '生成高清战报图、微信纯中文棋谱与分享链接',
+    summary: '支持导出或复制 1080×1400 战报图发微信、复制微信纯中文棋谱、导出标准 PGN 与当前盘面 FEN。',
+    keywords: '分享 导出 战报 微信 图片 png 直链 fen pgn',
+    actionType: 'export',
+    actionLabel: '去分享与导出',
+  },
+  {
+    id: 's-link-sync',
+    tab: 'library-link',
+    tabLabel: '棋谱与连线',
+    title: '连线外部象棋窗口（默认观棋）与备份 / 云同步',
+    summary: '绑窗后默认只读观棋同步到复盘，自动走棋须手动确认风险；本地备份可随时导出迁移，跨端云同步可选开启。',
+    keywords: '连线 观棋 自动走棋 权限 备份 云同步 跨端 小程序',
+    actionType: 'link',
+    actionLabel: '打开连线',
+  },
+  {
+    id: 's-shortcuts-cmd',
+    tab: 'shortcuts',
+    tabLabel: '快捷键',
+    title: '命令面板（Ctrl/Cmd + K）与常用快捷键',
+    summary: '记住 Ctrl/Cmd + K 即可搜遍全功能；←/→ 步进，↑/↓ 切分支，Space 走最佳着，F 翻盘，N 坐标，F1/? 打开帮助。',
+    keywords: '快捷键 命令面板 ctrl+k cmd+k f1 步进 翻转 坐标 鼠标 右键',
+  },
+  ...FAQ_ITEMS.map((item) => ({
+    id: `s-${item.id}`,
+    tab: 'faq' as HelpManualTab,
+    tabLabel: '常见问题',
+    title: item.question,
+    summary: item.answer,
+    keywords: item.keywords,
+    actionType: item.actionType,
+    actionLabel: item.actionLabel,
+  })),
 ];
 
 function formatVersionLabel(v: string): string {
@@ -56,13 +285,19 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
   updateChecking,
   hasManualCheckResult,
   lastCheckedAt = null,
+  engineStatus,
+  engineLabel,
   onCheckForUpdates,
   onOpenWebsite,
   onOpenDownloadPage,
   onOpenSettingsFromHelp,
+  onSwitchWorkspace,
+  onOpenModal,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<HelpManualTab>(initialHelpTab);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedFaqId, setExpandedFaqId] = useState<string>(FAQ_ITEMS[0].id);
 
   useEffect(() => {
     setActiveTab(initialHelpTab);
@@ -72,18 +307,75 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (searchQuery.trim()) {
+          setSearchQuery('');
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, searchQuery]);
+
+  const jumpToWorkspace = (ws: WorkspaceMode) => {
+    onSwitchWorkspace?.(ws);
+    onClose();
+  };
+
+  const runAction = (actionType?: SearchEntry['actionType']) => {
+    if (!actionType) return;
+    switch (actionType) {
+      case 'settings':
+        onOpenSettingsFromHelp();
+        break;
+      case 'library':
+        onOpenModal?.('library');
+        break;
+      case 'link':
+        onOpenModal?.('link');
+        break;
+      case 'import':
+        onOpenModal?.('fen-pgn', { importMode: 'fen-pgn', ioTab: 'import' });
+        break;
+      case 'export':
+        onOpenModal?.('fen-pgn', { ioTab: 'export' });
+        break;
+      case 'account':
+        onOpenModal?.('account');
+        break;
+      case 'study':
+      case 'play':
+      case 'setup':
+        jumpToWorkspace(actionType);
+        break;
+    }
+  };
+
+  const canRunAction = (actionType?: SearchEntry['actionType']): boolean => {
+    if (!actionType) return false;
+    if (actionType === 'settings') return true;
+    if (actionType === 'study' || actionType === 'play' || actionType === 'setup') {
+      return Boolean(onSwitchWorkspace);
+    }
+    return Boolean(onOpenModal);
+  };
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const searchResults = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
+    return SEARCH_ENTRIES.filter((entry) => {
+      const haystack = `${entry.tabLabel} ${entry.title} ${entry.summary} ${entry.keywords}`.toLowerCase();
+      return tokens.every((tk) => haystack.includes(tk));
+    });
+  }, [trimmedQuery]);
 
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
   const displaySiteUrl = websiteUrl.trim() || `https://${WEBSITE_LABEL}`;
 
   return (
-    <div className="p-5 space-y-3.5 text-[0.8125rem]">
+    <div className="p-5 space-y-3 text-[0.8125rem]">
       {/* Header */}
       <div className="flex items-center justify-between flex-wrap gap-2 border-b xq-border pb-2.5">
         <div className="flex items-center flex-wrap gap-2">
@@ -116,15 +408,41 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
         </div>
       </div>
 
+      {/* Quick Search */}
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 xq-text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="搜索功能或问题，如：引擎、评分、连线、截图、权限、同步、快捷键…"
+          aria-label="搜索用户手册"
+          className="w-full pl-8 pr-8 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-xs xq-text-primary placeholder:text-[var(--xq-text-muted)] focus:outline-none focus:border-[var(--xq-accent-gold)]"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="清空搜索"
+            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[var(--xq-bg-hover)] xq-text-muted cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
       {/* Tab Bar */}
       <div className="flex items-center flex-wrap gap-1.5">
         {TABS.map((tab) => {
-          const isActive = activeTab === tab.id;
+          const isActive = !trimmedQuery && activeTab === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setSearchQuery('');
+                setActiveTab(tab.id);
+              }}
               className={`relative px-2.5 py-1 rounded-md text-xs cursor-pointer whitespace-nowrap ${
                 isActive ? 'xq-btn-option-active' : 'xq-btn-option'
               }`}
@@ -139,194 +457,602 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
       </div>
 
       {/* Content */}
-      <div className="max-h-[56vh] overflow-y-auto xq-scrollbar pr-1 space-y-2.5 leading-relaxed">
-        {activeTab === 'quickstart' && (
-          <>
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">三大核心工作空间</div>
-              <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>
-                  <span className="font-medium xq-text-primary">拆棋复盘</span>：嵌套着法树推演、逐节点手绘箭头/标圈与批注、MultiPV 实时分析、整局复盘报告与开局定式参考。
-                </li>
-                <li>
-                  <span className="font-medium xq-text-primary">实战对弈</span>：人机对弈（自选执红/执黑与棋力）或本地双人，支持让子、棋钟加秒（5+3 / 10+5 / 20+10）与终局转入复盘。
-                </li>
-                <li>
-                  <span className="font-medium xq-text-primary">局面编辑</span>：按子力配额点击布子、载入 FEN、左右镜像或上下翻盘校验后，直接进入复盘或开局实战。
-                </li>
-              </ul>
+      <div className="max-h-[52vh] overflow-y-auto xq-scrollbar pr-1 space-y-2.5 leading-relaxed">
+        {trimmedQuery ? (
+          searchResults.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs xq-text-muted">
+                共找到 <span className="font-mono-tabular xq-text-primary">{searchResults.length}</span> 条相关说明
+              </div>
+              {searchResults.map((hit) => (
+                <div
+                  key={hit.id}
+                  className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border text-[11px] xq-text-muted">
+                        {hit.tabLabel}
+                      </span>
+                      <div className="font-semibold xq-text-primary pt-0.5">{hit.title}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {hit.actionType && hit.actionLabel && canRunAction(hit.actionType) && (
+                        <button
+                          type="button"
+                          onClick={() => runAction(hit.actionType)}
+                          className="px-2 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{hit.actionLabel}</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(hit.tab);
+                          setSearchQuery('');
+                          if (hit.id.startsWith('s-faq-')) {
+                            setExpandedFaqId(hit.id.slice(2));
+                          }
+                        }}
+                        className="px-2 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer whitespace-nowrap"
+                      >
+                        所在页签
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs xq-text-secondary">{hit.summary}</p>
+                </div>
+              ))}
             </div>
-
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <span className="font-semibold xq-text-primary">引擎配置必读（不捆绑内置引擎）</span>
+          ) : (
+            <div className="p-5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-center space-y-2.5">
+              <div className="font-medium xq-text-primary">没有找到和「{searchQuery.trim()}」直接匹配的内容</div>
+              <p className="text-xs xq-text-muted">
+                可以试试更简短的关键词（如「引擎」「评分」「连线」「乱码」「备份」），或看看常见问题排查。
+              </p>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                >
+                  清空搜索
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setActiveTab('faq');
+                  }}
+                  className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+                >
+                  查看常见问题
+                </button>
+              </div>
+            </div>
+          )
+        ) : activeTab === 'quickstart' ? (
+          <>
+            {/* Step 1: Engine Readiness Status Card */}
+            {engineStatus === 'ready' ? (
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--xq-accent-jade)] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold xq-text-primary">
+                      AI 引擎已就绪（{engineLabel || 'Pikafish'}）
+                    </div>
+                    <p className="text-xs xq-text-secondary">
+                      现在已经可以直接在「拆棋复盘」里开启实时分析、生成复盘报告，或在「实战对弈」中和电脑下棋。
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={onOpenSettingsFromHelp}
-                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
                 >
-                  <Settings className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>前往设置配置引擎</span>
+                  <Settings className="w-3.5 h-3.5 opacity-85" />
+                  <span>引擎设置</span>
                 </button>
               </div>
-              <p className="xq-text-secondary">
-                象棋X 是桌面分析宿主，安装包不附带引擎二进制与 NNUE 权重。未配置引擎时不会用模拟结果顶替分析。
-              </p>
-              <ol className="space-y-1 xq-text-secondary list-decimal pl-4">
-                <li>打开右上角「设置」，点击「一键下载并安装引擎」自动拉取官方 Pikafish 到本机数据目录；</li>
-                <li>或手动指定本机已有的 UCI / UCCI 引擎可执行文件（支持保存多引擎档案与双擎并行对比）；</li>
-                <li>备选环境变量：<code className="px-1 py-0.5 rounded bg-[var(--xq-bg-elevated)] font-mono-tabular text-xs">XIANGQIX_ENGINE=/path/to/Pikafish</code>。</li>
-              </ol>
+            ) : engineStatus === 'installing' ? (
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <RefreshCw className="w-4 h-4 text-[var(--xq-accent-gold)] animate-spin shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold xq-text-primary">AI 引擎正在下载安装中…</div>
+                    <p className="text-xs xq-text-secondary">
+                      安装完成后即可离线使用 AI 分析与人机对弈，你可以先浏览下方的界面玩法说明。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSettingsFromHelp}
+                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <span>查看进度</span>
+                </button>
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
+                    <Cpu className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+                    <span>第 1 步：1 分钟装好 AI 引擎（推荐首次使用先做）</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenSettingsFromHelp}
+                    className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>去一键安装引擎</span>
+                  </button>
+                </div>
+                <p className="text-xs xq-text-secondary">
+                  为了让软件保持轻量干净，安装包本身不捆绑第三方 AI。点一下上方按钮即可自动安装开源顶尖象棋 AI
+                  <strong className="xq-text-primary font-medium"> Pikafish（皮卡鱼）</strong>，装好后
+                  <strong className="xq-text-primary font-medium">完全离线、永久免费使用</strong>；若电脑里已有自己的引擎，也可以在设置里直接选择。
+                </p>
+              </div>
+            )}
+
+            {/* Step 2: 3 Core Modes */}
+            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+              <div className="font-semibold xq-text-primary">第 2 步：按你的目的选一个模式（顶栏随时切换）</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium xq-text-primary">
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                      <span>拆棋复盘</span>
+                    </div>
+                    <p className="text-xs xq-text-secondary leading-snug">
+                      看 AI 推荐着法、试走分支变化，给整盘棋打分挑出漏招。
+                    </p>
+                  </div>
+                  {onSwitchWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => jumpToWorkspace('study')}
+                      className="self-start px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>进入复盘</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium xq-text-primary">
+                      <Swords className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                      <span>实战对弈</span>
+                    </div>
+                    <p className="text-xs xq-text-secondary leading-snug">
+                      和电脑不同棋力练棋，或朋友同屏对下，支持让子与计时棋钟。
+                    </p>
+                  </div>
+                  {onSwitchWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => jumpToWorkspace('play')}
+                      className="self-start px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>去下棋</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium xq-text-primary">
+                      <Wrench className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                      <span>局面编辑</span>
+                    </div>
+                    <p className="text-xs xq-text-secondary leading-snug">
+                      自己摆残局或贴入 FEN 局面，摆完一键拿去复盘或跟电脑开杀。
+                    </p>
+                  </div>
+                  {onSwitchWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => jumpToWorkspace('setup')}
+                      className="self-start px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>去摆盘</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">「开始分析」与「复盘报告」的区别</div>
-              <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>
-                  <span className="font-medium xq-text-primary">开始分析</span>：仅对当前盘面开启实时 MultiPV 推演，棋盘即时显示主变箭头与分值，不会切换页签。
-                </li>
-                <li>
-                  <span className="font-medium xq-text-primary">复盘报告（棋谱分析）</span>：对整局主线逐手批处理评分，生成局势图、开/中/残简报与错漏着列表，支持浅/标准档位与错题重演。
-                </li>
-              </ul>
+            {/* Step 3: Score & Two Analysis Modes */}
+            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+              <div className="font-semibold xq-text-primary">第 3 步：30 秒看懂 AI 评分与两种分析</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-1">
+                  <div className="font-medium xq-text-primary">盘面分值怎么读？</div>
+                  <ul className="space-y-0.5 xq-text-secondary list-disc pl-4">
+                    <li>
+                      <code className="font-mono-tabular xq-text-primary">均势</code>：双方基本持平，旗鼓相当
+                    </li>
+                    <li>
+                      <code className="font-mono-tabular xq-text-primary">红+1.00</code> /{' '}
+                      <code className="font-mono-tabular xq-text-primary">黑+1.00</code>：约领先一兵（+3.00 以上常为胜势）
+                    </li>
+                    <li>
+                      <code className="font-mono-tabular xq-text-primary">杀3</code>：已算出 3 步内必杀绝杀着法
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-1">
+                  <div className="font-medium xq-text-primary">「开始分析」和「复盘报告」选哪个？</div>
+                  <ul className="space-y-0.5 xq-text-secondary list-disc pl-4">
+                    <li>
+                      <strong className="xq-text-primary font-medium">开始分析</strong>：老师坐在旁边看
+                      <strong className="xq-text-primary font-medium">当前这一步</strong>，棋盘即时画箭头推荐着法。
+                    </li>
+                    <li>
+                      <strong className="xq-text-primary font-medium">复盘报告</strong>：给
+                      <strong className="xq-text-primary font-medium">整盘棋做一次体检</strong>，逐手打分并标出漏招败着。
+                    </li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </>
-        )}
-
-        {activeTab === 'study-play' && (
+        ) : activeTab === 'study-play' ? (
           <>
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">着法树、标注与讲棋模式</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold xq-text-primary">拆棋复盘怎么玩（分支、画线与防剧透）</span>
+                {onSwitchWorkspace && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToWorkspace('study')}
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span>去拆棋</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>在任意历史手改走即可自动生成嵌套变着分支；支持「升为主变」、调序或删除分支，按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↑</kbd> / <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↓</kbd> 切换同层变着。</li>
-                <li>右键拖拽棋盘绘制战术箭头、右键单击交点标圈，可随当前着法节点独立保存并随 PGN（<code className="font-mono-tabular text-xs">[%cal]/[%csl]</code>）导出。</li>
-                <li>支持每步文字批注与 NAG 棋评符号（<code className="font-mono-tabular text-xs">$1~$6</code>）；按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">G</kbd> 开关讲棋防剧透遮罩，按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">X</kbd> 一键左右镜像整棵着法树。</li>
+                <li>
+                  <strong className="xq-text-primary font-medium">试走不怕覆盖原谱</strong>：在任意历史步改走一着会自动长出分支；按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↑</kbd> /{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↓</kbd> 切换同手变着，也可设为「升为主变」、调序或删除。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">画线与写笔记</strong>：右键在棋盘拖拽可画战术箭头、右键单击交点画圆圈；每步都能写文字批注和棋评符号（好棋/妙手/疑问手/漏招），导出 PGN 时完整保留。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">讲棋与翻转视角</strong>：按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">G</kbd> 开关防剧透遮罩（练棋自测或录制讲棋不露答案）；按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">X</kbd> 一键左右镜像整棵着法树。
+                </li>
               </ul>
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">引擎分析模式与双擎对比</div>
+              <div className="font-semibold xq-text-primary">AI 推演深度、思考时间与双擎对比</div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>右侧分析舱支持三模式切换：<span className="font-medium xq-text-primary">限深 (18/24/30)</span>、<span className="font-medium xq-text-primary">限时 (3s/5s)</span> 与 <span className="font-medium xq-text-primary">无限</span>，配置重启后保留。</li>
-                <li>悬停 MultiPV 候选主变可在棋盘预览后续着法，点击「存入变着」直接收入着法树；按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">Space</kbd> 直接走出当前最佳着。</li>
-                <li>配置第二引擎后，按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">C</kbd> 开启双擎并行对比，并可在设置内勾选 CPU 线程与 Hash 内存自动均分。</li>
+                <li>
+                  右侧分析舱顶部可切三种模式：<strong className="xq-text-primary font-medium">限深 (18/24/30)</strong>（算到指定层数停）、
+                  <strong className="xq-text-primary font-medium">限时 (3s/5s)</strong>（每步固定算几秒）、
+                  <strong className="xq-text-primary font-medium">无限</strong>（持续深算直到手动停），设置会自动记住。
+                </li>
+                <li>
+                  鼠标悬停在候选着法上，棋盘会即时预览后续几步；点「存入变着」直接收入棋谱树，按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">Space</kbd> 直接走出当前最佳着。
+                </li>
+                <li>
+                  在设置中添加第二引擎后，按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">C</kbd> 可开启「双擎对比」，让两个引擎同屏推演相互印证。
+                </li>
               </ul>
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">实战对弈与开局定式参考</div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold xq-text-primary">人机对弈、局面开局与定式参考</span>
+                <div className="flex items-center gap-1.5">
+                  {onSwitchWorkspace && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => jumpToWorkspace('play')}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>去对弈</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => jumpToWorkspace('setup')}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>去摆盘</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>人机对弈可选执红/执黑、让子（分先/让先/让左马/让双马）与棋力档位；也可从「局面编辑」携带当前盘面直接开弈。</li>
-                <li>右侧「定式参考」支持切换四源：<span className="font-medium xq-text-primary">内置库</span>（含左右镜像查找）、<span className="font-medium xq-text-primary">私人树</span>（聚合自存棋谱）、<span className="font-medium xq-text-primary">外挂库</span>（挂载本地 <code className="font-mono-tabular text-xs">.bin/.obk</code>）及设置内开启的<span className="font-medium xq-text-primary">云库</span>。</li>
+                <li>
+                  <strong className="xq-text-primary font-medium">实战玩法丰富</strong>：可选人机对弈或本地双人；人机可选执红/执黑、让子（分先/让先/让左马/让双马）、多档棋力与加秒棋钟（5+3 / 10+5 / 20+10），下完一键「转入复盘分析」。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">残局直接练</strong>：在「局面编辑」摆好残局或贴入 FEN 后，点「从当前局面开局实战」就能立刻跟电脑对攻。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">开局定式参考</strong>：右侧「定式参考」支持切换内置库（含左右镜像查找）、私人树（汇总你的个人棋谱库）、外挂库（本地{' '}
+                  <code className="font-mono-tabular text-xs">.bin/.obk</code>）及设置内开启的云库。
+                </li>
               </ul>
             </div>
           </>
-        )}
-
-        {activeTab === 'library-link' && (
+        ) : activeTab === 'library-link' ? (
           <>
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">棋谱库、错题本与备份</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
+                  <Upload className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                  <span>导入棋谱与截图识盘</span>
+                </div>
+                {onOpenModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('fen-pgn', { importMode: 'fen-pgn', ioTab: 'import' })}
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span>打开导入 / 识盘</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>内置古谱残局/经典名局与本机 SQLite 自存棋谱，支持自定义文件夹、标签筛选、棋盘缩略预览、全库<span className="font-medium xq-text-primary">搜同形（含左右镜像）</span>及错题本盲走特训。</li>
-                <li>库顶栏「备份与同步」支持全库 JSON 备份导出与合并去重/覆盖恢复，也支持跨设备离线同步文件导入导出。</li>
+                <li>
+                  <strong className="xq-text-primary font-medium">最省事的导入</strong>：把电脑上的{' '}
+                  <code className="font-mono-tabular text-xs">.pgn</code>、<code className="font-mono-tabular text-xs">.xqf</code>、
+                  <code className="font-mono-tabular text-xs">.fen</code>、<code className="font-mono-tabular text-xs">.txt</code> 或{' '}
+                  <code className="font-mono-tabular text-xs">.json</code> 备份文件直接拖进软件窗口即可打开，自动兼容 UTF-8 与老棋谱 GB18030 中文编码。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">看图摆盘</strong>：遇到微信群、网页里的残局截图或拍照，在「导入 / 识盘 → 图片识别局面」粘贴或选图即可自动还原局面。
+                </li>
               </ul>
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">导入、识图与战报分享</div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
+                  <BookOpen className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                  <span>棋谱库、搜同形与战报分享</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onOpenModal && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('library')}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>打开棋谱库</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('fen-pgn', { ioTab: 'export' })}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>分享与导出</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>支持点击或直接拖拽 <code className="font-mono-tabular text-xs">.pgn</code>（含嵌套 RAV）、<code className="font-mono-tabular text-xs">.fen</code>、<code className="font-mono-tabular text-xs">.txt</code>、<code className="font-mono-tabular text-xs">.xqf</code> 与 <code className="font-mono-tabular text-xs">.json</code> 备份进入窗口导入，自动兼容 UTF-8 与 GB18030 编码。</li>
-                <li>支持截图/图片识图还原局面；导出页可生成 <code className="font-mono-tabular text-xs">1080×1400</code> 高清战报图 PNG、<code className="font-mono-tabular text-xs">#share=</code> 分享片段、标准 PGN 与微信纯中文棋谱。</li>
+                <li>
+                  <strong className="xq-text-primary font-medium">经典谱库与个人档案</strong>：内置经典名局、古谱与残局排局；自存棋谱支持文件夹整理、标签与筛选，支持按当前盘面全库
+                  <strong className="xq-text-primary font-medium">搜同形（含左右镜像）</strong>。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">错题本与盲走练习</strong>：复盘标出的失误着法可存入错题本，反复做盲走重练巩固记忆。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">分享给棋友</strong>：「分享与导出」可一键生成{' '}
+                  <code className="font-mono-tabular text-xs">1080×1400</code> 高清战报图（支持直接复制图片发微信）、微信纯中文棋谱、标准 PGN 与 FEN。
+                </li>
               </ul>
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">自动连线（默认观棋）与可选云同步</div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
+                  <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                  <span>连线外部棋盘与跨端云同步</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onOpenModal && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('link')}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>打开连线</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('account')}
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <Cloud className="w-3 h-3" />
+                        <span>云同步</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>顶栏「连线」可绑定外部象棋窗口或区域截图，默认以只读<span className="font-medium xq-text-primary">观棋分析</span>同步至拆棋复盘；启用自动走棋前须手动阅读风险告知并二次确认。</li>
-                <li>macOS 需授予「屏幕录制」与（自动走棋时）「辅助功能」权限；Windows 若目标端以管理员运行需保持同权限；可在连线设置按需下载轻量 ONNX 识别模型。</li>
-                <li>账号与云同步为可选项，不设注册锁；仅用于跨设备同步您主动保存的棋谱与错题记录。</li>
+                <li>
+                  <strong className="xq-text-primary font-medium">连线外部软件</strong>：选择外部象棋窗口或屏幕区域后，默认以只读「观棋模式」自动同步到拆棋复盘；启用自动走棋前须手动确认风险告知。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">系统权限提示</strong>：macOS 需授予「屏幕录制」（自动走棋另需「辅助功能」）；Windows 若目标软件以管理员运行请保持同权限；深色或特殊皮肤可在连线设置下载轻量识别模型。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">本地优先与云同步</strong>：无需登录即可使用全部本地功能；想换机搬家可在棋谱库「备份与同步」导出备份，或在「云同步」登录后与手机小程序同步自存棋谱。
+                </li>
               </ul>
             </div>
           </>
-        )}
-
-        {activeTab === 'shortcuts' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">全局与界面</div>
-              <div className="space-y-1 text-xs">
-                {[
-                  ['Ctrl/Cmd + K', '打开 / 关闭命令面板'],
-                  ['F1 / ?', '打开帮助与用户手册'],
-                  ['F', '上下翻转棋盘视角'],
-                  ['N', '显示 / 隐藏路数坐标'],
-                ].map(([key, desc]) => (
-                  <div key={key} className="flex items-center justify-between gap-2">
-                    <span className="xq-text-secondary">{desc}</span>
-                    <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
-                      {key}
-                    </kbd>
-                  </div>
-                ))}
-              </div>
+        ) : activeTab === 'faq' ? (
+          <div className="space-y-1.5">
+            {FAQ_ITEMS.map((item) => {
+              const isOpen = expandedFaqId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpandedFaqId(isOpen ? '' : item.id)}
+                    className="w-full px-3 py-2.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <span className="font-medium xq-text-primary">{item.question}</span>
+                    <ChevronDown
+                      className={`w-4 h-4 xq-text-muted shrink-0 transition-transform duration-150 ${
+                        isOpen ? 'rotate-180 text-[var(--xq-accent-gold)]' : ''
+                      }`}
+                    />
+                  </button>
+                  {isOpen && (
+                    <div className="px-3 pb-3 pt-0.5 space-y-2 border-t xq-border text-xs xq-text-secondary">
+                      <p className="pt-2 leading-relaxed">{item.answer}</p>
+                      {item.actionType && item.actionLabel && canRunAction(item.actionType) && (
+                        <button
+                          type="button"
+                          onClick={() => runAction(item.actionType)}
+                          className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{item.actionLabel}</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : activeTab === 'shortcuts' ? (
+          <div className="space-y-2.5">
+            <div className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2 text-xs">
+              <span className="xq-text-secondary">
+                记不住快捷键也没关系——随时按{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary">
+                  Ctrl/Cmd + K
+                </kbd>{' '}
+                打开命令面板，输入中文就能搜到全部功能。
+              </span>
+              {onOpenModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenModal('command-palette')}
+                  className="px-2 py-0.5 rounded xq-btn-secondary text-xs cursor-pointer shrink-0"
+                >
+                  试一下 ⌘K
+                </button>
+              )}
             </div>
 
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">步进与拆棋推演</div>
-              <div className="space-y-1 text-xs">
-                {[
-                  ['← / →', '退一步 / 进一步'],
-                  ['Home / End', '跳至开局 / 终局'],
-                  ['↑ / ↓', '切换同层兄弟变着'],
-                  ['Space', '走出当前引擎最佳着'],
-                  ['G', '开关讲棋防剧透遮罩'],
-                  ['X', '左右镜像整棵着法树'],
-                ].map(([key, desc]) => (
-                  <div key={key} className="flex items-center justify-between gap-2">
-                    <span className="xq-text-secondary">{desc}</span>
-                    <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
-                      {key}
-                    </kbd>
-                  </div>
-                ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold xq-text-primary">全局与常用</div>
+                <div className="space-y-1 text-xs">
+                  {[
+                    ['Ctrl/Cmd + K', '打开 / 关闭命令面板'],
+                    ['F1 / ?', '打开帮助与用户手册'],
+                    ['F', '上下翻转棋盘视角'],
+                    ['N', '显示 / 隐藏路数坐标'],
+                  ].map(([key, desc]) => (
+                    <div key={key} className="flex items-center justify-between gap-2">
+                      <span className="xq-text-secondary">{desc}</span>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
 
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">命令面板单键直达（打开 ⌘K 后）</div>
-              <div className="space-y-1 text-xs">
-                {[
-                  ['1 / 2 / 3', '复盘 / 实战 / 局面编辑'],
-                  ['C / H', '双擎对比 / 引擎支招'],
-                  ['K / W', '残局排局 / 错题局面库'],
-                  ['E / F / I', '导出 / 导入 / 图片识谱'],
-                  ['L / M', '自动连线 / 对局信息'],
-                  ['T / Y', '循环主题 / 温润护眼模式'],
-                ].map(([key, desc]) => (
-                  <div key={key} className="flex items-center justify-between gap-2">
-                    <span className="xq-text-secondary">{desc}</span>
-                    <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
-                      {key}
-                    </kbd>
-                  </div>
-                ))}
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold xq-text-primary">看谱与拆棋</div>
+                <div className="space-y-1 text-xs">
+                  {[
+                    ['← / →', '退一步 / 进一步'],
+                    ['Home / End', '跳至开局 / 终局'],
+                    ['↑ / ↓', '切换同层兄弟变着'],
+                    ['Space', '走出当前引擎最佳着'],
+                    ['G', '开关讲棋防剧透遮罩'],
+                    ['X', '左右镜像整棵着法树'],
+                  ].map(([key, desc]) => (
+                    <div key={key} className="flex items-center justify-between gap-2">
+                      <span className="xq-text-secondary">{desc}</span>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
 
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">鼠标与拖放操作</div>
-              <ul className="space-y-1 text-xs xq-text-secondary list-disc pl-4">
-                <li>左键点击或拖拽走子；右键拖拽画战术箭头，右键单击交点标圈。</li>
-                <li>将 <code className="font-mono-tabular">.pgn / .fen / .xqf / .json</code> 文件直接拖入应用窗口即可导入。</li>
-                <li>悬停着法列表或 MultiPV 主变行即可即时预览盘面走法。</li>
-              </ul>
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold xq-text-primary">命令面板单键直达（打开 ⌘K 后直接按）</div>
+                <div className="space-y-1 text-xs">
+                  {[
+                    ['1 / 2 / 3', '复盘 / 实战 / 局面编辑'],
+                    ['C / H', '双擎对比 / 引擎支招'],
+                    ['K / W', '残局排局 / 错题局面库'],
+                    ['E / F / I', '导出 / 导入 / 图片识谱'],
+                    ['L / M', '自动连线 / 对局信息'],
+                    ['T / Y', '循环主题 / 温润护眼模式'],
+                  ].map(([key, desc]) => (
+                    <div key={key} className="flex items-center justify-between gap-2">
+                      <span className="xq-text-secondary">{desc}</span>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+                <div className="font-semibold xq-text-primary">鼠标与拖放技巧</div>
+                <ul className="space-y-1 text-xs xq-text-secondary list-disc pl-4">
+                  <li>左键点击或拖拽棋子走子；右键拖拽画战术箭头，右键单击交点画圆圈。</li>
+                  <li>将 <code className="font-mono-tabular">.pgn / .fen / .xqf / .json</code> 文件直接拖入窗口即可导入。</li>
+                  <li>鼠标悬停在着法列表或 MultiPV 候选主变上，可直接在棋盘预览走法。</li>
+                </ul>
+              </div>
             </div>
           </div>
-        )}
-
-        {activeTab === 'about' && (
+        ) : (
           <>
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-3">
               <div className="flex items-center gap-3">
@@ -340,7 +1066,10 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <div className="font-serif-sc font-bold text-sm xq-text-primary">
                     象棋X / XiangqiX Desktop
                   </div>
-                  <div className="text-xs xq-text-secondary font-mono-tabular">
+                  <div className="text-xs xq-text-secondary">
+                    本地优先 · 跨平台象棋复盘、对弈与棋谱管理桌面工具
+                  </div>
+                  <div className="text-xs xq-text-muted font-mono-tabular mt-0.5">
                     当前版本 {formatVersionLabel(appVersion)}
                   </div>
                 </div>

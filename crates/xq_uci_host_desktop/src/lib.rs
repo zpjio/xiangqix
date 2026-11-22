@@ -202,6 +202,18 @@ impl EngineHost {
         self.detected_protocol
     }
 
+    /// True when a `go` search is currently in flight and `bestmove` has not yet been read.
+    pub fn is_searching(&self) -> bool {
+        self.searching
+    }
+
+    /// True if `setoption` for `name` has ever been recorded on this host instance.
+    pub fn has_applied_option(&self, name: &str) -> bool {
+        self.applied_options
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+
     fn spawn(&mut self) -> Result<(), HostError> {
         let mut cmd = Command::new(&self.config.program);
         cmd.args(&self.config.args)

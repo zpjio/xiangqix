@@ -12,6 +12,7 @@ interface ThemeSelectProps<T extends string> {
   options: ThemeSelectOption<T>[];
   onChange: (value: T) => void;
   ariaLabel?: string;
+  containerClassName?: string;
   triggerClassName?: string;
   menuAlign?: 'left' | 'right';
   menuMinWidthClass?: string;
@@ -23,6 +24,7 @@ export function ThemeSelect<T extends string>({
   options,
   onChange,
   ariaLabel,
+  containerClassName = '',
   triggerClassName = '',
   menuAlign = 'left',
   menuMinWidthClass = 'min-w-full',
@@ -73,7 +75,7 @@ export function ThemeSelect<T extends string>({
   }, [open, selectedIndex, options, highlightedIdx, onChange]);
 
   return (
-    <div ref={containerRef} className="relative inline-flex min-w-0">
+    <div ref={containerRef} className={`relative inline-flex min-w-0 ${containerClassName}`}>
       <button
         type="button"
         disabled={disabled}

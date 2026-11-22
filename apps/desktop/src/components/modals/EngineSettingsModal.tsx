@@ -47,6 +47,7 @@ export interface EngineSettingsModalProps {
   hashMb?: string;
   secondaryEnginePath?: string;
   secondaryEngineName?: string;
+  secondaryStarted?: boolean;
   compareMode?: boolean;
   engineProtocol?: EngineProtocolPref;
   secondaryEngineProtocol?: EngineProtocolPref;
@@ -87,7 +88,9 @@ export interface EngineSettingsModalProps {
   onChangeSecondaryProtocol?: (proto: EngineProtocolPref) => void;
   onChangeSplitDualResources?: (split: boolean) => void;
   onSavePrimaryProfile?: () => void;
+  onSaveSecondaryProfile?: () => void;
   onActivateProfile?: (profile: EngineProfilePref) => void;
+  onActivateSecondaryProfile?: (profile: EngineProfilePref) => void;
   onRemoveProfile?: (id: string) => void;
   onMountExternalBookFiles?: (files: File[]) => Promise<{ added: number; errors: string[] }>;
   onRemoveExternalBook?: (bookId: string) => void;
@@ -120,6 +123,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   hashMb = '',
   secondaryEnginePath = '',
   secondaryEngineName = '',
+  secondaryStarted = false,
   compareMode = false,
   engineProtocol = 'auto',
   secondaryEngineProtocol = 'auto',
@@ -160,7 +164,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeSecondaryProtocol,
   onChangeSplitDualResources,
   onSavePrimaryProfile,
+  onSaveSecondaryProfile,
   onActivateProfile,
+  onActivateSecondaryProfile,
   onRemoveProfile,
   onMountExternalBookFiles,
   onRemoveExternalBook,
@@ -175,9 +181,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         threadsStr: threads,
         hashStr: hashMb,
         splitOnDual: splitDualResources,
-        dualActive: compareMode,
+        dualActive: compareMode && Boolean(secondaryEnginePath),
       }),
-    [threads, hashMb, splitDualResources, compareMode],
+    [threads, hashMb, splitDualResources, compareMode, secondaryEnginePath],
   );
 
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
@@ -332,13 +338,15 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           {/* 副引擎（双擎对比用） */}
           <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between flex-wrap gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              {secondaryEnginePath ? (
+              {secondaryEnginePath && secondaryStarted ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
               ) : (
                 <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
               )}
               <span className="font-semibold truncate" title={secondaryEnginePath || '未指定可执行文件'}>
-                {secondaryEnginePath ? secondaryEngineName || '第二引擎' : '未指定（可选）'}
+                {secondaryEnginePath
+                  ? `${secondaryEngineName || '第二引擎'}${secondaryStarted ? '' : '（待就绪）'}`
+                  : '未指定（可选）'}
               </span>
               <span className="px-1.5 py-0.2 rounded text-xs font-mono-tabular border xq-border xq-text-secondary shrink-0 uppercase">
                 {secondaryDetectedProtocol || secondaryEngineProtocol}
@@ -364,6 +372,18 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     </button>
                   ))}
                 </div>
+              )}
+
+              {onSaveSecondaryProfile && secondaryEnginePath && (
+                <button
+                  type="button"
+                  onClick={onSaveSecondaryProfile}
+                  title="将当前副引擎保存到快捷档案"
+                  className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-azure)]" />
+                  <span>存档案</span>
+                </button>
               )}
 
               <button
@@ -398,10 +418,20 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     type="button"
                     onClick={() => onActivateProfile?.(prof)}
                     className="font-medium hover:text-[var(--xq-accent-gold)] cursor-pointer"
-                    title={prof.path}
+                    title={`点击设为主引擎：${prof.path}`}
                   >
                     {prof.name} ({prof.protocol.toUpperCase()})
                   </button>
+                  {onActivateSecondaryProfile && (
+                    <button
+                      type="button"
+                      onClick={() => onActivateSecondaryProfile(prof)}
+                      title={`将「${prof.name}」挂载为副引擎并开启双擎对比`}
+                      className="px-1 py-0.2 rounded text-[11px] border border-[var(--xq-accent-azure)]/45 text-[var(--xq-accent-azure)] hover:bg-[var(--xq-accent-azure)]/15 cursor-pointer"
+                    >
+                      设副擎
+                    </button>
+                  )}
                   {onRemoveProfile && (
                     <button
                       type="button"

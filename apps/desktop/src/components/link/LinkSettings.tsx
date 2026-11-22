@@ -27,6 +27,7 @@ import type {
   RecognitionMode,
   StylePreset,
 } from '../../types/link';
+import { ThemeSelect } from '../ThemeSelect';
 
 export interface LinkSettingsProps {
   config: LinkConfig;
@@ -250,17 +251,20 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                   className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
                 />
               </label>
-              <label className="space-y-1">
+              <div className="space-y-1">
                 <span className="text-[0.7rem] xq-text-muted block">走棋手势</span>
-                <select
+                <ThemeSelect<MoveGesture>
                   value={config.advanced.moveGesture}
-                  onChange={(e) => patchAdvanced({ moveGesture: e.target.value as MoveGesture })}
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                >
-                  <option value="click">两点点击</option>
-                  <option value="drag">按住拖拽</option>
-                </select>
-              </label>
+                  options={[
+                    { value: 'click', label: '两点点击' },
+                    { value: 'drag', label: '按住拖拽' },
+                  ]}
+                  onChange={(v) => patchAdvanced({ moveGesture: v })}
+                  ariaLabel="走棋手势"
+                  containerClassName="w-full"
+                  triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

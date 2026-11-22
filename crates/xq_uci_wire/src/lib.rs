@@ -64,6 +64,33 @@ pub enum EngineLine {
     Other(String),
 }
 
+fn normalize_move_token(raw: &str) -> String {
+    let b = raw.as_bytes();
+    if b.len() == 5
+        && b[2] == b'-'
+        && b[0].is_ascii_alphabetic()
+        && b[1].is_ascii_digit()
+        && b[3].is_ascii_alphabetic()
+        && b[4].is_ascii_digit()
+    {
+        let mut s = String::with_capacity(4);
+        s.push((b[0] as char).to_ascii_lowercase());
+        s.push(b[1] as char);
+        s.push((b[3] as char).to_ascii_lowercase());
+        s.push(b[4] as char);
+        return s;
+    }
+    if b.len() == 4
+        && b[0].is_ascii_alphabetic()
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_alphabetic()
+        && b[3].is_ascii_digit()
+    {
+        return raw.to_ascii_lowercase();
+    }
+    raw.to_string()
+}
+
 pub fn parse_line(line: &str) -> EngineLine {
     let line = line.trim();
     if line.is_empty() {
@@ -81,10 +108,10 @@ pub fn parse_line(line: &str) -> EngineLine {
             EngineLine::Id { key, value }
         }
         "bestmove" => {
-            let mv = parts.next().unwrap_or("").to_string();
+            let mv = normalize_move_token(parts.next().unwrap_or(""));
             let mut ponder = None;
             if parts.next() == Some("ponder") {
-                ponder = parts.next().map(|s| s.to_string());
+                ponder = parts.next().map(normalize_move_token);
             }
             EngineLine::BestMove(BestMove { mv, ponder })
         }
@@ -184,7 +211,10 @@ fn parse_info(line: &str) -> Info {
                 info.bound = Some(ScoreBound::Lowerbound);
             }
             "pv" => {
-                info.pv = tokens[i + 1..].iter().map(|s| (*s).to_string()).collect();
+                info.pv = tokens[i + 1..]
+                    .iter()
+                    .map(|s| normalize_move_token(s))
+                    .collect();
                 break;
             }
             "string" => break,
@@ -374,6 +404,19 @@ mod tests {
                 assert_eq!(opt.opt_type, "combo");
                 assert_eq!(opt.vars, vec!["solid", "normal", "risky"]);
                 assert_eq!(opt.default.as_deref(), Some("normal"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line("bestmove H2-E2 ponder H9-G7") {
+            EngineLine::BestMove(b) => {
+                assert_eq!(b.mv, "h2e2");
+                assert_eq!(b.ponder.as_deref(), Some("h9g7"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line("info depth 10 score 30 pv H2-E2 H9G7 b0-c2") {
+            EngineLine::Info(i) => {
+                assert_eq!(i.pv, vec!["h2e2", "h9g7", "b0c2"]);
             }
             other => panic!("{other:?}"),
         }

@@ -129,7 +129,7 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
     terminalDismissed: a.terminalDismissed,
     drawClaimPrompt: a.gameplay.drawClaimPrompt,
     currentEngineEval: a.currentEngineEval,
-    secondaryScoreCp: a.eng.analysisFresh && a.eng.secondaryFresh ? (a.eng.freshSecondaryLines[0]?.scoreCp ?? null) : null,
+    secondaryScoreCp: a.eng.secondaryFresh ? (a.eng.freshSecondaryLines[0]?.scoreCp ?? null) : null,
     compareActive: a.eng.compareMode && a.eng.isAnalyzing && a.eng.bothEnginesReady,
     setupSelectedTemplate: a.gameplay.setupSelectedTemplate,
     isBotThinking: a.isBotThinking,

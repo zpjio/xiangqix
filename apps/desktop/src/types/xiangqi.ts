@@ -199,6 +199,7 @@ export type HelpManualTab =
   | 'quickstart'
   | 'study-play'
   | 'library-link'
+  | 'faq'
   | 'shortcuts'
   | 'about';
 

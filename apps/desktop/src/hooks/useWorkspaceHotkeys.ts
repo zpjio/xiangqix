@@ -211,6 +211,18 @@ export function useWorkspaceHotkeys({
       } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'x' && workspace === 'study') {
         e.preventDefault();
         onMirrorStudyTree();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'c' && workspace === 'study') {
+        e.preventDefault();
+        onToggleCompareMode();
+      } else if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'h' &&
+        (workspace === 'study' || workspace === 'play')
+      ) {
+        e.preventDefault();
+        onTriggerHint();
       } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setFlipped((prev) => !prev);

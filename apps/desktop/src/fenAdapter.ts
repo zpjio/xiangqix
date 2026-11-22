@@ -23,8 +23,9 @@ export function positionToUci(pos: Position): string {
 
 export function uciToPosition(sq: string): Position | null {
   if (sq.length < 2) return null;
-  const file = sq.charCodeAt(0) - "a".charCodeAt(0);
-  const rank = Number.parseInt(sq.slice(1), 10);
+  const lower = sq.toLowerCase();
+  const file = lower.charCodeAt(0) - "a".charCodeAt(0);
+  const rank = Number.parseInt(lower.slice(1), 10);
   if (file < 0 || file > 8 || Number.isNaN(rank) || rank < 0 || rank > 9) {
     return null;
   }
@@ -36,9 +37,11 @@ export function moveToUci(from: Position, to: Position): string {
 }
 
 export function parseUciMove(uci: string): { from: Position; to: Position } | null {
-  if (uci.length < 4) return null;
-  const from = uciToPosition(uci.slice(0, 2));
-  const to = uciToPosition(uci.slice(2, 4));
+  const cleaned =
+    uci.length === 5 && uci[2] === "-" ? `${uci.slice(0, 2)}${uci.slice(3, 5)}` : uci;
+  if (cleaned.length < 4) return null;
+  const from = uciToPosition(cleaned.slice(0, 2));
+  const to = uciToPosition(cleaned.slice(2, 4));
   if (!from || !to) return null;
   return { from, to };
 }
@@ -137,10 +140,21 @@ export function analysisLinesToMultiPv(
     const notation = piece
       ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
       : uci;
+    const isMateScore = Math.abs(line.scoreCp) >= 90_000;
+    const stmMate = isMateScore
+      ? line.scoreCp > 0
+        ? 100_000 - line.scoreCp
+        : -100_000 - line.scoreCp
+      : undefined;
+    const redMate =
+      stmMate !== undefined ? (turn === "red" ? stmMate : -stmMate) : undefined;
     const scorePawns = line.scoreCp / 100;
     // Engine scores are side-to-move relative; convert to red-centric for UI.
     const redScore = turn === "red" ? scorePawns : -scorePawns;
-    const scoreText = `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
+    const scoreText =
+      redMate !== undefined
+        ? `${redMate >= 0 ? "红杀" : "黑杀"}${Math.max(1, Math.abs(redMate))}`
+        : `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
     // Walk the PV on a working board copy so every following move also
     // renders in Chinese notation instead of raw UCI coordinates (e2e5…).
     const pvTokens = line.pv.split(/\s+/).filter(Boolean).slice(0, 8);
@@ -176,11 +190,15 @@ export function analysisLinesToMultiPv(
     }
 
     const summaryText =
-      redScore > 1.2
-        ? "红方占优"
-        : redScore < -1.2
-          ? "黑方占优"
-          : "双方均势";
+      redMate !== undefined
+        ? redMate >= 0
+          ? `红方 ${Math.max(1, Math.abs(redMate))} 步成杀`
+          : `黑方 ${Math.max(1, Math.abs(redMate))} 步成杀`
+        : redScore > 1.2
+          ? "红方占优"
+          : redScore < -1.2
+            ? "黑方占优"
+            : "双方均势";
 
     mapped.push({
       multipv: line.multipv,
@@ -188,6 +206,7 @@ export function analysisLinesToMultiPv(
       selDepth: line.selDepth ?? line.depth,
       // Legacy UI compatibility: MultiPVLine.scoreCp holds Red-centric pawns (`rawCp / 100`).
       scoreCp: Number(redScore.toFixed(2)),
+      ...(redMate !== undefined ? { mate: redMate } : {}),
       // Host-reported UCI nps converted to kN/s; 0 when the engine sent none.
       nps: line.nps && line.nps > 0 ? Math.round(line.nps / 1000) : 0,
       nodes: line.nodes ?? 0,

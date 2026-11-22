@@ -243,7 +243,21 @@ impl EngineState {
         args: EngineConfigArgs,
     ) -> Result<EngineConfigDto, String> {
         let slot = self.slot(id);
-        let path = PathBuf::from(args.path.trim());
+        let trimmed = args.path.trim();
+        if trimmed.is_empty() {
+            slot.shutdown();
+            *slot.program.lock().map_err(|e| e.to_string())? = None;
+            *slot.working_dir.lock().map_err(|e| e.to_string())? = None;
+            *slot.eval_file.lock().map_err(|e| e.to_string())? = None;
+            if let Some(ref p) = args.protocol {
+                *slot.protocol_pref.lock().map_err(|e| e.to_string())? =
+                    parse_protocol_pref(Some(p))?;
+            }
+            *slot.engine_name.lock().map_err(|e| e.to_string())? = None;
+            *slot.detected_protocol.lock().map_err(|e| e.to_string())? = None;
+            return read_slot_config_dto(slot);
+        }
+        let path = PathBuf::from(trimmed);
         if !path.exists() {
             return Err(format!(
                 "{}路径不存在：{}",
@@ -290,7 +304,7 @@ impl EngineState {
         ))
     }
 
-    fn apply_allocation_to_running_slot(&self, id: SlotId, alloc: QuotaAllocation) {
+    fn apply_allocation_to_running_slot(&self, id: SlotId, alloc: QuotaAllocation, cpus: u32) {
         let slot = self.slot(id);
         let Ok(mut guard) = slot.host.lock() else {
             return;
@@ -298,12 +312,27 @@ impl EngineState {
         let Some(host) = guard.as_mut() else {
             return;
         };
-        if let Some(t) = alloc.threads {
-            let _ = host.set_option_if_changed("Threads", &t.to_string());
+        // Do not send `setoption name Threads/Hash` while a search is actively running
+        // (UCI requires engines to be idle for TT resize / thread reallocation).
+        // Active streams sync allocation right after `stop_and_drain`.
+        if host.is_searching() {
+            return;
         }
-        if let Some(h) = alloc.hash_mb {
-            let _ = host.set_option_if_changed("Hash", &h.to_string());
-        }
+        sync_host_allocation(host, alloc, cpus);
+    }
+}
+
+fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_cpus: u32) {
+    let cpus = logical_cpus.max(1);
+    if let Some(t) = alloc.threads {
+        let _ = host.set_option_if_changed("Threads", &t.to_string());
+    } else if host.has_applied_option("Threads") {
+        let _ = host.set_option_if_changed("Threads", &cpus.to_string());
+    }
+    if let Some(h) = alloc.hash_mb {
+        let _ = host.set_option_if_changed("Hash", &h.to_string());
+    } else if host.has_applied_option("Hash") {
+        let _ = host.set_option_if_changed("Hash", "256");
     }
 }
 
@@ -569,6 +598,29 @@ fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto
         }
         let idx = info.multipv.unwrap_or(1).saturating_sub(1) as usize;
         if idx < best_by_pv.len() {
+            if info.pv.is_empty() {
+                if let Some(prev) = &mut best_by_pv[idx] {
+                    if info.nodes.is_some() {
+                        prev.nodes = info.nodes;
+                    }
+                    if info.nps.is_some() {
+                        prev.nps = info.nps;
+                    }
+                    if info.hashfull.is_some() {
+                        prev.hashfull = info.hashfull;
+                    }
+                    if info.time_ms.is_some() {
+                        prev.time_ms = info.time_ms;
+                    }
+                    if info.seldepth.is_some() {
+                        prev.seldepth = info.seldepth;
+                    }
+                    continue;
+                }
+                if info.score.is_none() {
+                    continue;
+                }
+            }
             if let Some(prev) = &best_by_pv[idx] {
                 let prev_exact = !matches!(
                     prev.bound,
@@ -684,10 +736,8 @@ pub async fn engine_set_resource_budget(
         state_arc
             .last_was_split
             .store(alloc.is_split, Ordering::SeqCst);
-        state_arc.apply_allocation_to_running_slot(SlotId::Primary, alloc);
-        if args.dual_active {
-            state_arc.apply_allocation_to_running_slot(SlotId::Secondary, alloc);
-        }
+        state_arc.apply_allocation_to_running_slot(SlotId::Primary, alloc, cpus);
+        state_arc.apply_allocation_to_running_slot(SlotId::Secondary, alloc, cpus);
         Ok(ResourceBudgetResult {
             threads_per_slot: alloc.threads,
             hash_mb_per_slot: alloc.hash_mb,
@@ -836,6 +886,38 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
         }
         match line {
             Ok(Some(EngineLine::Info(info))) => {
+                if info.pv.is_empty() && info.score.is_none() {
+                    let has_telemetry = info.hashfull.is_some()
+                        || info.nodes.is_some()
+                        || info.nps.is_some()
+                        || info.time_ms.is_some();
+                    if has_telemetry {
+                        if let Some(last) = latest.last_mut() {
+                            if info.hashfull.is_some() {
+                                last.hashfull = info.hashfull;
+                            }
+                            if info.nodes.is_some() {
+                                last.nodes = info.nodes;
+                            }
+                            if info.nps.is_some() {
+                                last.nps = info.nps;
+                            }
+                            if info.time_ms.is_some() {
+                                last.time_ms = info.time_ms;
+                            }
+                            dirty = true;
+                            if last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50)) {
+                                flush_emit(
+                                    &latest,
+                                    &mut dirty,
+                                    &mut last_emit,
+                                    &mut last_emitted_depth,
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let incoming_depth = info.depth.unwrap_or(0);
                 latest.push(info);
                 if latest.len() > 64 {
@@ -915,6 +997,12 @@ fn start_slot_stream(
         let host = guard.as_mut().ok_or("engine not started")?;
         host.stop_and_drain(Duration::from_millis(800))
             .map_err(|e| e.to_string())?;
+        if let Ok(alloc) = state_arc.current_allocation() {
+            let cpus = thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(4);
+            sync_host_allocation(host, alloc, cpus);
+        }
         host.set_option_if_changed("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
         if let Some(p) = opts.ponder {
@@ -994,6 +1082,12 @@ pub async fn engine_analyze(
         let host = guard.as_mut().ok_or("engine not started")?;
         host.stop_and_drain(Duration::from_millis(800))
             .map_err(|e| e.to_string())?;
+        if let Ok(alloc) = state_arc.current_allocation() {
+            let cpus = thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(4);
+            sync_host_allocation(host, alloc, cpus);
+        }
         host.set_option_if_changed("MultiPV", &multipv.to_string())
             .map_err(|e| e.to_string())?;
         if let Some(p) = opts.ponder {
@@ -1373,6 +1467,12 @@ fn analyze_fen_blocking(
     let host = guard.as_mut().ok_or("engine not started")?;
     host.stop_and_drain(Duration::from_millis(800))
         .map_err(|e| e.to_string())?;
+    if let Ok(alloc) = state_arc.current_allocation() {
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        sync_host_allocation(host, alloc, cpus);
+    }
     host.set_option_if_changed("MultiPV", &multipv.to_string())
         .map_err(|e| e.to_string())?;
     if let Some(p) = opts.ponder {
@@ -1568,5 +1668,36 @@ mod tests {
         assert_eq!(nosplit.threads, Some(6));
         assert_eq!(nosplit.hash_mb, Some(512));
         assert!(!nosplit.is_split);
+    }
+
+    #[test]
+    fn fold_infos_preserves_pv_across_currmove_and_heartbeat_lines() {
+        use xq_uci_wire::{parse_line, EngineLine};
+        let raw = [
+            "info depth 16 seldepth 22 multipv 1 score cp 45 nodes 50000 nps 120000 hashfull 80 pv h2e2 h9g7",
+            "info depth 16 seldepth 20 multipv 2 score cp 12 nodes 50000 nps 120000 pv b0c2 b9c7",
+            "info depth 17 currmove h2e2 currmovenumber 1",
+            "info depth 17 currmove b0c2 currmovenumber 2",
+            "info nodes 82000 nps 140000 hashfull 110 time 600",
+        ];
+        let infos: Vec<xq_uci_wire::Info> = raw
+            .iter()
+            .filter_map(|l| match parse_line(l) {
+                EngineLine::Info(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        let (lines, hf) = fold_infos(2, &infos);
+        assert_eq!(hf, Some(110));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].multipv, 1);
+        assert_eq!(lines[0].depth, 16);
+        assert_eq!(lines[0].score_cp, 45);
+        assert_eq!(lines[0].bestmove, "h2e2");
+        assert_eq!(lines[0].pv, "h2e2 h9g7");
+        assert_eq!(lines[0].nodes, 82000);
+        assert_eq!(lines[0].nps, Some(140000));
+        assert_eq!(lines[1].multipv, 2);
+        assert_eq!(lines[1].bestmove, "b0c2");
     }
 }

@@ -252,7 +252,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'cmd-help-manual',
-        label: '打开「帮助与用户手册」（界面导览、快捷键与版本更新）',
+        label: '打开「帮助与用户手册」（快速上手、常见问题、快捷键与版本更新）',
         shortcut: '?',
         action: () => {
           onOpenModal('help');
