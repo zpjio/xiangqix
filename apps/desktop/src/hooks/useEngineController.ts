@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BUILTIN_ENGINE_PATH,
   friendlyEngineName,
   getEngineConfig,
   getSecondaryEngineConfig,
@@ -9,6 +10,7 @@ import {
   setSecondaryEngineConfig,
   startSecondaryEngine,
   stopSecondaryEngine,
+  useBuiltinEngine,
 } from '../engineBridge';
 import { boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
@@ -83,8 +85,9 @@ export function useEngineController({
   const [engineStatus, setEngineStatus] = useState<EngineInstallStatus>('missing');
   const [installProgress, setInstallProgress] = useState<number>(0);
   const [installProgressMessage, setInstallProgressMessage] = useState<string>('');
-  const [engineLabel, setEngineLabel] = useState<string>('本地 UCI/UCCI 引擎');
+  const [engineLabel, setEngineLabel] = useState<string>('象棋X 内置引擎');
   const [engineFullName, setEngineFullName] = useState<string>('');
+  const [engineIsBuiltin, setEngineIsBuiltin] = useState<boolean>(true);
   const [engineProtocol, setEngineProtocol] = useState<EngineProtocolPref>(
     initialPrefs.engineProtocol,
   );
@@ -167,10 +170,17 @@ export function useEngineController({
       if (cfg?.detectedProtocol !== undefined) {
         setEngineDetectedProtocol(cfg.detectedProtocol ?? null);
       }
+      const isBuiltin = Boolean(cfg?.isBuiltin || cfg?.resolved === BUILTIN_ENGINE_PATH);
+      setEngineIsBuiltin(isBuiltin);
       const reported = cfg?.engineName?.trim();
       if (reported) {
         setEngineFullName(reported);
         setEngineLabel(friendlyEngineName(reported));
+        return;
+      }
+      if (isBuiltin) {
+        setEngineFullName('XiangqiX Engine 0.1.0 (builtin)');
+        setEngineLabel('象棋X 内置引擎');
         return;
       }
       if (cfg?.path) {
@@ -182,6 +192,7 @@ export function useEngineController({
     } catch {
       /* keep */
     }
+    setEngineIsBuiltin(false);
     setEngineFullName('');
     setEngineLabel('本地 UCI/UCCI 引擎');
   }, []);
@@ -274,6 +285,25 @@ export function useEngineController({
       }
     })();
   }, [engineProtocol, refreshEngineLabel, setStatusMessage]);
+
+  const handleUseBuiltinEngine = useCallback(() => {
+    void (async () => {
+      if (!isTauriRuntime()) {
+        setStatusMessage('浏览器预览不支持内置原生引擎 · 请使用桌面客户端');
+        return;
+      }
+      try {
+        await useBuiltinEngine();
+        setEngineProtocol('uci');
+        setEngineStatus('ready');
+        await refreshEngineLabel();
+        if (workspaceRef.current === 'study') setIsAnalyzing(true);
+        setStatusMessage('已切换至象棋X 内置引擎');
+      } catch (e) {
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '切换内置引擎失败');
+      }
+    })();
+  }, [refreshEngineLabel, setStatusMessage, workspaceRef]);
 
   const handleResetEngineMissing = useCallback(() => {
     setEngineStatus('missing');
@@ -893,6 +923,7 @@ export function useEngineController({
     installProgressMessage,
     engineLabel,
     engineFullName,
+    engineIsBuiltin,
     engineProtocol,
     engineDetectedProtocol,
     secondaryEnginePath,
@@ -938,6 +969,7 @@ export function useEngineController({
     handleImportEngineArchive,
     handleOpenEngineOfficialPage,
     handlePickLocalEngine,
+    handleUseBuiltinEngine,
     handleResetEngineMissing,
     handlePickSecondaryEngine,
     handleClearSecondaryEngine,

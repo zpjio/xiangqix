@@ -3,7 +3,7 @@
 ## 范围（IN）
 
 - **桌面分析宿主**（Tauri）：UCI / UCCI 流式 MultiPV、双引擎对比、FEN/PGN/XQF、嵌套着法树复盘、整局棋谱分析（见 [game-review.md](game-review.md)）、实战对弈（见 [play-vs-engine.md](play-vs-engine.md)）、三栏 SQLite 棋谱库（见 [game-library.md](game-library.md)）、四源开局库与云库、自动连线（默认观棋，见 [link.md](link.md)）
-- **外置引擎**：安装包不捆绑且不自动下载；桌面端提供第三方官方页面外链（如 Pikafish 官网 / GitHub Releases），并支持直接导入本地 `.7z` / `.zip` 引擎压缩包或手动指定 UCI / UCCI 可执行文件
+- **内置 + 外置引擎**：默认内置自研纯 Rust 开源引擎 `xiangqix-engine`（`--builtin-engine` 子进程）实现开箱即用；安装包不捆绑第三方二进制，桌面端同时提供第三方官方页面外链（如 Pikafish 官网 / GitHub Releases），支持直接导入本地 `.7z` / `.zip` 引擎压缩包或手动指定 UCI / UCCI 可执行文件并可随时切回内置引擎
 - **安装包**：Windows NSIS + macOS dmg（`.app`）+ Linux deb/AppImage
 - **许可**：壳 MIT OR Apache-2.0；护城河非代码资产适用 `XiangqiX-Asset-1.0`；见根目录 `LICENSE*` / `NOTICE` / `ASSET-LICENSE.md`
 

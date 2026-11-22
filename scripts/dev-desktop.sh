@@ -44,10 +44,8 @@ if ENG="$(find_engine)"; then
     echo "==> NNUE candidate: $NNUE_HINT"
   fi
 else
-  echo "!! 未找到可执行引擎。"
-  echo "   请设置: export XIANGQIX_ENGINE=/path/to/Pikafish"
-  echo "   并将 NNUE 放到引擎旁或 engines/*.nnue（不入库）。"
-  echo "   仍将启动 Tauri；无引擎时 UI 回退模拟分析。"
+  echo "==> 未配置外部引擎，将默认使用内置「象棋X 引擎 (xiangqix-engine)」开箱分析。"
+  echo "   如需使用外部 UCI/UCCI 引擎，可设置 XIANGQIX_ENGINE=/path/to/engine，或在应用「引擎设置」中切换。"
 fi
 
 cd "$ROOT/apps/desktop"

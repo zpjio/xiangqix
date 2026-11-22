@@ -14,12 +14,13 @@
 - 训练工具链仅允许 MIT（YOLOv9-t）/ Apache-2.0（YOLOX）实现，**禁止使用 AGPL 框架**（如 Ultralytics）导出随 XiangqiX 分发的权重
 - **象棋X / XiangqiX / xiangqix.com** 商标保留（Apache-2.0 第 6 条），详见 `NOTICE`
 
-## 引擎（终用户）
+## 引擎（内置 + 终用户外部引擎）
 
-- **安装包不捆绑且不内置自动下载** Pikafish / NNUE，亦不在运行时修补或重签第三方二进制
-- 桌面端仅提供指向第三方官方页面（如 `https://www.pikafish.com` / GitHub Releases）的外链，用户可自行获取官方发布压缩包（`.7z` / `.zip`）后在客户端内直接导入配置，或手动选择本地 UCI / UCCI 引擎可执行文件
+- **内置默认引擎**：`xiangqix` 内置独立自研纯 Rust 开源引擎 [`xiangqix-engine`](https://github.com/zpjio/xiangqix-engine)（双许可 `MIT OR Apache-2.0`，清洁室实现，零第三方权重依赖），开箱即用
+- **安装包不捆绑且不内置自动下载**第三方引擎（如 Pikafish / NNUE），亦不在运行时修补或重签第三方二进制
+- 桌面端在设置中保留指向第三方官方页面（如 `https://www.pikafish.com` / GitHub Releases）的外链，用户可自行获取官方发布压缩包（`.7z` / `.zip`）后在客户端内直接导入配置，或手动选择本地 UCI / UCCI 引擎可执行文件（也可随时一键切回内置引擎）
 - 第三方许可注意：Pikafish 引擎源码适用 **GPL-3.0**，而官方 `pikafish.nnue` 神经网络权重适用其单独的非商业许可条款；终端用户自行从官方渠道下载供个人使用，象棋X 不再分发或镜像托管第三方权重/二进制
-- 若日后安装包内捆绑开源引擎：须附 GPLv3 **源码要约**（source offer）、对应商业权重授权（如含 NNUE）及版本钉扎
+- 若日后安装包内捆绑开源第三方引擎：须附 GPLv3 **源码要约**（source offer）、对应商业权重授权（如含 NNUE）及版本钉扎
 - 不分发第三方商业象棋软件的二进制或预置方案包
 
 ## 商标与素材

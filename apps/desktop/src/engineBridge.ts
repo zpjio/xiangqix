@@ -54,12 +54,15 @@ export async function startEngine(): Promise<string> {
   return invoke<string>("engine_start");
 }
 
+export const BUILTIN_ENGINE_PATH = "builtin://xiangqix-engine";
+
 export type EngineConfigDto = {
   path?: string | null;
   workingDir?: string | null;
   evalFile?: string | null;
   resolved?: string | null;
   available: boolean;
+  isBuiltin?: boolean;
   /** UCI/UCCI `id name` captured after the host handshake; null before first analysis. */
   engineName?: string | null;
   protocol?: string;
@@ -68,6 +71,7 @@ export type EngineConfigDto = {
 
 /** 常见开源引擎的规范别名（界面紧凑显示用；第三方商业引擎保留其自身报告名称或文件名）。 */
 const ENGINE_NAME_ALIASES: Array<[RegExp, string]> = [
+  [/xiangqix[- ]?engine/i, '象棋X 内置引擎'],
   [/pikafish/i, 'Pikafish'],
   [/fairy[- ]?stockfish/i, 'Fairy-Stockfish'],
   [/stockfish/i, 'Stockfish'],
@@ -112,6 +116,10 @@ export async function setEngineConfig(opts: {
       protocol: opts.protocol || null,
     },
   });
+}
+
+export async function useBuiltinEngine(): Promise<EngineConfigDto> {
+  return invoke<EngineConfigDto>("engine_use_builtin");
 }
 
 export async function getSecondaryEngineConfig(): Promise<EngineConfigDto | null> {

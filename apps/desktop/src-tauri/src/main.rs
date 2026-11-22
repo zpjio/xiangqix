@@ -41,6 +41,11 @@ fn apply_linux_webkit_workarounds() {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--builtin-engine")) {
+        xiangqix_engine::uci::run_stdio();
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     apply_linux_webkit_workarounds();
 

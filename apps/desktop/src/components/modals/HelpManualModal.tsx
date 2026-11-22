@@ -77,12 +77,12 @@ interface FaqItem {
 const FAQ_ITEMS: FaqItem[] = [
   {
     id: 'faq-engine',
-    question: '点了「开始分析」没反应，或提示未配置引擎怎么办？',
+    question: '打开就能直接用 AI 吗？想换成更强的外部引擎怎么办？',
     answer:
-      '为了让安装包保持轻量与许可清晰，象棋X 不内置或自动下载第三方 AI 引擎。请在右上角「设置」中点击「前往 Pikafish 官网」下载官方压缩包（.7z / .zip），再用「导入压缩包」或「选择本地引擎」完成配置（第三方引擎需遵守其官方许可协议）；装好后完全离线使用，不会用模拟结果顶替分析。',
-    keywords: '引擎 皮卡鱼 pikafish 没反应 未配置 下载 导入 安装 ai 离线',
+      '可以开箱即用。象棋X 已内置自主研发的开源纯 Rust 象棋引擎 xiangqix-engine，装好软件即可直接拆棋、复盘和人机练棋。如果你需要更高强度的外部 UCI / UCCI 引擎，可在右上角「设置」中点击「前往 Pikafish 官网」下载官方压缩包（.7z / .zip），再用「导入压缩包」或「更换…」随时切换，也可一键切回内置引擎。',
+    keywords: '引擎 内置引擎 xiangqix-engine 皮卡鱼 pikafish 更换 下载 导入 安装 ai 离线',
     actionType: 'settings',
-    actionLabel: '前往配置引擎',
+    actionLabel: '前往引擎设置',
   },
   {
     id: 'faq-score',
@@ -152,9 +152,9 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-engine-install',
     tab: 'quickstart',
     tabLabel: '快速上手',
-    title: '1 分钟配置本地 AI 引擎（支持 .7z / .zip 压缩包导入）',
-    summary: '安装包不捆绑引擎，在设置中前往官网获取官方压缩包后一键导入，或直接指定本机已有的 UCI / UCCI 引擎。',
-    keywords: '引擎 安装 导入 压缩包 官网 pikafish ai 配置 设置',
+    title: '开箱即用的内置引擎与外部引擎替换',
+    summary: '软件已内置开源自研引擎 xiangqix-engine 开箱即用；资深用户也可在设置中导入外部引擎压缩包（.7z / .zip）或本地 UCI / UCCI 可执行文件。',
+    keywords: '引擎 内置 xiangqix-engine 安装 导入 压缩包 官网 pikafish ai 配置 设置',
     actionType: 'settings',
     actionLabel: '去配置引擎',
   },
@@ -542,10 +542,10 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <CheckCircle2 className="w-4 h-4 text-[var(--xq-accent-jade)] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-semibold xq-text-primary">
-                      AI 引擎已就绪（{engineLabel || 'Pikafish'}）
+                      AI 引擎已就绪（{engineLabel || '象棋X 内置引擎'}）
                     </div>
                     <p className="text-xs xq-text-secondary">
-                      现在已经可以直接在「拆棋复盘」里开启实时分析、生成复盘报告，或在「实战对弈」中和电脑下棋。
+                      内置自研开源引擎（xiangqix-engine）已就绪，可直接拆棋分析、生成复盘报告或在「实战对弈」中和电脑下棋；如需切换外部引擎，可随时打开引擎设置。
                     </p>
                   </div>
                 </div>
@@ -594,10 +594,9 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   </button>
                 </div>
                 <p className="text-xs xq-text-secondary">
-                  为了让软件保持轻量与许可清晰，安装包不捆绑或自动下载第三方引擎。你可在设置中点击前往官方页面自行获取开源引擎（如
+                  象棋X 已内置自主研发的开源引擎（<strong className="xq-text-primary font-medium">xiangqix-engine</strong>），开箱即用、完全离线；你也可以在设置中前往第三方官网自行下载开源引擎（如
                   <strong className="xq-text-primary font-medium"> Pikafish</strong>
-                  ）压缩包，再通过「导入压缩包（.7z / .zip）」或「选择本地引擎」完成配置，配置后即可
-                  <strong className="xq-text-primary font-medium">完全离线使用</strong>。
+                  ）压缩包，通过「导入压缩包（.7z / .zip）」或「选择本地引擎」切换使用。
                 </p>
               </div>
             )}

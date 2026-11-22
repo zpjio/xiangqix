@@ -10,9 +10,17 @@ use xq_cloudbook::{query_board_at, CloudQueryResult, DEFAULT_CLOUD_ADDR};
 use xq_pgn::Game;
 use xq_rules::{Move, Position, START_FEN};
 use xq_uci_host_desktop::{
-    engine_dir, resolve_engine, EngineConfig, EngineControl, EngineHost, EngineProtocol,
+    engine_dir, resolve_default_engine, EngineConfig, EngineControl, EngineHost, EngineProtocol,
 };
 use xq_uci_wire::{EngineLine, EngineOption, Score, ScoreBound};
+
+pub const BUILTIN_ENGINE_ID: &str = "builtin://xiangqix-engine";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedEngine {
+    Builtin,
+    External(PathBuf),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotId {
@@ -57,6 +65,7 @@ pub struct EngineSlot {
     /// Bumped to cancel in-flight stream loops.
     pub stream_gen: AtomicU64,
     pub program: Mutex<Option<PathBuf>>,
+    pub explicit_builtin: AtomicBool,
     pub working_dir: Mutex<Option<PathBuf>>,
     pub eval_file: Mutex<Option<String>>,
     pub protocol_pref: Mutex<Option<EngineProtocol>>,
@@ -72,6 +81,7 @@ impl EngineSlot {
             ctrl: Mutex::new(None),
             stream_gen: AtomicU64::new(0),
             program: Mutex::new(None),
+            explicit_builtin: AtomicBool::new(false),
             working_dir: Mutex::new(None),
             eval_file: Mutex::new(None),
             protocol_pref: Mutex::new(None),
@@ -88,15 +98,24 @@ impl EngineSlot {
             .filter(|p| p.exists())
     }
 
-    fn resolve_program(&self) -> Result<PathBuf, String> {
+    pub(crate) fn resolve_target(&self) -> Result<ResolvedEngine, String> {
+        if self.explicit_builtin.load(Ordering::SeqCst) {
+            return Ok(ResolvedEngine::Builtin);
+        }
         let explicit = self.configured_program();
         match self.slot {
-            SlotId::Primary => resolve_engine(explicit.as_deref()).ok_or_else(|| {
-                "未找到引擎。请在「配置引擎」中选择可执行文件，或设置 XIANGQIX_ENGINE。".to_string()
-            }),
-            SlotId::Secondary => explicit.ok_or_else(|| {
-                "未配置第二引擎。请在设置中选择本机可执行文件，不会自动下载。".to_string()
-            }),
+            SlotId::Primary => {
+                if let Some(p) = explicit {
+                    Ok(ResolvedEngine::External(p))
+                } else if let Some(p) = resolve_default_engine() {
+                    Ok(ResolvedEngine::External(p))
+                } else {
+                    Ok(ResolvedEngine::Builtin)
+                }
+            }
+            SlotId::Secondary => explicit
+                .map(ResolvedEngine::External)
+                .ok_or_else(|| "未配置第二引擎。请在设置中选择本机可执行文件。".to_string()),
         }
     }
 
@@ -246,6 +265,7 @@ impl EngineState {
         let trimmed = args.path.trim();
         if trimmed.is_empty() {
             slot.shutdown();
+            slot.explicit_builtin.store(false, Ordering::SeqCst);
             *slot.program.lock().map_err(|e| e.to_string())? = None;
             *slot.working_dir.lock().map_err(|e| e.to_string())? = None;
             *slot.eval_file.lock().map_err(|e| e.to_string())? = None;
@@ -255,6 +275,18 @@ impl EngineState {
             }
             *slot.engine_name.lock().map_err(|e| e.to_string())? = None;
             *slot.detected_protocol.lock().map_err(|e| e.to_string())? = None;
+            return read_slot_config_dto(slot);
+        }
+        if trimmed == BUILTIN_ENGINE_ID {
+            slot.shutdown();
+            slot.explicit_builtin.store(true, Ordering::SeqCst);
+            *slot.program.lock().map_err(|e| e.to_string())? = None;
+            *slot.working_dir.lock().map_err(|e| e.to_string())? = None;
+            *slot.eval_file.lock().map_err(|e| e.to_string())? = None;
+            *slot.protocol_pref.lock().map_err(|e| e.to_string())? = Some(EngineProtocol::Uci);
+            *slot.engine_name.lock().map_err(|e| e.to_string())? =
+                Some(xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
+            *slot.detected_protocol.lock().map_err(|e| e.to_string())? = Some(EngineProtocol::Uci);
             return read_slot_config_dto(slot);
         }
         let path = PathBuf::from(trimmed);
@@ -270,6 +302,7 @@ impl EngineState {
         } else {
             *slot.protocol_pref.lock().map_err(|e| e.to_string())?
         };
+        slot.explicit_builtin.store(false, Ordering::SeqCst);
         *slot.program.lock().map_err(|e| e.to_string())? = Some(path.clone());
         *slot.working_dir.lock().map_err(|e| e.to_string())? = args
             .working_dir
@@ -336,13 +369,65 @@ fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_c
     }
 }
 
+pub(crate) fn build_engine_config(
+    target: &ResolvedEngine,
+    work_override: Option<PathBuf>,
+    proto_pref: Option<EngineProtocol>,
+) -> Result<EngineConfig, String> {
+    match target {
+        ResolvedEngine::Builtin => {
+            let exe = std::env::current_exe().map_err(|e| format!("无法定位内置引擎路径：{e}"))?;
+            let mut cfg = EngineConfig::new(exe);
+            cfg.args = vec!["--builtin-engine".to_string()];
+            cfg.working_dir = work_override
+                .filter(|p| p.is_dir())
+                .or_else(|| Some(engine_dir(&cfg.program)));
+            cfg.protocol_preference = Some(EngineProtocol::Uci);
+            Ok(cfg)
+        }
+        ResolvedEngine::External(program) => {
+            let mut cfg = EngineConfig::new(program.clone());
+            cfg.working_dir = Some(
+                work_override
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| engine_dir(program)),
+            );
+            cfg.protocol_preference = proto_pref;
+            Ok(cfg)
+        }
+    }
+}
+
+pub(crate) fn resolve_primary_engine_config(state: &EngineState) -> Result<EngineConfig, String> {
+    let target = state.primary.resolve_target()?;
+    let work = state
+        .primary
+        .working_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let proto_pref = *state
+        .primary
+        .protocol_pref
+        .lock()
+        .map_err(|e| e.to_string())?;
+    let mut cfg = build_engine_config(&target, work, proto_pref)?;
+    cfg.auto_restart = true;
+    Ok(cfg)
+}
+
 fn read_slot_config_dto(slot: &EngineSlot) -> Result<EngineConfigDto, String> {
-    let path = slot
+    let target_opt = slot.resolve_target().ok();
+    let is_builtin = matches!(target_opt, Some(ResolvedEngine::Builtin));
+    let mut path = slot
         .program
         .lock()
         .map_err(|e| e.to_string())?
         .as_ref()
         .map(|p| p.display().to_string());
+    if is_builtin && path.is_none() {
+        path = Some(BUILTIN_ENGINE_ID.to_string());
+    }
     let working_dir = slot
         .working_dir
         .lock()
@@ -350,48 +435,50 @@ fn read_slot_config_dto(slot: &EngineSlot) -> Result<EngineConfigDto, String> {
         .as_ref()
         .map(|p| p.display().to_string());
     let eval_file = slot.eval_file.lock().map_err(|e| e.to_string())?.clone();
-    let explicit = slot.configured_program();
-    let resolved = match slot.slot {
-        SlotId::Primary => resolve_engine(explicit.as_deref()).map(|p| p.display().to_string()),
-        SlotId::Secondary => explicit.map(|p| p.display().to_string()),
-    };
+    let resolved = target_opt.as_ref().map(|t| match t {
+        ResolvedEngine::Builtin => BUILTIN_ENGINE_ID.to_string(),
+        ResolvedEngine::External(p) => p.display().to_string(),
+    });
     let available = resolved.is_some();
-    let engine_name = slot.engine_name.lock().map_err(|e| e.to_string())?.clone();
+    let mut engine_name = slot.engine_name.lock().map_err(|e| e.to_string())?.clone();
+    if engine_name.is_none() && is_builtin {
+        engine_name = Some(xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
+    }
     let proto_pref = *slot.protocol_pref.lock().map_err(|e| e.to_string())?;
     let detected = *slot.detected_protocol.lock().map_err(|e| e.to_string())?;
+    let detected_protocol = detected
+        .or(if is_builtin {
+            Some(EngineProtocol::Uci)
+        } else {
+            None
+        })
+        .map(|p| protocol_to_str(p).to_string());
     Ok(EngineConfigDto {
         path,
         working_dir,
         eval_file,
         resolved,
         available,
+        is_builtin,
         engine_name,
         protocol: protocol_pref_str(proto_pref),
-        detected_protocol: detected.map(|p| protocol_to_str(p).to_string()),
+        detected_protocol,
     })
-}
-
-pub(crate) fn configured_program(state: &EngineState) -> Option<PathBuf> {
-    state.primary.configured_program()
 }
 
 fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
     let slot = state.slot(id);
-    let program = slot.resolve_program()?;
-    let work = slot
-        .working_dir
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| engine_dir(&program));
+    let target = slot.resolve_target()?;
+    let work = slot.working_dir.lock().map_err(|e| e.to_string())?.clone();
     let eval = slot.eval_file.lock().map_err(|e| e.to_string())?.clone();
     let proto_pref = *slot.protocol_pref.lock().map_err(|e| e.to_string())?;
     let alloc = state.current_allocation()?;
 
-    let mut cfg = EngineConfig::new(program.clone());
-    cfg.working_dir = Some(work);
-    cfg.protocol_preference = proto_pref;
+    let cfg = build_engine_config(&target, work, proto_pref)?;
+    let desc = match &target {
+        ResolvedEngine::Builtin => BUILTIN_ENGINE_ID.to_string(),
+        ResolvedEngine::External(p) => p.display().to_string(),
+    };
 
     slot.stream_gen.fetch_add(1, Ordering::SeqCst);
     stop_ctrl(&slot.ctrl);
@@ -405,9 +492,11 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
     }
 
     let mut host = EngineHost::start(cfg).map_err(|e| e.to_string())?;
-    if let Some(ef) = eval {
-        if !ef.is_empty() {
-            let _ = host.set_option("EvalFile", &ef);
+    if matches!(target, ResolvedEngine::External(_)) {
+        if let Some(ef) = eval {
+            if !ef.is_empty() {
+                let _ = host.set_option("EvalFile", &ef);
+            }
         }
     }
     if let Some(t) = alloc.threads {
@@ -425,11 +514,7 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
     *slot.engine_name.lock().map_err(|e| e.to_string())? = engine_name;
     *slot.detected_protocol.lock().map_err(|e| e.to_string())? = Some(detected);
     state.last_was_split.store(alloc.is_split, Ordering::SeqCst);
-    Ok(format!(
-        "started {} ({})",
-        program.display(),
-        protocol_to_str(detected)
-    ))
+    Ok(format!("started {desc} ({})", protocol_to_str(detected)))
 }
 
 fn ensure_slot(state: &EngineState, id: SlotId) -> Result<(), String> {
@@ -569,6 +654,7 @@ pub struct EngineConfigDto {
     pub eval_file: Option<String>,
     pub resolved: Option<String>,
     pub available: bool,
+    pub is_builtin: bool,
     /// UCI/UCCI `id name` captured after the host started; None before first analysis.
     pub engine_name: Option<String>,
     pub protocol: String,
@@ -666,11 +752,31 @@ fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto
 
 #[tauri::command]
 pub fn engine_status(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
-    let explicit = configured_program(&state);
-    match resolve_engine(explicit.as_deref()) {
-        Some(p) => Ok(format!("engine={}", p.display())),
-        None => Err("未找到引擎。请配置引擎路径或设置 XIANGQIX_ENGINE。".into()),
+    match state.primary.resolve_target() {
+        Ok(ResolvedEngine::Builtin) => Ok(format!("engine={BUILTIN_ENGINE_ID}")),
+        Ok(ResolvedEngine::External(p)) => Ok(format!("engine={}", p.display())),
+        Err(e) => Err(e),
     }
+}
+
+#[tauri::command]
+pub async fn engine_use_builtin(
+    state: State<'_, Arc<EngineState>>,
+) -> Result<EngineConfigDto, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc.configure_slot_sync(
+            SlotId::Primary,
+            EngineConfigArgs {
+                path: BUILTIN_ENGINE_ID.to_string(),
+                working_dir: None,
+                eval_file: None,
+                protocol: Some("uci".to_string()),
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("切换至内置引擎失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1699,5 +1805,93 @@ mod tests {
         assert_eq!(lines[0].nps, Some(140000));
         assert_eq!(lines[1].multipv, 2);
         assert_eq!(lines[1].bestmove, "b0c2");
+    }
+
+    #[test]
+    fn builtin_engine_default_and_switch_work_cleanly() {
+        let state = EngineState::default();
+        let dto = read_slot_config_dto(&state.primary).unwrap();
+        assert!(dto.available);
+        assert!(dto.is_builtin);
+        assert_eq!(dto.resolved.as_deref(), Some(BUILTIN_ENGINE_ID));
+        assert_eq!(dto.detected_protocol.as_deref(), Some("uci"));
+
+        let tmp =
+            std::env::temp_dir().join(format!("xiangqix_fake_ext_engine_{}", std::process::id()));
+        std::fs::write(&tmp, b"stub").unwrap();
+        let ext_dto = state
+            .configure_slot_sync(
+                SlotId::Primary,
+                EngineConfigArgs {
+                    path: tmp.display().to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: None,
+                },
+            )
+            .unwrap();
+        assert!(!ext_dto.is_builtin);
+        assert_eq!(
+            ext_dto.resolved.as_deref(),
+            Some(tmp.to_string_lossy().as_ref())
+        );
+
+        let back_dto = state
+            .configure_slot_sync(
+                SlotId::Primary,
+                EngineConfigArgs {
+                    path: BUILTIN_ENGINE_ID.to_string(),
+                    working_dir: None,
+                    eval_file: None,
+                    protocol: Some("uci".to_string()),
+                },
+            )
+            .unwrap();
+        assert!(back_dto.is_builtin);
+        assert_eq!(back_dto.resolved.as_deref(), Some(BUILTIN_ENGINE_ID));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn engine_movegen_matches_xq_rules_golden_oracle() {
+        use xiangqix_engine::movegen::{generate_legal, MoveList};
+        use xiangqix_engine::Position as EnginePos;
+
+        let mut fens = vec![
+            START_FEN.to_string(),
+            // Flying general + pinned pieces + cannon screens + knight legs + elephant eyes
+            "4k4/4a4/4b4/4n4/4c4/4R4/9/9/9/4K4 w - - 0 1".to_string(),
+            "r1bakab1r/9/1cn2nc2/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/RNBAKABR1 b - - 1 2".to_string(),
+            "2bak4/4a4/4b4/p3R3p/9/2N6/P3P3P/4C4/4A4/2BAK4 w - - 0 15".to_string(),
+            // Cross-river pawns (rank 4 and rank 5 asymmetry) & double checks
+            "3k5/4a4/4b4/1C2n4/2p1P4/2P1p4/9/4N4/4R4/4K4 w - - 0 1".to_string(),
+            "3k5/4a4/4b4/1C2n4/2p1P4/2P1p4/9/4N4/4R4/4K4 b - - 0 1".to_string(),
+        ];
+
+        for line in include_str!("../../../../fixtures/fens.txt").lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                fens.push(trimmed.to_string());
+            }
+        }
+
+        for fen in fens {
+            let oracle = Position::from_fen(&fen).expect("oracle fen");
+            let mut oracle_moves: Vec<String> = oracle
+                .legal_moves()
+                .into_iter()
+                .map(|m| m.to_uci())
+                .collect();
+            oracle_moves.sort();
+
+            let mut eng_pos = EnginePos::from_fen(&fen).expect("engine fen");
+            let mut eng_list = MoveList::new();
+            generate_legal(&mut eng_pos, &mut eng_list);
+            let mut eng_moves: Vec<String> =
+                eng_list.as_slice().iter().map(|m| m.to_uci()).collect();
+            eng_moves.sort();
+
+            assert_eq!(eng_moves, oracle_moves, "parity mismatch on FEN: {fen}");
+        }
     }
 }

@@ -42,6 +42,7 @@ export interface EngineSettingsModalProps {
   installProgress: number;
   engineLabel?: string;
   engineFullName?: string;
+  engineIsBuiltin?: boolean;
   installProgressMessage?: string;
   threads?: string;
   hashMb?: string;
@@ -79,7 +80,8 @@ export interface EngineSettingsModalProps {
   onImportEngineArchive: () => void;
   onOpenEngineOfficialPage?: (source?: 'official' | 'github') => void;
   onPickLocalEngine: () => void;
-  onResetEngineMissing: () => void;
+  onUseBuiltinEngine?: () => void;
+  onResetEngineMissing?: () => void;
   onToggleCompareMode?: () => void;
   onChangeThreads?: (value: string) => void;
   onChangeHashMb?: (value: string) => void;
@@ -117,8 +119,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   engineDepth,
   engineStatus,
   installProgress,
-  engineLabel = '本地 UCI/UCCI 引擎',
+  engineLabel = '象棋X 内置引擎',
   engineFullName = '',
+  engineIsBuiltin = false,
   installProgressMessage,
   threads = '',
   hashMb = '',
@@ -156,7 +159,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onImportEngineArchive,
   onOpenEngineOfficialPage,
   onPickLocalEngine,
-  onResetEngineMissing,
+  onUseBuiltinEngine,
+  onResetEngineMissing: _onResetEngineMissing,
   onToggleCompareMode,
   onChangeThreads,
   onChangeHashMb,
@@ -269,6 +273,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-[var(--xq-accent-jade)] text-[#F4EFE2] shrink-0">
                 主擎
               </span>
+              {engineStatus === 'ready' && (
+                <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
+                  {engineIsBuiltin ? '内置' : '外部'}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap shrink-0">
@@ -293,20 +302,39 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 <>
                   <button
                     type="button"
+                    onClick={onImportEngineArchive}
+                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>导入压缩包</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={onPickLocalEngine}
                     className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                   >
                     <FolderOpen className="w-3 h-3" />
                     <span>更换…</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={onResetEngineMissing}
-                    title="不删除本机文件，仅将状态标记为未安装（调试用）"
-                    className="px-2 py-0.5 rounded text-xs xq-text-muted hover:xq-text-primary hover:bg-[var(--xq-bg-hover)] cursor-pointer"
-                  >
-                    标记未安装
-                  </button>
+                  {onOpenEngineOfficialPage && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenEngineOfficialPage('official')}
+                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>前往 Pikafish 官网</span>
+                    </button>
+                  )}
+                  {!engineIsBuiltin && onUseBuiltinEngine && (
+                    <button
+                      type="button"
+                      onClick={onUseBuiltinEngine}
+                      className="px-2 py-0.5 rounded text-xs text-[var(--xq-accent-jade)] hover:underline cursor-pointer"
+                    >
+                      切回内置引擎
+                    </button>
+                  )}
                 </>
               ) : (
                 <>

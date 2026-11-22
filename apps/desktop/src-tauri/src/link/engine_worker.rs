@@ -1,14 +1,13 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use xq_link_core::{EngineEvent, Input, SearchReq};
-use xq_uci_host_desktop::{resolve_engine, EngineConfig, EngineHost};
+use xq_uci_host_desktop::EngineHost;
 use xq_uci_wire::{EngineLine, Score};
 
-use crate::engine_cmd::EngineState;
+use crate::engine_cmd::{resolve_primary_engine_config, EngineState};
 
 pub enum EngineWorkerMsg {
     Search(SearchReq),
@@ -188,29 +187,7 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
             return Ok(());
         }
     }
-    let explicit: Option<PathBuf> = engine_state
-        .primary
-        .program
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .filter(|p| p.exists());
-    let program = resolve_engine(explicit.as_deref()).ok_or_else(|| {
-        "未配置可用象棋引擎（请在设置中导入引擎压缩包或选择本地 UCI/UCCI 可执行文件）".to_string()
-    })?;
-    let working_dir = engine_state
-        .primary
-        .working_dir
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .or_else(|| program.parent().map(PathBuf::from));
-    let protocol_preference = engine_state
-        .primary
-        .protocol_pref
-        .lock()
-        .ok()
-        .and_then(|g| *g);
+    let cfg = resolve_primary_engine_config(engine_state)?;
     let eval_file = engine_state
         .primary
         .eval_file
@@ -218,11 +195,6 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .ok()
         .and_then(|g| g.clone());
     let budget = engine_state.budget.lock().ok().map(|b| b.clone());
-
-    let mut cfg = EngineConfig::new(program);
-    cfg.working_dir = working_dir;
-    cfg.protocol_preference = protocol_preference;
-    cfg.auto_restart = true;
 
     let mut started = EngineHost::start(cfg).map_err(|e| format!("启动连线专用引擎失败：{e}"))?;
     if let Some(ef) = eval_file {
