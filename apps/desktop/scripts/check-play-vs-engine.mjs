@@ -6,12 +6,12 @@
  */
 
 const PLAY_DIFFICULTIES = [
-  { id: "beginner", label: "入门", thinktype: 1, thinkdepth: 2, movetimeMs: 200 },
-  { id: "novice", label: "新手", thinktype: 1, thinkdepth: 4, movetimeMs: 400 },
-  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 8, movetimeMs: 1000 },
-  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 12, movetimeMs: 2000 },
-  { id: "expert", label: "专业", thinktype: 0, thinkdepth: 16, movetimeMs: 4000 },
-  { id: "master", label: "大师", thinktype: 0, thinkdepth: 20, movetimeMs: 8000 },
+  { id: "beginner", label: "入门", thinktype: 1, thinkdepth: 2, movetimeMs: 200, skillLevel: 3, ownBook: true, bookVariety: 80 },
+  { id: "novice", label: "新手", thinktype: 1, thinkdepth: 3, movetimeMs: 400, skillLevel: 6, ownBook: true, bookVariety: 70 },
+  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 8, movetimeMs: 800, skillLevel: 20, ownBook: true, bookVariety: 60 },
+  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 12, movetimeMs: 2500, skillLevel: 20, ownBook: true, bookVariety: 55 },
+  { id: "expert", label: "专业", thinktype: 0, thinkdepth: 18, movetimeMs: 5000, skillLevel: 20, ownBook: true, bookVariety: 50 },
+  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: true, bookVariety: 40 },
 ];
 
 function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
@@ -22,12 +22,37 @@ function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
 
 const errors = [];
 const ids = new Set();
+let prevSkill = -1;
+let prevDepth = -1;
+let prevMovetime = -1;
 for (const d of PLAY_DIFFICULTIES) {
   if (ids.has(d.id)) errors.push(`duplicate ${d.id}`);
   ids.add(d.id);
   if (d.thinktype !== 0 && d.thinktype !== 1) errors.push(`${d.id} thinktype`);
   if (d.thinktype === 1 && d.thinkdepth < 1) errors.push(`${d.id} depth`);
   if (d.thinktype === 0 && d.movetimeMs < 50) errors.push(`${d.id} movetime`);
+  if (!Number.isInteger(d.skillLevel) || d.skillLevel < 0 || d.skillLevel > 20) {
+    errors.push(`${d.id} skillLevel`);
+  }
+  if (typeof d.ownBook !== "boolean") errors.push(`${d.id} ownBook`);
+  if (!Number.isInteger(d.bookVariety) || d.bookVariety < 0 || d.bookVariety > 100) {
+    errors.push(`${d.id} bookVariety`);
+  }
+  if (d.skillLevel < prevSkill) errors.push(`${d.id} skillLevel not non-decreasing`);
+  if (!d.ownBook) errors.push(`${d.id} play tiers should enable OwnBook`);
+  if (d.thinktype === 1) {
+    if (d.thinkdepth < prevDepth) errors.push(`${d.id} depth not non-decreasing`);
+    prevDepth = d.thinkdepth;
+  } else if (d.movetimeMs < prevMovetime) {
+    errors.push(`${d.id} movetime not non-decreasing`);
+  } else {
+    prevMovetime = d.movetimeMs;
+  }
+  prevSkill = d.skillLevel;
+}
+const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
+if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22) {
+  errors.push("master must be Skill Level 20 with depth >= 22");
 }
 
 const tb = [

@@ -252,6 +252,11 @@ export async function engineBestMove(opts: {
   thinktimeSec?: number;
   thinkdepth?: number;
   movetimeMs?: number;
+  skillLevel?: number;
+  ownBook?: boolean;
+  bookVariety?: number;
+  /** Reset engine hash (`ucinewgame`) before this search. */
+  newGame?: boolean;
 }): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const result = await analyzeFen({
@@ -261,6 +266,10 @@ export async function engineBestMove(opts: {
     thinktimeSec: opts.thinktimeSec ?? 1,
     thinkdepth: opts.thinkdepth ?? 12,
     movetimeMs: opts.movetimeMs ?? 800,
+    skillLevel: opts.skillLevel,
+    ownBook: opts.ownBook,
+    bookVariety: opts.bookVariety,
+    newGame: opts.newGame,
     ponder: false,
   });
   return result.bestmove || result.lines[0]?.bestmove || null;

@@ -1,6 +1,11 @@
 /**
  * Human vs engine (人机对弈) — difficulty presets and pure helpers.
- * Maps named levels onto existing AnalyzeOpts (movetime / depth).
+ * Maps named levels onto AnalyzeOpts (movetime / depth) + UCI Skill Level
+ * + OwnBook / BookVariety for opening repertoire variety.
+ *
+ * Skill Level < 20 enables the engine's deliberate weaker-move picker and depth
+ * cap; 20 is full strength. OwnBook uses the built-in classical repertoire with
+ * weighted random picks while still in book.
  */
 
 import type { Side } from "./fen";
@@ -23,6 +28,12 @@ export type PlayDifficulty = {
   thinktimeSec: number;
   thinkdepth: number;
   movetimeMs: number;
+  /** UCI `Skill Level` 0..=20 (20 = full strength). */
+  skillLevel: number;
+  /** Enable built-in UCI OwnBook for opening variety. */
+  ownBook: boolean;
+  /** UCI `BookVariety` 0..=100 (0 = always top-weight book move). */
+  bookVariety: number;
 };
 
 export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
@@ -33,14 +44,20 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     thinkdepth: 2,
     thinktimeSec: 1,
     movetimeMs: 200,
+    skillLevel: 3,
+    ownBook: true,
+    bookVariety: 80,
   },
   {
     id: "novice",
     label: "新手",
     thinktype: 1,
-    thinkdepth: 4,
+    thinkdepth: 3,
     thinktimeSec: 1,
     movetimeMs: 400,
+    skillLevel: 6,
+    ownBook: true,
+    bookVariety: 70,
   },
   {
     id: "amateur",
@@ -48,7 +65,11 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     thinktype: 0,
     thinkdepth: 8,
     thinktimeSec: 1,
-    movetimeMs: 1000,
+    movetimeMs: 800,
+    // Full skill: short think only — no deliberate weaker-move noise.
+    skillLevel: 20,
+    ownBook: true,
+    bookVariety: 60,
   },
   {
     id: "advanced",
@@ -56,23 +77,36 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     thinktype: 0,
     thinkdepth: 12,
     thinktimeSec: 2,
-    movetimeMs: 2000,
+    movetimeMs: 2500,
+    skillLevel: 20,
+    ownBook: true,
+    bookVariety: 55,
   },
   {
     id: "expert",
     label: "专业",
     thinktype: 0,
-    thinkdepth: 16,
-    thinktimeSec: 4,
-    movetimeMs: 4000,
+    thinkdepth: 18,
+    thinktimeSec: 5,
+    movetimeMs: 5000,
+    // Full skill; strength gap vs master is search budget only.
+    skillLevel: 20,
+    ownBook: true,
+    bookVariety: 50,
   },
   {
     id: "master",
     label: "大师",
-    thinktype: 0,
-    thinkdepth: 20,
-    thinktimeSec: 8,
+    // Depth mode: returns as soon as depth is reached (opening won't idle on a
+    // fixed long movetime clock). Host timeout scales with thinkdepth.
+    thinktype: 1,
+    thinkdepth: 24,
+    thinktimeSec: 45,
     movetimeMs: 8000,
+    skillLevel: 20,
+    // Still use book for repertoire variety; lower variety favors stronger lines.
+    ownBook: true,
+    bookVariety: 40,
   },
 ] as const;
 
@@ -127,6 +161,9 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
   thinktimeSec: number;
   thinkdepth: number;
   movetimeMs: number;
+  skillLevel: number;
+  ownBook: boolean;
+  bookVariety: number;
 } {
   const d = difficultyById(id);
   return {
@@ -136,6 +173,9 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
     thinktimeSec: d.thinktimeSec,
     thinkdepth: d.thinkdepth,
     movetimeMs: d.movetimeMs,
+    skillLevel: d.skillLevel,
+    ownBook: d.ownBook,
+    bookVariety: d.bookVariety,
   };
 }
 
@@ -162,6 +202,9 @@ export function takebackPlyCount(opts: {
 export function validatePlayDifficultyTable(): string[] {
   const errors: string[] = [];
   const ids = new Set<string>();
+  let prevSkill = -1;
+  let prevDepth = -1;
+  let prevMovetime = -1;
   for (const d of PLAY_DIFFICULTIES) {
     if (ids.has(d.id)) errors.push(`duplicate id ${d.id}`);
     ids.add(d.id);
@@ -175,6 +218,38 @@ export function validatePlayDifficultyTable(): string[] {
     if (d.thinktype === 0 && d.movetimeMs < 50) {
       errors.push(`${d.id}: movetime too small`);
     }
+    if (!Number.isInteger(d.skillLevel) || d.skillLevel < 0 || d.skillLevel > 20) {
+      errors.push(`${d.id}: skillLevel must be 0..=20`);
+    }
+    if (!Number.isInteger(d.bookVariety) || d.bookVariety < 0 || d.bookVariety > 100) {
+      errors.push(`${d.id}: bookVariety must be 0..=100`);
+    }
+    if (typeof d.ownBook !== "boolean") {
+      errors.push(`${d.id}: ownBook must be boolean`);
+    }
+    if (d.skillLevel < prevSkill) {
+      errors.push(`${d.id}: skillLevel must be non-decreasing down the table`);
+    }
+    if (d.thinktype === 1) {
+      if (d.thinkdepth < prevDepth) {
+        errors.push(`${d.id}: depth must be non-decreasing among depth tiers`);
+      }
+      prevDepth = d.thinkdepth;
+    } else if (d.movetimeMs < prevMovetime) {
+      errors.push(`${d.id}: movetime must be non-decreasing among timed tiers`);
+    } else {
+      prevMovetime = d.movetimeMs;
+    }
+    prevSkill = d.skillLevel;
+  }
+  const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
+  if (
+    !master ||
+    master.skillLevel !== 20 ||
+    master.thinktype !== 1 ||
+    master.thinkdepth < 22
+  ) {
+    errors.push("master must be Skill Level 20 with depth >= 22");
   }
   if (!ids.has(DEFAULT_PLAY_DIFFICULTY)) {
     errors.push("DEFAULT_PLAY_DIFFICULTY missing from table");

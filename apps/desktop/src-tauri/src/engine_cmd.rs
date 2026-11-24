@@ -483,6 +483,35 @@ fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_c
     }
 }
 
+/// Apply UCI Skill Level. Missing/None restores 20 so play weakness cannot leak.
+fn apply_skill_level(host: &mut EngineHost, skill_level: Option<u32>) -> Result<(), String> {
+    let level = skill_level.unwrap_or(20).min(20);
+    host.set_option_if_changed("Skill Level", &level.to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Apply UCI OwnBook / BookVariety. Missing OwnBook → false so analysis stays pure search.
+fn apply_own_book(
+    host: &mut EngineHost,
+    own_book: Option<bool>,
+    book_variety: Option<u32>,
+) -> Result<(), String> {
+    let enabled = own_book.unwrap_or(false);
+    host.set_option_if_changed("OwnBook", if enabled { "true" } else { "false" })
+        .map_err(|e| e.to_string())?;
+    if enabled {
+        let variety = book_variety.unwrap_or(50).min(100);
+        host.set_option_if_changed("BookVariety", &variety.to_string())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Host wait budget: always above movetime, with headroom for drain / bestmove latency.
+fn search_timeout_for_movetime(movetime_ms: u64) -> Duration {
+    Duration::from_millis(movetime_ms.saturating_add(20_000).max(30_000))
+}
+
 pub(crate) fn build_engine_config(
     target: &ResolvedEngine,
     work_override: Option<PathBuf>,
@@ -728,6 +757,16 @@ pub struct AnalyzeOpts {
     pub thinktype: Option<u8>,
     pub thinktime_sec: Option<u64>,
     pub thinkdepth: Option<u32>,
+    /// UCI `Skill Level` (0..=20). Omit / None → restore full strength (20) so
+    /// play-vs-engine weakness never leaks into analysis streams.
+    #[serde(default)]
+    pub skill_level: Option<u32>,
+    /// UCI `OwnBook`. Omit / None → false so analysis / review stay pure search.
+    #[serde(default)]
+    pub own_book: Option<bool>,
+    /// UCI `BookVariety` (0..=100). Used when `own_book` is true.
+    #[serde(default)]
+    pub book_variety: Option<u32>,
     /// Explicitly reset hash table (`ucinewgame`/`uccinewgame`) before this search.
     #[serde(default)]
     pub new_game: bool,
@@ -1233,6 +1272,9 @@ fn start_slot_stream(
             host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
+        // Streams are analysis / peek — full strength, no opening book.
+        apply_skill_level(host, None)?;
+        apply_own_book(host, None, None)?;
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
         let thinktype = opts.thinktype.unwrap_or(2);
@@ -1318,13 +1360,20 @@ pub async fn engine_analyze(
             host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
+        apply_skill_level(host, opts.skill_level)?;
+        apply_own_book(host, opts.own_book, opts.book_variety)?;
         if opts.new_game {
             host.new_game().map_err(|e| e.to_string())?;
         }
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
 
-        let timeout = Duration::from_secs(30);
+        // Depth searches use thinktime_sec as host wait budget (not a forced think pad).
+        let timeout = if thinktype == 1 {
+            Duration::from_secs(thinktime.max(30))
+        } else {
+            search_timeout_for_movetime(movetime)
+        };
         let (bm, infos) = if thinktype == 1 {
             host.go_thinktype(1, thinktime, thinkdepth, timeout)
                 .map_err(|e| e.to_string())?
@@ -1703,13 +1752,20 @@ fn analyze_fen_blocking(
         host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
             .map_err(|e| e.to_string())?;
     }
+    // Game-review one-shots always run at full strength without opening book.
+    apply_skill_level(host, None)?;
+    apply_own_book(host, None, None)?;
     if opts.new_game {
         host.new_game().map_err(|e| e.to_string())?;
     }
     host.position_fen(&opts.fen, &[])
         .map_err(|e| e.to_string())?;
 
-    let timeout = Duration::from_secs(30);
+    let timeout = if thinktype == 1 {
+        Duration::from_secs(30)
+    } else {
+        search_timeout_for_movetime(movetime)
+    };
     let (bm, infos) = if thinktype == 1 {
         host.go_thinktype(1, thinktime, thinkdepth, timeout)
             .map_err(|e| e.to_string())?
@@ -1850,7 +1906,7 @@ pub async fn cloud_query(fen: String, addr: Option<String>) -> Result<CloudQuery
 /// UCI/UCCI thinktype help for AnalyzeOpts parity.
 #[tauri::command]
 pub fn parity_thinktype_help() -> String {
-    "AnalyzeOpts.thinktype: 0=movetime (thinktime_sec / movetime_ms), 1=depth (thinkdepth), ponder → setoption Ponder, hashfull from info; thinktype=2 → go infinite stream. MultiPV via AnalyzeOpts.multipv.".into()
+    "AnalyzeOpts.thinktype: 0=movetime (thinktime_sec / movetime_ms), 1=depth (thinkdepth), ponder → setoption Ponder, skill_level → setoption Skill Level (default 20), own_book/book_variety → OwnBook (default false), hashfull from info; thinktype=2 → go infinite stream. MultiPV via AnalyzeOpts.multipv.".into()
 }
 
 #[cfg(test)]

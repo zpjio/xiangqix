@@ -28,7 +28,7 @@
 - `UCI_Elo`、人格 Bot、辅助徽章分级
 - 真实 ponder 跟走（`go ponder`）
 - 移动端与小程序对弈（独立仓库开发）、引擎联赛
-- 前端模拟选招（`playBotEngine`）与开局热度随机：应手必须来自真实引擎
+- 前端模拟选招（`playBotEngine`）：应手必须来自真实引擎（开局变化走引擎 `OwnBook`，不在前端抽签）
 
 对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为初级 / 中级 / 高级 / 大师，对应 `scholar` / `strategist` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。
 
@@ -42,14 +42,16 @@
 
 ## 难度映射
 
-侧栏四档 → `PLAY_DIFFICULTIES`（`playVsEngine.ts`）→ `AnalyzeOpts`，不引入新协议：
+侧栏四档 → `PLAY_DIFFICULTIES`（`playVsEngine.ts`）→ `AnalyzeOpts`（movetime/depth + UCI `Skill Level`）：
 
-| 侧栏档位 | `skillTier` | 预设 | thinktype | 参数 |
-|----------|-------------|------|-----------|------|
-| 初级 | `scholar` | `beginner` | depth | 2 |
-| 中级 | `strategist` | `amateur` | movetime | 1s |
-| 高级 | `grandmaster` | `expert` | movetime | 4s |
-| 大师 | `deity` | `master` | movetime | 8s |
+| 侧栏档位 | `skillTier` | 预设 | Skill Level | OwnBook / Variety | thinktype | 参数 |
+|----------|-------------|------|-------------|-------------------|-----------|------|
+| 初级 | `scholar` | `beginner` | 3 | on / 80 | depth | 2 |
+| 中级 | `strategist` | `amateur` | 20 | on / 60 | movetime | 0.8s |
+| 高级 | `grandmaster` | `expert` | 20 | on / 50 | movetime | 5s |
+| 大师 | `deity` | `master` | 20 | on / 40 | depth | 24 |
+
+仅初级使用 `Skill Level < 20` 的故意漏招；中级及以上满棋力，只靠搜索预算拉开。人机开启引擎内置 `OwnBook`（加权随机经典开局）；分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。大师用深度搜索（算完即回）；宿主深度超时取 `thinktime_sec`（大师 45s）。
 
 预设表里另有 `novice` / `advanced` 两档，当前侧栏不走；映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
 

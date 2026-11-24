@@ -268,6 +268,12 @@ export async function analyzeFen(opts: {
   thinktype?: number;
   thinktimeSec?: number;
   thinkdepth?: number;
+  /** UCI Skill Level 0..=20; omit to restore full strength (20). */
+  skillLevel?: number;
+  /** UCI OwnBook; omit/false keeps pure search (analysis default). */
+  ownBook?: boolean;
+  /** UCI BookVariety 0..=100 when ownBook is enabled. */
+  bookVariety?: number;
   newGame?: boolean;
 }): Promise<AnalysisResult> {
   const raw = await invoke<{
@@ -294,6 +300,9 @@ export async function analyzeFen(opts: {
       thinktype: opts.thinktype ?? 0,
       thinktime_sec: opts.thinktimeSec ?? 1,
       thinkdepth: opts.thinkdepth ?? 12,
+      skill_level: opts.skillLevel,
+      own_book: opts.ownBook,
+      book_variety: opts.bookVariety,
       new_game: opts.newGame ?? false,
     },
   });

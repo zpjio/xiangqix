@@ -78,8 +78,8 @@ import {
 import { usePlayClockAndArchive } from './usePlayClockAndArchive';
 import { useSetupController } from './useSetupController';
 
-/** 人机对弈：引擎回着后至少留一点可读间隔，再播 FLIP 滑移 */
-const BOT_REPLY_MIN_PAD_MS = 280;
+/** 人机对弈：引擎回着过快时至少留一点可读间隔，再播 FLIP 滑移 */
+const BOT_REPLY_MIN_PAD_MS = 300;
 
 export interface UseBoardGameplayParams {
   workspace: WorkspaceMode;
@@ -707,6 +707,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     ) => {
       cancelActiveGameReview();
       cancelBotThinking();
+      // Best-effort early reset; AI-first races are also covered by newGame on ply-0 search.
       void engineNewGame();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -811,6 +812,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             thinktimeSec: diffOpts.thinktimeSec,
             thinkdepth: diffOpts.thinkdepth,
             movetimeMs: diffOpts.movetimeMs,
+            skillLevel: diffOpts.skillLevel,
+            ownBook: diffOpts.ownBook,
+            bookVariety: diffOpts.bookVariety,
+            // AI 先手时 start 里的 void engineNewGame 可能尚未完成；ply 0 搜索前强制复位 TT。
+            newGame: afterPly === 0,
           });
           if (gen !== botSearchGenRef.current) return;
           const parsed = best ? parseUciMove(best) : null;

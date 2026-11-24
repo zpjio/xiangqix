@@ -43,4 +43,4 @@
 
 ## 对弈与整局复盘
 
-详见 [play-vs-engine.md](./play-vs-engine.md)、[game-review.md](./game-review.md)。对弈入口为工作空间「实战对弈」；难度映射仍走 UCI movetime/depth，应手是本机引擎真实着法（不用前端模拟选招）。终局牌主按钮「转入复盘分析」（`study` 下为「复盘报告」），对弈另有「转入复盘并扫描」直接开整局批处理，重开按钮保留「再来一局 / 新开一局」。旧扫描在切工作台、新局、载入棋谱或主线变更时统一取消。
+详见 [play-vs-engine.md](./play-vs-engine.md)、[game-review.md](./game-review.md)。对弈入口为工作空间「实战对弈」；难度映射走 UCI movetime/depth + `Skill Level` + `OwnBook`，应手是本机引擎真实着法（不用前端模拟选招）。终局牌主按钮「转入复盘分析」（`study` 下为「复盘报告」），对弈另有「转入复盘并扫描」直接开整局批处理，重开按钮保留「再来一局 / 新开一局」。旧扫描在切工作台、新局、载入棋谱或主线变更时统一取消。
