@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -839,6 +839,7 @@ export default function App() {
         cloudSignedIn={Boolean(cloud.status?.signedIn)}
         cloudSyncing={cloud.syncing}
         cloudNickname={cloud.status?.user?.nickname}
+        cloudEmailBound={Boolean(cloud.status?.user?.providers?.includes('email'))}
         hasUpdate={appUpdate.hasUpdate}
         latestVersion={appUpdate.updateInfo?.latest ?? null}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}

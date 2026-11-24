@@ -30,6 +30,7 @@ interface TitlebarProps {
   cloudSignedIn?: boolean;
   cloudSyncing?: boolean;
   cloudNickname?: string;
+  cloudEmailBound?: boolean;
   hasUpdate?: boolean;
   latestVersion?: string | null;
   onChangeWorkspace: (ws: WorkspaceMode) => void;
@@ -48,6 +49,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   cloudSignedIn = false,
   cloudSyncing = false,
   cloudNickname,
+  cloudEmailBound = false,
   hasUpdate = false,
   latestVersion = null,
   onChangeWorkspace,
@@ -200,7 +202,9 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           onClick={() => onOpenModal('account')}
           title={
             cloudSignedIn
-              ? `账号与云同步：${cloudNickname || '已登录'}${cloudSyncing ? '（同步中…）' : ''}`
+              ? cloudEmailBound
+                ? `账号与云同步：${cloudNickname || '已登录'} · 邮箱已绑定${cloudSyncing ? '（同步中…）' : ''}`
+                : `账号与云同步：${cloudNickname || '已登录'} · 建议绑定邮箱，方便换设备找回棋谱${cloudSyncing ? '（同步中…）' : ''}`
               : '登录并跨端同步棋谱（可选）'
           }
           className="relative p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
@@ -210,12 +214,21 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           ) : (
             <Cloud
               className={`w-4 h-4 ${
-                cloudSignedIn ? 'text-[var(--xq-accent-jade)]' : 'opacity-80'
+                cloudSignedIn
+                  ? cloudEmailBound
+                    ? 'text-[var(--xq-accent-jade)]'
+                    : 'text-[var(--xq-accent-amber)]'
+                  : 'opacity-80'
               }`}
             />
           )}
           {cloudSignedIn && !cloudSyncing && (
-            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)]" />
+            <span
+              className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-1 ring-[var(--xq-bg-canvas)] ${
+                cloudEmailBound ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
+              }`}
+              aria-hidden="true"
+            />
           )}
         </button>
 

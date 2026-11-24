@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  cloudEmailBind,
   cloudEmailSend,
   cloudEmailVerify,
   cloudFetchMeta,
@@ -238,6 +239,16 @@ export function useCloudSyncController({
     [refreshAccountDetails, syncNow],
   );
 
+  const bindEmail = useCallback(
+    async (email: string, code: string) => {
+      setError(null);
+      const profile = await cloudEmailBind(email, code);
+      await refreshAccountDetails();
+      return profile;
+    },
+    [refreshAccountDetails],
+  );
+
   const revokeDevice = useCallback(
     async (sessionId: string) => {
       setError(null);
@@ -325,6 +336,7 @@ export function useCloudSyncController({
     pollQr,
     sendEmailOtp,
     verifyEmailOtp,
+    bindEmail,
     loadDevices,
     revokeDevice,
     redeemCode,

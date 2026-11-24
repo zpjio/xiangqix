@@ -576,6 +576,19 @@ pub struct EmailVerifyRequest {
     pub agreed_legal_version: Option<String>,
 }
 
+/// Email binding request for an already authenticated user.
+///
+/// Distinct from `EmailVerifyRequest`: binding attaches an email identity to an
+/// existing account and never issues a new session. Sending the code reuses
+/// `POST /v1/auth/email/send`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EmailBindRequest {
+    pub email: String,
+    pub code: String,
+}
+
 /// Phone SMS OTP send request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

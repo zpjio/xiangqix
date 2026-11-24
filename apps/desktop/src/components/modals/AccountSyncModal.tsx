@@ -5,7 +5,6 @@ import {
   Laptop,
   LogOut,
   Mail,
-  QrCode,
   RefreshCw,
   Server,
   Smartphone,
@@ -65,19 +64,25 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   const { status, meta, devices, loading, syncing, error, lastReport } = cloud;
   const signedIn = Boolean(status?.signedIn && status.user);
 
-  const [loginTab, setLoginTab] = useState<'qr' | 'email'>('qr');
   const [agreedLegal, setAgreedLegal] = useState(false);
 
   // QR login state
   const [qrTicket, setQrTicket] = useState<CloudQrTicket | null>(null);
   const [qrStateText, setQrStateText] = useState<'idle' | 'loading' | 'pending' | 'scanned' | 'expired' | 'rejected' | 'error'>('idle');
   const [qrNotice, setQrNotice] = useState<string | null>(null);
+  // Seconds remaining before the current QR ticket expires; drives the countdown + auto refresh.
+  const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
+  // Guard so the auto-refresh timer fires at most once per ticket.
+  const autoRefreshFiredRef = React.useRef<string | null>(null);
 
-  // Email OTP state
+  // Email binding state (binding only — email login is no longer offered)
+  const [showBindEmail, setShowBindEmail] = useState(false);
   const [email, setEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [cooldown, setCooldown] = useState(0);
   const [sendingOtp, setSendingOtp] = useState(false);
+  const [binding, setBinding] = useState(false);
+  const [bindSuccess, setBindSuccess] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   // Server URL advanced config
@@ -120,8 +125,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     setQrStateText('loading');
     setQrNotice(null);
     setLocalError(null);
+    setQrSecondsLeft(0);
     try {
       const ticket = await cloud.createQr();
+      autoRefreshFiredRef.current = null;
+      const remaining = Math.max(0, Math.floor((ticket.expiresAt - Date.now()) / 1000));
+      setQrSecondsLeft(remaining);
       setQrTicket(ticket);
       setQrStateText('pending');
     } catch (e) {
@@ -133,16 +142,16 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   };
 
   useEffect(() => {
-    if (signedIn || loginTab !== 'qr' || !cloud.isTauri || !agreedLegal) return;
+    if (signedIn || !cloud.isTauri || !agreedLegal) return;
     if (meta && !meta.features.qrWeappLoginEnabled) return;
     if (qrStateText === 'idle') {
       void startQrFlow();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, loginTab, cloud.isTauri, agreedLegal, meta?.features.qrWeappLoginEnabled]);
+  }, [signedIn, cloud.isTauri, agreedLegal, meta?.features.qrWeappLoginEnabled]);
 
   useEffect(() => {
-    if (signedIn || loginTab !== 'qr' || !qrTicket) return;
+    if (signedIn || !qrTicket) return;
     if (qrStateText !== 'pending' && qrStateText !== 'scanned') return;
 
     const timer = window.setInterval(async () => {
@@ -152,6 +161,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
           setQrStateText('scanned');
         } else if (res.status === 'expired') {
           setQrStateText('expired');
+          // Server says expired — renew immediately (guard prevents double refresh
+          // if the countdown effect already fired for this ticket).
+          if (autoRefreshFiredRef.current !== qrTicket.ticketId) {
+            autoRefreshFiredRef.current = qrTicket.ticketId;
+            void startQrFlow();
+          }
         } else if (res.status === 'rejected') {
           setQrStateText('rejected');
         } else if (res.status === 'approved') {
@@ -164,14 +179,30 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [cloud, loginTab, qrStateText, qrTicket, signedIn]);
+  }, [cloud, qrStateText, qrTicket, signedIn]);
+
+  // Countdown + auto-refresh: renew the QR shortly before it expires so the user
+  // never sees a stale code. Only auto-renew while `pending` (nobody scanned yet);
+  // once `scanned`, keep the ticket so the phone-side confirmation is not interrupted.
+  useEffect(() => {
+    if (signedIn || !qrTicket || qrStateText !== 'pending') return;
+    const tick = () => {
+      const left = Math.max(0, Math.floor((qrTicket.expiresAt - Date.now()) / 1000));
+      setQrSecondsLeft(left);
+      // Renew 15s before expiry, once per ticket.
+      if (left <= 15 && autoRefreshFiredRef.current !== qrTicket.ticketId) {
+        autoRefreshFiredRef.current = qrTicket.ticketId;
+        void startQrFlow();
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qrTicket?.ticketId, qrStateText, signedIn]);
 
   const handleSendOtp = async () => {
     setLocalError(null);
-    if (!agreedLegal) {
-      setLocalError('请先勾选同意《用户协议》与《隐私政策》');
-      return;
-    }
     if (!email.trim().includes('@')) {
       setLocalError('请输入有效的邮箱地址');
       return;
@@ -187,22 +218,34 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     }
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
+  const handleBindEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
-    if (!agreedLegal) {
-      setLocalError('请先勾选同意《用户协议》与《隐私政策》');
+    setBindSuccess(null);
+    if (!email.trim().includes('@')) {
+      setLocalError('请输入有效的邮箱地址');
       return;
     }
     if (!otpCode.trim()) {
       setLocalError('请输入邮箱收到的验证码');
       return;
     }
+    const wasBound = Boolean(status?.user?.providers?.includes('email'));
+    const boundEmail = email.trim();
+    setBinding(true);
     try {
-      await cloud.verifyEmailOtp(email.trim(), otpCode.trim(), LEGAL_VERSION);
+      await cloud.bindEmail(boundEmail, otpCode.trim());
       setOtpCode('');
+      setShowBindEmail(false);
+      setBindSuccess(
+        wasBound
+          ? `已将找回邮箱更换为 ${boundEmail}，旧邮箱不再关联当前账号。`
+          : `已绑定 ${boundEmail}，今后换设备或微信变动都能用邮箱验证码找回账号。`,
+      );
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBinding(false);
     }
   };
 
@@ -237,6 +280,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   };
 
   const displayError = localError || error;
+  const hasEmail = Boolean(status?.user?.providers?.includes('email'));
   const maxGames = status?.entitlements?.features.maxSyncedGames ?? 200;
   const usedGames = status?.entitlements?.usage.syncedGames ?? 0;
   const maxDevices = status?.entitlements?.features.maxDevices ?? 3;
@@ -285,7 +329,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
             <section className="p-4 rounded-xl border xq-border xq-elevated flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-semibold xq-text-primary">{status.user.nickname}</div>
-                <div className="text-xs xq-text-muted mt-0.5">
+                <div className="text-[0.8125rem] xq-text-muted mt-0.5">
                   上次同步：{formatTimeMs(status.lastSyncAt)} · 待上传变更 {status.dirtyCount} 条
                 </div>
               </div>
@@ -300,6 +344,115 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   <span>{syncing ? '同步中…' : '立即同步'}</span>
                 </button>
               </div>
+            </section>
+
+            <section
+              className={`p-3.5 rounded-xl border space-y-2 ${
+                hasEmail ? 'xq-border xq-elevated' : 'border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold xq-text-primary">
+                    <Mail
+                      className={`w-4 h-4 shrink-0 ${
+                        hasEmail ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-amber)]'
+                      }`}
+                    />
+                    {hasEmail ? '邮箱已绑定' : '建议绑定常用邮箱'}
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                        hasEmail
+                          ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                          : 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+                      }`}
+                    >
+                      {hasEmail ? '已保护' : '待完成'}
+                    </span>
+                  </div>
+                  <div className="text-[0.8125rem] xq-text-secondary mt-1 leading-relaxed">
+                    {hasEmail
+                      ? '已绑定邮箱，换设备或微信变动时可用邮箱验证码找回账号；邮箱不再使用可随时换绑。'
+                      : '为了更完整地享受云服务、方便日后更换设备或找回云端棋谱，建议绑定您的常用邮箱。'}
+                  </div>
+                </div>
+                {!showBindEmail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail('');
+                      setOtpCode('');
+                      setShowBindEmail(true);
+                      setBindSuccess(null);
+                      setLocalError(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-md text-[0.8125rem] font-medium whitespace-nowrap cursor-pointer ${
+                      hasEmail ? 'xq-btn-secondary' : 'xq-btn-primary'
+                    }`}
+                  >
+                    {hasEmail ? '换绑邮箱' : '去绑定'}
+                  </button>
+                )}
+              </div>
+
+              {showBindEmail && hasEmail && (
+                <div className="text-[11px] xq-text-muted">
+                  换绑后旧邮箱将不再关联当前账号，请填写新的常用邮箱。
+                </div>
+              )}
+
+              {bindSuccess && (
+                <div className="text-[0.8125rem] text-[var(--xq-accent-jade)] leading-relaxed">{bindSuccess}</div>
+              )}
+
+              {showBindEmail && (
+                <form onSubmit={handleBindEmail} className="space-y-2 pt-1">
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="flex-1 px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      disabled={sendingOtp || cooldown > 0 || !email.trim()}
+                      onClick={() => void handleSendOtp()}
+                      className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      {cooldown > 0 ? `${cooldown}s 后重发` : sendingOtp ? '发送中…' : '获取验证码'}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    placeholder="请输入邮箱收到的验证码"
+                    className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
+                    required
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={binding}
+                      className="px-3 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {binding ? '提交中…' : hasEmail ? '确认换绑' : '确认绑定'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBindEmail(false)}
+                      className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              )}
             </section>
 
             {lastReport && (
@@ -444,153 +597,66 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
           </>
         ) : (
           <>
-            <div className="p-3.5 rounded-xl border xq-border xq-elevated text-xs xq-text-secondary leading-relaxed">
+            <div className="p-3.5 rounded-xl border xq-border xq-elevated text-sm xq-text-secondary leading-relaxed">
               象棋X 的所有本地棋盘、引擎分析、整局复盘与本地棋谱库均可<strong className="xq-text-primary">永久离线免费使用</strong>。
               登录账号后可在电脑端与手机端间增量同步自存棋谱、专题夹、收藏与错题卡（免费版含 200 局云同步 / 3 台设备）。
             </div>
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginTab('qr');
-                  setLocalError(null);
-                }}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                  loginTab === 'qr' ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>微信扫码登录</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginTab('email');
-                  setLocalError(null);
-                }}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                  loginTab === 'email' ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>邮箱验证码登录</span>
-              </button>
+            <div className="p-4 rounded-xl border xq-border xq-elevated flex flex-col items-center text-center space-y-3">
+              {!agreedLegal ? (
+                <div className="py-6 px-3 space-y-2 max-w-md">
+                  <div className="text-[0.8125rem] xq-text-secondary leading-relaxed">
+                    请先阅读并勾选下方《用户协议》与《隐私政策》，即可生成微信扫码登录小程序码。
+                  </div>
+                </div>
+              ) : qrStateText === 'loading' ? (
+                <div className="h-44 w-44 flex items-center justify-center text-[0.8125rem] xq-text-muted">
+                  正在生成小程序码…
+                </div>
+              ) : qrTicket && qrStateText !== 'error' ? (
+                <>
+                  <div className="p-2 rounded-lg bg-white">
+                    <img
+                      src={qrTicket.qrImageUrl}
+                      alt="微信扫码登录小程序码"
+                      className="w-40 h-40 object-contain"
+                    />
+                  </div>
+                  <div className="text-[0.8125rem] xq-text-secondary leading-relaxed">
+                    {qrStateText === 'scanned'
+                      ? '已扫码，请在手机微信小程序上确认登录…'
+                      : qrStateText === 'expired'
+                        ? '小程序码已过期，正在自动刷新…'
+                        : qrStateText === 'rejected'
+                          ? '手机端已取消本次登录'
+                          : `请使用微信扫描上方「象棋X」小程序码完成登录（${qrSecondsLeft}s 后自动刷新）`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void startQrFlow()}
+                    className="px-3 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>立即刷新二维码</span>
+                  </button>
+                </>
+              ) : (
+                <div className="py-6 px-3 space-y-2.5 max-w-md">
+                  <div className="text-[0.8125rem] xq-text-secondary leading-relaxed">
+                    {qrNotice || '微信小程序扫码暂未就绪，请稍后重试。'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void startQrFlow()}
+                    className="px-3 py-1 rounded-md xq-btn-secondary text-[0.8125rem] cursor-pointer"
+                  >
+                    重试扫码
+                  </button>
+                </div>
+              )}
             </div>
 
-            {loginTab === 'qr' ? (
-              <div className="p-4 rounded-xl border xq-border xq-elevated flex flex-col items-center text-center space-y-3">
-                {!agreedLegal ? (
-                  <div className="py-6 px-3 space-y-2 max-w-md">
-                    <div className="text-xs xq-text-secondary">
-                      请先阅读并勾选下方《用户协议》与《隐私政策》，即可生成微信扫码登录小程序码。
-                    </div>
-                  </div>
-                ) : qrStateText === 'loading' ? (
-                  <div className="h-44 w-44 flex items-center justify-center text-xs xq-text-muted">
-                    正在生成小程序码…
-                  </div>
-                ) : qrTicket && qrStateText !== 'error' ? (
-                  <>
-                    <div className="p-2 rounded-lg bg-white">
-                      <img
-                        src={qrTicket.qrImageUrl}
-                        alt="微信扫码登录小程序码"
-                        className="w-40 h-40 object-contain"
-                      />
-                    </div>
-                    <div className="text-xs xq-text-secondary">
-                      {qrStateText === 'scanned'
-                        ? '已扫码，请在手机微信小程序上确认登录…'
-                        : qrStateText === 'expired'
-                          ? '小程序码已过期，请点击刷新'
-                          : qrStateText === 'rejected'
-                            ? '手机端已取消本次登录'
-                            : '请使用微信扫描上方「象棋X」小程序码完成登录'}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void startQrFlow()}
-                      className="px-3 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>刷新二维码</span>
-                    </button>
-                  </>
-                ) : (
-                  <div className="py-6 px-3 space-y-2.5 max-w-md">
-                    <div className="text-xs xq-text-secondary">
-                      {qrNotice || '微信小程序扫码暂未就绪，请切换到「邮箱验证码登录」或稍后再试。'}
-                    </div>
-                    <div className="flex items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void startQrFlow()}
-                        className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
-                      >
-                        重试扫码
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLoginTab('email')}
-                        className="px-3 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
-                      >
-                        使用邮箱验证码
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <form
-                onSubmit={handleVerifyOtp}
-                className="p-4 rounded-xl border xq-border xq-elevated space-y-3"
-              >
-                <div className="space-y-1">
-                  <label className="block text-xs xq-text-secondary">邮箱地址</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@example.com"
-                      className="flex-1 px-3 py-1.5 rounded-md border xq-border bg-transparent text-xs xq-text-primary outline-none"
-                      required
-                    />
-                    <button
-                      type="button"
-                      disabled={sendingOtp || cooldown > 0 || !email.trim()}
-                      onClick={() => void handleSendOtp()}
-                      className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      {cooldown > 0 ? `${cooldown}s 后重发` : sendingOtp ? '发送中…' : '获取验证码'}
-                    </button>
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs xq-text-secondary">6 位验证码</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={8}
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder="请输入邮箱收到的验证码"
-                    className="w-full px-3 py-1.5 rounded-md border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-2 rounded-md xq-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50"
-                >
-                  {loading ? '正在验证…' : '登录并启用云同步'}
-                </button>
-              </form>
-            )}
-
-            <label className="flex items-start gap-2 text-xs xq-text-muted cursor-pointer select-none">
+            <label className="flex items-start gap-2 text-[0.8125rem] xq-text-muted cursor-pointer select-none leading-relaxed">
               <input
                 type="checkbox"
                 checked={agreedLegal}

@@ -160,6 +160,11 @@ export async function cloudEmailSend(email: string): Promise<CloudOtpSendResult>
   return await invoke<CloudOtpSendResult>('cloud_email_send', { email });
 }
 
+/** Bind an email to the signed-in account (no new session is issued). */
+export async function cloudEmailBind(email: string, code: string): Promise<CloudUserProfile> {
+  return await invoke<CloudUserProfile>('cloud_email_bind', { email, code });
+}
+
 export async function cloudEmailVerify(
   email: string,
   code: string,

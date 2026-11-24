@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
-    AuthResponse, DevicesResponse, EmailSendRequest, EmailVerifyRequest, EntitlementsResponse,
+    AuthResponse, DevicesResponse, EmailBindRequest, EmailSendRequest, EmailVerifyRequest, EntitlementsResponse,
     LogoutRequest, MetaResponse, MutationOp, Platform, ProblemDetails, PullResponse, PushRequest,
     PushResponse, QrTicketCreateRequest, QrTicketCreateResponse, QrTicketPollResponse,
     QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair, UserProfile,
@@ -834,6 +834,37 @@ pub async fn cloud_email_verify(
                 .map_err(|e| e.message)?;
         persist_auth_session(&app, &games_state, &cloud_state, &auth)?;
         build_status_snapshot(&app, &games_state, &cloud_state)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+/// Bind an email address to the signed-in account. Does not issue a new session.
+#[tauri::command]
+pub async fn cloud_email_bind(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    email: String,
+    code: String,
+) -> Result<xq_sync_proto::UserProfile, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let req = EmailBindRequest {
+            email: normalize_and_validate_email(&email)?,
+            code: normalize_otp_code(&code)?,
+        };
+        authorized_json(ctx, Method::POST, "/v1/me/email/bind", Some(&req))
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?

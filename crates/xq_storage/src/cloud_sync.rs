@@ -251,11 +251,18 @@ impl StorageDb {
     }
 
     /// Resets cloud sync cursors & server versions while keeping all local library data intact.
+    ///
+    /// Preserves `cloud.api_base` so a custom gateway survives account switches /
+    /// sync-state resets (everything else under `cloud_%` is wiped).
     pub fn cloud_clear_sync_state(&self) -> Result<(), String> {
         self.with_savepoint("sp_cloud_clear_sync_state", || {
+            let api_base = self.get_sync_meta("cloud.api_base")?;
             self.conn
                 .execute("DELETE FROM sync_meta WHERE key LIKE 'cloud_%'", [])
                 .map_err(|e| e.to_string())?;
+            if let Some(base) = api_base.filter(|v| !v.trim().is_empty()) {
+                self.set_sync_meta("cloud.api_base", &base)?;
+            }
             for sql in [
                 "UPDATE folders SET server_version = 0, sync_dirty = 1, sync_error = ''",
                 "UPDATE games SET server_version = 0, sync_dirty = 1, sync_error = '' WHERE source = 'library'",
