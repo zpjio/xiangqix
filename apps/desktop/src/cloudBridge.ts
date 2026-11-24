@@ -41,6 +41,7 @@ export interface CloudMetaFeatures {
   weappLoginEnabled: boolean;
   qrWeappLoginEnabled: boolean;
   emailLoginEnabled: boolean;
+  emailBindEnabled?: boolean;
   smsLoginEnabled: boolean;
   redeemUiEnabled: boolean;
   cloudBooksEnabled: boolean;
@@ -100,6 +101,8 @@ export interface CloudQrTicket {
 
 export type CloudQrStatus = 'pending' | 'scanned' | 'approved' | 'rejected' | 'expired';
 
+export type AccountLinkStrategy = 'merge' | 'keepOffline';
+
 export interface CloudQrPollResult {
   ticketId: string;
   status: CloudQrStatus;
@@ -108,6 +111,11 @@ export interface CloudQrPollResult {
     user: CloudUserProfile;
     sessionId: string;
   } | null;
+  needsAccountChoice?: boolean;
+  localLibraryCount?: number;
+  dirtyCount?: number;
+  previousUserId?: string | null;
+  isFirstLink?: boolean;
 }
 
 export interface CloudOtpSendResult {
@@ -156,6 +164,16 @@ export async function cloudQrPoll(
   return await invoke<CloudQrPollResult>('cloud_qr_poll', { ticketId, pollSecret });
 }
 
+export async function cloudCompletePendingAuth(
+  strategy: AccountLinkStrategy,
+): Promise<CloudAccountStatus> {
+  return await invoke<CloudAccountStatus>('cloud_complete_pending_auth', { strategy });
+}
+
+export async function cloudCancelPendingAuth(): Promise<void> {
+  await invoke<void>('cloud_cancel_pending_auth');
+}
+
 export async function cloudEmailSend(email: string): Promise<CloudOtpSendResult> {
   return await invoke<CloudOtpSendResult>('cloud_email_send', { email });
 }
@@ -163,18 +181,6 @@ export async function cloudEmailSend(email: string): Promise<CloudOtpSendResult>
 /** Bind an email to the signed-in account (no new session is issued). */
 export async function cloudEmailBind(email: string, code: string): Promise<CloudUserProfile> {
   return await invoke<CloudUserProfile>('cloud_email_bind', { email, code });
-}
-
-export async function cloudEmailVerify(
-  email: string,
-  code: string,
-  agreedLegalVersion?: string,
-): Promise<CloudAccountStatus> {
-  return await invoke<CloudAccountStatus>('cloud_email_verify', {
-    email,
-    code,
-    agreedLegalVersion: agreedLegalVersion ?? null,
-  });
 }
 
 export async function cloudSyncNow(): Promise<CloudSyncRunReport> {

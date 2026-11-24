@@ -3807,6 +3807,15 @@ mod tests {
             db.get_sync_meta("cloud.api_base").unwrap().as_deref(),
             Some("http://127.0.0.1:8080")
         );
+        assert!(db.cloud_count_dirty().unwrap() >= 2);
+
+        // Keep-offline detach must zero versions without leaving pushable dirty rows.
+        db.cloud_prepare_account_switch(false).unwrap();
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+        assert_eq!(
+            db.get_sync_meta("cloud.api_base").unwrap().as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
 
         let _ = std::fs::remove_file(path);
     }

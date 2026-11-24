@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
-    AuthResponse, DevicesResponse, EmailBindRequest, EmailSendRequest, EmailVerifyRequest, EntitlementsResponse,
-    LogoutRequest, MetaResponse, MutationOp, Platform, ProblemDetails, PullResponse, PushRequest,
-    PushResponse, QrTicketCreateRequest, QrTicketCreateResponse, QrTicketPollResponse,
-    QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair, UserProfile,
-    DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
+    AuthResponse, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
+    EntitlementsResponse, LogoutRequest, MetaResponse, MutationOp, Platform,
+    ProblemDetails, PullResponse, PushRequest, PushResponse, QrTicketCreateRequest,
+    QrTicketCreateResponse, QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse,
+    RefreshRequest, TokenPair, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
 };
 
 use crate::games_cmd::{with_db, GamesState};
@@ -33,6 +33,8 @@ const META_USER_ID: &str = "cloud.user_id";
 const META_USER_JSON: &str = "cloud.user_json";
 const META_SESSION_ID: &str = "cloud.session_id";
 const META_LAST_SYNC_AT: &str = "cloud.last_sync_at";
+/// Survives logout so same-account re-login can skip the merge/keep-offline dialog.
+const META_LAST_LINKED_USER_ID: &str = "cloud.last_linked_user_id";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +51,18 @@ struct CloudRuntimeInfo {
     last_error: Option<String>,
     entitlements: Option<EntitlementsResponse>,
     server_meta: Option<MetaResponse>,
+    /// Auth approved by QR (or email verify) but waiting for account-link strategy.
+    pending_auth: Option<AuthResponse>,
+}
+
+/// How to attach local library data when signing into a (possibly new) cloud account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountLinkStrategy {
+    /// Push local library / folders / bookmarks / mistakes into the signed-in account.
+    Merge,
+    /// Keep local entities offline-only; pull the new account's cloud data without pushing.
+    KeepOffline,
 }
 
 #[derive(Clone)]
@@ -90,6 +104,24 @@ pub struct CloudAccountStatusDto {
     pub local_library_count: usize,
     pub syncing: bool,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudQrPollResultDto {
+    pub ticket_id: String,
+    pub status: QrTicketStatus,
+    pub expires_at: i64,
+    /// Present only after the session is fully persisted (no pending choice).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthResponse>,
+    pub needs_account_choice: bool,
+    pub local_library_count: usize,
+    pub dirty_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_user_id: Option<String>,
+    /// True when local library exists but no previous cloud.user_id (first link).
+    pub is_first_link: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -392,6 +424,14 @@ fn clear_local_session_only(
 ) {
     TokenVault::clear(app);
     let _ = with_db(app, games_state, |db| {
+        // Preserve last_linked_user_id across logout for same-account re-login detection.
+        if let Some(uid) = db
+            .get_sync_meta(META_USER_ID)?
+            .filter(|v| !v.trim().is_empty())
+        {
+            db.set_sync_meta(META_LAST_LINKED_USER_ID, &uid)?;
+        }
+        db.delete_sync_meta(META_USER_ID)?;
         db.delete_sync_meta(META_USER_JSON)?;
         db.delete_sync_meta(META_SESSION_ID)?;
         db.delete_sync_meta(META_CURSOR)?;
@@ -400,7 +440,46 @@ fn clear_local_session_only(
     });
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.entitlements = None;
+        rt.pending_auth = None;
     }
+}
+
+struct AccountLinkPreview {
+    needs_choice: bool,
+    is_first_link: bool,
+    local_library_count: usize,
+    dirty_count: usize,
+    previous_user_id: Option<String>,
+}
+
+fn preview_account_link(
+    app: &AppHandle,
+    games_state: &GamesState,
+    new_uid: &str,
+) -> Result<AccountLinkPreview, String> {
+    with_db(app, games_state, |db| {
+        let active_uid = db
+            .get_sync_meta(META_USER_ID)?
+            .filter(|v| !v.trim().is_empty());
+        let last_linked = db
+            .get_sync_meta(META_LAST_LINKED_USER_ID)?
+            .filter(|v| !v.trim().is_empty());
+        let known_uid = active_uid.clone().or(last_linked);
+        let local_library_count = db.cloud_count_local_library_games()?;
+        let dirty_count = db.cloud_count_dirty()?;
+        let same_user = known_uid.as_deref() == Some(new_uid);
+        // True first link: never linked any cloud account on this device.
+        let is_first_link = known_uid.is_none();
+        // Ask only when there is local library data AND this is not the same account.
+        let needs_choice = local_library_count > 0 && !same_user;
+        Ok(AccountLinkPreview {
+            needs_choice,
+            is_first_link,
+            local_library_count,
+            dirty_count,
+            previous_user_id: known_uid.filter(|uid| uid != new_uid),
+        })
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -537,20 +616,34 @@ fn persist_auth_session(
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
     auth: &AuthResponse,
+    strategy: Option<AccountLinkStrategy>,
 ) -> Result<(), String> {
     let new_uid = auth.user.user_id.to_string();
     let user_json = serde_json::to_string(&auth.user).map_err(|e| e.to_string())?;
     let session_id_str = auth.session_id.to_string();
 
     with_db(app, games_state, |db| {
-        let prev_uid = db.get_sync_meta(META_USER_ID)?;
-        if let Some(old_uid) = prev_uid {
-            if !old_uid.is_empty() && old_uid != new_uid {
-                db.cloud_clear_sync_state()?;
-                db.cloud_mark_all_dirty()?;
-            }
+        let active_uid = db
+            .get_sync_meta(META_USER_ID)?
+            .filter(|v| !v.trim().is_empty());
+        let last_linked = db
+            .get_sync_meta(META_LAST_LINKED_USER_ID)?
+            .filter(|v| !v.trim().is_empty());
+        let known_uid = active_uid.clone().or(last_linked);
+        let switching = known_uid.as_deref().is_some_and(|old| old != new_uid);
+        let first_link = known_uid.is_none();
+        if switching || first_link {
+            // Merge only when explicitly chosen (or defaulted on a true account switch).
+            let mark_dirty = match strategy {
+                Some(AccountLinkStrategy::Merge) => true,
+                Some(AccountLinkStrategy::KeepOffline) => false,
+                None if switching => true,
+                None => false,
+            };
+            db.cloud_prepare_account_switch(mark_dirty)?;
         }
         db.set_sync_meta(META_USER_ID, &new_uid)?;
+        db.set_sync_meta(META_LAST_LINKED_USER_ID, &new_uid)?;
         db.set_sync_meta(META_USER_JSON, &user_json)?;
         db.set_sync_meta(META_SESSION_ID, &session_id_str)?;
         Ok(())
@@ -567,8 +660,31 @@ fn persist_auth_session(
 
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.last_error = None;
+        rt.pending_auth = None;
     }
     Ok(())
+}
+
+fn stash_or_persist_auth(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+    auth: &AuthResponse,
+) -> Result<AccountLinkPreview, String> {
+    let new_uid = auth.user.user_id.to_string();
+    let preview = preview_account_link(app, games_state, &new_uid)?;
+    if preview.needs_choice {
+        if let Ok(mut rt) = cloud_state.runtime.lock() {
+            // Idempotent: repeated QR polls while waiting for the user must not churn.
+            if rt.pending_auth.is_none() {
+                rt.pending_auth = Some(auth.clone());
+            }
+        }
+    } else {
+        // Same account re-login, or no local library to decide about.
+        persist_auth_session(app, games_state, cloud_state, auth, None)?;
+    }
+    Ok(preview)
 }
 
 fn resolve_qr_url(api_base: &str, raw_url: &str) -> String {
@@ -750,7 +866,7 @@ pub async fn cloud_qr_poll(
     cloud: State<'_, CloudSyncState>,
     ticket_id: String,
     poll_secret: String,
-) -> Result<QrTicketPollResponse, String> {
+) -> Result<CloudQrPollResultDto, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -770,15 +886,74 @@ pub async fn cloud_qr_poll(
             None,
         )
         .map_err(|e| e.message)?;
+
+        let mut out = CloudQrPollResultDto {
+            ticket_id: resp.ticket_id.to_string(),
+            status: resp.status.clone(),
+            expires_at: resp.expires_at,
+            auth: None,
+            needs_account_choice: false,
+            local_library_count: 0,
+            dirty_count: 0,
+            previous_user_id: None,
+            is_first_link: false,
+        };
+
         if resp.status == QrTicketStatus::Approved {
             if let Some(ref auth) = resp.auth {
-                persist_auth_session(&app, &games_state, &cloud_state, auth)?;
+                let preview = stash_or_persist_auth(&app, &games_state, &cloud_state, auth)?;
+                out.needs_account_choice = preview.needs_choice;
+                out.local_library_count = preview.local_library_count;
+                out.dirty_count = preview.dirty_count;
+                out.previous_user_id = preview.previous_user_id;
+                out.is_first_link = preview.is_first_link;
+                if !preview.needs_choice {
+                    out.auth = Some(auth.clone());
+                }
             }
         }
-        Ok(resp)
+        Ok(out)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+/// Finish a pending QR/email auth after the user picks Merge or KeepOffline.
+#[tauri::command]
+pub async fn cloud_complete_pending_auth(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    strategy: AccountLinkStrategy,
+) -> Result<CloudAccountStatusDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let auth = {
+            let mut rt = cloud_state
+                .runtime
+                .lock()
+                .map_err(|_| "内部状态锁定失败".to_string())?;
+            rt.pending_auth
+                .take()
+                .ok_or_else(|| "没有待确认的登录会话，请重新扫码".to_string())?
+        };
+        persist_auth_session(&app, &games_state, &cloud_state, &auth, Some(strategy))?;
+        build_status_snapshot(&app, &games_state, &cloud_state)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+/// Drop a pending QR auth without signing in (user cancelled the merge/keep dialog).
+#[tauri::command]
+pub async fn cloud_cancel_pending_auth(
+    cloud: State<'_, CloudSyncState>,
+) -> Result<(), String> {
+    if let Ok(mut rt) = cloud.runtime.lock() {
+        rt.pending_auth = None;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -791,49 +966,19 @@ pub async fn cloud_email_send(
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if TokenVault::load(&app).is_none() {
+            return Err("请先登录后再绑定邮箱".to_string());
+        }
         let clean_email = normalize_and_validate_email(&email)?;
         let api_base = load_api_base(&app, &games_state)?;
         let url = format!("{api_base}/v1/auth/email/send");
         let req = EmailSendRequest {
             email: clean_email,
+            purpose: Some(EmailOtpPurpose::Bind),
             captcha_ticket: None,
         };
         send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&req))
             .map_err(|e| e.message)
-    })
-    .await
-    .map_err(|e| format!("任务执行失败：{e}"))?
-}
-
-#[tauri::command]
-pub async fn cloud_email_verify(
-    app: AppHandle,
-    games: State<'_, GamesState>,
-    cloud: State<'_, CloudSyncState>,
-    email: String,
-    code: String,
-    agreed_legal_version: Option<String>,
-) -> Result<CloudAccountStatusDto, String> {
-    let games_state = games.inner().clone();
-    let cloud_state = cloud.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let api_base = load_api_base(&app, &games_state)?;
-        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
-        let req = EmailVerifyRequest {
-            email: normalize_and_validate_email(&email)?,
-            code: normalize_otp_code(&code)?,
-            device_id,
-            device_name: default_device_name(),
-            platform: current_platform(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            agreed_legal_version,
-        };
-        let url = format!("{api_base}/v1/auth/email/verify");
-        let auth: AuthResponse =
-            send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&req))
-                .map_err(|e| e.message)?;
-        persist_auth_session(&app, &games_state, &cloud_state, &auth)?;
-        build_status_snapshot(&app, &games_state, &cloud_state)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?

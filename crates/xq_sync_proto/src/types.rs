@@ -551,12 +551,33 @@ pub struct QrTicketConfirmRequest {
     pub weapp_code: Option<String>,
 }
 
+/// Purpose of an email OTP: login issues a session; bind attaches mailbox ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum EmailOtpPurpose {
+    Login,
+    Bind,
+}
+
+impl EmailOtpPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Bind => "bind",
+        }
+    }
+}
+
 /// Email OTP send request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EmailSendRequest {
     pub email: String,
+    /// When omitted, servers treat the request as `login` for backward compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<EmailOtpPurpose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captcha_ticket: Option<String>,
 }
@@ -579,8 +600,8 @@ pub struct EmailVerifyRequest {
 /// Email binding request for an already authenticated user.
 ///
 /// Distinct from `EmailVerifyRequest`: binding attaches an email identity to an
-/// existing account and never issues a new session. Sending the code reuses
-/// `POST /v1/auth/email/send`.
+/// existing account and never issues a new session. Clients must send the OTP
+/// with `EmailSendRequest.purpose = bind` (`POST /v1/auth/email/send`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -707,6 +728,9 @@ pub struct MetaFeatureFlags {
     pub weapp_login_enabled: bool,
     pub qr_weapp_login_enabled: bool,
     pub email_login_enabled: bool,
+    /// Allows `POST /v1/auth/email/send` with `purpose=bind` and `POST /v1/me/email/bind`.
+    #[serde(default)]
+    pub email_bind_enabled: bool,
     pub sms_login_enabled: bool,
     pub redeem_ui_enabled: bool,
     pub cloud_books_enabled: bool,

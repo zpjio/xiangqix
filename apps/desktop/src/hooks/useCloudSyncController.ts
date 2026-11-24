@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  cloudCancelPendingAuth,
+  cloudCompletePendingAuth,
   cloudEmailBind,
   cloudEmailSend,
-  cloudEmailVerify,
   cloudFetchMeta,
   cloudGetStatus,
   cloudListDevices,
@@ -15,6 +16,7 @@ import {
   cloudSetApiBase,
   cloudSyncNow,
   isCloudDesktopRuntime,
+  type AccountLinkStrategy,
   type CloudAccountStatus,
   type CloudDeviceInfo,
   type CloudOtpSendResult,
@@ -24,6 +26,13 @@ import {
   type CloudServerMeta,
   type CloudSyncRunReport,
 } from '../cloudBridge';
+
+export type PendingAccountChoice = {
+  localLibraryCount: number;
+  dirtyCount: number;
+  isFirstLink: boolean;
+  previousUserId?: string | null;
+};
 
 const NUDGE_DISMISS_KEY = 'xiangqix.cloudNudgeDismissedUntil';
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -61,6 +70,9 @@ export function useCloudSyncController({
   const [error, setError] = useState<string | null>(null);
   const [lastReport, setLastReport] = useState<CloudSyncRunReport | null>(null);
   const [nudgeDismissed, setNudgeDismissed] = useState<boolean>(() => readNudgeDismissed());
+  const [pendingAccountChoice, setPendingAccountChoice] = useState<PendingAccountChoice | null>(
+    null,
+  );
 
   const lastAutoSyncAttemptRef = useRef<number>(0);
 
@@ -205,6 +217,16 @@ export function useCloudSyncController({
     async (ticketId: string, pollSecret: string): Promise<CloudQrPollResult> => {
       const res = await cloudQrPoll(ticketId, pollSecret);
       if (res.status === 'approved') {
+        if (res.needsAccountChoice) {
+          setPendingAccountChoice({
+            localLibraryCount: res.localLibraryCount ?? 0,
+            dirtyCount: res.dirtyCount ?? 0,
+            isFirstLink: Boolean(res.isFirstLink),
+            previousUserId: res.previousUserId,
+          });
+          return res;
+        }
+        setPendingAccountChoice(null);
         await refreshAccountDetails();
         await syncNow(true);
       }
@@ -213,20 +235,21 @@ export function useCloudSyncController({
     [refreshAccountDetails, syncNow],
   );
 
-  const sendEmailOtp = useCallback(async (email: string): Promise<CloudOtpSendResult> => {
-    setError(null);
-    return await cloudEmailSend(email);
-  }, []);
-
-  const verifyEmailOtp = useCallback(
-    async (email: string, code: string, agreedLegalVersion: string): Promise<CloudAccountStatus> => {
+  const completeAccountLink = useCallback(
+    async (strategy: AccountLinkStrategy) => {
       setLoading(true);
       setError(null);
       try {
-        const next = await cloudEmailVerify(email, code, agreedLegalVersion);
+        const next = await cloudCompletePendingAuth(strategy);
         setStatus(next);
+        setPendingAccountChoice(null);
         await refreshAccountDetails();
-        await syncNow(false);
+        await syncNow(true);
+        onStatusMessage?.(
+          strategy === 'merge'
+            ? '已登录：本机棋谱将合并同步到云端账号'
+            : '已登录：本机棋谱保留为离线副本，正在拉取云端数据',
+        );
         return next;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -236,8 +259,24 @@ export function useCloudSyncController({
         setLoading(false);
       }
     },
-    [refreshAccountDetails, syncNow],
+    [onStatusMessage, refreshAccountDetails, syncNow],
   );
+
+  const cancelAccountLink = useCallback(async () => {
+    setError(null);
+    try {
+      await cloudCancelPendingAuth();
+    } catch {
+      // Best-effort clear of in-memory pending auth.
+    }
+    setPendingAccountChoice(null);
+    onStatusMessage?.('已取消登录，本机棋谱未改动');
+  }, [onStatusMessage]);
+
+  const sendEmailOtp = useCallback(async (email: string): Promise<CloudOtpSendResult> => {
+    setError(null);
+    return await cloudEmailSend(email);
+  }, []);
 
   const bindEmail = useCallback(
     async (email: string, code: string) => {
@@ -279,6 +318,7 @@ export function useCloudSyncController({
         await cloudLogout(allDevices);
         setDevices([]);
         setLastReport(null);
+        setPendingAccountChoice(null);
         await refreshStatus();
         onStatusMessage?.('已退出云端账号（本地棋谱保留在本机）');
       } finally {
@@ -328,14 +368,16 @@ export function useCloudSyncController({
     lastReport,
     shouldShowLibraryNudge,
     dismissNudge,
+    pendingAccountChoice,
     refreshStatus,
     refreshMeta,
     refreshAccountDetails,
     syncNow,
     createQr,
     pollQr,
+    completeAccountLink,
+    cancelAccountLink,
     sendEmailOtp,
-    verifyEmailOtp,
     bindEmail,
     loadDevices,
     revokeDevice,

@@ -52,7 +52,7 @@
 1. **账号模型（`users` 1—N `identities`）**
    - 微信小程序一键登录（`wechat_weapp`）：个人主体小程序直接使用 `{appid}:{openid}` 作为 `provider_uid`，无需等待微信开放平台企业认证的 `unionid`。
    - **桌面端 / Web 端微信扫码登录（主力方式）**：桌面端请求服务端生成**小程序码**（`wxacode.getUnlimited`，`scene = ticket_id`）→ 用户用微信扫码进入小程序确认页 → 点击确认授权 → 桌面端长轮询领取同一 `user_id` 的令牌。无需申请开放平台网站应用，同时让桌面用户天然与微信小程序账号同源打通。
-   - **辅助登录**：邮箱验证码（`email`，阿里云邮件推送 DirectMail）作为非微信环境备用；手机号短信验证码（`phone`）接口保留在协议契约中，由 `/v1/meta` 的 `features.smsLoginEnabled` 开关控制是否对前端展示。
+   - **邮箱绑定（找回凭证）**：邮箱验证码（`email`，阿里云邮件推送 DirectMail）用于已登录账号的绑定/换绑（`POST /v1/auth/email/send` 带 `purpose=bind` → `POST /v1/me/email/bind`）。`purpose=login` 与 `/v1/auth/email/verify` 仍保留在契约中，由 `/v1/meta.features.emailLoginEnabled` 门控（默认关闭，禁止用验证码新建空邮箱账号）。手机号短信（`phone`）接口保留在协议中，由 `features.smsLoginEnabled` 控制展示。
    - **平滑升级路径**：后期完成企业主体与微信开放平台绑定后，服务端可将新增的 `wechat_union` 身份无缝关联至原有 `user_id`，客户端零迁移成本。
 
 2. **令牌与合规边界**
@@ -92,8 +92,12 @@
 
 ### 4. 首登合并与账号切换
 
-- 本机已有棋谱时首次登录：默认引导「将本机 N 局棋谱合并至云端账号」，通过 `fingerprint` 自动去重（命中已有云端棋谱时返回 `duplicate` 并重映射本地 `entityId`）。
-- 本地 `sync_meta.cloud_user_id` 绑定当前账号；同一设备切换其他账号登录时，弹窗要求用户二选一：**合并入新账号** 或 **清空/保留仅本地离线副本**。
+- 本机已有棋谱库对局时，扫码登录批准后**先不落库会话**，弹出二选一：
+  - **合并入云端账号**：`cloud_prepare_account_switch(mark_dirty=true)` 后 persist，再 `syncNow`（推本地脏行；`fingerprint` 去重命中返回 `duplicate` 并重映射本地 `entityId`）。
+  - **保留仅本地离线副本**：`cloud_prepare_account_switch(mark_dirty=false)` 后 persist，再 `syncNow`（只拉新账号云端数据，不上传本机棋谱库）。
+- 退出登录清除会话令牌与 `cloud.user_id`，但保留 `cloud.last_linked_user_id`：同一账号再次扫码登录时不弹窗；换账号且本机有棋谱库时才二选一。无本地棋谱库时可无弹窗直接登录。
+- 弹窗提供「取消登录」以丢弃 pending auth，不改动本机棋谱。
+- 移动端同构闸门列为后续工作（当前仍为登录后自动 sync）。
 
 ---
 

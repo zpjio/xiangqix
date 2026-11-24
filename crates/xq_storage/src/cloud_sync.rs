@@ -254,22 +254,46 @@ impl StorageDb {
     ///
     /// Preserves `cloud.api_base` so a custom gateway survives account switches /
     /// sync-state resets (everything else under `cloud_%` is wiped).
+    /// When `mark_dirty` is true (merge into new account), local entities are
+    /// flagged for push; when false (keep offline), versions detach but stay clean.
     pub fn cloud_clear_sync_state(&self) -> Result<(), String> {
-        self.with_savepoint("sp_cloud_clear_sync_state", || {
+        self.cloud_prepare_account_switch(true)
+    }
+
+    /// Detach local entities from a previous cloud identity.
+    ///
+    /// `mark_dirty = true` → merge path (push local library to the new account).
+    /// `mark_dirty = false` → keep-offline path (pull new cloud data only).
+    pub fn cloud_prepare_account_switch(&self, mark_dirty: bool) -> Result<(), String> {
+        self.with_savepoint("sp_cloud_prepare_account_switch", || {
             let api_base = self.get_sync_meta("cloud.api_base")?;
+            let last_linked = self.get_sync_meta("cloud.last_linked_user_id")?;
             self.conn
                 .execute("DELETE FROM sync_meta WHERE key LIKE 'cloud_%'", [])
                 .map_err(|e| e.to_string())?;
             if let Some(base) = api_base.filter(|v| !v.trim().is_empty()) {
                 self.set_sync_meta("cloud.api_base", &base)?;
             }
+            // Preserve across prepare; persist_auth_session overwrites with the new uid.
+            if let Some(uid) = last_linked.filter(|v| !v.trim().is_empty()) {
+                self.set_sync_meta("cloud.last_linked_user_id", &uid)?;
+            }
+            let dirty = if mark_dirty { 1 } else { 0 };
             for sql in [
-                "UPDATE folders SET server_version = 0, sync_dirty = 1, sync_error = ''",
-                "UPDATE games SET server_version = 0, sync_dirty = 1, sync_error = '' WHERE source = 'library'",
-                "UPDATE bookmarks SET server_version = 0, sync_dirty = 1, sync_error = ''",
-                "UPDATE mistake_cards SET server_version = 0, sync_dirty = 1, sync_error = ''",
+                format!(
+                    "UPDATE folders SET server_version = 0, sync_dirty = {dirty}, sync_error = ''"
+                ),
+                format!(
+                    "UPDATE games SET server_version = 0, sync_dirty = {dirty}, sync_error = '' WHERE source = 'library'"
+                ),
+                format!(
+                    "UPDATE bookmarks SET server_version = 0, sync_dirty = {dirty}, sync_error = ''"
+                ),
+                format!(
+                    "UPDATE mistake_cards SET server_version = 0, sync_dirty = {dirty}, sync_error = ''"
+                ),
             ] {
-                self.conn.execute(sql, []).map_err(|e| e.to_string())?;
+                self.conn.execute(&sql, []).map_err(|e| e.to_string())?;
             }
             Ok(())
         })

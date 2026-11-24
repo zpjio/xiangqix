@@ -16,6 +16,7 @@ import { openExternalUrl } from '../../appBridge';
 import type { CloudSyncController } from '../../hooks/useCloudSyncController';
 import type { CloudQrTicket } from '../../cloudBridge';
 import { PRIVACY_URL, TERMS_URL } from '../../productLinks';
+import { AccountSwitchConfirmPanel } from './AccountSwitchConfirmPanel';
 
 export interface AccountSyncModalProps {
   cloud: CloudSyncController;
@@ -61,8 +62,9 @@ function platformLabel(platform: string): string {
 }
 
 export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClose }) => {
-  const { status, meta, devices, loading, syncing, error, lastReport } = cloud;
+  const { status, meta, devices, loading, syncing, error, lastReport, pendingAccountChoice } = cloud;
   const signedIn = Boolean(status?.signedIn && status.user);
+  const awaitingAccountChoice = Boolean(pendingAccountChoice);
 
   const [agreedLegal, setAgreedLegal] = useState(false);
 
@@ -142,16 +144,22 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   };
 
   useEffect(() => {
-    if (signedIn || !cloud.isTauri || !agreedLegal) return;
+    if (signedIn || awaitingAccountChoice || !cloud.isTauri || !agreedLegal) return;
     if (meta && !meta.features.qrWeappLoginEnabled) return;
     if (qrStateText === 'idle') {
       void startQrFlow();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, cloud.isTauri, agreedLegal, meta?.features.qrWeappLoginEnabled]);
+  }, [
+    signedIn,
+    awaitingAccountChoice,
+    cloud.isTauri,
+    agreedLegal,
+    meta?.features.qrWeappLoginEnabled,
+  ]);
 
   useEffect(() => {
-    if (signedIn || !qrTicket) return;
+    if (signedIn || awaitingAccountChoice || !qrTicket) return;
     if (qrStateText !== 'pending' && qrStateText !== 'scanned') return;
 
     const timer = window.setInterval(async () => {
@@ -170,8 +178,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
         } else if (res.status === 'rejected') {
           setQrStateText('rejected');
         } else if (res.status === 'approved') {
-          setQrStateText('idle');
           setQrTicket(null);
+          if (res.needsAccountChoice) {
+            setQrStateText('idle');
+          } else {
+            setQrStateText('idle');
+          }
         }
       } catch {
         // Keep polling on transient hiccups until expiry.
@@ -179,7 +191,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [cloud, qrStateText, qrTicket, signedIn]);
+  }, [awaitingAccountChoice, cloud, qrStateText, qrTicket, signedIn]);
 
   // Countdown + auto-refresh: renew the QR shortly before it expires so the user
   // never sees a stale code. Only auto-renew while `pending` (nobody scanned yet);
@@ -281,6 +293,8 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
 
   const displayError = localError || error;
   const hasEmail = Boolean(status?.user?.providers?.includes('email'));
+  // Old servers omit the flag; default on so bind stays available until meta is refreshed.
+  const emailBindEnabled = meta?.features.emailBindEnabled ?? true;
   const maxGames = status?.entitlements?.features.maxSyncedGames ?? 200;
   const usedGames = status?.entitlements?.usage.syncedGames ?? 0;
   const maxDevices = status?.entitlements?.features.maxDevices ?? 3;
@@ -346,114 +360,116 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               </div>
             </section>
 
-            <section
-              className={`p-3.5 rounded-xl border space-y-2 ${
-                hasEmail ? 'xq-border xq-elevated' : 'border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold xq-text-primary">
-                    <Mail
-                      className={`w-4 h-4 shrink-0 ${
-                        hasEmail ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-amber)]'
-                      }`}
-                    />
-                    {hasEmail ? '邮箱已绑定' : '建议绑定常用邮箱'}
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                        hasEmail
-                          ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
-                          : 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+            {emailBindEnabled && (
+              <section
+                className={`p-3.5 rounded-xl border space-y-2 ${
+                  hasEmail ? 'xq-border xq-elevated' : 'border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold xq-text-primary">
+                      <Mail
+                        className={`w-4 h-4 shrink-0 ${
+                          hasEmail ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-amber)]'
+                        }`}
+                      />
+                      {hasEmail ? '邮箱已绑定' : '建议绑定常用邮箱'}
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                          hasEmail
+                            ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                            : 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+                        }`}
+                      >
+                        {hasEmail ? '已保护' : '待完成'}
+                      </span>
+                    </div>
+                    <div className="text-[0.8125rem] xq-text-secondary mt-1 leading-relaxed">
+                      {hasEmail
+                        ? '已绑定邮箱，换设备或微信变动时可用邮箱验证码找回账号；邮箱不再使用可随时换绑。'
+                        : '为了更完整地享受云服务、方便日后更换设备或找回云端棋谱，建议绑定您的常用邮箱。'}
+                    </div>
+                  </div>
+                  {!showBindEmail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail('');
+                        setOtpCode('');
+                        setShowBindEmail(true);
+                        setBindSuccess(null);
+                        setLocalError(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-[0.8125rem] font-medium whitespace-nowrap cursor-pointer ${
+                        hasEmail ? 'xq-btn-secondary' : 'xq-btn-primary'
                       }`}
                     >
-                      {hasEmail ? '已保护' : '待完成'}
-                    </span>
-                  </div>
-                  <div className="text-[0.8125rem] xq-text-secondary mt-1 leading-relaxed">
-                    {hasEmail
-                      ? '已绑定邮箱，换设备或微信变动时可用邮箱验证码找回账号；邮箱不再使用可随时换绑。'
-                      : '为了更完整地享受云服务、方便日后更换设备或找回云端棋谱，建议绑定您的常用邮箱。'}
-                  </div>
+                      {hasEmail ? '换绑邮箱' : '去绑定'}
+                    </button>
+                  )}
                 </div>
-                {!showBindEmail && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmail('');
-                      setOtpCode('');
-                      setShowBindEmail(true);
-                      setBindSuccess(null);
-                      setLocalError(null);
-                    }}
-                    className={`px-3 py-1.5 rounded-md text-[0.8125rem] font-medium whitespace-nowrap cursor-pointer ${
-                      hasEmail ? 'xq-btn-secondary' : 'xq-btn-primary'
-                    }`}
-                  >
-                    {hasEmail ? '换绑邮箱' : '去绑定'}
-                  </button>
+
+                {showBindEmail && hasEmail && (
+                  <div className="text-[11px] xq-text-muted">
+                    换绑后旧邮箱将不再关联当前账号，请填写新的常用邮箱。
+                  </div>
                 )}
-              </div>
 
-              {showBindEmail && hasEmail && (
-                <div className="text-[11px] xq-text-muted">
-                  换绑后旧邮箱将不再关联当前账号，请填写新的常用邮箱。
-                </div>
-              )}
+                {bindSuccess && (
+                  <div className="text-[0.8125rem] text-[var(--xq-accent-jade)] leading-relaxed">{bindSuccess}</div>
+                )}
 
-              {bindSuccess && (
-                <div className="text-[0.8125rem] text-[var(--xq-accent-jade)] leading-relaxed">{bindSuccess}</div>
-              )}
-
-              {showBindEmail && (
-                <form onSubmit={handleBindEmail} className="space-y-2 pt-1">
-                  <div className="flex gap-2">
+                {showBindEmail && (
+                  <form onSubmit={handleBindEmail} className="space-y-2 pt-1">
+                    <div className="flex gap-2">
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="name@example.com"
+                        className="flex-1 px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                        required
+                      />
+                      <button
+                        type="button"
+                        disabled={sendingOtp || cooldown > 0 || !email.trim()}
+                        onClick={() => void handleSendOtp()}
+                        className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {cooldown > 0 ? `${cooldown}s 后重发` : sendingOtp ? '发送中…' : '获取验证码'}
+                      </button>
+                    </div>
                     <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@example.com"
-                      className="flex-1 px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="请输入邮箱收到的验证码"
+                      className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
                       required
                     />
-                    <button
-                      type="button"
-                      disabled={sendingOtp || cooldown > 0 || !email.trim()}
-                      onClick={() => void handleSendOtp()}
-                      className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      {cooldown > 0 ? `${cooldown}s 后重发` : sendingOtp ? '发送中…' : '获取验证码'}
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={8}
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder="请输入邮箱收到的验证码"
-                    className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
-                    required
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      disabled={binding}
-                      className="px-3 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                    >
-                      {binding ? '提交中…' : hasEmail ? '确认换绑' : '确认绑定'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowBindEmail(false)}
-                      className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
-                    >
-                      取消
-                    </button>
-                  </div>
-                </form>
-              )}
-            </section>
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={binding}
+                        className="px-3 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        {binding ? '提交中…' : hasEmail ? '确认换绑' : '确认绑定'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBindEmail(false)}
+                        className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </section>
+            )}
 
             {lastReport && (
               <div className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-accent-jade)]/10 text-xs xq-text-secondary flex items-center gap-2">
@@ -595,6 +611,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               <div className="text-xs text-[var(--xq-accent-jade)]">{redeemSuccess}</div>
             )}
           </>
+        ) : awaitingAccountChoice && pendingAccountChoice ? (
+          <AccountSwitchConfirmPanel
+            choice={pendingAccountChoice}
+            loading={loading}
+            onConfirm={(strategy) => cloud.completeAccountLink(strategy)}
+            onCancel={() => cloud.cancelAccountLink()}
+          />
         ) : (
           <>
             <div className="p-3.5 rounded-xl border xq-border xq-elevated text-sm xq-text-secondary leading-relaxed">
