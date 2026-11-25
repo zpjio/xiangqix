@@ -2862,7 +2862,6 @@ pub(crate) struct NewGameRow<'a> {
     pub(crate) tree_json: Option<&'a str>,
 }
 
-pub(crate) type GameColumns = PgnColumns;
 
 pub(crate) struct PgnColumns {
     pub(crate) red: String,

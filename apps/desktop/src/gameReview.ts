@@ -224,7 +224,9 @@ export function buildAnnotations(
       mover = i % 2 === 0 ? "red" : "black";
     }
     const played = moves[i]!;
-    const bestmove = before.bestmove || played;
+    const bestmove = (before.bestmove || "").trim();
+    // Missing bestmove / score must not be treated as a perfect match ("妙").
+    if (!bestmove) continue;
     const lossCp = lossForMove({
       mover,
       beforeRed: before.redCp,

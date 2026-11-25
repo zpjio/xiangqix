@@ -5,7 +5,7 @@ pub mod engine_worker;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -111,6 +111,7 @@ enum BookWorkerMsg {
 enum ActuatorMsg {
     Execute {
         epoch: u64,
+        act_gen: u64,
         think_delay_ms: u64,
         plan: InputPlan,
         window_id: Option<u64>,
@@ -324,6 +325,7 @@ impl LinkState {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let abort_act_flag = Arc::new(AtomicBool::new(false));
+        let act_gen = Arc::new(AtomicU64::new(0));
         let target_fps = Arc::new(AtomicU8::new(4));
         let slot = Arc::new(LatestFrameSlot::default());
 
@@ -340,7 +342,7 @@ impl LinkState {
                 }
             };
         let (act_tx, act_handle) =
-            match spawn_actuator_worker(abort_act_flag.clone(), input_tx.clone()) {
+            match spawn_actuator_worker(abort_act_flag.clone(), act_gen.clone(), input_tx.clone()) {
                 Ok(v) => v,
                 Err(e) => {
                     stop_flag.store(true, Ordering::Relaxed);
@@ -420,6 +422,7 @@ impl LinkState {
             config: config.clone(),
             stop_flag: stop_flag.clone(),
             abort_act_flag: abort_act_flag.clone(),
+            act_gen: act_gen.clone(),
             target_fps,
             input_rx,
             engine_tx: engine_tx.clone(),
@@ -766,6 +769,7 @@ struct ActorArgs {
     config: LinkConfig,
     stop_flag: Arc<AtomicBool>,
     abort_act_flag: Arc<AtomicBool>,
+    act_gen: Arc<AtomicU64>,
     target_fps: Arc<AtomicU8>,
     input_rx: crossbeam_channel::Receiver<Input>,
     engine_tx: Sender<EngineWorkerMsg>,
@@ -863,9 +867,13 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             plan,
                             window_id,
                         } => {
+                            // Bump generation so any in-flight Execute from a prior Act is discarded,
+                            // then clear the abort flag for this new attempt.
+                            let my_gen = args.act_gen.fetch_add(1, Ordering::SeqCst) + 1;
                             args.abort_act_flag.store(false, Ordering::Relaxed);
                             let _ = args.act_tx.send(ActuatorMsg::Execute {
                                 epoch,
+                                act_gen: my_gen,
                                 think_delay_ms,
                                 plan,
                                 window_id,
@@ -873,6 +881,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                         }
                         Effect::AbortActuator => {
                             args.abort_act_flag.store(true, Ordering::Relaxed);
+                            args.act_gen.fetch_add(1, Ordering::SeqCst);
                         }
                         Effect::Emit(ev) => {
                             if let LinkEvent::StateChanged {
@@ -1093,6 +1102,7 @@ fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
 
 fn spawn_actuator_worker(
     abort_flag: Arc<AtomicBool>,
+    act_gen: Arc<AtomicU64>,
     input_tx: Sender<Input>,
 ) -> Result<(Sender<ActuatorMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<ActuatorMsg>();
@@ -1105,15 +1115,20 @@ fn spawn_actuator_worker(
                     ActuatorMsg::Shutdown => break,
                     ActuatorMsg::Execute {
                         epoch,
+                        act_gen: my_gen,
                         think_delay_ms,
                         plan,
                         window_id,
                     } => {
+                        let stale = || {
+                            abort_flag.load(Ordering::Relaxed)
+                                || act_gen.load(Ordering::SeqCst) != my_gen
+                        };
                         let start_cursor = driver.cursor();
                         let mut waited = 0u64;
                         let mut user_intervened = false;
                         while waited < think_delay_ms {
-                            if abort_flag.load(Ordering::Relaxed) {
+                            if stale() {
                                 break;
                             }
                             if let (Some(c0), Some(c1)) = (start_cursor, driver.cursor()) {
@@ -1134,11 +1149,21 @@ fn spawn_actuator_worker(
                             });
                             continue;
                         }
-                        if abort_flag.load(Ordering::Relaxed) {
+                        if stale() {
+                            let _ = input_tx.send(Input::Actuator {
+                                epoch,
+                                ev: ActuatorEvent::Aborted,
+                            });
                             continue;
                         }
                         let ev = match driver.execute(&plan, window_id, &abort_flag) {
-                            Ok(()) => ActuatorEvent::Completed,
+                            Ok(()) => {
+                                if stale() {
+                                    ActuatorEvent::Aborted
+                                } else {
+                                    ActuatorEvent::Completed
+                                }
+                            }
                             Err(InputError::UserIntervened) => ActuatorEvent::UserIntervened,
                             Err(InputError::PermissionDenied(m)) => {
                                 ActuatorEvent::PermissionDenied { message: m }
@@ -1146,7 +1171,7 @@ fn spawn_actuator_worker(
                             Err(InputError::TargetNotForeground) => {
                                 ActuatorEvent::TargetNotForeground
                             }
-                            Err(InputError::Aborted) => continue,
+                            Err(InputError::Aborted) => ActuatorEvent::Aborted,
                             Err(e) => ActuatorEvent::Failed {
                                 message: e.to_string(),
                             },

@@ -223,6 +223,8 @@ async function startSlotLiveAnalysis(
   return () => {
     active = false;
     window.clearInterval(flushTimer);
+    // Do not call engine_stop here: whole-game review also bumps review_gen on stop,
+    // and effect cleanup racing a new review channel would cancel the scan.
   };
 }
 

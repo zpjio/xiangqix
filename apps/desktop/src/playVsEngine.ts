@@ -113,17 +113,6 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
 export const DEFAULT_PLAY_DIFFICULTY: PlayDifficultyId = "amateur";
 export const DEFAULT_PLAY_SIDE: PlayHumanSideChoice = "red";
 
-export type PlayState = {
-  humanSide: Side;
-  difficultyId: PlayDifficultyId;
-  engineThinking: boolean;
-  peekAnalysis: boolean;
-  /** Bumped to ignore stale engine replies after stop / takeback / exit. */
-  searchGen: number;
-  /** When true, do not auto-request another engine move (hard failure). */
-  suppressEngineReply: boolean;
-};
-
 export function isPlayDifficultyId(v: unknown): v is PlayDifficultyId {
   return (
     v === "beginner" ||

@@ -244,6 +244,46 @@ fn trailing_nag_suffix(s: &str) -> (&str, Option<u8>) {
     (s, None)
 }
 
+/// Strip trailing check/mate markers that some PGN exporters append to UCI/WXF tokens.
+fn strip_check_mate_suffix(s: &str) -> &str {
+    s.trim_end_matches(['+', '#'])
+}
+
+/// Heuristic: token looks like a move (UCI-ish or WXF-ish) rather than a result/NAG/annotation.
+fn looks_like_move_token(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if matches!(s, "1-0" | "0-1" | "1/2-1/2" | "*") {
+        return false;
+    }
+    if s.starts_with('$') {
+        return false;
+    }
+    // UCI-like: file+rank pairs, optionally with dashes (h2e2 / h2-e2).
+    let compact: String = s
+        .chars()
+        .filter(|c| *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if compact.len() == 4
+        && compact.as_bytes()[0].is_ascii_alphabetic()
+        && compact.as_bytes()[1].is_ascii_digit()
+        && compact.as_bytes()[2].is_ascii_alphabetic()
+        && compact.as_bytes()[3].is_ascii_digit()
+    {
+        return true;
+    }
+    // WXF / Chinese notation typically starts with a piece or digit marker.
+    s.chars().next().is_some_and(|c| {
+        c.is_alphabetic()
+            || ('一'..='九').contains(&c)
+            || ('１'..='９').contains(&c)
+            || ('1'..='9').contains(&c)
+            || matches!(c, '前' | '中' | '后')
+    })
+}
+
 fn format_node_comment(node: &MoveNode) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(c) = &node.comment {
@@ -414,7 +454,14 @@ impl MoveTree {
                     if after_num.is_empty() {
                         continue;
                     }
-                    let (core, inline_nag) = trailing_nag_suffix(after_num);
+                    let (core_raw, inline_nag) = trailing_nag_suffix(after_num);
+                    if core_raw.is_empty() {
+                        if let Some(code) = inline_nag {
+                            tree.nodes[cur_node].nags.push(code);
+                        }
+                        continue;
+                    }
+                    let core = strip_check_mate_suffix(core_raw);
                     if core.is_empty() {
                         if let Some(code) = inline_nag {
                             tree.nodes[cur_node].nags.push(code);
@@ -451,6 +498,9 @@ impl MoveTree {
                         } else {
                             skipped_moves = skipped_moves.saturating_add(1);
                         }
+                    } else if looks_like_move_token(core) {
+                        // Looks like a move but could not be parsed — do not silently drop.
+                        skipped_moves = skipped_moves.saturating_add(1);
                     }
                 }
             }

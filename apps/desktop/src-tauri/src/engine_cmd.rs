@@ -1715,7 +1715,8 @@ fn stm_side_from_fen(fen: &str) -> char {
 }
 
 fn score_to_red_cp(score_cp: i32, stm: char) -> i32 {
-    if stm == 'w' {
+    // Position::from_fen accepts w/r/R as red to move.
+    if matches!(stm, 'w' | 'W' | 'r' | 'R') {
         score_cp
     } else {
         -score_cp

@@ -21,7 +21,7 @@
 
 | 平台 | 打包用图标 | 安装后出现位置 |
 |------|------------|----------------|
-| Windows | `icons/icon.ico` | 资源管理器 / 任务栏 / NSIS·MSI 安装包 |
+| Windows | `icons/icon.ico` | 资源管理器 / 任务栏 / NSIS 安装包 |
 | macOS | `icons/icon.icns` | Dock / Finder / `.app`·DMG |
 | Linux | `icons/icon.png` 等 PNG | `.desktop` / 启动器 / `.deb`·AppImage |
 

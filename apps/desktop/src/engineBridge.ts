@@ -809,13 +809,9 @@ export async function gamesListSummaries(
   filter?: GamesListFilter,
 ): Promise<GameSummaryRecord[]> {
   if (!inTauri()) return [];
-  try {
-    return await invoke<GameSummaryRecord[]>("games_list_summaries", {
-      filter: filter ?? null,
-    });
-  } catch {
-    return [];
-  }
+  return invoke<GameSummaryRecord[]>("games_list_summaries", {
+    filter: filter ?? null,
+  });
 }
 
 export async function gamesOpeningStats(
@@ -957,12 +953,7 @@ export async function gamesUpsert(
   game: GameUpsertPayload,
 ): Promise<GameRecord | null> {
   if (!inTauri()) return null;
-  try {
-    return await invoke<GameRecord>("games_upsert", { game });
-  } catch (e) {
-    console.warn("games_upsert", e);
-    return null;
-  }
+  return invoke<GameRecord>("games_upsert", { game });
 }
 
 export async function gamesUpsertBatch(

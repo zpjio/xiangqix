@@ -25,4 +25,4 @@ Source of truth: [docs/desktop-parity.md](docs/desktop-parity.md).
 - Third-party commercial Xiangqi trademarks and preset scheme packs
 - Deep `.xqb` reverse engineering
 
-When adding analysis UI, wire through UCI host crates; keep mock panels replaceable.
+When adding analysis UI, wire through UCI host crates.

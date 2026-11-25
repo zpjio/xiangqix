@@ -223,14 +223,17 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         offset += page.length;
       }
       setSqliteGames(aggregated);
-    } catch {
-      setSqliteGames([]);
+    } catch (e) {
+      // Keep the previous in-memory list — an empty page must not look like an empty library.
+      setStatusMessage(
+        String(e).replace(/^Error:\s*/, '') || '棋谱库刷新失败，已保留上次列表',
+      );
     }
     await refreshFoldersFromSqlite();
     if (refreshMistakeCards) {
       await refreshMistakeCards();
     }
-  }, [refreshFoldersFromSqlite, refreshMistakeCards]);
+  }, [refreshFoldersFromSqlite, refreshMistakeCards, setStatusMessage]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -896,12 +899,16 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       if (isTauriRuntime() && /^\d+$/.test(gameId)) {
         const numId = Number(gameId);
         setSqliteGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
-        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId)).then(() => refreshLibrary());
+        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId))
+          .then(() => refreshLibrary())
+          .catch((e) => {
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '文件夹更新失败');
+          });
       } else {
         setLocalFallbackUserGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
       }
     },
-    [libraryGames, refreshLibrary],
+    [libraryGames, refreshLibrary, setStatusMessage],
   );
 
   const handleUpdateGameTags = useCallback(
@@ -923,12 +930,16 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       if (isTauriRuntime() && /^\d+$/.test(gameId)) {
         const numId = Number(gameId);
         setSqliteGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
-        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId)).then(() => refreshLibrary());
+        void gamesUpsert(libraryItemToUpsertPayload(updatedItem, numId))
+          .then(() => refreshLibrary())
+          .catch((e) => {
+            setStatusMessage(String(e).replace(/^Error:\s*/, '') || '标签更新失败');
+          });
       } else {
         setLocalFallbackUserGames((prev) => prev.map((g) => (g.id === gameId ? updatedItem : g)));
       }
     },
-    [libraryGames, refreshLibrary],
+    [libraryGames, refreshLibrary, setStatusMessage],
   );
 
   const handleExportLibraryGame = useCallback(
@@ -1311,7 +1322,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id) ? activeLibraryGame : null;
     const reviewSnap =
       workspace === 'study' && reviewRuntime ? snapshotFromRuntime(reviewRuntime) : null;
-    const serializedReview = reviewSnap ? serializeReview(reviewSnap) : undefined;
+    // Incomplete / cancelled review must clear stored scores (empty string), not leave stale JSON.
+    const reviewJsonForSave =
+      workspace === 'study' ? (reviewSnap ? serializeReview(reviewSnap) : '') : undefined;
     const newEntry: LibraryGameItem = {
       id: existingUserTarget ? existingUserTarget.id : `user-${Date.now()}`,
       redPlayer: metadata.redPlayer,
@@ -1321,8 +1334,8 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       result: metadata.result,
       opening: inferredOpening,
       pliesCount: compactMoves.length,
-      accuracyRed,
-      accuracyBlack,
+      accuracyRed: reviewSnap ? accuracyRed : 0,
+      accuracyBlack: reviewSnap ? accuracyBlack : 0,
       isFavorite: metadata.isFavorite,
       category: 'user',
       baseFen: baseFenStr,
@@ -1331,7 +1344,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       materialSignature: computeMaterialSignature(pieces),
       updatedAt: new Date().toISOString(),
       syncStatus: 'local-only',
-      ...(serializedReview !== undefined ? { reviewJson: serializedReview } : {}),
+      ...(reviewJsonForSave !== undefined ? { reviewJson: reviewJsonForSave } : {}),
       ...(existingUserTarget?.folderIds ? { folderIds: existingUserTarget.folderIds } : {}),
       ...(existingUserTarget?.tags ? { tags: existingUserTarget.tags } : {}),
       ...(workspace === 'study' ? { moveTree: serializeMoveTreeToCompact(studyMoveTree) } : {}),
@@ -1353,7 +1366,11 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     void (async () => {
       try {
         const upserted = await gamesUpsert(libraryItemToUpsertPayload(newEntry, sessionStoreId));
-        if (upserted) setActiveLibraryGameId(String(upserted.id));
+        if (!upserted) {
+          setStatusMessage('保存失败');
+          return;
+        }
+        setActiveLibraryGameId(String(upserted.id));
         await refreshLibrary();
         setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
       } catch (e) {

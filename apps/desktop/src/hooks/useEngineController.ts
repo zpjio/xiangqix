@@ -749,7 +749,10 @@ export function useEngineController({
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
       resetEngineTelemetry('primary');
-      void stopLiveAnalysis();
+      // Whole-game review owns primary stop/generation; do not race it with another engine_stop.
+      if (!reviewBusy) {
+        void stopLiveAnalysis();
+      }
       return;
     }
     analysisStartedAtRef.current = Date.now();
@@ -884,7 +887,9 @@ export function useEngineController({
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
       resetEngineTelemetry('secondary');
-      void stopSecondaryLiveAnalysis();
+      if (!reviewBusy) {
+        void stopSecondaryLiveAnalysis();
+      }
       return;
     }
     let stop: (() => void) | undefined;

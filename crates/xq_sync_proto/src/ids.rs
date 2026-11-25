@@ -50,6 +50,14 @@ pub fn conflict_copy_id(entity_id: &str, mutation_id: Uuid) -> String {
     format!("cc-{derived}")
 }
 
+/// Normalize side-to-move token: `r`/`R`/`w` → `w`, everything else → lowercase (`b`).
+fn normalize_stm_token(turn: &str) -> &'static str {
+    match turn.trim() {
+        "w" | "W" | "r" | "R" => "w",
+        _ => "b",
+    }
+}
+
 /// Computes a stable 32-char lowercase hex fingerprint from `start_fen` and mainline UCI moves.
 ///
 /// Format hashed: `xqfp1|<fen_board> <turn>|<mv1> <mv2> ...` (first 16 bytes of SHA-256).
@@ -58,7 +66,7 @@ pub fn game_fingerprint(start_fen: &str, mainline_uci: &[&str]) -> String {
     let fen_key = match fen_tokens.as_slice() {
         [] => STANDARD_START_FEN_KEY.to_string(),
         [board] => format!("{board} w"),
-        [board, turn, ..] => format!("{board} {}", turn.to_ascii_lowercase()),
+        [board, turn, ..] => format!("{board} {}", normalize_stm_token(turn)),
     };
 
     let normalized_moves: Vec<String> = mainline_uci
@@ -112,6 +120,12 @@ mod tests {
         let fp2 = game_fingerprint("", &["H2-E2", " h9-g7 ", "B0C2"]);
         assert_eq!(fp1, fp2);
         assert_eq!(fp1.len(), 32);
+
+        let fp_r = game_fingerprint(
+            "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR r - - 0 1",
+            &["h2e2", "h9g7", "b0c2"],
+        );
+        assert_eq!(fp1, fp_r);
 
         let fp3 = game_fingerprint("", &["b2e2", "h9g7", "b0c2"]);
         assert_ne!(fp1, fp3);

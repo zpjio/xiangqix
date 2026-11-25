@@ -16,7 +16,7 @@ use xq_sync_proto::{
 
 use crate::{
     game_from_pgn, generate_uuid_v4, headers_to_json, merge_column_headers, parse_headers_json,
-    GameColumns, NewGameRow, StorageDb,
+    NewGameRow, StorageDb,
 };
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -62,6 +62,18 @@ fn move_obj_to_uci(mv: Option<&Value>) -> Option<String> {
     let from = coords_json_to_uci(obj.get("from"))?;
     let to = coords_json_to_uci(obj.get("to"))?;
     Some(Move { from, to }.to_uci())
+}
+
+fn mistake_move_uci(raw: &Value, object_key: &str, uci_key: &str) -> Option<String> {
+    if let Some(uci) = move_obj_to_uci(raw.get(object_key)) {
+        return Some(uci);
+    }
+    raw.get(uci_key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| Move::from_uci(s).is_some())
+        .map(ToString::to_string)
 }
 
 fn uci_to_coords_pair(uci: &str) -> Option<(Value, Value)> {
@@ -663,8 +675,14 @@ impl StorageDb {
                     stats.skipped_dirty += 1;
                     continue;
                 }
-                self.apply_server_record_unconditional(rec)?;
-                stats.applied += 1;
+                match self.apply_server_record_unconditional(rec) {
+                    Ok(()) => stats.applied += 1,
+                    // One unparseable PGN must not roll back the whole pull batch.
+                    Err(e) if e.contains("pgn_parse_failed") => {
+                        stats.skipped_dirty += 1;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             Ok(stats)
         })
@@ -1019,23 +1037,24 @@ impl StorageDb {
                 };
                 (cols, tj)
             }
-            Err(_) => match Game::parse(&g.pgn) {
-                Ok(parsed) => (crate::game_from_pgn(&parsed), None),
-                Err(_) => (
-                    GameColumns {
-                        red: String::new(),
-                        black: String::new(),
-                        event: g.title.clone().unwrap_or_default(),
-                        date: String::new(),
-                        result: "*".to_string(),
-                        start_fen: START_FEN.to_string(),
-                        moves_uci: String::new(),
-                        ply_count: 0,
-                        headers: BTreeMap::new(),
-                    },
-                    None,
-                ),
-            },
+            Err(parse_err) => {
+                // Never invent an empty START_FEN shell and mark it synced — that would
+                // overwrite a good local game and later push the empty shell back.
+                let err_msg = format!("pgn_parse_failed: {parse_err}");
+                if let Some(gid) = existing_id {
+                    self.conn
+                        .execute(
+                            "UPDATE games SET sync_error = ?1, sync_dirty = 1, server_version = ?2, revision = ?3, device_id = ?4 WHERE id = ?5",
+                            params![err_msg, rec.server_version, rev, rec.device_id, gid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+                return Err(format!(
+                    "cannot apply game {}: {err_msg}",
+                    rec.entity_id
+                ));
+            }
         };
 
         let mut headers = g
@@ -1317,8 +1336,14 @@ fn build_mistake_payload_value(payload_json: &str, created_at: i64) -> Result<Va
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(START_FEN)
         .to_string();
-    let bad_move_uci = move_obj_to_uci(raw.get("wrongMove")).unwrap_or_else(|| "a0a0".to_string());
-    let best_move_uci = move_obj_to_uci(raw.get("bestMove")).unwrap_or_else(|| "a0a0".to_string());
+    let bad_move_uci = mistake_move_uci(&raw, "wrongMove", "badMoveUci").ok_or_else(|| {
+        "mistake card missing or invalid wrongMove/badMoveUci; refusing a0a0 placeholder"
+            .to_string()
+    })?;
+    let best_move_uci = mistake_move_uci(&raw, "bestMove", "bestMoveUci").ok_or_else(|| {
+        "mistake card missing or invalid bestMove/bestMoveUci; refusing a0a0 placeholder"
+            .to_string()
+    })?;
     let bad_move_notation = raw
         .get("wrongMove")
         .and_then(|m| m.get("notation"))
@@ -1353,6 +1378,13 @@ fn build_mistake_payload_value(payload_json: &str, created_at: i64) -> Result<Va
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let last_reviewed_at = parse_iso_or_ms(raw.get("lastReviewedAt"));
+    // Preserve SRS fields when present; do not invent 0/3 from mastered alone.
+    let review_box = raw
+        .get("reviewBox")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.min(u64::from(u8::MAX)) as u8)
+        .unwrap_or(if mastered { 3 } else { 0 });
+    let next_review_at = parse_iso_or_ms(raw.get("nextReviewAt"));
 
     let mut extra = BTreeMap::new();
     if raw.is_object() {
@@ -1374,10 +1406,10 @@ fn build_mistake_payload_value(payload_json: &str, created_at: i64) -> Result<Va
         created_at: created_ms,
         review: MistakeReviewState {
             count: review_count,
-            review_box: if mastered { 3 } else { 0 },
+            review_box,
             mastered,
             last_reviewed_at,
-            next_review_at: None,
+            next_review_at,
         },
         extra,
     };
@@ -1396,12 +1428,26 @@ fn mistake_payload_to_desktop_json(
             "reviewCount".to_string(),
             Value::Number(card.review.count.into()),
         );
+        obj.insert(
+            "reviewBox".to_string(),
+            Value::Number(u64::from(card.review.review_box).into()),
+        );
         obj.insert("mastered".to_string(), Value::Bool(card.review.mastered));
         if let Some(last_ms) = card.review.last_reviewed_at {
             obj.insert(
                 "lastReviewedAt".to_string(),
                 Value::String(millis_to_iso(last_ms)),
             );
+        } else {
+            obj.remove("lastReviewedAt");
+        }
+        if let Some(next_ms) = card.review.next_review_at {
+            obj.insert(
+                "nextReviewAt".to_string(),
+                Value::String(millis_to_iso(next_ms)),
+            );
+        } else {
+            obj.remove("nextReviewAt");
         }
         obj.insert(
             "updatedAt".to_string(),
@@ -1439,8 +1485,10 @@ fn mistake_payload_to_desktop_json(
         "openingTag": card.opening_tag,
         "comment": card.comment,
         "reviewCount": card.review.count,
+        "reviewBox": card.review.review_box,
         "mastered": card.review.mastered,
         "lastReviewedAt": card.review.last_reviewed_at.map(millis_to_iso),
+        "nextReviewAt": card.review.next_review_at.map(millis_to_iso),
         "createdAt": millis_to_iso(card.created_at),
         "updatedAt": millis_to_iso(updated_ms),
         "deletedAt": null,
@@ -1646,6 +1694,88 @@ impl StorageDb {
 #[cfg(test)]
 mod content_pack_tests {
     use super::*;
+    use crate::GameUpsert;
+
+    #[test]
+    fn apply_server_game_preserves_local_moves_on_pgn_parse_failure() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let uuid = "game-local-keep-moves";
+        let local = db
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: Some(uuid.into()),
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(false),
+                red: Some("红方".into()),
+                black: Some("黑方".into()),
+                event: Some("本地好谱".into()),
+                date: None,
+                result: Some("*".into()),
+                start_fen: None,
+                moves_uci: vec!["h2e2".into(), "h9g7".into(), "h0g2".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+        assert_eq!(local.ply_count, 3);
+        assert_eq!(local.moves_uci, "h2e2 h9g7 h0g2");
+
+        // Clear dirty so pull path will attempt to apply the server record.
+        db.conn
+            .execute(
+                "UPDATE games SET sync_dirty = 0, sync_error = '' WHERE uuid = ?1",
+                params![uuid],
+            )
+            .unwrap();
+
+        let bad_payload = GamePayloadV1 {
+            pgn: "[Event \"Bad\"]\n[Result \"*\"]\n\n1. notamove atall *\n".into(),
+            fingerprint: "deadbeefdeadbeefdeadbeefdeadbeef".into(),
+            title: Some("坏谱覆盖".into()),
+            source: "library".into(),
+            pinned: false,
+            folder_ids: vec![],
+            tags: vec![],
+            created_at: 1_700_000_000_000,
+            review: None,
+            conflict_of: None,
+            ext: BTreeMap::new(),
+        };
+        let rec = SyncRecord {
+            entity_type: EntityType::Game,
+            entity_id: uuid.into(),
+            server_version: 9,
+            schema_version: 1,
+            deleted: false,
+            client_updated_at: 1_700_000_100_000,
+            device_id: "server".into(),
+            payload: Some(serde_json::to_value(&bad_payload).unwrap()),
+            payload_hash: None,
+            payload_bytes: 0,
+            fingerprint: Some(bad_payload.fingerprint.clone()),
+        };
+
+        db.apply_server_game(&rec).unwrap();
+
+        let (moves, ply, dirty, err, ver): (String, i64, i64, String, i64) = db
+            .conn
+            .query_row(
+                "SELECT moves_uci, ply_count, sync_dirty, sync_error, server_version FROM games WHERE uuid = ?1",
+                params![uuid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(moves, "h2e2 h9g7 h0g2");
+        assert_eq!(ply, 3);
+        assert_eq!(dirty, 1);
+        assert!(
+            err.contains("pgn_parse_failed"),
+            "expected pgn_parse_failed sync_error, got {err}"
+        );
+        assert_eq!(ver, 9);
+    }
 
     #[test]
     fn import_cloud_pack_games_is_idempotent_and_links_folder() {

@@ -129,6 +129,8 @@ pub enum ActuatorEvent {
     PermissionDenied { message: String },
     TargetNotForeground,
     Failed { message: String },
+    /// Cancelled before click (abort / superseded by a newer act generation).
+    Aborted,
 }
 
 #[derive(Clone, Debug)]

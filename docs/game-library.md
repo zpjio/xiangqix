@@ -5,7 +5,7 @@
 | 层 | 作用 | 实现 |
 |----|------|------|
 | **历史对局 / 自存棋谱** | 自动与手动保存的个人对局（含完整嵌套着法树） | `games.sqlite`（Tauri，`tree_json` / `review_json` 列与 `X-XiangqiX-FinalFen` / `Material` / `MovesData` / `Folders` / `Tags` 等扩展头信息） |
-| **内置典籍目录** | 31 局精选名局、古谱残局与开局示例（支持收藏/文件夹/标签本地覆写，un-reviewed 精准度显示 `—`） | `catalogRegistry.ts` + `utils/storage.ts` |
+| **内置典籍目录** | 44 条：18 名局/古谱 + 14 残局 + 11 开局定式 + 1 分支开局（支持收藏/文件夹/标签本地覆写，un-reviewed 精准度显示 `—`） | `catalogRegistry.ts` + `utils/storage.ts` |
 | **收藏 / 文件夹** | `pinned=1` 与自定义文件夹分组 | 当前局「收藏」/ 库列表「收藏」/ 自定义文件夹 CRUD |
 | **多源开局库** | 局面 → 候选着 | 内置 81 节点镜像树 / 私人聚合适用树 / `.bin`・`.obk` 外挂库 / 可选云库（`xq_cloudbook` / `chessdb.cn`） |
 
@@ -25,12 +25,12 @@
 - 打开棋谱库（`Library` 三栏工作台：左侧文件夹/状态/子力筛选 + 中栏缩略棋盘与搜索/同形检索/错题本 + 右栏元信息与详情预览）
 - 保存棋局 / 另存到棋谱库 / 收藏棋局
 - 批量导入 / 导出备份（`xiangqix_library_backup_<date>.json`） / 恢复备份（合并去重或覆盖）
-- **搜同形局**（`positionSearch.ts` + SQLite `game_positions` Zobrist 倒排索引）：按当前盘面（含左右镜像同形）在棋谱库全部对局（含变着节点，不设前端 500 局截断且支持排局/对弈模式）中反查出处并直跳对应手数
+- **搜同形局**（`positionSearch.ts` + SQLite `game_positions` Zobrist 倒排索引）：按当前盘面（含左右镜像同形）在棋谱库对局（含变着节点，支持排局/对弈模式）中反查出处并直跳对应手数；前端默认 `limit: 500`，宿主侧钳制在 `1..=2000`
 - **错题本与盲走特训**（`MistakeVault`）：收录并回顾复盘失误着，支持盲走特训纠错（真实历史着与失误前盘面评分来自会话 / 已保存评分）
 
 从库打开的对局若为 SQLite 记录会绑定 `activeLibraryGameId`（写回同一行）；内置目录项支持收藏/标签/文件夹自定义及「编辑后另存为个人对局」。
 
-`games.sqlite` Schema v5：`games`（含 `tree_json` / `review_json`）、`game_positions` 局面索引、`folders`、`mistake_cards`（软删除 + revision）、`game_folder_links` 多对多关联（随对局写入/删除及文件夹 `upsert`/`replace` 自动同步）；支持批量写入 `games_upsert_batch`、`folders_upsert` / `folders_delete` / `folders_replace`、`mistake_cards_replace` 以及离线增量同步 `export_changeset` / `import_changeset`。列表默认走 `games_list_summaries`（无大字段，支持 `limit` + `offset` 分页）；私人开局统计走 `games_opening_stats`。
+`games.sqlite` Schema v6：`games`（含 `tree_json` / `review_json` / `sync_dirty` / `server_version` / `sync_error`）、`bookmarks`、`game_positions` 局面索引、`folders`、`mistake_cards`（软删除 + revision + sync 列）、`game_folder_links` 多对多关联、`sync_meta`；支持批量写入 `games_upsert_batch`、`folders_upsert` / `folders_delete` / `folders_replace`、`mistake_cards_replace`、云同步 push/pull，以及离线增量同步 `export_changeset` / `import_changeset`。列表默认走 `games_list_summaries`（无大字段，支持 `limit` + `offset` 分页）；私人开局统计走 `games_opening_stats`。
 
 ## 存储位置
 
@@ -49,5 +49,5 @@
 
 - MXQ / CHE / CBL 原生读写；XQF / `.bin` / `.obk` 只读解析，不写回
 - 本地 `.bin` / `.obk` 开局库编辑器
-- 云同步客户端接入（协议与架构见 [account-sync.md](account-sync.md)，Phase 1 接入）
 - 移动端与小程序完整棋库（独立仓库开发）
+- 云端书目 / AI 识谱额度 / 快照恢复界面等未落地能力（见 [account-sync.md](account-sync.md)）

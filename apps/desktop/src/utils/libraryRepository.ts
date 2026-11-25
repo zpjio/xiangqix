@@ -15,14 +15,6 @@ import {
 } from '../types/xiangqi';
 import { parseImportedGameFile } from './fileImportExport';
 import {
-  readStoredFolders,
-  readStoredLibraryGames,
-  readStoredMistakeCards,
-  writeStoredFolders,
-  writeStoredLibraryGames,
-  writeStoredMistakeCards,
-} from './storage';
-import {
   createInitialPieces,
   getPieceAt,
   getPositionKeyFromPieces,
@@ -33,9 +25,8 @@ import {
 } from './xiangqiRules';
 
 /**
- * 正式版 Tauri Desktop SQLite 建表契约（Local-First + 登录后云端 DB 增量同步）
- * 当前浏览器 UI 原型阶段由 WebPrototypeLibraryRepository 透明承接，
- * 迁移 Tauri 时仅需新增 TauriSqliteLibraryRepository 实现相同 LibraryRepository 接口即可。
+ * 正式版 Tauri Desktop SQLite 建表契约（Local-First + 登录后云端 DB 增量同步）。
+ * 运行时读写走 `engineBridge` / `xq_storage`，本文件保留筛选与子力签名辅助函数。
  */
 export const TAURI_SQLITE_DDL = `
 CREATE TABLE IF NOT EXISTS library_folders (
@@ -125,43 +116,6 @@ export const DEFAULT_SYSTEM_FOLDERS: LibraryFolder[] = [
   { id: 'opening', name: '开局定式', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
   { id: 'user', name: '自存对局', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
 ];
-
-export interface LibraryRepository {
-  loadGames(): LibraryGameItem[];
-  saveGames(games: LibraryGameItem[]): void;
-  loadCustomFolders(): LibraryFolder[];
-  saveCustomFolders(folders: LibraryFolder[]): void;
-  loadMistakeCards(): MistakeCardItem[];
-  saveMistakeCards(cards: MistakeCardItem[]): void;
-}
-
-class WebPrototypeLibraryRepository implements LibraryRepository {
-  loadGames(): LibraryGameItem[] {
-    return readStoredLibraryGames();
-  }
-
-  saveGames(games: LibraryGameItem[]): void {
-    writeStoredLibraryGames(games);
-  }
-
-  loadCustomFolders(): LibraryFolder[] {
-    return readStoredFolders();
-  }
-
-  saveCustomFolders(folders: LibraryFolder[]): void {
-    writeStoredFolders(folders);
-  }
-
-  loadMistakeCards(): MistakeCardItem[] {
-    return readStoredMistakeCards();
-  }
-
-  saveMistakeCards(cards: MistakeCardItem[]): void {
-    writeStoredMistakeCards(cards);
-  }
-}
-
-export const activeLibraryRepository: LibraryRepository = new WebPrototypeLibraryRepository();
 
 const PIECE_ORDER: PieceType[] = ['chariot', 'horse', 'cannon', 'advisor', 'elephant', 'soldier'];
 const PIECE_CODES: Record<PieceType, string> = {

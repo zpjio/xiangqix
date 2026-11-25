@@ -2,7 +2,7 @@
 
 本文档定义桌面端 `xiangqix`、移动端 `xiangqix-mobile`（微信小程序 / H5）与后端服务 `xiangqix-server` 之间的产品边界、账号体系、会员分层与同步协议。
 
-> **当前状态（Phase 0）**：已完成同步协议 crate（[xq_sync_proto](../crates/xq_sync_proto)）、11 个冲突裁决 golden fixtures 与服务端骨架（`xiangqix-server`）。两端业务代码将在 **Phase 1** 接入；桌面端 `Titlebar` 与本地分析体验在 Phase 0 保持零变化。
+> **当前状态（桌面已接入）**：同步协议 crate（[xq_sync_proto](../crates/xq_sync_proto)）、11 个冲突裁决 golden fixtures、服务端骨架（`xiangqix-server`）与桌面端 Schema v6 / `cloud_sync` / `Titlebar` 云朵入口 / `AccountSyncModal`（扫码、兑换、200 局 / 3 台设备、满库提示）均已落地。下列能力在本仓库桌面端仍未接入，勿与已接通的同步混为一谈：服务端 AI 识谱额度、`GET /v1/catalog/books/manifest` 云书目、分享短链 / 每日擂台、云端快照恢复界面。
 
 ---
 
@@ -103,17 +103,17 @@
 
 ---
 
-## 五、桌面端 Phase 1 落地要点
+## 五、桌面端落地要点（Schema v6）
 
 1. **SQLite Schema v6（避免 `revision` 回声循环）**
    - `xq_storage` 现有的 `apply_changeset` 会为导入行分配新的本地自增 `revision`（用于跨机离线文件包），不可直接复用 `export_changeset(since_revision)` 作为云同步游标。
-   - Phase 1 将为 `games`、`folders`、`bookmarks`、`mistake_cards` 增加 `sync_dirty INTEGER NOT NULL DEFAULT 0` 与 `server_version INTEGER NOT NULL DEFAULT 0` 两列，并在 `sync_meta` 中维护 `cloud_user_id`、`sync_cursor` 与 `last_sync_at`：
+   - `games`、`folders`、`bookmarks`、`mistake_cards` 已有 `sync_dirty INTEGER NOT NULL DEFAULT 1`、`server_version`、`sync_error`，并在 `sync_meta` 中维护云端游标与账号元数据：
      - 本地写入/删除置 `sync_dirty = 1`；
      - 云同步仅推送 `sync_dirty = 1` 且排除 `games.source = 'history'` 的记录；
      - 拉取远端记录落库时写入远端 `server_version` 并置 `sync_dirty = 0`，不触发回推；
      - 现有「导出/合并离线同步包」保持兼容。
 2. **宿主模块边界**
-   - 桌面端在 `apps/desktop/src-tauri` 新增 `cloud_sync` 模块，复用已有的 `reqwest` 与新增 `keyring` 依赖；React 层仅通过 Tauri Command 获取脱敏状态与触发动作，不接触 Token。
+   - 桌面端 `apps/desktop/src-tauri` 的 `cloud_sync` 模块复用 `reqwest` 与 `keyring`；React 层仅通过 Tauri Command 获取脱敏状态与触发动作，不接触 Token。
    - 视觉稿按项目规范先在 `xiangqix-ui` 验证后合入 `apps/desktop`。
 
 ---

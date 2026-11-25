@@ -621,15 +621,30 @@ mod tests {
             "expected illegal-move error, got {err}"
         );
 
-        // Non-4-char UCI tokens are ignored (not parsed as moves).
+        // Move-like junk tokens must fail instead of silently dropping.
         let junk_only = r#"
 [Event "Junk Token"]
 [Result "*"]
 
 1. h2e2foo *
 "#;
-        let g = Game::parse(junk_only).unwrap();
-        assert!(g.moves.is_empty());
+        let junk_err = Game::parse(junk_only).unwrap_err();
+        assert!(
+            junk_err.contains("illegal move"),
+            "expected illegal-move error for junk token, got {junk_err}"
+        );
+
+        // Trailing check/mate markers are stripped before parsing.
+        let with_check = r#"
+[Event "Check Marker"]
+[Result "*"]
+
+1. h2e2 h9g7+ *
+"#;
+        let g_check = Game::parse(with_check).unwrap();
+        assert_eq!(g_check.moves.len(), 2);
+        assert_eq!(g_check.moves[0], "h2e2");
+        assert_eq!(g_check.moves[1], "h9g7");
 
         let bad_fen = r#"
 [FEN "not-a-valid-fen"]

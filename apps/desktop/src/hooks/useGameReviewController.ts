@@ -164,7 +164,6 @@ export function useGameReviewController({
     const gen = ++reviewGenRef.current;
     reviewCancelRef.current = false;
     setIsAnalyzing(false);
-    void stopLiveAnalysis();
     setVariationMoves(null);
     setBranchOriginPly(null);
 
@@ -186,6 +185,8 @@ export function useGameReviewController({
     setStatusMessage('正在进行整局棋谱分析…');
 
     void (async () => {
+      // Single awaited stop so a late engine_stop cannot bump review_gen after the channel starts.
+      await stopLiveAnalysis().catch(() => undefined);
       await cancelEngineQuietly();
       if (gen !== reviewGenRef.current) return;
       const fens = await replayAllFens(startFen, uciMoves);
@@ -345,7 +346,6 @@ export function useGameReviewController({
 
   const openGameReviewAndStart = useCallback(() => {
     setIsAnalyzing(false);
-    void stopLiveAnalysis();
     setReviewRuntime(null);
     setReviewAccuracy({ red: null, black: null });
     setWorkspace('study');

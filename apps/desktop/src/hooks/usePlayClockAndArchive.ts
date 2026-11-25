@@ -145,7 +145,6 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
     }
     const key = `${mainMoves.length}:${effectiveTerminal.kind}:${effectiveTerminal.winner ?? 'draw'}:${mainMoves[0]?.notation ?? ''}:${mainMoves[mainMoves.length - 1]?.notation ?? ''}`;
     if (savedPlayHistoryKeyRef.current === key) return;
-    savedPlayHistoryKeyRef.current = key;
 
     const resultStr: LibraryGameItem['result'] =
       effectiveTerminal.winner === 'red'
@@ -193,7 +192,16 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
       updatedAt: new Date().toISOString(),
       syncStatus: 'local-only',
     };
-    void gamesUpsert(libraryItemToUpsertPayload(item, null)).then(() => refreshLibrary());
+    void (async () => {
+      try {
+        const upserted = await gamesUpsert(libraryItemToUpsertPayload(item, null));
+        if (!upserted) return;
+        savedPlayHistoryKeyRef.current = key;
+        await refreshLibrary();
+      } catch {
+        // Leave savedPlayHistoryKeyRef unset so the effect can retry on the next render.
+      }
+    })();
   }, [
     workspace,
     effectiveTerminal,

@@ -6,7 +6,7 @@ import {
   DEFAULT_STUDY_METADATA,
   INITIAL_FEN,
 } from '../constants/xiangqiConstants';
-import { engineNewGame } from '../engineBridge';
+import { analyzeFen, engineNewGame } from '../engineBridge';
 import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
 import { engineBestMove, isTauriRuntime, stopLiveAnalysis } from '../hostEngine';
@@ -821,9 +821,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           if (gen !== botSearchGenRef.current) return;
           const parsed = best ? parseUciMove(best) : null;
           let applied = false;
+          let illegalEngineMove = false;
           if (parsed) {
             const botPiece = getPieceAt(boardPieces, parsed.from.row, parsed.from.col);
             if (botPiece && botPiece.camp === botCamp) {
+              const legal = getSafeLegalMovesForPiece(botPiece, boardPieces);
+              const isLegal = legal.some(
+                (sq) => sq.row === parsed.to.row && sq.col === parsed.to.col,
+              );
+              if (!isLegal) {
+                illegalEngineMove = true;
+              } else {
               const botCap = getPieceAt(boardPieces, parsed.to.row, parsed.to.col);
               const afterBot = boardPieces
                 .filter((pc) => !(pc.row === parsed.to.row && pc.col === parsed.to.col))
@@ -906,6 +914,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               ) {
                 clockStoreRef.current.addCampMs(botCamp, activeClockPreset.incrementMs);
               }
+              }
             }
           }
           if (!applied) {
@@ -918,6 +927,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               setStatusMessage('引擎未返回着法，已交还行棋权（可悔棋或继续走子）');
             } else if (!parsed) {
               setStatusMessage(`引擎着法无法解析（${best}），已交还行棋权`);
+            } else if (illegalEngineMove) {
+              setStatusMessage(`引擎着法不合法（${best}），已交还行棋权`);
             } else {
               setStatusMessage('引擎着法与当前局面不符，已交还行棋权');
             }
@@ -1837,27 +1848,81 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       return;
     }
     const aiCamp: Camp = playHumanCamp === 'red' ? 'black' : 'red';
-    const liveTop = analysisFresh ? multiPvData.lines[0] : undefined;
-    const liveRedScore = liveTop ? liveTop.scoreCp : 0;
-    const aiEvalAdvantage = aiCamp === 'red' ? liveRedScore : -liveRedScore;
-    if (!isNearDrawRule && aiEvalAdvantage > 1.2) {
-      playInvalidWarningSound(soundEnabled);
-      setPlayActionNotice(`电脑评估${aiCamp === 'red' ? '红方' : '黑方'}优势较大，婉拒本次提和`);
+
+    const acceptDraw = (reasonText: string) => {
+      cancelBotThinking();
+      playCheckmateGongSound(soundEnabled);
+      setSelectedPieceId(null);
+      setTerminalDismissed(false);
+      setPlayActionNotice(null);
+      setManualTerminalOutcome({
+        kind: isInsufficient ? 'draw-insufficient' : 'draw-agreement',
+        reasonText,
+      });
+    };
+
+    if (isNearDrawRule) {
+      acceptDraw(
+        isInsufficient
+          ? '双方均无进攻子力，电脑同意按死和结算'
+          : '双方局面胶着，电脑同意协议和棋',
+      );
       return;
     }
-    cancelBotThinking();
-    playCheckmateGongSound(soundEnabled);
-    setSelectedPieceId(null);
-    setTerminalDismissed(false);
-    setPlayActionNotice(null);
-    setManualTerminalOutcome({
-      kind: isInsufficient ? 'draw-insufficient' : 'draw-agreement',
-      reasonText: isInsufficient
-        ? '双方均无进攻子力，电脑同意按死和结算'
-        : isNearDrawRule
-          ? '双方局面胶着，电脑同意协议和棋'
-          : '电脑评估局势平稳，双方握手言和',
-    });
+
+    const liveTop = analysisFresh ? multiPvData.lines[0] : undefined;
+    if (liveTop) {
+      const liveRedScore = liveTop.scoreCp;
+      const aiEvalAdvantage = aiCamp === 'red' ? liveRedScore : -liveRedScore;
+      if (aiEvalAdvantage > 1.2) {
+        playInvalidWarningSound(soundEnabled);
+        setPlayActionNotice(`电脑评估${aiCamp === 'red' ? '红方' : '黑方'}优势较大，婉拒本次提和`);
+        return;
+      }
+      acceptDraw('电脑评估局势平稳，双方握手言和');
+      return;
+    }
+
+    // Default play hides MultiPV — take a one-shot eval before accepting.
+    if (!isTauriRuntime() || engineStatus !== 'ready') {
+      playInvalidWarningSound(soundEnabled);
+      setPlayActionNotice('引擎未就绪，暂无法评估提和');
+      return;
+    }
+    setPlayActionNotice('电脑正在评估提和…');
+    const offerGen = ++botSearchGenRef.current;
+    void (async () => {
+      try {
+        const fen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
+        const result = await analyzeFen({
+          fen,
+          multipv: 1,
+          movetimeMs: 400,
+          thinktype: 0,
+          ponder: false,
+        });
+        if (offerGen !== botSearchGenRef.current) return;
+        const stmCp = result.lines[0]?.scoreCp;
+        if (stmCp == null) {
+          playInvalidWarningSound(soundEnabled);
+          setPlayActionNotice('电脑未能评估局面，暂不受理提和');
+          return;
+        }
+        // engine_analyze scores are STM cp; MultiPV UI scores are red-centric pawns.
+        const redPawns = (turn === 'red' ? stmCp : -stmCp) / 100;
+        const aiEvalAdvantage = aiCamp === 'red' ? redPawns : -redPawns;
+        if (aiEvalAdvantage > 1.2) {
+          playInvalidWarningSound(soundEnabled);
+          setPlayActionNotice(`电脑评估${aiCamp === 'red' ? '红方' : '黑方'}优势较大，婉拒本次提和`);
+          return;
+        }
+        acceptDraw('电脑评估局势平稳，双方握手言和');
+      } catch (e) {
+        if (offerGen !== botSearchGenRef.current) return;
+        playInvalidWarningSound(soundEnabled);
+        setPlayActionNotice(String(e).replace(/^Error:\s*/, '') || '提和评估失败，暂不受理');
+      }
+    })();
   }, [
     workspace,
     effectiveTerminal,
@@ -1870,10 +1935,15 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setSelectedPieceId,
     setTerminalDismissed,
     setManualTerminalOutcome,
-    mainMoves.length,
+    mainMoves,
+    currentPly,
+    pieces,
+    turn,
+    sessionStartTurn,
     playHumanCamp,
     analysisFresh,
     multiPvData.lines,
+    engineStatus,
   ]);
 
   const handleUpdateMoveAnnotation = useCallback(

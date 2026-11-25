@@ -342,6 +342,9 @@ impl Session {
                         effects.push(Effect::Emit(LinkEvent::Warning { message }));
                         self.pause_with_reason(PauseReason::VerificationFailed, &mut effects);
                     }
+                    ActuatorEvent::Aborted => {
+                        // Stale or cancelled click — do not treat as a hard failure.
+                    }
                 }
             }
             Input::Tick => {
