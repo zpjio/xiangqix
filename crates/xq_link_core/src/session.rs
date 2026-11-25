@@ -398,6 +398,7 @@ impl Session {
             }
             Command::SetMode { mode } => {
                 let was_can_act = self.can_act();
+                let mode = mode.normalized();
                 if mode == LinkMode::AutoPlay
                     && (!self.config.autoplay_risk_ack.is_current()
                         || !self.session_autoplay_confirmed

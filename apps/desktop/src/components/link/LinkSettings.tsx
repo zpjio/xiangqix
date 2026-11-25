@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   Download,
   FileArchive,
   FolderPlus,
   HardDrive,
+  Lock,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
@@ -29,16 +31,142 @@ import type {
 } from '../../types/link';
 import { ThemeSelect } from '../ThemeSelect';
 
-export interface LinkSettingsProps {
-  config: LinkConfig;
+/** Strip training-stack jargon (YOLOv9, 416, ONNX…) from catalog display names. */
+function friendlyModelName(name: string): string {
+  const cleaned = name
+    .replace(/\s*\([^)]*(?:YOLO|yolo|ONNX|onnx|\b\d{3}\b)[^)]*\)\s*/g, ' ')
+    .replace(/\bYOLOv?\d+[-\w.]*/gi, ' ')
+    .replace(/\bONNX\b/gi, ' ')
+    .replace(/\bXiangqiX\b/g, '象棋X')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+v(\d+)\s*$/i, '')
+    .trim();
+  return cleaned || name;
+}
+
+/** Small help icon with hover/focus tooltip for jargon. */
+const FieldHint: React.FC<{ text: string }> = ({ text }) => (
+  <span
+    className="relative inline-flex items-center group/hint align-middle"
+    tabIndex={0}
+    aria-label={text}
+  >
+    <CircleHelp className="w-3 h-3 xq-text-muted cursor-help shrink-0" aria-hidden />
+    <span
+      role="tooltip"
+      className="pointer-events-none absolute left-1/2 bottom-full z-30 mb-1.5 hidden w-max max-w-[15rem] -translate-x-1/2 rounded-md border xq-border bg-[var(--xq-bg-elevated,var(--xq-bg-surface))] px-2 py-1.5 text-[0.6875rem] leading-snug xq-text-secondary shadow-md group-hover/hint:block group-focus/hint:block"
+    >
+      {text}
+    </span>
+  </span>
+);
+
+const FieldLabel: React.FC<{
+  children: React.ReactNode;
+  hint?: string;
+  className?: string;
+}> = ({ children, hint, className = '' }) => (
+  <span className={`text-[0.7rem] xq-text-muted flex items-center gap-1 ${className}`}>
+    <span>{children}</span>
+    {hint ? <FieldHint text={hint} /> : null}
+  </span>
+);
+
+export interface LinkModePickerProps {
+  mode: LinkMode;
   isActiveSession: boolean;
   autoplaySessionConfirmed: boolean;
+  canLinkObserve: boolean;
+  canLinkAutoPlay: boolean;
+  onSelectMode: (mode: LinkMode) => Promise<void>;
+  onRequireAccount: () => void;
+}
+
+export const LinkModePicker: React.FC<LinkModePickerProps> = ({
+  mode,
+  isActiveSession,
+  autoplaySessionConfirmed,
+  canLinkObserve,
+  canLinkAutoPlay,
+  onSelectMode,
+  onRequireAccount,
+}) => {
+  const modeOptions: {
+    id: LinkMode;
+    label: string;
+    desc: string;
+    locked: boolean;
+    lockHint: string;
+  }[] = [
+    {
+      id: 'observe',
+      label: '观棋',
+      desc: '识别同步 + 引擎建议箭头，不操作鼠标',
+      locked: !canLinkObserve,
+      lockHint: '登录后可用（免费账号即可）',
+    },
+    {
+      id: 'auto_play',
+      label: '自动走棋',
+      desc: '需风险确认并前台走子',
+      locked: !canLinkAutoPlay,
+      lockHint: canLinkObserve ? '付费会员可用' : '登录并升级会员后可用',
+    },
+  ];
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-medium xq-text-primary">连线模式</span>
+        <span className="text-[0.7rem] xq-text-muted">
+          {mode === 'auto_play'
+            ? isActiveSession && !autoplaySessionConfirmed
+              ? '需会话确认'
+              : '自动走棋已启用'
+            : canLinkObserve
+              ? '默认观棋（含引擎建议）'
+              : '需登录后使用连线'}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {modeOptions.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => {
+              if (opt.locked) {
+                onRequireAccount();
+                return;
+              }
+              void onSelectMode(opt.id);
+            }}
+            className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer ${
+              mode === opt.id || (opt.id === 'observe' && mode === 'assist')
+                ? 'xq-btn-option-active'
+                : 'xq-btn-option'
+            } ${opt.locked ? 'opacity-75' : ''}`}
+          >
+            <div className="text-xs font-medium flex items-center gap-1">
+              {opt.locked && <Lock className="w-3 h-3 text-[var(--xq-accent-gold)] shrink-0" />}
+              <span>{opt.label}</span>
+            </div>
+            <div className="text-[0.6875rem] xq-text-muted truncate">
+              {opt.locked ? opt.lockHint : opt.desc}
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export interface LinkSettingsProps {
+  config: LinkConfig;
   models: ModelCatalogItemDto[];
   books: BookSummaryDto[];
   profiles: ProfileSummaryDto[];
   modelProgressMsg: string | null;
   onChangeConfig: (next: LinkConfig) => Promise<void>;
-  onSelectMode: (mode: LinkMode) => Promise<void>;
   onRefreshModels: (remote: boolean) => Promise<void>;
   onRefreshBooks: () => Promise<void>;
   onRefreshProfiles: () => Promise<void>;
@@ -47,14 +175,11 @@ export interface LinkSettingsProps {
 
 export const LinkSettings: React.FC<LinkSettingsProps> = ({
   config,
-  isActiveSession,
-  autoplaySessionConfirmed,
   models,
   books,
   profiles,
   modelProgressMsg,
   onChangeConfig,
-  onSelectMode,
   onRefreshModels,
   onRefreshBooks,
   onRefreshProfiles,
@@ -62,6 +187,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const showAutoPlayStyle = config.mode === 'auto_play';
 
   const patchConfig = (patch: Partial<LinkConfig>) => {
     void onChangeConfig({ ...config, ...patch });
@@ -74,83 +200,54 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
     });
   };
 
-  const modeOptions: { id: LinkMode; label: string; desc: string }[] = [
-    { id: 'observe', label: '观棋', desc: '仅识别同步，不操作鼠标' },
-    { id: 'assist', label: '辅助', desc: '显示棋盘建议箭头' },
-    { id: 'auto_play', label: '自动走棋', desc: '需风险确认并前台走子' },
+  const styleOptions: { id: StylePreset; label: string; desc: string }[] = [
+    { id: 'fast', label: '偏快', desc: '思考短、落子快' },
+    { id: 'balanced', label: '适中', desc: '默认推荐' },
+    { id: 'calm', label: '偏慢', desc: '多想一会再走' },
   ];
 
-  const styleOptions: { id: StylePreset; label: string }[] = [
-    { id: 'fast', label: '快速' },
-    { id: 'balanced', label: '均衡' },
-    { id: 'calm', label: '从容' },
-  ];
-
-  const recOptions: { id: RecognitionMode; label: string }[] = [
-    { id: 'auto', label: '自动混合' },
-    { id: 'template_only', label: '纯模板' },
-    { id: 'ai_enhanced', label: 'AI 增强' },
+  const recOptions: { id: RecognitionMode; label: string; desc: string }[] = [
+    { id: 'auto', label: '自动', desc: '推荐' },
+    { id: 'template_only', label: '模板', desc: '轻量' },
+    { id: 'ai_enhanced', label: 'AI', desc: '需模型' },
   ];
 
   return (
     <div className="space-y-4">
-      {/* 极简 4 项日常配置 */}
       <div className="grid grid-cols-1 gap-3">
-        {/* 1. 模式 */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium xq-text-primary">1. 连线模式</span>
-            <span className="text-[0.7rem] xq-text-muted">
-              {config.mode === 'auto_play'
-                ? isActiveSession && !autoplaySessionConfirmed
-                  ? '需会话确认'
-                  : '自动走棋已启用'
-                : '默认安全观棋'}
-            </span>
+        {showAutoPlayStyle && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium xq-text-primary flex items-center gap-1">
+                走子快慢
+                <FieldHint text="只影响自动走棋：引擎想多久、鼠标挪多快。观棋无需设置。" />
+              </span>
+              <span className="text-[0.7rem] xq-text-muted">想多久、落子多快</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {styleOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => patchConfig({ style: opt.id })}
+                  className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer ${
+                    config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{opt.label}</div>
+                  <div className="text-[0.6875rem] xq-text-muted truncate">{opt.desc}</div>
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {modeOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => void onSelectMode(opt.id)}
-                className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer ${
-                  config.mode === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                <div className="text-xs font-medium">{opt.label}</div>
-                <div className="text-[0.6875rem] xq-text-muted truncate">{opt.desc}</div>
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
-        {/* 2. 风格档位 */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium xq-text-primary">2. 节律风格档位</span>
-            <span className="text-[0.7rem] xq-text-muted">自动推导用时分布与鼠标移动节奏</span>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {styleOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => patchConfig({ style: opt.id })}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                  config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 3. 开局库优先 + 4. 识别增强 */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <span className="text-xs font-medium xq-text-primary block">3. 开局库优先</span>
+            <span className="text-xs font-medium xq-text-primary flex items-center gap-1">
+              优先查开局库
+              <FieldHint text="开局阶段先查本地库和网络库，没有合适着法再让引擎算，通常更快、更像人类开局。" />
+            </span>
             <button
               type="button"
               onClick={() => patchConfig({ useOpeningBook: !config.useOpeningBook })}
@@ -158,26 +255,32 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                 config.useOpeningBook ? 'xq-btn-option-active' : 'xq-btn-option'
               }`}
             >
-              <span>{config.useOpeningBook ? '已开启（本地库 → 云库 → 引擎）' : '已关闭（直连引擎）'}</span>
+              <span>
+                {config.useOpeningBook ? '开：先查库，再引擎' : '关：每步都用引擎'}
+              </span>
               <span className="font-mono-tabular text-[0.7rem]">
-                {config.useOpeningBook ? 'ON' : 'OFF'}
+                {config.useOpeningBook ? '开' : '关'}
               </span>
             </button>
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-xs font-medium xq-text-primary block">4. 识别增强</span>
+            <span className="text-xs font-medium xq-text-primary flex items-center gap-1">
+              棋盘怎么认
+              <FieldHint text="「自动」适合大多数软件；认不准深色皮肤时可改「AI」并在高级设置下载识别模型。「模板」最轻，不依赖外置模型。" />
+            </span>
             <div className="grid grid-cols-3 gap-1">
               {recOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => patchConfig({ recognition: opt.id })}
-                  className={`px-2 py-1.5 rounded-lg border text-[0.75rem] font-medium cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-lg border text-left cursor-pointer ${
                     config.recognition === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
                   }`}
                 >
-                  {opt.label}
+                  <div className="text-[0.75rem] font-medium">{opt.label}</div>
+                  <div className="text-[0.65rem] xq-text-muted">{opt.desc}</div>
                 </button>
               ))}
             </div>
@@ -185,7 +288,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
         </div>
       </div>
 
-      {/* 折叠高级设置 */}
       <div className="border-t xq-border pt-3">
         <button
           type="button"
@@ -197,226 +299,279 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
           ) : (
             <ChevronRight className="w-3.5 h-3.5" />
           )}
-          <span>高级设置（时控 · 模型按需下载 · 开局库构建 · 方案与热键）</span>
+          <span>高级设置</span>
+          <span className="font-normal xq-text-muted">一般不用改 · 模型 / 自建库 / 热键</span>
         </button>
 
         {advancedOpen && (
           <div className="mt-3 space-y-4 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-3 text-xs">
-            {/* 时控与热键 */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <label className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">局时（秒）</span>
-                <input
-                  type="number"
-                  min={10}
-                  value={Math.round(config.advanced.timeControl.baseMs / 1000)}
-                  onChange={(e) =>
-                    patchAdvanced({
-                      timeControl: {
-                        ...config.advanced.timeControl,
-                        baseMs: Math.max(10, Number(e.target.value) || 600) * 1000,
-                      },
-                    })
-                  }
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">步加秒</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={Math.round(config.advanced.timeControl.incrementMs / 1000)}
-                  onChange={(e) =>
-                    patchAdvanced({
-                      timeControl: {
-                        ...config.advanced.timeControl,
-                        incrementMs: Math.max(0, Number(e.target.value) || 0) * 1000,
-                      },
-                    })
-                  }
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">开局库最大手数</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={60}
-                  value={config.advanced.bookMaxPly}
-                  onChange={(e) =>
-                    patchAdvanced({ bookMaxPly: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                />
-              </label>
-              <div className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">走棋手势</span>
-                <ThemeSelect<MoveGesture>
-                  value={config.advanced.moveGesture}
-                  options={[
-                    { value: 'click', label: '两点点击' },
-                    { value: 'drag', label: '按住拖拽' },
-                  ]}
-                  onChange={(v) => patchAdvanced({ moveGesture: v })}
-                  ariaLabel="走棋手势"
-                  containerClassName="w-full"
-                  triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
-                />
+            <p className="text-[0.7rem] xq-text-muted leading-snug">
+              默认即可用。悬停
+              <CircleHelp className="inline w-3 h-3 mx-0.5 align-text-bottom xq-text-muted" aria-hidden />
+              可看简短说明；更细的说明见帮助手册「连线高级设置」。
+            </p>
+
+            <div className="space-y-2">
+              <div className="text-[0.7rem] font-medium xq-text-secondary">自动走棋细项</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <label className="space-y-1">
+                  <FieldLabel hint="整盘可用的思考时间预算（秒）。自动走棋会按剩余时间分配每步想多久。">
+                    对局总时间（秒）
+                  </FieldLabel>
+                  <input
+                    type="number"
+                    min={10}
+                    value={Math.round(config.advanced.timeControl.baseMs / 1000)}
+                    onChange={(e) =>
+                      patchAdvanced({
+                        timeControl: {
+                          ...config.advanced.timeControl,
+                          baseMs: Math.max(10, Number(e.target.value) || 600) * 1000,
+                        },
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <FieldLabel hint="每走完一步额外加上的秒数（类似网络对局的「加秒」）。">
+                    每步加时（秒）
+                  </FieldLabel>
+                  <input
+                    type="number"
+                    min={0}
+                    value={Math.round(config.advanced.timeControl.incrementMs / 1000)}
+                    onChange={(e) =>
+                      patchAdvanced({
+                        timeControl: {
+                          ...config.advanced.timeControl,
+                          incrementMs: Math.max(0, Number(e.target.value) || 0) * 1000,
+                        },
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <FieldLabel hint="前多少手优先查开局库；超过后主要靠引擎。常见 16～24。">
+                    开局库查到第几手
+                  </FieldLabel>
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={config.advanced.bookMaxPly}
+                    onChange={(e) =>
+                      patchAdvanced({ bookMaxPly: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                  />
+                </label>
+                <div className="space-y-1">
+                  <FieldLabel hint="模拟你在外部软件里怎么点棋：先点起点再点终点，或按住拖过去。">
+                    鼠标怎么走子
+                  </FieldLabel>
+                  <ThemeSelect<MoveGesture>
+                    value={config.advanced.moveGesture}
+                    options={[
+                      { value: 'click', label: '点一下、再点一下' },
+                      { value: 'drag', label: '按住拖过去' },
+                    ]}
+                    onChange={(v) => patchAdvanced({ moveGesture: v })}
+                    ariaLabel="鼠标怎么走子"
+                    containerClassName="w-full"
+                    triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <FieldLabel hint="一键暂停自动走棋。写法与系统快捷键类似，如 CommandOrControl+Alt+P。">
+                    急停快捷键
+                  </FieldLabel>
+                  <input
+                    type="text"
+                    value={config.advanced.emergencyHotkey}
+                    onChange={(e) => patchAdvanced({ emergencyHotkey: e.target.value })}
+                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular xq-text-primary"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <FieldLabel hint="一般留空。官方下载慢或不可达时，可填备用清单地址；需懂技术再改。">
+                    模型下载备用地址（可选）
+                  </FieldLabel>
+                  <input
+                    type="text"
+                    value={config.advanced.modelMirrorUrl ?? ''}
+                    placeholder="通常留空即可"
+                    onChange={(e) =>
+                      patchAdvanced({
+                        modelMirrorUrl: e.target.value.trim() ? e.target.value.trim() : null,
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-x-5 sm:gap-y-2">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.advanced.useCloudBook}
+                    onChange={(e) => patchAdvanced({ useCloudBook: e.target.checked })}
+                  />
+                  <span className="flex items-center gap-1">
+                    本地库没有时查网络开局库
+                    <FieldHint text="本地没有合适着法时，最多等约 0.8 秒向云端开局库再问一次；需要联网。" />
+                  </span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.advanced.enablePonder}
+                    onChange={(e) => patchAdvanced({ enablePonder: e.target.checked })}
+                  />
+                  <span className="flex items-center gap-1">
+                    对方思考时预先算棋
+                    <FieldHint text="对手走子期间后台先想下一步，轮到我时往往更快出着。会多占一点 CPU。" />
+                  </span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.advanced.restoreCursor}
+                    onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
+                  />
+                  <span className="flex items-center gap-1">
+                    走完后鼠标回原位
+                    <FieldHint text="自动走棋点完后，把鼠标移回动手前的位置，减少挡你视线。" />
+                  </span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.advanced.exportDatasetOptIn}
+                    onChange={(e) => patchAdvanced({ exportDatasetOptIn: e.target.checked })}
+                  />
+                  <span className="flex items-center gap-1">
+                    保存识别样本到本机
+                    <FieldHint text="把识别到的棋盘图样保存在本机，方便以后改进识别；不会自动上传。" />
+                  </span>
+                </label>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">全局急停热键</span>
-                <input
-                  type="text"
-                  value={config.advanced.emergencyHotkey}
-                  onChange={(e) => patchAdvanced({ emergencyHotkey: e.target.value })}
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular xq-text-primary"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[0.7rem] xq-text-muted block">模型清单镜像 URL（可选）</span>
-                <input
-                  type="text"
-                  value={config.advanced.modelMirrorUrl ?? ''}
-                  placeholder="https://xiangqix.com/models/manifest.json"
-                  onChange={(e) =>
-                    patchAdvanced({
-                      modelMirrorUrl: e.target.value.trim() ? e.target.value.trim() : null,
-                    })
-                  }
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                />
-              </label>
-            </div>
-
-            <div className="flex flex-wrap gap-4">
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.advanced.useCloudBook}
-                  onChange={(e) => patchAdvanced({ useCloudBook: e.target.checked })}
-                />
-                <span>启用云库兜底 (800ms)</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.advanced.enablePonder}
-                  onChange={(e) => patchAdvanced({ enablePonder: e.target.checked })}
-                />
-                <span>启用 Ponder 后台预测</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.advanced.restoreCursor}
-                  onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
-                />
-                <span>走完复位指针</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.advanced.exportDatasetOptIn}
-                  onChange={(e) => patchAdvanced({ exportDatasetOptIn: e.target.checked })}
-                />
-                <span>保存本机自动标注样本</span>
-              </label>
-            </div>
-
-            {/* AI 识别模型按需下载 */}
             <div className="border-t xq-border pt-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium xq-text-primary flex items-center gap-1.5">
-                  <HardDrive className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>识别模型（按需下载 · 签名校验 · 基础版零依赖）</span>
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-medium xq-text-primary flex items-center gap-1.5">
+                    <HardDrive className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                    <span>棋盘识别模型</span>
+                    <FieldHint text="大多数浅色标准棋盘不用下载。深色皮肤、特殊界面认不准时，再下模型并在上方选「AI」。下载有签名校验，体积较小。" />
+                  </div>
+                  <div className="text-[0.65rem] xq-text-muted mt-0.5 pl-5">
+                    默认不用 · 认不准再下载
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => void onRefreshModels(true)}
-                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>拉取官方清单</span>
+                  <span>刷新列表</span>
                 </button>
               </div>
               {modelProgressMsg && (
                 <div className="text-[0.75rem] text-[var(--xq-accent-gold)]">{modelProgressMsg}</div>
               )}
               <div className="space-y-1.5">
-                {models.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-2 rounded border xq-border bg-[var(--xq-bg-surface)] flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium xq-text-primary truncate">{m.name}</div>
-                      <div className="text-[0.6875rem] xq-text-muted">
-                        {(m.size / (1024 * 1024)).toFixed(1)} MB · {m.license} · {m.sourceNote}
+                {models.length === 0 ? (
+                  <div className="text-[0.7rem] xq-text-muted">
+                    暂无列表，可点「刷新列表」拉取官方模型。
+                  </div>
+                ) : (
+                  models.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-2 rounded border xq-border bg-[var(--xq-bg-surface)] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className="font-medium xq-text-primary truncate"
+                          title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
+                        >
+                          {friendlyModelName(m.name)}
+                        </div>
+                        <div className="text-[0.6875rem] xq-text-muted">
+                          约 {(m.size / (1024 * 1024)).toFixed(0)} MB
+                          {m.installed ? ' · 已安装' : ' · 未安装'}
+                          {m.sourceNote ? ` · ${m.sourceNote}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {m.installed ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void modelSetActive(m.active ? null : m.id).then(() =>
+                                  onRefreshModels(false),
+                                );
+                              }}
+                              className={`px-2 py-1 rounded text-[0.7rem] cursor-pointer ${
+                                m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
+                              }`}
+                            >
+                              {m.active ? '使用中' : '启用'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void modelUninstall(m.id).then(() => onRefreshModels(false));
+                              }}
+                              className="p-1 rounded xq-btn-danger cursor-pointer"
+                              title="卸载模型"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyAction === m.id}
+                            onClick={() => {
+                              setBusyAction(m.id);
+                              void modelInstall(m.id)
+                                .then(() => {
+                                  onStatus(`模型 ${m.id} 安装完成`);
+                                  return onRefreshModels(false);
+                                })
+                                .catch((e) => onStatus(`安装失败：${String(e)}`))
+                                .finally(() => setBusyAction(null));
+                            }}
+                            className="px-2.5 py-1 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{busyAction === m.id ? '安装中…' : '下载'}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {m.installed ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void modelSetActive(m.active ? null : m.id).then(() =>
-                                onRefreshModels(false),
-                              );
-                            }}
-                            className={`px-2 py-1 rounded text-[0.7rem] cursor-pointer ${
-                              m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
-                            }`}
-                          >
-                            {m.active ? '使用中' : '启用'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void modelUninstall(m.id).then(() => onRefreshModels(false));
-                            }}
-                            className="p-1 rounded xq-btn-danger cursor-pointer"
-                            title="卸载模型"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyAction === m.id}
-                          onClick={() => {
-                            setBusyAction(m.id);
-                            void modelInstall(m.id)
-                              .then(() => {
-                                onStatus(`模型 ${m.id} 安装完成`);
-                                return onRefreshModels(false);
-                              })
-                              .catch((e) => onStatus(`安装失败：${String(e)}`))
-                              .finally(() => setBusyAction(null));
-                          }}
-                          className="px-2.5 py-1 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <Download className="w-3 h-3" />
-                          <span>{busyAction === m.id ? '安装中…' : '下载安装'}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
-            {/* 本地开局库 & 方案 ZIP */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t xq-border pt-3">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium xq-text-primary">本地开局库 (.xqbook.sqlite)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium xq-text-primary flex items-center gap-1 min-w-0">
+                    自建开局库
+                    <FieldHint text="从本机 PGN 棋谱生成私有开局库，连线时优先命中你的习惯着法。文件保存在本机。" />
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -424,26 +579,26 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                         .then((st) => {
                           if (st) {
                             onStatus(
-                              `已索引 ${st.gamesProcessed} 局 / ${st.movesIndexed} 手（去重 ${st.uniqueEntries} 项）`,
+                              `已索引 ${st.gameProcessed} 局 / ${st.movesIndexed} 手（去重 ${st.uniqueEntries} 项）`,
                             );
                             return onRefreshBooks();
                           }
                         })
                         .catch((e) => onStatus(`构建开局库失败：${String(e)}`));
                     }}
-                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <FolderPlus className="w-3 h-3" />
-                    <span>从 PGN 构建</span>
+                    <span>从棋谱生成</span>
                   </button>
                 </div>
                 {books.length === 0 ? (
-                  <div className="text-[0.7rem] xq-text-muted">暂无本地库，当前将查云库与引擎</div>
+                  <div className="text-[0.7rem] xq-text-muted">还没有自建库，将使用网络库与引擎</div>
                 ) : (
                   <div className="space-y-1">
                     {books.map((b) => (
                       <div key={b.path} className="text-[0.7rem] xq-text-secondary">
-                        {b.name}（{b.entries} 项）
+                        {b.name}（{b.entries} 条）
                       </div>
                     ))}
                   </div>
@@ -451,8 +606,11 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium xq-text-primary">本机方案与模板</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium xq-text-primary flex items-center gap-1 min-w-0">
+                    识别方案备份
+                    <FieldHint text="在「校准与预览」里针对某软件采样的棋盘模板。可导出 ZIP 备份或换机导入。" />
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -465,14 +623,16 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                         })
                         .catch((e) => onStatus(`导入方案失败：${String(e)}`));
                     }}
-                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <FileArchive className="w-3 h-3" />
-                    <span>导入 ZIP</span>
+                    <span>导入</span>
                   </button>
                 </div>
                 {profiles.length === 0 ? (
-                  <div className="text-[0.7rem] xq-text-muted">无历史方案，可在「校准与预览」采样保存</div>
+                  <div className="text-[0.7rem] xq-text-muted">
+                    暂无方案，可在「校准与预览」采样保存
+                  </div>
                 ) : (
                   <div className="space-y-1">
                     {profiles.map((p) => (

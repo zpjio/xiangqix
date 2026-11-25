@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Link2, Play, ShieldCheck, Square, X } from 'lucide-react';
+import { AlertTriangle, Link2, Lock, Play, ShieldCheck, Square, X } from 'lucide-react';
 import {
   linkGetRiskNotice,
   linkListBooks,
@@ -23,19 +23,22 @@ import type {
 import { ThemeSelect } from '../ThemeSelect';
 import { AutoPlayConfirmModal } from './AutoPlayConfirmModal';
 import { LinkCalibrateView } from './LinkCalibrateView';
-import { LinkSettings } from './LinkSettings';
+import { LinkModePicker, LinkSettings } from './LinkSettings';
 import { LinkTargetPicker } from './LinkTargetPicker';
 
 export interface LinkModalProps {
   uiState: LinkUiState;
   linkConfig: LinkConfig;
   currentBoardFen: string;
+  canLinkObserve: boolean;
+  canLinkAutoPlay: boolean;
   onStartLink: (spec: SourceSpecDto, label: string, profileId?: string | null) => Promise<void>;
   onStopLink: () => Promise<void>;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<LinkConfig>;
   onChangeLinkMode: (mode: LinkMode) => Promise<LinkConfig>;
   onAcceptAutoplayRisk: () => Promise<LinkConfig>;
   onConfirmAutoplaySession: (confirmed: boolean) => Promise<void>;
+  onOpenCloudAccountModal: () => void;
   onStatus: (msg: string) => void;
   onClose: () => void;
 }
@@ -44,12 +47,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   uiState,
   linkConfig,
   currentBoardFen,
+  canLinkObserve,
+  canLinkAutoPlay,
   onStartLink,
   onStopLink,
   onUpdateLinkConfig,
   onChangeLinkMode,
   onAcceptAutoplayRisk,
   onConfirmAutoplaySession,
+  onOpenCloudAccountModal,
   onStatus,
   onClose,
 }) => {
@@ -125,7 +131,19 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     return () => unlisten?.();
   }, [refreshTargets, refreshModels, refreshBooks, refreshProfiles]);
 
+  const requireAccount = useCallback(
+    (msg: string) => {
+      onStatus(msg);
+      onOpenCloudAccountModal();
+    },
+    [onOpenCloudAccountModal, onStatus],
+  );
+
   const handleOneClickStart = async () => {
+    if (!canLinkObserve) {
+      requireAccount('连线需登录后使用（免费账号即可观棋）');
+      return;
+    }
     setStarting(true);
     try {
       let spec = selectedSpec;
@@ -157,8 +175,20 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   };
 
   const handleModeSelect = async (mode: LinkMode) => {
-    if (mode !== 'auto_play') {
-      await onChangeLinkMode(mode);
+    if (mode === 'observe' || mode === 'assist') {
+      if (!canLinkObserve) {
+        requireAccount('连线需登录后使用（免费账号即可观棋）');
+        return;
+      }
+      await onChangeLinkMode('observe');
+      return;
+    }
+    if (!canLinkAutoPlay) {
+      requireAccount(
+        canLinkObserve
+          ? '自动走棋为付费会员功能，请升级会员后启用'
+          : '自动走棋需登录并升级付费会员',
+      );
       return;
     }
     const notice = await linkGetRiskNotice();
@@ -202,8 +232,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               onClick={() => void handleOneClickStart()}
               className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              <Play className="w-3.5 h-3.5" />
-              <span>{starting ? '启动中…' : '一键连线'}</span>
+              {canLinkObserve ? (
+                <Play className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {starting ? '启动中…' : canLinkObserve ? '一键连线' : '登录后连线'}
+              </span>
             </button>
           )}
           <button
@@ -299,24 +335,40 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
       {tab === 'setup' ? (
         <div className="space-y-4">
-          <LinkTargetPicker
-            targets={targets}
-            loading={loadingTargets}
-            selectedSpec={selectedSpec}
-            replayPath={replayPath}
-            onChangeReplayPath={setReplayPath}
-            onSelect={(spec, label) => {
-              setSelectedSpec(spec);
-              setSelectedLabel(label);
-            }}
-            onRefresh={(probe) => void refreshTargets(probe)}
+          <LinkModePicker
+            mode={linkConfig.mode}
+            isActiveSession={uiState.active}
+            autoplaySessionConfirmed={uiState.autoplaySessionConfirmed}
+            canLinkObserve={canLinkObserve}
+            canLinkAutoPlay={canLinkAutoPlay}
+            onSelectMode={handleModeSelect}
+            onRequireAccount={() =>
+              requireAccount(
+                canLinkObserve
+                  ? '自动走棋为付费会员功能，请升级会员后启用'
+                  : '连线需登录后使用（免费账号即可观棋）',
+              )
+            }
           />
+
+          <div className="border-t xq-border pt-3">
+            <LinkTargetPicker
+              targets={targets}
+              loading={loadingTargets}
+              selectedSpec={selectedSpec}
+              replayPath={replayPath}
+              onChangeReplayPath={setReplayPath}
+              onSelect={(spec, label) => {
+                setSelectedSpec(spec);
+                setSelectedLabel(label);
+              }}
+              onRefresh={(probe) => void refreshTargets(probe)}
+            />
+          </div>
 
           <div className="border-t xq-border pt-3">
             <LinkSettings
               config={linkConfig}
-              isActiveSession={uiState.active}
-              autoplaySessionConfirmed={uiState.autoplaySessionConfirmed}
               models={models}
               books={books}
               profiles={profiles}
@@ -324,7 +376,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               onChangeConfig={async (next) => {
                 await onUpdateLinkConfig(next);
               }}
-              onSelectMode={handleModeSelect}
               onRefreshModels={refreshModels}
               onRefreshBooks={refreshBooks}
               onRefreshProfiles={refreshProfiles}

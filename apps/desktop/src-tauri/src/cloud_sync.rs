@@ -442,6 +442,14 @@ fn clear_local_session_only(
         rt.entitlements = None;
         rt.pending_auth = None;
     }
+    // Host-side: unsigned users must not keep a live Link session.
+    if let Some(link) = app.try_state::<crate::link::LinkState>() {
+        crate::link::access::enforce_after_auth_change(
+            app,
+            link.inner(),
+            crate::link::access::LinkAccess::DENIED,
+        );
+    }
 }
 
 struct AccountLinkPreview {
@@ -712,6 +720,59 @@ fn set_last_error(cloud_state: &CloudSyncState, msg: Option<String>) {
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.last_error = msg;
     }
+}
+
+/// `(signed_in, plan_code)` snapshot for Link access gates.
+pub fn peek_link_credentials(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+) -> (bool, Option<String>) {
+    let has_tokens = TokenVault::load(app).is_some();
+    let user = with_db(app, games_state, |db| {
+        let user_raw = db.get_sync_meta(META_USER_JSON)?;
+        Ok(user_raw.and_then(|s| serde_json::from_str::<UserProfile>(&s).ok()))
+    })
+    .ok()
+    .flatten();
+    let signed_in = has_tokens && user.is_some();
+    let plan_code = cloud_state
+        .runtime
+        .lock()
+        .ok()
+        .and_then(|rt| rt.entitlements.as_ref().map(|e| e.plan_code.clone()));
+    (signed_in, plan_code)
+}
+
+/// Best-effort entitlements refresh for Link start; failures leave cache unchanged.
+pub fn try_refresh_entitlements_blocking(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+) -> Result<EntitlementsResponse, String> {
+    let api_base = load_api_base(app, games_state)?;
+    let device_id = with_db(app, games_state, |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state,
+        cloud_state,
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    let ent: EntitlementsResponse =
+        authorized_json::<(), EntitlementsResponse>(ctx, Method::GET, "/v1/me/entitlements", None)?;
+    if let Ok(profile) = authorized_json::<(), UserProfile>(ctx, Method::GET, "/v1/me", None) {
+        if let Ok(profile_json) = serde_json::to_string(&profile) {
+            let _ = with_db(app, games_state, |db| {
+                db.set_sync_meta(META_USER_JSON, &profile_json)
+            });
+        }
+    }
+    if let Ok(mut rt) = cloud_state.runtime.lock() {
+        rt.entitlements = Some(ent.clone());
+        rt.last_error = None;
+    }
+    Ok(ent)
 }
 
 fn build_status_snapshot(
@@ -1020,36 +1081,15 @@ pub async fn cloud_refresh_entitlements(
     app: AppHandle,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
 ) -> Result<EntitlementsResponse, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let api_base = load_api_base(&app, &games_state)?;
-        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
-        let ctx = CloudCtx {
-            app: &app,
-            games_state: &games_state,
-            cloud_state: &cloud_state,
-            api_base: &api_base,
-            device_id: &device_id,
-        };
-        let ent: EntitlementsResponse = authorized_json::<(), EntitlementsResponse>(
-            ctx,
-            Method::GET,
-            "/v1/me/entitlements",
-            None,
-        )?;
-        if let Ok(profile) = authorized_json::<(), UserProfile>(ctx, Method::GET, "/v1/me", None) {
-            if let Ok(profile_json) = serde_json::to_string(&profile) {
-                let _ = with_db(&app, &games_state, |db| {
-                    db.set_sync_meta(META_USER_JSON, &profile_json)
-                });
-            }
-        }
-        if let Ok(mut rt) = cloud_state.runtime.lock() {
-            rt.entitlements = Some(ent.clone());
-            rt.last_error = None;
-        }
+        let ent = try_refresh_entitlements_blocking(&app, &games_state, &cloud_state)?;
+        let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
+        crate::link::access::enforce_after_auth_change(&app, &link_state, access);
         Ok(ent)
     })
     .await
@@ -1114,10 +1154,12 @@ pub async fn cloud_redeem_code(
     app: AppHandle,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
     code: String,
 ) -> Result<RedeemResponse, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let clean = code.trim().to_string();
         if clean.is_empty() {
@@ -1144,6 +1186,8 @@ pub async fn cloud_redeem_code(
                 rt.entitlements = Some(ent);
             }
         }
+        let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
+        crate::link::access::enforce_after_auth_change(&app, &link_state, access);
         Ok(res)
     })
     .await
@@ -1155,10 +1199,12 @@ pub async fn cloud_logout(
     app: AppHandle,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
     all_devices: Option<bool>,
 ) -> Result<(), String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let api_base = load_api_base(&app, &games_state)
             .unwrap_or_else(|_| DEFAULT_CLOUD_API_BASE.to_string());
@@ -1178,6 +1224,11 @@ pub async fn cloud_logout(
         }
         clear_local_session_only(&app, &games_state, &cloud_state);
         set_last_error(&cloud_state, None);
+        crate::link::access::enforce_after_auth_change(
+            &app,
+            &link_state,
+            crate::link::access::LinkAccess::DENIED,
+        );
         Ok(())
     })
     .await
@@ -1196,11 +1247,16 @@ pub async fn cloud_sync_now(
     app: AppHandle,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
 ) -> Result<CloudSyncRunReportDto, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        run_sync_blocking(&app, &games_state, &cloud_state)
+        let report = run_sync_blocking(&app, &games_state, &cloud_state)?;
+        let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
+        crate::link::access::enforce_after_auth_change(&app, &link_state, access);
+        Ok(report)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?

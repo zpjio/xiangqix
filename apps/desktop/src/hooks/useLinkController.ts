@@ -320,30 +320,26 @@ export function useLinkController({
           setStatusMessage('连线发现新局面/着法，切回「拆棋复盘」将自动同步');
         }
       } else if (ev.type === 'decision') {
-        if (uiModeRef.current !== 'observe') {
-          const parsed = parseUciMove(ev.uci);
-          if (parsed) {
-            const scoreText =
-              ev.score_cp !== null
-                ? `${ev.score_cp >= 0 ? '+' : ''}${(ev.score_cp / 100).toFixed(2)}`
-                : ev.source;
-            setHintArrow?.({
-              rank: 1,
-              from: parsed.from,
-              to: parsed.to,
-              scoreText,
-              notation: ev.uci,
-            });
-          }
+        const parsed = parseUciMove(ev.uci);
+        if (parsed) {
+          const scoreText =
+            ev.score_cp !== null
+              ? `${ev.score_cp >= 0 ? '+' : ''}${(ev.score_cp / 100).toFixed(2)}`
+              : ev.source;
+          setHintArrow?.({
+            rank: 1,
+            from: parsed.from,
+            to: parsed.to,
+            scoreText,
+            notation: ev.uci,
+          });
         }
       } else if (ev.type === 'warning') {
         setStatusMessage(ev.message);
       } else if (ev.type === 'state_changed') {
-        uiModeRef.current = ev.mode;
-        setConfig((prev) => (prev.mode === ev.mode ? prev : { ...prev, mode: ev.mode }));
-        if (ev.mode === 'observe') {
-          setHintArrow?.(null);
-        }
+        const mode = ev.mode === 'assist' ? 'observe' : ev.mode;
+        uiModeRef.current = mode;
+        setConfig((prev) => (prev.mode === mode ? prev : { ...prev, mode }));
         if (ev.reason) {
           setStatusMessage(ev.reason);
         }

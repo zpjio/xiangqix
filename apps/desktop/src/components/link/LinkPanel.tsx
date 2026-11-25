@@ -24,7 +24,7 @@ const STATE_LABEL: Record<LinkUiState['sessionState'], string> = {
 
 const MODE_LABEL = {
   observe: '观棋',
-  assist: '辅助',
+  assist: '观棋',
   auto_play: '自动走棋',
 } as const;
 

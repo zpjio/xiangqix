@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { initialLinkUiState, linkReducer } from './hooks/useLinkController';
-import { defaultLinkConfig } from './linkBridge';
+import { defaultLinkConfig, normalizeLinkConfig, normalizeLinkMode } from './linkBridge';
 
 describe('linkReducer', () => {
   it('defaults to observe mode and non-active autoplay', () => {
     expect(initialLinkUiState.mode).toBe('observe');
     expect(initialLinkUiState.autoplayActive).toBe(false);
     expect(defaultLinkConfig().mode).toBe('observe');
+  });
+
+  it('normalizes deprecated assist mode to observe', () => {
+    expect(normalizeLinkMode('assist')).toBe('observe');
+    expect(normalizeLinkMode('observe')).toBe('observe');
+    expect(normalizeLinkMode('auto_play')).toBe('auto_play');
+    expect(normalizeLinkConfig({ ...defaultLinkConfig(), mode: 'assist' }).mode).toBe('observe');
   });
 
   it('tracks session start, state_changed, position_confirmed, decision, and stop', () => {

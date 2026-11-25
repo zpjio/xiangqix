@@ -197,7 +197,7 @@ fn default_pubkey_bytes() -> Result<[u8; 32], String> {
 fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
     vec![ModelCatalogEntry {
         id: "xq-det-v9t-416-v1".to_string(),
-        name: "XiangqiX 轻量混合识别模型 v1 (YOLOv9-t 416)".to_string(),
+        name: "象棋X 轻量混合识别模型".to_string(),
         task: "piece_board_det".to_string(),
         classes: 15,
         input: 416,
@@ -271,19 +271,16 @@ pub async fn model_list_catalog(
         .await
         .map_err(|e| e.to_string())?
         {
-            Ok(m) => (
-                m.models,
-                "已通过 Ed25519 签名校验的官方模型清单".to_string(),
-            ),
-            Err(err) => (
+            Ok(m) => (m.models, "官方清单".to_string()),
+            Err(_err) => (
                 builtin_placeholder_entries(),
-                format!("离线/未拉取远程清单（{err}）；当前基础模板识别无需额外下载"),
+                "未联网 · 默认模板识别已可用".to_string(),
             ),
         }
     } else {
         (
             builtin_placeholder_entries(),
-            "按需下载（基础版已内置纯 Rust 模板识别）".to_string(),
+            "按需下载 · 一般棋盘可不装".to_string(),
         )
     };
 
@@ -417,7 +414,7 @@ pub async fn model_install(
             installed: true,
             active: true,
             local_path: Some(final_path.display().to_string()),
-            source_note: "已安装并通过签名与 SHA-256 校验".to_string(),
+            source_note: "已安装".to_string(),
         })
     })
     .await

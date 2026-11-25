@@ -27,8 +27,10 @@ use xq_rules::{Color, Position};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use crate::cloud_sync::{self, CloudSyncState};
 use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
+use crate::link::access::{self, LinkAccess};
 use crate::link::{
     load_active_detector_report, load_profile, load_profile_templates, now_ms, sanitize_id,
     LinkState, LinkStatusSnapshot, VisionControlMsg,
@@ -204,13 +206,29 @@ pub async fn link_start(
     link_state: State<'_, LinkState>,
     engine_state: State<'_, Arc<EngineState>>,
     games_state: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     args: LinkStartArgs,
     on_event: Channel<LinkEvent>,
 ) -> Result<LinkStatusSnapshot, String> {
     let link_state = link_state.inner().clone();
     let engine_state = Arc::clone(engine_state.inner());
     let games_state = games_state.inner().clone();
+    let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Best-effort refresh so expired membership / stale cache is less likely to slip through.
+        let _ = cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
+        let access = access::from_cloud(&app, &games_state, &cloud_state);
+        if !access.can_observe {
+            return Err(access::deny_observe_msg().to_string());
+        }
+        // Persist clamped mode before start (AutoPlay without membership → Observe).
+        if let Ok(mut cfg) = link_state.get_config(&app) {
+            let before = cfg.mode;
+            access::clamp_config_mode(&mut cfg, access);
+            if cfg.mode != before {
+                let _ = link_state.save_config(&app, &cfg);
+            }
+        }
         link_state.start(
             app,
             engine_state,
@@ -251,10 +269,22 @@ pub fn link_resume(link_state: State<'_, LinkState>) -> Result<(), String> {
 pub fn link_set_mode(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     mode: LinkMode,
 ) -> Result<LinkConfig, String> {
+    let access = access::from_cloud(&app, games.inner(), cloud.inner());
+    let mut mode = mode.normalized();
+    if mode == LinkMode::AutoPlay && !access.can_autoplay {
+        return Err(access::deny_autoplay_msg().to_string());
+    }
+    if !access.can_observe {
+        return Err(access::deny_observe_msg().to_string());
+    }
     let mut cfg = link_state.get_config(&app)?;
     cfg.mode = mode;
+    access::clamp_config_mode(&mut cfg, access);
+    mode = cfg.mode;
     link_state.save_config(&app, &cfg)?;
     let _ = link_state.send_command(Command::SetMode { mode });
     Ok(cfg)
@@ -289,9 +319,18 @@ pub fn link_accept_autoplay_risk(
 
 #[tauri::command]
 pub fn link_confirm_autoplay_session(
+    app: AppHandle,
     link_state: State<'_, LinkState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     confirmed: bool,
 ) -> Result<(), String> {
+    if confirmed {
+        let access = access::from_cloud(&app, games.inner(), cloud.inner());
+        if !access.can_autoplay {
+            return Err(access::deny_autoplay_msg().to_string());
+        }
+    }
     link_state.send_command(Command::ConfirmAutoPlaySession { confirmed })
 }
 
@@ -313,15 +352,22 @@ pub fn link_sync_our_turn(link_state: State<'_, LinkState>) -> Result<(), String
 pub fn link_get_config(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
 ) -> Result<LinkConfig, String> {
-    link_state.get_config(&app)
+    let mut cfg = link_state.get_config(&app)?;
+    let access = access::from_cloud(&app, games.inner(), cloud.inner());
+    access::clamp_config_mode(&mut cfg, access);
+    Ok(cfg)
 }
 
 #[tauri::command]
 pub fn link_set_config(
     app: AppHandle,
     link_state: State<'_, LinkState>,
-    config: LinkConfig,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    mut config: LinkConfig,
 ) -> Result<LinkConfig, String> {
     if let Some(endpoint) = config
         .advanced
@@ -342,8 +388,19 @@ pub fn link_set_config(
         xq_cloudbook::validate_http_endpoint(mirror)
             .map_err(|e| format!("模型镜像地址无效：{e}"))?;
     }
+    let access = access::from_cloud(&app, games.inner(), cloud.inner());
+    access::clamp_config_mode(&mut config, access);
     link_state.save_config(&app, &config)?;
     link_state.get_config(&app)
+}
+
+#[tauri::command]
+pub fn link_access(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+) -> Result<LinkAccess, String> {
+    Ok(access::from_cloud(&app, games.inner(), cloud.inner()))
 }
 
 #[tauri::command]

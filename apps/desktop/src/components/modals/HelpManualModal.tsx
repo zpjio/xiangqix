@@ -117,8 +117,17 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-link-perm',
     question: '连线识别不到棋盘，或提示没有屏幕录制 / 辅助功能权限怎么办？',
     answer:
-      '在 macOS 上首次使用连线，需前往「系统设置 → 隐私与安全性」为象棋X 开启「屏幕录制」（观棋识窗必需），若要开启自动走棋还需开启「辅助功能」。Windows 下如目标棋盘软件以管理员权限运行，请让象棋X 也保持同权限；Linux 在 X11 下开箱可用，Wayland 下支持观棋并会按桌面限制自动降级。若是深色或非标皮肤棋盘识别不准，可在连线设置「识别模型」中按需下载轻量 ONNX 模型。',
+      '在 macOS 上首次使用连线，需前往「系统设置 → 隐私与安全性」为象棋X 开启「屏幕录制」（观棋识窗必需），若要开启自动走棋还需开启「辅助功能」。Windows 下如目标棋盘软件以管理员权限运行，请让象棋X 也保持同权限；Linux 在 X11 下开箱可用，Wayland 下支持观棋并会按桌面限制自动降级。若是深色或非标皮肤棋盘识别不准，可在连线设置「棋盘识别模型」中按需下载轻量模型，并把「棋盘怎么认」改成「AI」。',
     keywords: '连线 识别不到 权限 mac 屏幕录制 辅助功能 windows linux wayland 深色皮肤 onnx 模型',
+    actionType: 'link',
+    actionLabel: '打开连线设置',
+  },
+  {
+    id: 'faq-link-advanced',
+    question: '连线「高级设置」里那些选项是干什么的？一般要改吗？',
+    answer:
+      '一般不用改。默认即可观棋（含引擎建议箭头）。「对局总时间 / 每步加时 / 鼠标怎么走子 / 急停快捷键」主要给自动走棋用；「优先查开局库」让开局更快更稳；「对方思考时预先算棋」会多占一点 CPU；「棋盘识别模型」只在深色皮肤认不准时再下载；「自建开局库」可用自己的 PGN 生成私有库；「识别方案备份」用于备份某软件的校准模板。面板里带问号图标的项悬停即可看短说明。',
+    keywords: '连线 高级设置 时控 开局库 ponder 模型 方案 热键 自动走棋 观棋',
     actionType: 'link',
     actionLabel: '打开连线设置',
   },
@@ -126,8 +135,8 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-offline-backup',
     question: '不登录账号可以用吗？换电脑或重装系统棋谱会丢吗？',
     answer:
-      '可以。所有分析、对弈、本地棋谱库、错题本和连线功能均永久离线可用，不设注册锁。所有自存棋谱保存在本机数据库中；需要换电脑搬家时，打开「棋谱库 → 备份与同步」即可导出全库 JSON 备份或跨设备同步文件；如需与手机小程序互通，也可按需开启账号云同步。',
-    keywords: '登录 账号 离线 免费 换电脑 重装 备份 同步 搬家 小程序 云同步',
+      '分析、对弈、复盘、本地棋谱库与错题本永久离线可用，不设注册锁。连线需登录后使用（免费账号可观棋，自动走棋为付费会员）。所有自存棋谱保存在本机数据库中；需要换电脑搬家时，打开「棋谱库 → 备份与同步」即可导出全库 JSON 备份或跨设备同步文件；如需与手机小程序互通，也可按需开启账号云同步。',
+    keywords: '登录 账号 离线 免费 换电脑 重装 备份 同步 搬家 小程序 云同步 连线',
     actionType: 'library',
     actionLabel: '打开棋谱库',
   },
@@ -254,10 +263,21 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     tab: 'library-link',
     tabLabel: '棋谱与连线',
     title: '连线外部象棋窗口（默认观棋）与备份 / 云同步',
-    summary: '绑窗后默认只读观棋同步到复盘，自动走棋须手动确认风险；本地备份可随时导出迁移，跨端云同步可选开启。',
-    keywords: '连线 观棋 自动走棋 权限 备份 云同步 跨端 小程序',
+    summary: '需登录后连线；免费账号可观棋（含建议箭头），自动走棋为付费会员并须确认风险；高级设置一般不用改，问号图标可看短说明。',
+    keywords: '连线 观棋 自动走棋 登录 会员 权限 备份 云同步 高级设置',
     actionType: 'link',
     actionLabel: '打开连线',
+  },
+  {
+    id: 's-link-advanced',
+    tab: 'library-link',
+    tabLabel: '棋谱与连线',
+    title: '连线高级设置怎么配？',
+    summary:
+      '默认即可用。自动走棋才需要「走子快慢 / 对局总时间 / 鼠标怎么走子」；认不准棋盘再下识别模型并选「AI」；自建开局库与识别方案备份面向进阶用户。悬停问号图标有短说明。',
+    keywords: '连线 高级设置 走子快慢 开局库 识别模型 急停 热键 ponder',
+    actionType: 'link',
+    actionLabel: '打开连线设置',
   },
   {
     id: 's-shortcuts-cmd',
@@ -920,13 +940,13 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">连线外部软件</strong>：选择外部象棋窗口或屏幕区域后，默认以只读「观棋模式」自动同步到拆棋复盘；启用自动走棋前须手动确认风险告知。
+                  <strong className="xq-text-primary font-medium">连线外部软件</strong>：需登录后使用。选择外部象棋窗口或屏幕区域后，默认「观棋」同步到拆棋复盘并显示建议箭头（免费账号可用）；自动走棋为付费会员功能，启用前须确认风险告知。
                 </li>
                 <li>
                   <strong className="xq-text-primary font-medium">系统权限提示</strong>：macOS 需授予「屏幕录制」（自动走棋另需「辅助功能」）；Windows 若目标软件以管理员运行请保持同权限；深色或特殊皮肤可在连线设置下载轻量识别模型。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">本地优先与云同步</strong>：无需登录即可使用全部本地功能；想换机搬家可在棋谱库「备份与同步」导出备份，或在「云同步」登录后与手机小程序同步自存棋谱。
+                  <strong className="xq-text-primary font-medium">本地优先与云同步</strong>：分析 / 对弈 / 复盘等本地功能无需登录；连线需登录。想换机搬家可在棋谱库「备份与同步」导出备份，或在「云同步」登录后与手机小程序同步自存棋谱。
                 </li>
               </ul>
             </div>

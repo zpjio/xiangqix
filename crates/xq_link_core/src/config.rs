@@ -37,8 +37,20 @@ impl AutoPlayRiskAck {
 pub enum LinkMode {
     #[default]
     Observe,
+    /// Deprecated alias of [`LinkMode::Observe`]; retained for older saved configs.
+    /// New writes should use `Observe` (hints are always shown in the desktop UI).
     Assist,
     AutoPlay,
+}
+
+impl LinkMode {
+    /// Collapse deprecated `Assist` into `Observe`.
+    pub fn normalized(self) -> Self {
+        match self {
+            LinkMode::Assist => LinkMode::Observe,
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +223,7 @@ impl LinkConfig {
 
     pub fn validate(&mut self) {
         self.schema_version = 1;
+        self.mode = self.mode.normalized();
         if self.brand.trim().is_empty() {
             self.brand = BRAND_ID.to_string();
         }
@@ -258,5 +271,27 @@ impl TargetProfile {
             animation_wait_ms: 240,
             recognition: RecognitionMode::Auto,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_normalizes_assist_to_observe() {
+        let mut cfg = LinkConfig::default();
+        cfg.mode = LinkMode::Assist;
+        cfg.validate();
+        assert_eq!(cfg.mode, LinkMode::Observe);
+    }
+
+    #[test]
+    fn assist_roundtrips_as_observe_after_validate() {
+        let raw = r#"{"schemaVersion":1,"brand":"xiangqix.com","mode":"assist","style":"balanced","useOpeningBook":true,"recognition":"auto","autoplayRiskAck":{"status":"none"},"advanced":{"timeControl":{"baseMs":600000,"incrementMs":5000,"perMoveMs":null,"byoyomiMs":null},"useCloudBook":true,"cloudBookEndpoint":null,"cloudTimeoutMs":800,"bookMaxPly":20,"bookPolicy":"best","bookScoreDropLimitCp":40,"enablePonder":true,"emergencyHotkey":"CommandOrControl+Alt+P","moveGesture":"click","restoreCursor":false,"animationWaitMs":240,"debounceFrames":2,"mintimeMs":180,"modelMirrorUrl":null,"activeModelId":null,"exportDatasetOptIn":false}}"#;
+        let mut cfg: LinkConfig = serde_json::from_str(raw).expect("parse");
+        assert_eq!(cfg.mode, LinkMode::Assist);
+        cfg.validate();
+        assert_eq!(cfg.mode, LinkMode::Observe);
     }
 }

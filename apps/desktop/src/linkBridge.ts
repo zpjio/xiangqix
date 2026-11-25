@@ -27,6 +27,16 @@ function requireTauri(action: string): void {
   }
 }
 
+/** Collapse deprecated `assist` into `observe` (hints are always shown). */
+export function normalizeLinkMode(mode: LinkMode): Exclude<LinkMode, 'assist'> {
+  return mode === 'assist' ? 'observe' : mode;
+}
+
+export function normalizeLinkConfig(config: LinkConfig): LinkConfig {
+  const mode = normalizeLinkMode(config.mode);
+  return mode === config.mode ? config : { ...config, mode };
+}
+
 export function defaultLinkConfig(): LinkConfig {
   return {
     schemaVersion: 1,
@@ -110,13 +120,6 @@ export async function linkResume(): Promise<void> {
   await invoke('link_resume');
 }
 
-export async function linkSetMode(mode: LinkMode): Promise<LinkConfig> {
-  if (!inTauri()) {
-    return { ...defaultLinkConfig(), mode };
-  }
-  return invoke<LinkConfig>('link_set_mode', { mode });
-}
-
 export async function linkGetRiskNotice(): Promise<RiskNoticeDto> {
   if (!inTauri()) {
     return {
@@ -150,12 +153,21 @@ export async function linkSyncOurTurn(): Promise<void> {
 
 export async function linkGetConfig(): Promise<LinkConfig> {
   if (!inTauri()) return defaultLinkConfig();
-  return invoke<LinkConfig>('link_get_config');
+  return normalizeLinkConfig(await invoke<LinkConfig>('link_get_config'));
 }
 
 export async function linkSetConfig(config: LinkConfig): Promise<LinkConfig> {
-  if (!inTauri()) return config;
-  return invoke<LinkConfig>('link_set_config', { config });
+  const normalized = normalizeLinkConfig(config);
+  if (!inTauri()) return normalized;
+  return normalizeLinkConfig(await invoke<LinkConfig>('link_set_config', { config: normalized }));
+}
+
+export async function linkSetMode(mode: LinkMode): Promise<LinkConfig> {
+  const normalized = normalizeLinkMode(mode);
+  if (!inTauri()) {
+    return { ...defaultLinkConfig(), mode: normalized };
+  }
+  return normalizeLinkConfig(await invoke<LinkConfig>('link_set_mode', { mode: normalized }));
 }
 
 export async function linkPermissionsStatus(): Promise<LinkPermissionsDto> {

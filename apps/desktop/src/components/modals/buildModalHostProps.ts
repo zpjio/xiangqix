@@ -239,6 +239,12 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onRemoveExternalBook: a.opening.handleRemoveExternalBook,
     onChangeCloudBookEnabled: a.onChangeCloudBookEnabled,
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
+    canLinkObserve: Boolean(a.cloud.status?.signedIn),
+    canLinkAutoPlay: Boolean(
+      a.cloud.status?.signedIn &&
+        a.cloud.status?.entitlements?.planCode &&
+        a.cloud.status.entitlements.planCode.toLowerCase() !== 'free',
+    ),
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
     onUpdateLinkConfig: a.link.updateConfig,
