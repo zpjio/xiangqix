@@ -87,6 +87,7 @@ extern "C" {
         encoding: u32,
     ) -> bool;
     fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> bool;
+    fn CFBooleanGetValue(boolean: *const c_void) -> bool;
     fn CFDataGetLength(the_data: *const c_void) -> isize;
     fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
 }
@@ -161,6 +162,15 @@ unsafe fn dict_rect(dict: *const c_void, key: &str) -> Option<CGRect> {
     }
 }
 
+unsafe fn dict_bool(dict: *const c_void, key: &str) -> Option<bool> {
+    let k = cf_str(key)?;
+    let val = CFDictionaryGetValue(dict, k.0);
+    if val.is_null() {
+        return None;
+    }
+    Some(CFBooleanGetValue(val))
+}
+
 pub fn check_screen_permission() -> PermissionState {
     let ok = unsafe { CGPreflightScreenCaptureAccess() };
     if ok {
@@ -175,6 +185,9 @@ pub fn request_screen_permission() -> bool {
 }
 
 pub fn open_screen_permission_settings() -> Result<(), CaptureError> {
+    // Trigger the TCC prompt so the current process appears in the Screen Recording list.
+    // Dev builds show up as "xiangqix-desktop", not the product name「象棋X」.
+    let _ = request_screen_permission();
     Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         .spawn()
@@ -186,62 +199,12 @@ pub struct MacEnumerator;
 
 impl WindowEnumerator for MacEnumerator {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, CaptureError> {
-        let opts =
-            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-        let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
-        if arr.0.is_null() {
-            return Ok(Vec::new());
+        // Include covered / other-Space windows. OnScreenOnly made the picker look
+        // like “only works when tiled next to 象棋X”.
+        if check_screen_permission() == PermissionState::Denied {
+            let _ = request_screen_permission();
         }
-        let count = unsafe { CFArrayGetCount(arr.0) };
-        let own_pid = std::process::id();
-        let mut out = Vec::new();
-        for i in 0..count {
-            let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
-            if dict.is_null() {
-                continue;
-            }
-            let layer = unsafe { dict_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
-            if layer != 0 {
-                continue;
-            }
-            let wid = match unsafe { dict_i64(dict, "kCGWindowNumber") } {
-                Some(id) if id > 0 => id as u64,
-                _ => continue,
-            };
-            let pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
-                .unwrap_or(0)
-                .max(0) as u32;
-            if pid == own_pid {
-                continue;
-            }
-            let rect = unsafe { dict_rect(dict, "kCGWindowBounds") }.unwrap_or_default();
-            if rect.size.width < 160.0 || rect.size.height < 160.0 {
-                continue;
-            }
-            let owner = unsafe { dict_str(dict, "kCGWindowOwnerName") }.unwrap_or_default();
-            let title_raw = unsafe { dict_str(dict, "kCGWindowName") }.unwrap_or_default();
-            let title = if title_raw.is_empty() {
-                owner.clone()
-            } else {
-                title_raw
-            };
-            if title.is_empty() {
-                continue;
-            }
-            out.push(WindowInfo {
-                id: wid,
-                title,
-                app_name: owner,
-                pid,
-                bounds: ScreenRect {
-                    x: rect.origin.x,
-                    y: rect.origin.y,
-                    width: rect.size.width,
-                    height: rect.size.height,
-                },
-            });
-        }
-        Ok(out)
+        Ok(list_windows_filtered(false))
     }
 
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>, CaptureError> {
@@ -288,6 +251,7 @@ impl WindowEnumerator for MacEnumerator {
 pub struct MacWindowSource {
     window_id: u64,
     last_info: SourceInfo,
+    last_bounds: ScreenRect,
 }
 
 impl MacWindowSource {
@@ -298,22 +262,25 @@ impl MacWindowSource {
                 "请在系统设置 → 隐私与安全性 → 屏幕录制 中授权象棋X".into(),
             ));
         }
-        let meta = MacEnumerator
-            .list_windows()?
-            .into_iter()
-            .find(|w| w.id == window_id);
+        // Prefer any-space lookup so a covered / other-desktop board window still binds.
+        let meta = lookup_window(window_id, false).or_else(|| lookup_window(window_id, true));
         let title = meta
             .as_ref()
             .map(|w| w.title.clone())
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
+        let bounds = meta
+            .as_ref()
+            .map(|m| m.bounds.clone())
+            .unwrap_or_default();
         Ok(Self {
             window_id,
+            last_bounds: bounds.clone(),
             last_info: SourceInfo {
                 kind: SourceKind::Window,
                 id: window_id,
                 title,
-                width: meta.as_ref().map(|m| m.bounds.width as u32).unwrap_or(0),
-                height: meta.as_ref().map(|m| m.bounds.height as u32).unwrap_or(0),
+                width: bounds.width.max(0.0) as u32,
+                height: bounds.height.max(0.0) as u32,
                 dpi_scale: 1.0,
                 backend: "coregraphics".to_string(),
             },
@@ -332,32 +299,42 @@ impl FrameSource for MacWindowSource {
                 "缺少 macOS 屏幕录制权限".into(),
             ));
         }
-        let win_rect = MacEnumerator
-            .list_windows()?
-            .into_iter()
-            .find(|w| w.id == self.window_id)
-            .map(|w| w.bounds)
-            .ok_or_else(|| {
-                CaptureError::SourceUnavailable(format!(
-                    "目标窗口 #{} 已关闭或最小化",
-                    self.window_id
-                ))
-            })?;
+        // Do NOT require OnScreenOnly: covered / other-Space windows must still capture
+        // via CGWindowListCreateImage(IncludingWindow). Only fail hard if the window
+        // disappeared entirely and we have no cached bounds.
+        if let Some(meta) = lookup_window(self.window_id, false) {
+            self.last_bounds = meta.bounds.clone();
+            if !meta.title.is_empty() {
+                self.last_info.title = meta.title;
+            }
+        } else if let Some(meta) = lookup_window(self.window_id, true) {
+            self.last_bounds = meta.bounds.clone();
+            if !meta.title.is_empty() {
+                self.last_info.title = meta.title;
+            }
+        } else if self.last_bounds.width < 1.0 || self.last_bounds.height < 1.0 {
+            return Err(CaptureError::SourceUnavailable(format!(
+                "目标窗口 #{} 已关闭",
+                self.window_id
+            )));
+        }
 
-        let img = unsafe {
-            CfGuard(CGWindowListCreateImage(
-                CGRectNull,
-                K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
-                self.window_id as u32,
-                K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
-            ))
-        };
-        if img.0.is_null() {
-            return Err(CaptureError::SourceUnavailable(
-                "无法截取目标窗口图像".into(),
+        let mut frame = capture_window_cgimage(self.window_id)?;
+        if frame_looks_blank(&frame) {
+            // CGWindowListCreateImage often returns black for occluded windows when
+            // TCC is incomplete; screencapture -l can still succeed after permission.
+            if let Ok(cli_frame) = capture_window_screencapture_cli(self.window_id) {
+                if !frame_looks_blank(&cli_frame) {
+                    frame = cli_frame;
+                }
+            }
+        }
+        if frame_looks_blank(&frame) {
+            return Err(CaptureError::PermissionDenied(
+                "截到的窗口画面为空。开发启动请在「屏幕录制」中勾选「xiangqix-desktop」（不是「象棋X」），勾选后完全退出再开；连线选外部象棋【窗口】即可，不必并排同屏".into(),
             ));
         }
-        let frame = cg_image_to_rgba(img.0)?;
+        let win_rect = self.last_bounds.clone();
         let scale = if win_rect.width > 1.0 {
             frame.width as f64 / win_rect.width
         } else {
@@ -455,6 +432,162 @@ impl FrameSource for MacMonitorSource {
             dpi_scale: scale,
         })
     }
+}
+
+fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
+    let mut opts = K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
+    if on_screen_only {
+        opts |= K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY;
+    }
+    let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
+    if arr.0.is_null() {
+        return Vec::new();
+    }
+    let count = unsafe { CFArrayGetCount(arr.0) };
+    let own_pid = std::process::id();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::<u64>::new();
+    for i in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
+        if dict.is_null() {
+            continue;
+        }
+        let layer = unsafe { dict_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
+        if layer != 0 {
+            continue;
+        }
+        let wid = match unsafe { dict_i64(dict, "kCGWindowNumber") } {
+            Some(id) if id > 0 => id as u64,
+            _ => continue,
+        };
+        if !seen.insert(wid) {
+            continue;
+        }
+        let pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
+            .unwrap_or(0)
+            .max(0) as u32;
+        if pid == own_pid {
+            continue;
+        }
+        let rect = unsafe { dict_rect(dict, "kCGWindowBounds") }.unwrap_or_default();
+        if rect.size.width < 160.0 || rect.size.height < 160.0 {
+            continue;
+        }
+        let owner = unsafe { dict_str(dict, "kCGWindowOwnerName") }.unwrap_or_default();
+        let title_raw = unsafe { dict_str(dict, "kCGWindowName") }.unwrap_or_default();
+        let mut title = if title_raw.is_empty() {
+            owner.clone()
+        } else {
+            title_raw
+        };
+        if title.is_empty() {
+            continue;
+        }
+        let onscreen = unsafe { dict_bool(dict, "kCGWindowIsOnscreen") }.unwrap_or(true);
+        if !onscreen {
+            title = format!("{title}（其他桌面/被挡住也可选）");
+        }
+        out.push(WindowInfo {
+            id: wid,
+            title,
+            app_name: owner,
+            pid,
+            bounds: ScreenRect {
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: rect.size.width,
+                height: rect.size.height,
+            },
+        });
+    }
+    // Prefer currently visible windows at the top of the picker.
+    out.sort_by(|a, b| {
+        let a_bg = a.title.contains("其他桌面");
+        let b_bg = b.title.contains("其他桌面");
+        match (a_bg, b_bg) {
+            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => std::cmp::Ordering::Greater,
+            _ => b
+                .bounds
+                .width
+                .partial_cmp(&a.bounds.width)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        }
+    });
+    out
+}
+
+fn capture_window_cgimage(window_id: u64) -> Result<RgbaFrame, CaptureError> {
+    let img = unsafe {
+        CfGuard(CGWindowListCreateImage(
+            CGRectNull,
+            K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
+            window_id as u32,
+            K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING | (1 << 3), // BestResolution
+        ))
+    };
+    if img.0.is_null() {
+        return Err(CaptureError::SourceUnavailable(
+            "无法截取目标窗口图像（可检查屏幕录制权限，或确认外部棋盘窗口未退出）".into(),
+        ));
+    }
+    cg_image_to_rgba(img.0)
+}
+
+fn capture_window_screencapture_cli(window_id: u64) -> Result<RgbaFrame, CaptureError> {
+    let path = std::env::temp_dir().join(format!("xq_link_win_{window_id}.png"));
+    let _ = std::fs::remove_file(&path);
+    let status = Command::new("screencapture")
+        .args([
+            "-l",
+            &window_id.to_string(),
+            "-x",
+            "-t",
+            "png",
+            path.to_str().unwrap_or("/tmp/xq_link_win.png"),
+        ])
+        .status()
+        .map_err(|e| CaptureError::Platform(format!("screencapture: {e}")))?;
+    if !status.success() || !path.exists() {
+        return Err(CaptureError::SourceUnavailable(
+            "screencapture 截窗失败".into(),
+        ));
+    }
+    let frame = RgbaFrame::from_file(&path).map_err(|e| CaptureError::Platform(e.to_string()))?;
+    let _ = std::fs::remove_file(&path);
+    Ok(frame)
+}
+
+fn lookup_window(window_id: u64, on_screen_only: bool) -> Option<WindowInfo> {
+    list_windows_filtered(on_screen_only)
+        .into_iter()
+        .find(|w| w.id == window_id)
+}
+
+/// Screen-recording denial / failed window capture often yields a near-black buffer.
+fn frame_looks_blank(frame: &RgbaFrame) -> bool {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    if w < 8 || h < 8 || frame.data.len() < w * h * 4 {
+        return true;
+    }
+    let total = w * h;
+    let step = (total / 500).max(1);
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    let mut max_v = 0u8;
+    let mut i = 0usize;
+    while i < total {
+        let o = i * 4;
+        let v = frame.data[o]
+            .max(frame.data[o + 1])
+            .max(frame.data[o + 2]);
+        max_v = max_v.max(v);
+        sum += u64::from(v);
+        n += 1;
+        i += step;
+    }
+    n > 0 && max_v < 14 && (sum / n) < 5
 }
 
 fn cg_image_to_rgba(img: *const c_void) -> Result<RgbaFrame, CaptureError> {

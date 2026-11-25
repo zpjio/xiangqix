@@ -262,6 +262,14 @@ pub enum LinkEvent {
         latency_p95_ms: u64,
         confidence_pct: Option<u8>,
         recognizer: String,
+        /// True when vision has a complete piece template bank (or detector path).
+        has_templates: bool,
+        /// True when latest observation mean confidence suggests pieces are classified.
+        pieces_ready: bool,
+        /// Vision motion flag (piece flight / large board change).
+        is_animating: bool,
+        /// Tracker observe path: unchanged / pending / animating / confirmed / …
+        follow_status: String,
     },
     Preview {
         jpeg_base64: String,

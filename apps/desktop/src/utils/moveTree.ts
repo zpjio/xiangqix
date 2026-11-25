@@ -510,6 +510,78 @@ export function selectNodeInTree(tree: MoveTreeState, nodeId: string): MoveTreeS
 }
 
 /**
+ * Append (or select) a move on the primary mainline tip, promoting it to childrenIds[0].
+ * Used by Link sync so external moves always land on the live mainline, not a variation.
+ * When `preserveActive` is true and the user is on a variation, keep `activeNodeId`
+ * so exploration is not yanked back to the mainline tip.
+ */
+export function appendOrPromoteMainlineMove(
+  tree: MoveTreeState,
+  move: MoveRecord,
+  opts?: { preserveActive?: boolean },
+): MoveTreeState {
+  const mainNodes = getMainlineNodes(tree);
+  const tipId = mainNodes.length > 0 ? mainNodes[mainNodes.length - 1]!.id : tree.rootId;
+  const tipParent = tree.nodes[tipId] || tree.nodes[tree.rootId];
+  if (!tipParent) return tree;
+  const preserveActive =
+    Boolean(opts?.preserveActive) && getActiveBranchTimeline(tree).isVariationActive;
+
+  for (const childId of tipParent.childrenIds) {
+    const child = tree.nodes[childId];
+    if (
+      child?.move &&
+      child.move.from.row === move.from.row &&
+      child.move.from.col === move.from.col &&
+      child.move.to.row === move.to.row &&
+      child.move.to.col === move.to.col
+    ) {
+      const others = tipParent.childrenIds.filter((id) => id !== childId);
+      return {
+        ...tree,
+        nodes: {
+          ...tree.nodes,
+          [tipParent.id]: {
+            ...tipParent,
+            childrenIds: [childId, ...others],
+          },
+        },
+        activeNodeId: preserveActive ? tree.activeNodeId : childId,
+      };
+    }
+  }
+
+  const nextPly = tipParent.ply + 1;
+  const newNodeId = generateTreeNodeId(nextPly);
+  const moveWithPly: MoveRecord = {
+    ...move,
+    ply: nextPly,
+    annotations: cloneAnnotations(move.annotations),
+  };
+  const newNode: MoveTreeNode = {
+    id: newNodeId,
+    parentId: tipParent.id,
+    ply: nextPly,
+    move: moveWithPly,
+    childrenIds: [],
+    annotations: cloneAnnotations(move.annotations),
+  };
+
+  return {
+    ...tree,
+    nodes: {
+      ...tree.nodes,
+      [tipParent.id]: {
+        ...tipParent,
+        childrenIds: [newNodeId, ...tipParent.childrenIds],
+      },
+      [newNodeId]: newNode,
+    },
+    activeNodeId: preserveActive ? tree.activeNodeId : newNodeId,
+  };
+}
+
+/**
  * Steps to a specific ply along the active branch timeline (or forces primary mainline if forceMainline = true).
  */
 export function selectPlyInTree(

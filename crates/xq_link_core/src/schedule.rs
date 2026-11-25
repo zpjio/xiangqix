@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::config::LinkMode;
 use crate::event::{SessionState, TurnPhase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,19 +15,43 @@ impl FrameRate {
     }
 }
 
-pub fn adaptive_frame_rate(state: SessionState, phase: Option<TurnPhase>) -> FrameRate {
+pub fn adaptive_frame_rate(
+    state: SessionState,
+    phase: Option<TurnPhase>,
+    mode: LinkMode,
+) -> FrameRate {
+    let observe = matches!(mode.normalized(), LinkMode::Observe | LinkMode::Assist);
     let fps = match state {
         SessionState::Idle | SessionState::Acquiring | SessionState::Reacquiring => 2,
         SessionState::Calibrating | SessionState::Syncing => 4,
         SessionState::Paused | SessionState::GameOver => 1,
-        SessionState::Tracking => match phase {
-            Some(TurnPhase::Verifying) => 15,
-            Some(TurnPhase::OpponentTurn) => 8,
-            Some(
-                TurnPhase::OurTurn | TurnPhase::Deciding | TurnPhase::Pacing | TurnPhase::Acting,
-            ) => 6,
-            None => 6,
-        },
+        SessionState::Tracking => {
+            if observe {
+                match phase {
+                    Some(TurnPhase::Verifying) => 18,
+                    Some(TurnPhase::OpponentTurn) => 16,
+                    Some(
+                        TurnPhase::OurTurn
+                        | TurnPhase::Deciding
+                        | TurnPhase::Pacing
+                        | TurnPhase::Acting,
+                    ) => 14,
+                    None => 14,
+                }
+            } else {
+                match phase {
+                    Some(TurnPhase::Verifying) => 15,
+                    Some(TurnPhase::OpponentTurn) => 8,
+                    Some(
+                        TurnPhase::OurTurn
+                        | TurnPhase::Deciding
+                        | TurnPhase::Pacing
+                        | TurnPhase::Acting,
+                    ) => 6,
+                    None => 6,
+                }
+            }
+        }
     };
     FrameRate { fps }
 }

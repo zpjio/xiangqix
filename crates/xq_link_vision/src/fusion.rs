@@ -6,7 +6,10 @@ use crate::geometry::{BoardGeometry, Orientation};
 use crate::image::RgbaFrame;
 use crate::locate::{BoardLocator, RoiTracker};
 use crate::quality::{FrameQuality, QualityEvaluator};
-use crate::template::{CellDist, TemplateBank, TemplateClassifier};
+use crate::template::{
+    extract_cell_patch, CellClass, CellDist, TemplateBank, TemplateClassifier, TemplateStats,
+    PATCH_DIM,
+};
 use crate::VisionError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +96,14 @@ pub struct HybridRecognizer {
     strategy: RecognitionStrategy,
     orientation_override: Option<Orientation>,
     low_conf_tau: f32,
+    /// Last confirmed placement (board-agnostic prior). Cleared patches force a
+    /// fresh calm snapshot on the next matching frame.
+    expected_classes: Option<[[CellClass; 9]; 10]>,
+    expected_patches: Option<[[Vec<f32>; 9]; 10]>,
+    /// EMA of per-cell patch residual while the board matches expected.
+    residual_calm_ema: f32,
+    /// Cap ONNX rate when triggered only by residual (low-tpl always runs).
+    detector_cooldown_until_ms: u64,
 }
 
 impl HybridRecognizer {
@@ -109,6 +120,10 @@ impl HybridRecognizer {
             strategy,
             orientation_override: None,
             low_conf_tau: 0.62,
+            expected_classes: None,
+            expected_patches: None,
+            residual_calm_ema: 0.04,
+            detector_cooldown_until_ms: 0,
         }
     }
 
@@ -130,6 +145,21 @@ impl HybridRecognizer {
 
     pub fn set_orientation_override(&mut self, orientation: Option<Orientation>) {
         self.orientation_override = orientation;
+    }
+
+    pub fn has_detector(&self) -> bool {
+        self.detector.is_some()
+    }
+
+    /// Anchor recognition to the last confirmed board placement (FEN). Works for
+    /// any piece skin: we compare live cell patches to the calm look of *this*
+    /// board after the last confirm, not to a fixed animation timeout.
+    pub fn set_expected_board(&mut self, fen: Option<&str>) {
+        self.expected_patches = None;
+        self.expected_classes = fen.and_then(placement_classes_from_fen);
+        if self.expected_classes.is_none() {
+            self.residual_calm_ema = 0.04;
+        }
     }
 
     pub fn last_geometry(&self) -> Option<&BoardGeometry> {
@@ -169,11 +199,27 @@ impl HybridRecognizer {
         if !use_detector_only && has_templates {
             let bank = self.templates.as_ref().expect("checked");
             let orientation = self.orientation_override.unwrap_or(bank.orientation);
-            let (tpl_cells, stats) = TemplateClassifier::classify(frame, &geom, orientation, bank);
+            let (mut tpl_cells, mut stats) =
+                TemplateClassifier::classify(frame, &geom, orientation, bank);
 
+            // Prior-anchored residual: compare live patches to the calm look of
+            // the last confirmed board (any skin). Suppress the expected class on
+            // drifted cells so we cannot sit in high-conf Unchanged on a stale
+            // template match. No fixed animation-duration assumptions.
+            let drifted = self.apply_expected_residual(
+                frame,
+                &geom,
+                orientation,
+                &mut tpl_cells,
+                &mut stats,
+            );
+
+            let low_tpl = stats.min_confidence < self.low_conf_tau
+                || stats.mean_confidence < 0.72;
+            let cooled = ts_ms >= self.detector_cooldown_until_ms;
             let need_detector = self.strategy == RecognitionStrategy::Hybrid
                 && self.detector.is_some()
-                && (stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72);
+                && (low_tpl || (drifted && cooled));
 
             if !need_detector {
                 return Ok(Observation {
@@ -186,6 +232,10 @@ impl HybridRecognizer {
                     mean_confidence: stats.mean_confidence,
                     min_confidence: stats.min_confidence,
                 });
+            }
+
+            if !low_tpl {
+                self.detector_cooldown_until_ms = ts_ms.saturating_add(120);
             }
 
             if let Some(det) = self.detector.as_mut() {
@@ -248,8 +298,155 @@ impl HybridRecognizer {
             return Ok(obs);
         }
 
-        Err(VisionError::MissingTemplates)
+        // Grid locked but no piece templates / AI model yet.
+        // Still emit a low-confidence observation so the session leaves Acquiring
+        // (preview already has geometry) and the UI can prompt for FEN sampling / model.
+        let orientation = self
+            .orientation_override
+            .unwrap_or(Orientation::RedBottom);
+        Ok(Observation {
+            frame_ts_ms: ts_ms,
+            geometry: geom,
+            cells: [[CellDist::uniform(); 9]; 10],
+            orientation,
+            quality,
+            source: RecognizerUsed::Template,
+            mean_confidence: 0.0,
+            min_confidence: 0.0,
+        })
     }
+
+    /// Returns true when at least one intersection drifted vs the expected calm patches.
+    fn apply_expected_residual(
+        &mut self,
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        cells: &mut [[CellDist; 9]; 10],
+        stats: &mut TemplateStats,
+    ) -> bool {
+        let Some(expected) = self.expected_classes else {
+            return false;
+        };
+
+        let matches_expected = (0..RANKS as usize).all(|r| {
+            (0..FILES as usize).all(|f| cells[r][f].argmax().0 == expected[r][f])
+        });
+
+        if self.expected_patches.is_none() {
+            if matches_expected && stats.mean_confidence >= 0.55 {
+                self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
+            }
+            return false;
+        }
+
+        let patches = self.expected_patches.as_ref().expect("checked");
+        let mut residuals = [0.0f32; 90];
+        let mut idx = 0usize;
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).expect("valid");
+                let res = geom
+                    .square_to_image(sq, orientation)
+                    .map(|(cx, cy)| {
+                        let (live, _) = extract_cell_patch(frame, geom, cx, cy);
+                        patch_mae(&live, &patches[rank as usize][file as usize])
+                    })
+                    .unwrap_or(0.0);
+                residuals[idx] = res;
+                idx += 1;
+            }
+        }
+
+        // Adaptive threshold from this board's own calm residual EMA — no
+        // skin-specific constants beyond a tiny absolute floor.
+        let mut sorted = residuals;
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median = sorted[45];
+        if matches_expected {
+            self.residual_calm_ema = self.residual_calm_ema * 0.9 + median * 0.1;
+        }
+        let tau = (self.residual_calm_ema * 3.5).max(0.035);
+
+        let mut drifted = 0u32;
+        idx = 0;
+        for rank in 0..RANKS as usize {
+            for file in 0..FILES as usize {
+                if residuals[idx] > tau {
+                    drifted += 1;
+                    let expected_cls = expected[rank][file];
+                    // Live look no longer matches the confirmed cell → stop
+                    // claiming the old class with high confidence.
+                    cells[rank][file].suppress_class(expected_cls, 0.04);
+                    if expected_cls != CellClass::Empty {
+                        // Piece likely left: boost Empty over ghost matches.
+                        let empty_i = CellClass::Empty.index();
+                        cells[rank][file].probs[empty_i] =
+                            (cells[rank][file].probs[empty_i] * 4.0).min(0.85);
+                        let sum: f32 = cells[rank][file].probs.iter().sum();
+                        if sum > 1e-12 {
+                            for p in &mut cells[rank][file].probs {
+                                *p /= sum;
+                            }
+                        }
+                    }
+                }
+                idx += 1;
+            }
+        }
+
+        if drifted > 0 {
+            let (mean_c, min_c) = summarize_cell_confidence(cells);
+            stats.mean_confidence = mean_c;
+            stats.min_confidence = min_c;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn placement_classes_from_fen(fen: &str) -> Option<[[CellClass; 9]; 10]> {
+    let pos = Position::from_fen(fen).ok()?;
+    let mut out = [[CellClass::Empty; 9]; 10];
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).expect("valid");
+            out[rank as usize][file as usize] = CellClass::from_piece(pos.get(sq));
+        }
+    }
+    Some(out)
+}
+
+fn snapshot_cell_patches(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    orientation: Orientation,
+) -> [[Vec<f32>; 9]; 10] {
+    // Vec::new placeholders then fill — avoid Copy bound on Vec.
+    let empty = || vec![0.0f32; PATCH_DIM * PATCH_DIM];
+    let mut out: [[Vec<f32>; 9]; 10] = std::array::from_fn(|_| std::array::from_fn(|_| empty()));
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).expect("valid");
+            if let Some((cx, cy)) = geom.square_to_image(sq, orientation) {
+                let (patch, _) = extract_cell_patch(frame, geom, cx, cy);
+                out[rank as usize][file as usize] = patch;
+            }
+        }
+    }
+    out
+}
+
+fn patch_mae(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    let mut sum = 0.0f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        sum += (x - y).abs();
+    }
+    sum / a.len() as f32
 }
 
 /// Log-linear fusion `log p = w_t * log p_t + w_y * log p_y`.

@@ -47,6 +47,9 @@ pub struct Session {
     pending_ponder: Option<CachedPonder>,
     last_ponder_hint: Option<String>,
     paused_from: Option<(SessionState, Option<TurnPhase>)>,
+    /// Frames spent in Syncing without a successful InitialSynced; used to nudge calibrate UI.
+    sync_wait_frames: u32,
+    sync_nudge_emitted: bool,
 }
 
 impl Session {
@@ -54,7 +57,9 @@ impl Session {
         config.validate();
         let pacing = config.derived_pacing();
         let time_mgr = TimeManager::new(config.advanced.time_control);
-        let tracker = GameTracker::new(config.advanced.debounce_frames, config.advanced.mintime_ms);
+        let mut tracker =
+            GameTracker::new(config.advanced.debounce_frames, config.advanced.mintime_ms);
+        tracker.animation_wait_ms = config.advanced.animation_wait_ms;
         Self {
             config,
             state: SessionState::Idle,
@@ -81,6 +86,8 @@ impl Session {
             pending_ponder: None,
             last_ponder_hint: None,
             paused_from: None,
+            sync_wait_frames: 0,
+            sync_nudge_emitted: false,
         }
     }
 
@@ -109,6 +116,16 @@ impl Session {
             && self.config.autoplay_risk_ack.is_current()
             && self.session_autoplay_confirmed
             && Self::source_allows_autoplay(self.source_kind)
+    }
+
+    /// AutoPlay analyzes our side via the Link UCI slot. Observe leaves analysis to
+    /// the desktop study MultiPV stream (avoids dual-engine contention).
+    fn wants_stm_analysis_for(&self, pos: &Position) -> bool {
+        self.config.mode == LinkMode::AutoPlay && pos.side_to_move == self.tracker.our_side
+    }
+
+    fn wants_stm_analysis(&self) -> bool {
+        self.wants_stm_analysis_for(&self.tracker.confirmed)
     }
 
     pub fn handle(&mut self, input: Input, now_ms: u64) -> Vec<Effect> {
@@ -154,12 +171,29 @@ impl Session {
                         | SessionState::GameOver
                 ) {
                     self.state = SessionState::Syncing;
+                    self.sync_wait_frames = 0;
+                    self.sync_nudge_emitted = false;
                     self.emit_state(&mut effects, None);
                     self.emit_rate(&mut effects);
                 }
                 if self.state == SessionState::Syncing || self.state == SessionState::Tracking {
                     let action = self.tracker.on_observation(&obs, now_ms);
                     self.handle_tracker_action(action, &obs, now_ms, &mut effects);
+                }
+                // Grid locked but piece recognition not ready → stay Syncing; nudge calibrate once.
+                if self.state == SessionState::Syncing && !self.tracker.synced {
+                    self.sync_wait_frames = self.sync_wait_frames.saturating_add(1);
+                    if !self.sync_nudge_emitted && self.sync_wait_frames >= 10 {
+                        self.sync_nudge_emitted = true;
+                        let fen = Position::start().to_fen();
+                        effects.push(Effect::Emit(LinkEvent::ResyncSuggested {
+                            fen,
+                            message: "棋盘网格已锁定，但棋子识别尚未就绪。请打开「校准与预览」，等识别就绪后点「同步当前画面」（开局/中局均可，无需在象棋X摆盘）".into(),
+                        }));
+                        effects.push(Effect::Emit(LinkEvent::Warning {
+                            message: "棋盘已找到，等待局面同步——请到校准页点「同步当前画面」".into(),
+                        }));
+                    }
                 }
             }
             Input::Book { epoch, res } => {
@@ -352,6 +386,8 @@ impl Session {
                 self.watchdog.on_search_stopped();
                 self.state = SessionState::Acquiring;
                 self.phase = None;
+                self.sync_wait_frames = 0;
+                self.sync_nudge_emitted = false;
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
             }
@@ -389,9 +425,7 @@ impl Session {
                     self.tracker.verifying = None;
                     self.emit_state(effects, None);
                     self.emit_rate(effects);
-                    if self.state == SessionState::Tracking
-                        && self.tracker.confirmed.side_to_move == self.tracker.our_side
-                    {
+                    if self.state == SessionState::Tracking && self.wants_stm_analysis() {
                         self.begin_our_turn(now_ms, effects);
                     }
                 }
@@ -465,6 +499,7 @@ impl Session {
                 self.pacer.set_params(config.derived_pacing());
                 self.tracker.debounce_frames = config.advanced.debounce_frames;
                 self.tracker.mintime_ms = config.advanced.mintime_ms;
+                self.tracker.animation_wait_ms = config.advanced.animation_wait_ms;
                 self.time_mgr.control = config.advanced.time_control;
                 self.config = config;
                 self.emit_state(effects, None);
@@ -476,45 +511,131 @@ impl Session {
                         self.epoch = self.epoch.wrapping_add(1);
                         let side = match our_side.as_deref() {
                             Some("black" | "b") => xq_rules::Color::Black,
-                            _ => xq_rules::Color::Red,
+                            Some("red" | "r") => xq_rules::Color::Red,
+                            None => match self.tracker.orientation {
+                                xq_link_vision::Orientation::BlackBottom => {
+                                    xq_rules::Color::Black
+                                }
+                                xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
+                            },
+                            Some(_) => xq_rules::Color::Red,
                         };
                         let orient = self.tracker.orientation;
                         self.tracker.force_resync(pos.clone(), side, orient);
                         self.state = SessionState::Tracking;
-                        let is_ours = pos.side_to_move == side;
-                        self.phase = Some(if is_ours {
+                        self.sync_wait_frames = 0;
+                        self.sync_nudge_emitted = false;
+                        let analyze = self.wants_stm_analysis_for(&pos);
+                        self.phase = Some(if analyze {
                             TurnPhase::OurTurn
                         } else {
                             TurnPhase::OpponentTurn
                         });
-                        if let Some(geom) = self.last_geometry.clone() {
-                            effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
-                                fen: pos.to_fen(),
-                                uci: None,
-                                wxf: None,
-                                ply: 0,
-                                orientation: orient,
-                                geometry: geom,
-                                is_new_game: false,
-                                by_us: false,
-                                confidence_pct: None,
-                            }));
-                        }
+                        let geom = self
+                            .last_geometry
+                            .clone()
+                            .unwrap_or_else(|| BoardGeometry::from_affine(0.0, 0.0, 1.0, 1.0));
+                        effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
+                            fen: pos.to_fen(),
+                            uci: None,
+                            wxf: None,
+                            ply: 0,
+                            orientation: orient,
+                            geometry: geom,
+                            is_new_game: false,
+                            by_us: false,
+                            confidence_pct: None,
+                        }));
                         self.emit_state(effects, Some("已手动校准同步局面".into()));
-                        if is_ours {
+                        if analyze {
                             self.begin_our_turn(now_ms, effects);
                         }
+                    } else {
+                        effects.push(Effect::Emit(LinkEvent::Warning {
+                            message: "FEN 局面不合法，请检查后重试".into(),
+                        }));
                     }
+                } else {
+                    effects.push(Effect::Emit(LinkEvent::Warning {
+                        message: "无法解析 FEN，请检查格式".into(),
+                    }));
                 }
             }
             Command::SyncOurTurnNow => {
                 if self.state == SessionState::Tracking {
-                    self.begin_our_turn(now_ms, effects);
+                    if self.config.mode == LinkMode::AutoPlay {
+                        self.begin_our_turn(now_ms, effects);
+                    }
+                } else {
+                    effects.push(Effect::Emit(LinkEvent::ResyncSuggested {
+                        fen: Position::start().to_fen(),
+                        message:
+                            "尚未完成局面同步。请打开「校准与预览」，等识别就绪后点「同步当前画面」"
+                                .into(),
+                    }));
+                    effects.push(Effect::Emit(LinkEvent::Warning {
+                        message: match self.state {
+                            SessionState::Acquiring => {
+                                "仍在寻窗：请确认目标窗口可见；预览有网格时可到校准页点「同步当前画面」"
+                                    .into()
+                            }
+                            SessionState::Syncing => {
+                                "棋盘已定位但未同步：请到「校准与预览」点「同步当前画面」"
+                                    .into()
+                            }
+                            _ => "当前未在跟踪状态，请先到校准页完成同步".into(),
+                        },
+                    }));
                 }
             }
             Command::UpdateScreenMap { screen_map } => {
                 self.screen_map = screen_map;
             }
+        }
+    }
+
+    fn on_board_jump(
+        &mut self,
+        pos: xq_rules::Position,
+        prev_game: crate::event::GameRecordDraft,
+        obs: &xq_link_vision::Observation,
+        conf_pct: Option<u8>,
+        now_ms: u64,
+        reason: &str,
+        is_new_game: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.watchdog.on_search_stopped();
+        effects.push(Effect::StopSearch);
+        if !prev_game.moves_uci.is_empty() {
+            effects.push(Effect::PersistGame(prev_game));
+        }
+        self.time_mgr.reset(self.config.advanced.time_control);
+        self.state = SessionState::Tracking;
+        self.sync_wait_frames = 0;
+        self.sync_nudge_emitted = false;
+        let analyze = self.wants_stm_analysis_for(&pos);
+        self.phase = Some(if analyze {
+            TurnPhase::OurTurn
+        } else {
+            TurnPhase::OpponentTurn
+        });
+        effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
+            fen: pos.to_fen(),
+            uci: None,
+            wxf: None,
+            ply: 0,
+            orientation: self.tracker.orientation,
+            geometry: obs.geometry.clone(),
+            is_new_game,
+            by_us: false,
+            confidence_pct: conf_pct,
+        }));
+        self.emit_state(effects, Some(reason.to_string()));
+        self.emit_rate(effects);
+        if analyze {
+            self.begin_our_turn(now_ms, effects);
         }
     }
 
@@ -530,14 +651,16 @@ impl Session {
             TrackerAction::None => {}
             TrackerAction::InitialSynced {
                 pos,
-                our_side,
+                our_side: _,
                 orientation,
                 is_new_game,
             } => {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.state = SessionState::Tracking;
-                let is_ours = pos.side_to_move == our_side;
-                self.phase = Some(if is_ours {
+                self.sync_wait_frames = 0;
+                self.sync_nudge_emitted = false;
+                let analyze = self.wants_stm_analysis_for(&pos);
+                self.phase = Some(if analyze {
                     TurnPhase::OurTurn
                 } else {
                     TurnPhase::OpponentTurn
@@ -555,7 +678,7 @@ impl Session {
                 }));
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
-                if is_ours {
+                if analyze {
                     self.begin_our_turn(now_ms, effects);
                 }
             }
@@ -587,15 +710,15 @@ impl Session {
                     }));
                 }
 
-                let is_ours = pos.side_to_move == self.tracker.our_side;
-                self.phase = Some(if is_ours {
+                let analyze = self.wants_stm_analysis_for(&pos);
+                self.phase = Some(if analyze {
                     TurnPhase::OurTurn
                 } else {
                     TurnPhase::OpponentTurn
                 });
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
-                if is_ours {
+                if analyze {
                     self.begin_our_turn(now_ms, effects);
                 }
             }
@@ -614,15 +737,15 @@ impl Session {
                     by_us: false,
                     confidence_pct: conf_pct,
                 }));
-                let is_ours = pos.side_to_move == self.tracker.our_side;
-                self.phase = Some(if is_ours {
+                let analyze = self.wants_stm_analysis_for(&pos);
+                self.phase = Some(if analyze {
                     TurnPhase::OurTurn
                 } else {
                     TurnPhase::OpponentTurn
                 });
                 self.emit_state(effects, Some("检测到悔棋回退，已重新同步".into()));
                 self.emit_rate(effects);
-                if is_ours {
+                if analyze {
                     self.begin_our_turn(now_ms, effects);
                 }
             }
@@ -631,36 +754,33 @@ impl Session {
                 our_side: _,
                 prev_game,
             } => {
-                self.epoch = self.epoch.wrapping_add(1);
-                self.watchdog.on_search_stopped();
-                effects.push(Effect::StopSearch);
-                if !prev_game.moves_uci.is_empty() {
-                    effects.push(Effect::PersistGame(prev_game));
-                }
-                self.time_mgr.reset(self.config.advanced.time_control);
-                self.state = SessionState::Tracking;
-                let is_ours = pos.side_to_move == self.tracker.our_side;
-                self.phase = Some(if is_ours {
-                    TurnPhase::OurTurn
-                } else {
-                    TurnPhase::OpponentTurn
-                });
-                effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
-                    fen: pos.to_fen(),
-                    uci: None,
-                    wxf: None,
-                    ply: 0,
-                    orientation: self.tracker.orientation,
-                    geometry: obs.geometry.clone(),
-                    is_new_game: true,
-                    by_us: false,
-                    confidence_pct: conf_pct,
-                }));
-                self.emit_state(effects, Some("检测到新对局开始".into()));
-                self.emit_rate(effects);
-                if is_ours {
-                    self.begin_our_turn(now_ms, effects);
-                }
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "检测到新对局开始",
+                    true,
+                    effects,
+                );
+            }
+            TrackerAction::ForeignBoardDetected {
+                pos,
+                our_side: _,
+                prev_game,
+            } => {
+                // Table switch / seek board — not a finished-game "新开一局".
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "检测到外部切换到其它局面，已自动同步",
+                    false,
+                    effects,
+                );
             }
             TrackerAction::ResyncSuggested { fen, reason } => {
                 effects.push(Effect::SaveDiagFrame {
@@ -743,7 +863,7 @@ impl Session {
         if !was_can_act
             && self.can_act()
             && self.state == SessionState::Tracking
-            && self.tracker.confirmed.side_to_move == self.tracker.our_side
+            && self.wants_stm_analysis()
             && self.tracker.verifying.is_none()
             && !matches!(
                 self.phase,
@@ -991,7 +1111,9 @@ impl Session {
 
     fn emit_rate(&self, effects: &mut Vec<Effect>) {
         effects.push(Effect::SetFrameRate(adaptive_frame_rate(
-            self.state, self.phase,
+            self.state,
+            self.phase,
+            self.config.mode,
         )));
     }
 }

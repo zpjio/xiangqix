@@ -61,6 +61,13 @@ pub struct LastVisionSnapshot {
     pub frame: RgbaFrame,
     pub geometry: Option<BoardGeometry>,
     pub backend: String,
+    pub has_templates: bool,
+    pub mean_confidence: f32,
+    pub pieces_ready: bool,
+    pub is_animating: bool,
+    /// Latest legal argmax FEN when pieces look classified; used by one-click vision sync.
+    pub recognized_fen: Option<String>,
+    pub recognizer: String,
 }
 
 #[derive(Default)]
@@ -116,6 +123,8 @@ pub enum VisionControlMsg {
     Orientation(Option<Orientation>),
     Strategy(RecognitionStrategy),
     Detector(Option<Box<dyn DetectorBackend>>),
+    /// Last confirmed board FEN (placement prior for residual follow).
+    ExpectedBoard(Option<String>),
 }
 
 struct RunningSession {
@@ -174,7 +183,15 @@ impl LinkState {
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut cfg: LinkConfig = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let before = cfg.clone();
         cfg.validate();
+        // Persist one-shot follow-speed migration so subsequent sessions keep the fast triad.
+        if cfg.advanced.debounce_frames != before.advanced.debounce_frames
+            || cfg.advanced.mintime_ms != before.advanced.mintime_ms
+            || cfg.advanced.animation_wait_ms != before.advanced.animation_wait_ms
+        {
+            let _ = self.save_config(app, &cfg);
+        }
         Ok(cfg)
     }
 
@@ -229,7 +246,12 @@ impl LinkState {
         };
         let note = match (screen, accessibility) {
             (PermissionState::Denied, _) => {
-                "需要授予「屏幕录制」权限后才可截取外部棋盘窗口".to_string()
+                if cfg!(all(target_os = "macos", debug_assertions)) {
+                    "需要授予「屏幕录制」。开发启动时系统列表里是「xiangqix-desktop」（不是「象棋X」）；点下方按钮触发申请后勾选，再完全退出象棋X 后重开"
+                        .to_string()
+                } else {
+                    "需要授予「屏幕录制」权限后才可截取外部棋盘窗口".to_string()
+                }
             }
             (_, PermissionState::Denied) => {
                 "观棋可直接使用；若需开启「自动走棋」，需先授予「辅助功能」权限".to_string()
@@ -298,6 +320,7 @@ impl LinkState {
         let frames_dir = session_dir.join("frames");
         fs::create_dir_all(&frames_dir).map_err(|e| e.to_string())?;
         let events_log_path = session_dir.join("events.jsonl");
+        let diag_log_path = session_dir.join("diag.jsonl");
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let abort_act_flag = Arc::new(AtomicBool::new(false));
@@ -402,10 +425,12 @@ impl LinkState {
             engine_tx: engine_tx.clone(),
             book_tx: book_tx.clone(),
             act_tx: act_tx.clone(),
+            vision_tx: vision_tx.clone(),
             channel,
             last_snapshot: self.last_snapshot.clone(),
             status: self.status.clone(),
             events_log_path,
+            diag_log_path,
             frames_dir,
             dataset_dir,
         }) {
@@ -643,6 +668,9 @@ fn spawn_vision_thread(
                         }
                         VisionControlMsg::Strategy(s) => recognizer.set_strategy(s),
                         VisionControlMsg::Detector(det) => recognizer.set_detector(det),
+                        VisionControlMsg::ExpectedBoard(fen) => {
+                            recognizer.set_expected_board(fen.as_deref());
+                        }
                     }
                 }
 
@@ -654,6 +682,9 @@ fn spawn_vision_thread(
                 }
 
                 let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                let has_templates = recognizer
+                    .templates()
+                    .is_some_and(|b| b.is_complete());
 
                 let geom = obs_res
                     .as_ref()
@@ -661,11 +692,49 @@ fn spawn_vision_thread(
                     .ok()
                     .or_else(|| recognizer.last_geometry().cloned());
 
+                let has_detector = recognizer.has_detector();
+                let (mean_confidence, pieces_ready, is_animating, recognized_fen, rec_name) =
+                    match &obs_res {
+                        Ok(obs) => {
+                            let ready =
+                                obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+                            let fen = if ready {
+                                // Prefer a setup that validates; try both STMs so
+                                // black-to-move midgames are not dropped as illegal.
+                                recognized_fen_from_obs(obs)
+                            } else {
+                                None
+                            };
+                            let name = match obs.source {
+                                RecognizerUsed::Template if !has_detector => {
+                                    "template_no_ai".to_string()
+                                }
+                                RecognizerUsed::Template => "template".to_string(),
+                                RecognizerUsed::Detector => "detector".to_string(),
+                                RecognizerUsed::Fused => "fused".to_string(),
+                            };
+                            (
+                                obs.mean_confidence,
+                                ready,
+                                obs.quality.is_animating,
+                                fen,
+                                name,
+                            )
+                        }
+                        Err(_) => (0.0, false, false, None, "none".to_string()),
+                    };
+
                 if let Ok(mut sg) = last_snapshot.lock() {
                     *sg = Some(LastVisionSnapshot {
                         frame: cf.frame.clone(),
                         geometry: geom.clone(),
                         backend: "native".to_string(),
+                        has_templates,
+                        mean_confidence,
+                        pieces_ready,
+                        is_animating,
+                        recognized_fen,
+                        recognizer: rec_name,
                     });
                 }
 
@@ -702,10 +771,12 @@ struct ActorArgs {
     engine_tx: Sender<EngineWorkerMsg>,
     book_tx: Sender<BookWorkerMsg>,
     act_tx: Sender<ActuatorMsg>,
+    vision_tx: Sender<VisionControlMsg>,
     channel: Channel<LinkEvent>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
     events_log_path: PathBuf,
+    diag_log_path: PathBuf,
     frames_dir: PathBuf,
     dataset_dir: PathBuf,
 }
@@ -722,6 +793,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
             let mut obs_count = 0u8;
             let mut last_conf_pct: Option<u8> = None;
             let mut last_rec_name = "template".to_string();
+            let mut last_has_templates = false;
+            let mut last_pieces_ready = false;
+            let mut last_is_animating = false;
 
             loop {
                 let input = match args.input_rx.recv_timeout(Duration::from_millis(250)) {
@@ -740,13 +814,28 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                     obs_count = obs_count.saturating_add(1);
                     let latency_ms = now.saturating_sub(obs.frame_ts_ms).clamp(1, 2000);
                     sess.time_mgr.record_pipeline_latency(latency_ms);
+                    // Diagnostics for *this* observation — do not overwrite with a
+                    // newer snapshot that vision may already have written.
                     last_conf_pct =
-                        Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                        Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8);
+                    last_pieces_ready =
+                        obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+                    last_is_animating = obs.quality.is_animating;
                     last_rec_name = match obs.source {
                         RecognizerUsed::Template => "template".to_string(),
                         RecognizerUsed::Detector => "detector".to_string(),
                         RecognizerUsed::Fused => "fused".to_string(),
                     };
+                    if let Ok(sg) = args.last_snapshot.lock() {
+                        if let Some(snap) = sg.as_ref() {
+                            last_has_templates = snap.has_templates;
+                            // Only adopt snapshot recognizer label when it describes
+                            // the no-AI case (templates without detector).
+                            if snap.recognizer == "template_no_ai" {
+                                last_rec_name = snap.recognizer.clone();
+                            }
+                        }
+                    }
                 }
 
                 let effects = sess.handle(input, now);
@@ -807,6 +896,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 ..
                             } = ev
                             {
+                                let _ = args.vision_tx.send(VisionControlMsg::ExpectedBoard(
+                                    Some(fen.clone()),
+                                ));
                                 if sess.config.advanced.export_dataset_opt_in {
                                     if let Some(snap) =
                                         args.last_snapshot.lock().ok().and_then(|g| g.clone())
@@ -856,12 +948,28 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 if last_diag.elapsed() >= Duration::from_secs(1) {
                     last_diag = Instant::now();
                     if obs_count > 0 {
-                        let _ = args.channel.send(LinkEvent::Diagnostics {
+                        if let Ok(sg) = args.last_snapshot.lock() {
+                            if let Some(snap) = sg.as_ref() {
+                                last_has_templates = snap.has_templates;
+                                last_pieces_ready = snap.pieces_ready;
+                                last_is_animating = snap.is_animating;
+                                last_conf_pct = Some(
+                                    (snap.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8,
+                                );
+                            }
+                        }
+                        let diag = LinkEvent::Diagnostics {
                             fps: obs_count,
                             latency_p95_ms: sess.time_mgr.latency.p95_ms(),
                             confidence_pct: last_conf_pct,
                             recognizer: last_rec_name.clone(),
-                        });
+                            has_templates: last_has_templates,
+                            pieces_ready: last_pieces_ready,
+                            is_animating: last_is_animating,
+                            follow_status: sess.tracker.last_follow_status.to_string(),
+                        };
+                        append_diag_log(&args.diag_log_path, &diag);
+                        let _ = args.channel.send(diag);
                         obs_count = 0;
                     }
                 }
@@ -1137,14 +1245,41 @@ fn persist_linked_game(
     save_linked_game(app, games_state, upsert).map(|_| ())
 }
 
+fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> {
+    use xq_rules::Color;
+    for stm in [Color::Red, Color::Black] {
+        if let Some(pos) = obs.argmax_position(stm) {
+            if pos.validate_setup().is_ok() {
+                return Some(pos.to_fen());
+            }
+        }
+    }
+    None
+}
+
 fn append_event_log(path: &Path, ev: &LinkEvent) {
-    if matches!(ev, LinkEvent::Preview { .. }) {
+    if matches!(ev, LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. }) {
         return;
     }
-    if let Ok(line) = serde_json::to_string(ev) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
-        }
+    append_jsonl_with_ts(path, ev);
+}
+
+fn append_diag_log(path: &Path, ev: &LinkEvent) {
+    append_jsonl_with_ts(path, ev);
+}
+
+fn append_jsonl_with_ts(path: &Path, ev: &LinkEvent) {
+    let Ok(mut val) = serde_json::to_value(ev) else {
+        return;
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("ts_ms".to_string(), serde_json::json!(now_ms()));
+    }
+    let Ok(line) = serde_json::to_string(&val) else {
+        return;
+    };
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
     }
 }
 

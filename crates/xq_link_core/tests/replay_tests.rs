@@ -203,6 +203,81 @@ fn observe_and_unacked_autoplay_and_camera_never_emit_act() {
 }
 
 #[test]
+fn observe_never_searches_or_acts_autoplay_only_on_our_turn() {
+    let mut cfg = LinkConfig {
+        use_opening_book: false,
+        ..LinkConfig::default()
+    };
+    cfg.validate();
+    let mut sess = Session::new(cfg, 11);
+    let _ = sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(3),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    assert_eq!(sess.config.mode, LinkMode::Observe);
+
+    // Observe leaves MultiPV to the desktop host — Link must not Search or Act.
+    let mut after_red = Position::start();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    assert_eq!(after_red.side_to_move, Color::Black);
+
+    let effs = sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: after_red.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        !effs.iter().any(|e| matches!(e, Effect::Search(_))),
+        "Observe must not occupy the Link UCI slot: {effs:?}"
+    );
+    assert!(!effs.iter().any(|e| matches!(e, Effect::QueryBook { .. })));
+    assert!(!effs.iter().any(|e| matches!(e, Effect::Act { .. })));
+
+    // AutoPlay with same FEN + our_side red must NOT start analysis on black to-move.
+    let mut ap_cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    ap_cfg.validate();
+    let mut ap = Session::new(ap_cfg, 12);
+    let _ = ap.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(3),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    let _ = ap.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1010,
+    );
+    assert_eq!(ap.config.mode, LinkMode::AutoPlay);
+    let ap_effs = ap.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: after_red.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+    assert!(!ap_effs.iter().any(|e| matches!(e, Effect::Search(_))));
+    assert!(!ap_effs.iter().any(|e| matches!(e, Effect::QueryBook { .. })));
+    assert!(!ap_effs.iter().any(|e| matches!(e, Effect::Act { .. })));
+}
+
+#[test]
 fn session_handles_epochs_book_fallback_autoplay_verify_undo_and_new_game() {
     let mut cfg = LinkConfig {
         autoplay_risk_ack: AutoPlayRiskAck::Accepted {
@@ -344,8 +419,8 @@ fn session_handles_epochs_book_fallback_autoplay_verify_undo_and_new_game() {
         Effect::Emit(LinkEvent::PositionConfirmed { by_us: true, .. })
     )));
 
-    // Opponent undoes back to start position => UndoDetected
-    let undo_eff = sess.handle(
+    // Opponent resets / undoes back to start — sustained new-game (not a single frame).
+    let _ = sess.handle(
         Input::Observation {
             obs: Box::new(obs_from_pos(
                 &Position::start(),
@@ -358,6 +433,20 @@ fn session_handles_epochs_book_fallback_autoplay_verify_undo_and_new_game() {
             cursor: None,
         },
         2000,
+    );
+    let undo_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
     );
     assert!(undo_eff.iter().any(|e| matches!(
         e,
@@ -436,8 +525,8 @@ fn black_bottom_side_inference_and_midturn_autoplay_activation_and_ponder_hit() 
     );
     assert_eq!(sess_blk.tracker.our_side, Color::Black);
 
-    // 2) Start in Observe on RedBottom, let initial engine decision finish without Act,
-    //    then confirm AutoPlay mid-turn => must immediately re-kick our turn!
+    // 2) Start in Observe on RedBottom (no Link search), then confirm AutoPlay
+    //    mid-turn => must immediately kick our turn.
     let mut sess = Session::new(cfg, 99);
     sess.handle(
         Input::Command(Command::Start {
@@ -456,23 +545,11 @@ fn black_bottom_side_inference_and_midturn_autoplay_activation_and_ponder_hit() 
         },
         210,
     );
-    let ep1 = init_eff
-        .iter()
-        .find_map(|e| match e {
-            Effect::Search(req) => Some(req.epoch),
-            _ => None,
-        })
-        .expect("initial observe search");
-    sess.handle(
-        Input::Engine {
-            epoch: ep1,
-            ev: EngineEvent::BestMove {
-                uci: "h2e2".to_string(),
-                ponder: None,
-            },
-        },
-        250,
+    assert!(
+        !init_eff.iter().any(|e| matches!(e, Effect::Search(_))),
+        "Observe must not start Link search: {init_eff:?}"
     );
+    assert_eq!(sess.state, SessionState::Tracking);
 
     // Now user enables AutoPlay mid-turn -> immediately starts search to act
     let confirm_eff = sess.handle(
@@ -556,4 +633,322 @@ fn black_bottom_side_inference_and_midturn_autoplay_activation_and_ponder_hit() 
             ..
         }) if uci == "h0g2"
     )));
+}
+
+#[test]
+fn confirms_opening_one_ply_without_waiting_for_reply() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 80;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 17);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        10,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: Position::start().to_fen(),
+            our_side: Some("red".into()),
+        }),
+        20,
+    );
+
+    let mut after = Position::start();
+    after.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs = |ts| obs_from_pos(&after, Orientation::RedBottom, ts, &[], false);
+    let e1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs(100)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    let e2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs(160)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        160,
+    );
+    let confirmed = e1.iter().chain(e2.iter()).any(|e| {
+        matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                uci: Some(u),
+                is_new_game: false,
+                ..
+            }) if u == "h2e2"
+        )
+    });
+    assert!(
+        confirmed,
+        "opening 1-ply must confirm before the opponent replies: status={} e1={e1:?} e2={e2:?}",
+        sess.tracker.last_follow_status
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+}
+
+#[test]
+fn rapid_two_ply_catchup_after_midgame_resync_does_not_reset_game() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 13);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        10,
+    );
+
+    let mut mid = Position::start();
+    mid.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: mid.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        20,
+    );
+    assert!(sess.tracker.history.is_empty());
+
+    // External played two plies during a brief vision gap (empty history mid-game).
+    let mut ahead = mid.clone();
+    ahead.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    ahead.apply(Move::from_uci("h0g2").unwrap()).unwrap();
+    let catch = |ts| obs_from_pos(&ahead, Orientation::RedBottom, ts, &[], false);
+    let e1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(catch(100)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    let e2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(catch(180)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        180,
+    );
+    let confirmed = e1.iter().chain(e2.iter()).any(|e| {
+        matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                is_new_game: false,
+                uci: Some(_),
+                ..
+            })
+        )
+    });
+    assert!(
+        confirmed,
+        "rapid 2-ply catch-up should confirm moves, not reset: status={} e1={e1:?} e2={e2:?}",
+        sess.tracker.last_follow_status
+    );
+    assert!(
+        !e1.iter().chain(e2.iter()).any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { is_new_game: true, .. })
+        )),
+        "catch-up must not wipe as new game"
+    );
+    assert_eq!(
+        sess.tracker.confirmed.to_fen().split_whitespace().next(),
+        ahead.to_fen().split_whitespace().next()
+    );
+}
+
+#[test]
+fn external_new_game_auto_syncs_after_midgame_resync_and_after_play() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 7);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        10,
+    );
+
+    // Mid-game vision sync clears history (same as link_resync_vision → ResyncWithFen).
+    let mut mid = Position::start();
+    mid.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    mid.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: mid.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        20,
+    );
+    assert!(sess.tracker.history.is_empty());
+    assert_eq!(sess.tracker.confirmed, mid);
+
+    // External client opens a new game. Mid→start may decode as reverse Moves;
+    // tracker must still promote that to NewGame (not apply takebacks).
+    let start_obs = |ts| obs_from_pos(&Position::start(), Orientation::RedBottom, ts, &[], false);
+    let e1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(100)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    assert_eq!(
+        sess.tracker.last_follow_status, "new_game_pending",
+        "first start frame status, effects={e1:?}"
+    );
+    let new_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(600)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        600,
+    );
+    assert!(
+        new_eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                ply: 0,
+                is_new_game: true,
+                ..
+            })
+        )),
+        "empty-history mid-game resync must still auto-detect external new game: status={} effects={new_eff:?}",
+        sess.tracker.last_follow_status
+    );
+    assert!(xq_link_core::decode::is_start_board_fen(
+        &sess.tracker.confirmed.to_fen()
+    ));
+
+    // Play one move, then another external new-game (history non-empty, high conf).
+    let mut after = Position::start();
+    after.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let move_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&after, Orientation::RedBottom, 900, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        900,
+    );
+    assert!(move_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed { is_new_game: false, .. })
+    )));
+    assert!(!sess.tracker.history.is_empty());
+
+    let _ = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(1000)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let again = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(1500)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert!(
+        again.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                ply: 0,
+                is_new_game: true,
+                ..
+            })
+        )),
+        "played game then external new game must auto-sync: {again:?}"
+    );
+}
+
+#[test]
+fn external_switch_to_other_match_auto_syncs() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 11);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        10,
+    );
+
+    let mut match_a = Position::start();
+    match_a.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: match_a.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        20,
+    );
+
+    // Unrelated mid-game from another table (many pieces differ → not a 2-ply bridge).
+    let match_b = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 w - - 0 1",
+    )
+    .expect("foreign midgame fen");
+    assert_ne!(match_a.to_fen(), match_b.to_fen());
+
+    let foreign = |ts| obs_from_pos(&match_b, Orientation::RedBottom, ts, &[], false);
+    let mut jumped = false;
+    for ts in [100u64, 450, 800, 1150, 1550] {
+        let jump = sess.handle(
+            Input::Observation {
+                obs: Box::new(foreign(ts)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        // Foreign table switch is ply-0 resync but not a "新开一局" (is_new_game=false).
+        if jump.iter().any(|e| {
+            matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    ply: 0,
+                    is_new_game: false,
+                    ..
+                })
+            )
+        }) {
+            jumped = true;
+            break;
+        }
+    }
+    assert!(
+        jumped,
+        "switching to another live match must auto-sync: status={}",
+        sess.tracker.last_follow_status
+    );
+    // Board key only — STM/clocks may differ between argmax and applied FEN.
+    assert_eq!(
+        sess.tracker.confirmed.to_fen().split_whitespace().next(),
+        match_b.to_fen().split_whitespace().next()
+    );
 }

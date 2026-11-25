@@ -13,7 +13,9 @@ pub use config::{
     AdvancedConfig, AutoPlayRiskAck, LinkConfig, LinkMode, RecognitionMode, StylePreset,
     TargetProfile, ASSET_LICENSE, BRAND_ID, CURRENT_RISK_NOTICE_VERSION, RISK_NOTICE_TEXT,
 };
-pub use decode::{decode_observation, DecodeConfig, DecodeOutcome};
+pub use decode::{
+    decode_observation, is_start_board_fen, DecodeConfig, DecodeOutcome,
+};
 pub use event::{
     ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, GameRecordDraft,
     Input, LinkEvent, PauseReason, SearchReq, SessionState, SourceKind, TurnPhase,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Link2, Lock, Play, ShieldCheck, Square, X } from 'lucide-react';
 import {
   linkGetRiskNotice,
@@ -25,6 +25,33 @@ import { AutoPlayConfirmModal } from './AutoPlayConfirmModal';
 import { LinkCalibrateView } from './LinkCalibrateView';
 import { LinkModePicker, LinkSettings } from './LinkSettings';
 import { LinkTargetPicker } from './LinkTargetPicker';
+
+const LAST_TARGET_KEY = 'xiangqix_link_last_target_v1';
+
+type StickyTarget = { spec: SourceSpecDto; label: string };
+
+function loadStickyTarget(): StickyTarget | null {
+  try {
+    const raw = localStorage.getItem(LAST_TARGET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StickyTarget;
+    if (!parsed?.spec?.kind || parsed.spec.value == null) return null;
+    return {
+      spec: parsed.spec,
+      label: typeof parsed.label === 'string' ? parsed.label : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveStickyTarget(spec: SourceSpecDto, label: string) {
+  try {
+    localStorage.setItem(LAST_TARGET_KEY, JSON.stringify({ spec, label }));
+  } catch {
+    /* ignore quota */
+  }
+}
 
 export interface LinkModalProps {
   uiState: LinkUiState;
@@ -62,6 +89,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [tab, setTab] = useState<'setup' | 'calibrate'>(
     uiState.resyncPrompt ? 'calibrate' : 'setup',
   );
+
+  // Jump to calibrate when host nudges for FEN sync (e.g. Sync button while Syncing).
+  useEffect(() => {
+    if (uiState.resyncPrompt) {
+      setTab('calibrate');
+    }
+  }, [uiState.resyncPrompt]);
   const [targets, setTargets] = useState<TargetsListDto | null>(null);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<SourceSpecDto | null>(null);
@@ -74,29 +108,79 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [modelProgressMsg, setModelProgressMsg] = useState<string | null>(null);
   const [riskModal, setRiskModal] = useState<RiskNoticeDto | null>(null);
   const [starting, setStarting] = useState(false);
+  const [probeHint, setProbeHint] = useState<string | null>(null);
+  /** Once the user picks a target, auto-recommend must not overwrite it. */
+  const userPickedRef = useRef(false);
 
-  const refreshTargets = useCallback(async (probe: boolean) => {
-    setLoadingTargets(true);
-    try {
-      const res = await linkListTargets(probe);
+  const applyTargetList = useCallback(
+    (res: TargetsListDto, probed: boolean) => {
       setTargets(res);
-      if (res.recommendedWindowId) {
-        const hit = res.windows.find((w) => w.window.id === res.recommendedWindowId);
-        if (hit) {
-          setSelectedSpec({ kind: 'window', value: hit.window.id });
-          setSelectedLabel(hit.window.title);
+      // Drop sticky window pick if that window id no longer exists (app relaunch).
+      if (userPickedRef.current && selectedSpec?.kind === 'window') {
+        const stillThere = res.windows.some((w) => w.window.id === selectedSpec.value);
+        if (!stillThere) {
+          userPickedRef.current = false;
+          setSelectedSpec(null);
+          setSelectedLabel('');
+          setProbeHint('上次窗口已失效，请重新点选或「自动识窗」。');
         }
-      } else if (!selectedSpec && res.monitors.length > 0) {
-        const primary = res.monitors.find((m) => m.isPrimary) ?? res.monitors[0]!;
-        setSelectedSpec({ kind: 'monitor', value: primary.id });
-        setSelectedLabel(`全屏：${primary.name}`);
       }
-    } catch (e) {
-      onStatus(`枚举目标失败：${String(e)}`);
-    } finally {
-      setLoadingTargets(false);
-    }
-  }, [selectedSpec, onStatus]);
+      const scored = res.windows.filter((w) => w.boardScore != null);
+      if (probed) {
+        if (res.recommendedWindowId != null && !userPickedRef.current) {
+          const hit = res.windows.find((w) => w.window.id === res.recommendedWindowId);
+          if (hit) {
+            setSelectedSpec({ kind: 'window', value: hit.window.id });
+            setSelectedLabel(hit.window.title);
+            setProbeHint('已自动选中置信度明显更高的棋盘窗口，可直接一键连线。');
+            return;
+          }
+        }
+        if (scored.length > 1) {
+          setProbeHint(`找到 ${scored.length} 个疑似棋盘窗口，请点选其中一个确认。`);
+        } else if (scored.length === 1 && !userPickedRef.current) {
+          const only = scored[0]!;
+          setSelectedSpec({ kind: 'window', value: only.window.id });
+          setSelectedLabel(only.window.title);
+          setProbeHint('找到 1 个疑似棋盘窗口，已帮你选中，可直接一键连线。');
+        } else if (scored.length === 0) {
+          setProbeHint(
+            res.windows.length > 0
+              ? '未在窗口画面中识别到棋盘，请手动点选目标窗口；仍不行再展开下方全屏。'
+              : '未发现外部窗口。请打开象棋软件后点「自动识窗」，或展开全屏作为后备。',
+          );
+        } else {
+          setProbeHint(null);
+        }
+      } else if (!userPickedRef.current && !selectedSpec) {
+        setProbeHint(
+          res.windows.length > 0
+            ? '请点选要连线的窗口，或点「自动识窗」探测棋盘。'
+            : '未发现外部窗口。可先打开象棋软件再刷新，或使用全屏后备。',
+        );
+      }
+    },
+    [selectedSpec],
+  );
+
+  const refreshTargets = useCallback(
+    async (probe: boolean) => {
+      setLoadingTargets(true);
+      if (probe) {
+        setProbeHint('正在探测各窗口是否含棋盘…');
+      }
+      try {
+        const res = await linkListTargets(probe);
+        applyTargetList(res, probe);
+      } catch (e) {
+        onStatus(`枚举目标失败：${String(e)}`);
+        setProbeHint('枚举窗口失败，请检查屏幕录制权限后重试。');
+      } finally {
+        setLoadingTargets(false);
+      }
+    },
+    [applyTargetList, onStatus],
+  );
 
   const refreshModels = useCallback(async (remote: boolean) => {
     const list = await modelListCatalog(remote).catch(() => []);
@@ -114,7 +198,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   }, []);
 
   useEffect(() => {
-    void refreshTargets(false);
+    const sticky = loadStickyTarget();
+    if (sticky) {
+      userPickedRef.current = true;
+      setSelectedSpec(sticky.spec);
+      setSelectedLabel(sticky.label);
+      setProbeHint('已恢复上次选择的目标，可直接一键连线；需要换窗时再点「自动识窗」。');
+      // Refresh the list only — do not re-probe and overwrite the sticky pick.
+      void refreshTargets(false);
+    } else {
+      void refreshTargets(true);
+    }
     void refreshModels(false);
     void refreshBooks();
     void refreshProfiles();
@@ -129,7 +223,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       unlisten = fn;
     });
     return () => unlisten?.();
-  }, [refreshTargets, refreshModels, refreshBooks, refreshProfiles]);
+    // Intentionally once on mount — avoid re-probing when selection changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const requireAccount = useCallback(
     (msg: string) => {
@@ -138,6 +234,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     },
     [onOpenCloudAccountModal, onStatus],
   );
+
+  const handleSelectTarget = useCallback((spec: SourceSpecDto, label: string) => {
+    userPickedRef.current = true;
+    setSelectedSpec(spec);
+    setSelectedLabel(label);
+    setProbeHint(null);
+    saveStickyTarget(spec, label);
+  }, []);
 
   const handleOneClickStart = async () => {
     if (!canLinkObserve) {
@@ -150,21 +254,28 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       let label = selectedLabel;
       if (!spec) {
         const probed = await linkListTargets(true);
-        setTargets(probed);
-        if (probed.recommendedWindowId) {
+        applyTargetList(probed, true);
+        if (probed.recommendedWindowId != null) {
           const hit = probed.windows.find((w) => w.window.id === probed.recommendedWindowId);
           spec = { kind: 'window', value: probed.recommendedWindowId };
           label = hit?.window.title ?? '推荐窗口';
-        } else if (probed.monitors.length > 0) {
-          const mon = probed.monitors.find((m) => m.isPrimary) ?? probed.monitors[0]!;
-          spec = { kind: 'monitor', value: mon.id };
-          label = `全屏：${mon.name}`;
+        } else {
+          const scored = probed.windows.filter((w) => w.boardScore != null);
+          if (scored.length > 1) {
+            onStatus(`找到 ${scored.length} 个疑似棋盘，请先在列表中点选确认再连线`);
+            return;
+          }
+          if (scored.length === 1) {
+            spec = { kind: 'window', value: scored[0]!.window.id };
+            label = scored[0]!.window.title;
+          } else {
+            onStatus('未自动找到棋盘窗口，请手动点选目标（或展开全屏后备）后再连线');
+            return;
+          }
         }
       }
-      if (!spec) {
-        onStatus('未能自动定位可用窗口或显示器，请手动选择目标');
-        return;
-      }
+      userPickedRef.current = true;
+      saveStickyTarget(spec, label);
       await onStartLink(spec, label, selectedProfileId);
       onClose();
     } catch (e) {
@@ -356,12 +467,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               targets={targets}
               loading={loadingTargets}
               selectedSpec={selectedSpec}
+              selectedLabel={selectedLabel}
+              probeHint={probeHint}
               replayPath={replayPath}
               onChangeReplayPath={setReplayPath}
-              onSelect={(spec, label) => {
-                setSelectedSpec(spec);
-                setSelectedLabel(label);
-              }}
+              onSelect={handleSelectTarget}
               onRefresh={(probe) => void refreshTargets(probe)}
             />
           </div>

@@ -615,7 +615,9 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
           <AccountSwitchConfirmPanel
             choice={pendingAccountChoice}
             loading={loading}
-            onConfirm={(strategy) => cloud.completeAccountLink(strategy)}
+            onConfirm={(strategy) => {
+              void cloud.completeAccountLink(strategy);
+            }}
             onCancel={() => cloud.cancelAccountLink()}
           />
         ) : (

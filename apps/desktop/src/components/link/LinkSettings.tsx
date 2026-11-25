@@ -101,14 +101,14 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
     {
       id: 'observe',
       label: '观棋',
-      desc: '识别同步 + 引擎建议箭头，不操作鼠标',
+      desc: '同步到拆棋复盘，双方引擎建议箭头，不指定我方',
       locked: !canLinkObserve,
       lockHint: '登录后可用（免费账号即可）',
     },
     {
       id: 'auto_play',
       label: '自动走棋',
-      desc: '需风险确认并前台走子',
+      desc: '需指定我方、风险确认并前台走子',
       locked: !canLinkAutoPlay,
       lockHint: canLinkObserve ? '付费会员可用' : '登录并升级会员后可用',
     },
@@ -124,7 +124,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
               ? '需会话确认'
               : '自动走棋已启用'
             : canLinkObserve
-              ? '默认观棋（含引擎建议）'
+              ? '默认观棋（双边分析）'
               : '需登录后使用连线'}
         </span>
       </div>
@@ -579,7 +579,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                         .then((st) => {
                           if (st) {
                             onStatus(
-                              `已索引 ${st.gameProcessed} 局 / ${st.movesIndexed} 手（去重 ${st.uniqueEntries} 项）`,
+                              `已索引 ${st.gamesProcessed} 局 / ${st.movesIndexed} 手（去重 ${st.uniqueEntries} 项）`,
                             );
                             return onRefreshBooks();
                           }

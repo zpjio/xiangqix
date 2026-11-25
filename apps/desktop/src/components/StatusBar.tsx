@@ -20,6 +20,7 @@ interface StatusBarProps {
   drawRuleStatus?: DrawRuleStatus | null;
   illegalMoveWarning?: string | null;
   isVariationActive: boolean;
+  linkActive?: boolean;
   isLectureMasked?: boolean;
   isMistakeDrillActive?: boolean;
   advantageSummary: string;
@@ -76,6 +77,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   drawRuleStatus = null,
   illegalMoveWarning = null,
   isVariationActive,
+  linkActive = false,
   isLectureMasked = false,
   isMistakeDrillActive = false,
   advantageSummary,
@@ -115,7 +117,9 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       return '讲棋防剧透遮罩已开启 · 隐去后续着法、引擎分值与画线 · 可自由试走（按 G 展开）';
     }
     if (isVariationActive) {
-      return '分支推演中 · 可在右侧棋谱「升为主线」或返回主谱';
+      return linkActive
+        ? '连线推演中 · 主谱后台继续同步，点「回主谱」对齐最新手'
+        : '分支推演中 · 可在右侧棋谱「升为主线」或返回主谱';
     }
     if (isAnalyzing) {
       if (compareMode) {

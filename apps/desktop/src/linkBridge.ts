@@ -63,9 +63,9 @@ export function defaultLinkConfig(): LinkConfig {
       emergencyHotkey: 'CommandOrControl+Alt+P',
       moveGesture: 'click',
       restoreCursor: false,
-      animationWaitMs: 240,
-      debounceFrames: 2,
-      mintimeMs: 180,
+      animationWaitMs: 120,
+      debounceFrames: 1,
+      mintimeMs: 80,
       modelMirrorUrl: null,
       activeModelId: null,
       exportDatasetOptIn: false,
@@ -141,9 +141,29 @@ export async function linkConfirmAutoplaySession(confirmed: boolean): Promise<vo
   await invoke('link_confirm_autoplay_session', { confirmed });
 }
 
-export async function linkResyncFen(fen: string, ourSide?: 'red' | 'black'): Promise<void> {
+export async function linkResyncFen(
+  fen: string,
+  ourSide?: 'red' | 'black',
+  orientation?: 'red_bottom' | 'black_bottom',
+): Promise<void> {
   requireTauri('校准局面');
-  await invoke('link_resync_fen', { fen, ourSide: ourSide ?? null });
+  await invoke('link_resync_fen', {
+    fen,
+    ourSide: ourSide ?? null,
+    orientation: orientation ?? null,
+  });
+}
+
+/** Sync tracking to the live external-window recognition (any position). */
+export async function linkResyncVision(
+  ourSide?: 'red' | 'black',
+  orientation?: 'red_bottom' | 'black_bottom',
+): Promise<string> {
+  requireTauri('同步当前画面');
+  return invoke<string>('link_resync_vision', {
+    ourSide: ourSide ?? null,
+    orientation: orientation ?? null,
+  });
 }
 
 export async function linkSyncOurTurn(): Promise<void> {

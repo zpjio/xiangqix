@@ -450,24 +450,45 @@ export default function App() {
     workspaceRef,
     pieces: sess.pieces,
     turn: sess.turn,
+    sessionStartPieces: sess.sessionStartPieces,
+    sessionStartTurn: sess.sessionStartTurn,
     rememberSessionStart: sess.rememberSessionStart,
     setStudyResetNonce: sess.setStudyResetNonce,
     applyStudyMoveTree: sess.applyStudyMoveTree,
-    executeMoveOnBoard: gameplay.executeMoveOnBoard,
+    studyMoveTree: sess.studyMoveTree,
     setSelectedPieceId,
     setHintArrow,
     setFlipped: sess.setFlipped,
     setStatusMessage,
     setWorkspace,
+    setIsAnalyzing: eng.setIsAnalyzing,
   });
 
   useEffect(() => {
     setDismissedDrawClaimKeyRef.current = gameplay.setDismissedDrawClaimKey;
   }, [gameplay.setDismissedDrawClaimKey]);
 
+  // Observe uses study MultiPV; only AutoPlay occupies the Link UCI slot.
   useEffect(() => {
-    setLinkActiveForEngine(link.uiState.active);
-  }, [link.uiState.active]);
+    setLinkActiveForEngine(link.uiState.active && link.uiState.mode === 'auto_play');
+  }, [link.uiState.active, link.uiState.mode]);
+
+  useEffect(() => {
+    if (
+      link.uiState.active &&
+      link.uiState.mode !== 'auto_play' &&
+      workspace === 'study' &&
+      eng.engineStatus === 'ready'
+    ) {
+      eng.setIsAnalyzing(true);
+    }
+  }, [
+    link.uiState.active,
+    link.uiState.mode,
+    workspace,
+    eng.engineStatus,
+    eng.setIsAnalyzing,
+  ]);
 
   // 4. 全局副作用与持久化
   useAppSideEffects({
@@ -896,7 +917,7 @@ export default function App() {
           workspace === 'study' &&
           eng.engineStatus === 'ready' &&
           eng.isAnalyzing &&
-          !link.uiState.active
+          !linkActiveForEngine
         }
         compareMode={eng.compareMode}
         primaryEngineName={eng.engineLabel || '主引擎'}
@@ -912,6 +933,7 @@ export default function App() {
         terminalOutcome={gameplay.effectiveTerminal}
         illegalMoveWarning={gameplay.illegalMoveWarning}
         isVariationActive={!!sess.variationMoves}
+        linkActive={link.uiState.active}
         isLectureMasked={isStudySpoilerMasked}
         isMistakeDrillActive={workspace === 'study' && Boolean(opening.mistakeDrillState?.active)}
         advantageSummary={materialStats.advantageSummary}

@@ -24,7 +24,11 @@ import type {
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { getActiveBranchTimeline, selectPlyInTree } from '../utils/moveTree';
+import {
+  getActiveBranchTimeline,
+  getMainlineNodes,
+  selectPlyInTree,
+} from '../utils/moveTree';
 import type { MaterialStats } from '../utils/xiangqiRules';
 
 export interface BuildWorkspacePropsArgs {
@@ -306,7 +310,16 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onReorderVariationNode: a.gameplay.handleReorderVariationNode,
     onDeleteVariationNode: a.gameplay.handleDeleteVariationNode,
     onReturnToMainline: () => {
-      a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, a.sess.branchOriginPly ?? 0, true));
+      if (a.link.uiState.active) {
+        // Link sync: jump to the live mainline tip and resume draining external moves.
+        const tipPly = getMainlineNodes(a.sess.studyMoveTree).length;
+        a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, tipPly, true));
+        a.link.resumeDrain();
+      } else {
+        a.sess.applyStudyMoveTree(
+          selectPlyInTree(a.sess.studyMoveTree, a.sess.branchOriginPly ?? 0, true),
+        );
+      }
       a.review.setRetryFeedback(null);
       a.review.setRetryMistakePly(null);
       a.review.setRetryTargetMove(null);

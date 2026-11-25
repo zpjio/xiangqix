@@ -198,6 +198,19 @@ impl CellDist {
     pub fn log_prob(&self, piece: Option<Piece>) -> f32 {
         self.prob(piece).ln()
     }
+
+    /// Down-weight one class and renormalize — used when the cell patch drifted
+    /// away from the last confirmed look of that intersection.
+    pub fn suppress_class(&mut self, class: CellClass, factor: f32) {
+        let idx = class.index();
+        self.probs[idx] = (self.probs[idx] * factor).max(1e-5);
+        let sum: f32 = self.probs.iter().sum();
+        if sum > 1e-12 {
+            for p in &mut self.probs {
+                *p /= sum;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -12,9 +12,11 @@ pub struct DecodeConfig {
 impl Default for DecodeConfig {
     fn default() -> Self {
         Self {
-            margin: 1.8,
-            second_gap: 0.9,
-            min_worst_cell_prob: 0.06,
+            margin: 1.5,
+            // Opening / highlight noise often leaves two close 1-ply scores; too
+            // high a gap forces Ambiguous until a later 2-ply catch-up (multi-second lag).
+            second_gap: 0.45,
+            min_worst_cell_prob: 0.05,
             enable_two_ply: true,
         }
     }
@@ -171,7 +173,19 @@ pub fn decode_observation(
     let second_gap = second_nll - best.nll;
 
     if second_gap < cfg.second_gap {
-        return DecodeOutcome::Ambiguous;
+        // Soft-accept 1-ply by board fit, not NLL gap. Real clients often leave two
+        // close scores (highlight / clock); waiting for second_gap forced every ply
+        // to lag until the opponent also moved (2-ply catch-up ≈ 多秒).
+        let fit = count_matching_cells(&best.pos, obs);
+        let base_fit = count_matching_cells(confirmed, obs);
+        let soft_one_ply = best.moves.len() == 1
+            && obs.mean_confidence >= 0.70
+            && fit >= 85
+            && fit >= base_fit + 1
+            && improvement >= (cfg.margin * 0.5);
+        if !soft_one_ply {
+            return DecodeOutcome::Ambiguous;
+        }
     }
 
     if best.worst_prob < cfg.min_worst_cell_prob {
@@ -215,6 +229,40 @@ pub fn matches_position_argmax(pos: &Position, obs: &Observation) -> bool {
     true
 }
 
+/// Soft board match — move-highlight / one noisy cell must not block 1-ply confirm.
+pub fn nearly_matches_position(pos: &Position, obs: &Observation, min_cells: usize) -> bool {
+    count_matching_cells(pos, obs) >= min_cells && obs.mean_confidence >= 0.75
+}
+
+/// Best legal 1-ply by cell fit — primary Observe follow path when NLL is noisy.
+pub fn best_fit_one_ply(
+    confirmed: &Position,
+    obs: &Observation,
+) -> Option<(Move, Position, usize)> {
+    let base_fit = count_matching_cells(confirmed, obs);
+    let mut best: Option<(Move, Position, usize)> = None;
+    for mv in confirmed.legal_moves() {
+        let mut next = confirmed.clone();
+        if next.apply(mv).is_err() {
+            continue;
+        }
+        let fit = count_matching_cells(&next, obs);
+        // Must beat confirmed by a real from+to change and still look like a
+        // coherent board (rejects "slightly closer to a foreign table").
+        if fit < base_fit + 2 || fit < 85 {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((_, _, bf)) => fit > *bf,
+        };
+        if replace {
+            best = Some((mv, next, fit));
+        }
+    }
+    best
+}
+
 pub fn count_matching_cells(pos: &Position, obs: &Observation) -> usize {
     let mut matches = 0usize;
     for rank in 0..RANKS {
@@ -231,7 +279,19 @@ pub fn count_matching_cells(pos: &Position, obs: &Observation) -> usize {
 
 pub fn is_likely_start_position(obs: &Observation) -> bool {
     let start = Position::start();
-    count_matching_cells(&start, obs) >= 87 && obs.mean_confidence >= 0.55
+    // Slightly soft: external clients often have HUD chrome / one noisy cell on reset.
+    count_matching_cells(&start, obs) >= 84 && obs.mean_confidence >= 0.50
+}
+
+/// Board placement only (ignore STM / counters) equals the standard start array.
+pub fn is_start_board_fen(fen: &str) -> bool {
+    let start_board = Position::start()
+        .to_fen()
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    fen.split_whitespace().next() == Some(start_board.as_str())
 }
 
 pub fn infer_our_side(obs: &Observation) -> Color {

@@ -107,9 +107,9 @@ impl Default for AdvancedConfig {
             emergency_hotkey: "CommandOrControl+Alt+P".to_string(),
             move_gesture: MoveGesture::Click,
             restore_cursor: false,
-            animation_wait_ms: 240,
-            debounce_frames: 2,
-            mintime_ms: 180,
+            animation_wait_ms: 120,
+            debounce_frames: 1,
+            mintime_ms: 80,
             model_mirror_url: None,
             active_model_id: None,
             export_dataset_opt_in: false,
@@ -231,6 +231,16 @@ impl LinkConfig {
         self.advanced.book_max_ply = self.advanced.book_max_ply.clamp(0, 60);
         self.advanced.book_score_drop_limit_cp =
             self.advanced.book_score_drop_limit_cp.clamp(0, 300);
+        // Migrate the original factory follow-speed triad so existing installs pick up
+        // the faster Observe defaults (changing Rust defaults alone never rewrites disk).
+        if self.advanced.debounce_frames == 2
+            && self.advanced.mintime_ms == 180
+            && self.advanced.animation_wait_ms == 240
+        {
+            self.advanced.debounce_frames = 1;
+            self.advanced.mintime_ms = 80;
+            self.advanced.animation_wait_ms = 120;
+        }
         self.advanced.debounce_frames = self.advanced.debounce_frames.clamp(1, 10);
         self.advanced.mintime_ms = self.advanced.mintime_ms.clamp(0, 5000);
         self.advanced.animation_wait_ms = self.advanced.animation_wait_ms.clamp(0, 2000);
@@ -268,7 +278,7 @@ impl TargetProfile {
             geometry: None,
             orientation: None,
             move_gesture: MoveGesture::Click,
-            animation_wait_ms: 240,
+            animation_wait_ms: 120,
             recognition: RecognitionMode::Auto,
         }
     }
@@ -293,5 +303,32 @@ mod tests {
         assert_eq!(cfg.mode, LinkMode::Assist);
         cfg.validate();
         assert_eq!(cfg.mode, LinkMode::Observe);
+        assert_eq!(cfg.advanced.debounce_frames, 1);
+        assert_eq!(cfg.advanced.mintime_ms, 80);
+        assert_eq!(cfg.advanced.animation_wait_ms, 120);
+    }
+
+    #[test]
+    fn validate_migrates_legacy_follow_speed_defaults() {
+        let mut cfg = LinkConfig::default();
+        cfg.advanced.debounce_frames = 2;
+        cfg.advanced.mintime_ms = 180;
+        cfg.advanced.animation_wait_ms = 240;
+        cfg.validate();
+        assert_eq!(cfg.advanced.debounce_frames, 1);
+        assert_eq!(cfg.advanced.mintime_ms, 80);
+        assert_eq!(cfg.advanced.animation_wait_ms, 120);
+    }
+
+    #[test]
+    fn validate_preserves_custom_follow_speed() {
+        let mut cfg = LinkConfig::default();
+        cfg.advanced.debounce_frames = 3;
+        cfg.advanced.mintime_ms = 180;
+        cfg.advanced.animation_wait_ms = 240;
+        cfg.validate();
+        assert_eq!(cfg.advanced.debounce_frames, 3);
+        assert_eq!(cfg.advanced.mintime_ms, 180);
+        assert_eq!(cfg.advanced.animation_wait_ms, 240);
     }
 }

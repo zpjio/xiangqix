@@ -261,6 +261,10 @@ export type LinkEventDto =
       latency_p95_ms: number;
       confidence_pct: number | null;
       recognizer: string;
+      has_templates?: boolean;
+      pieces_ready?: boolean;
+      is_animating?: boolean;
+      follow_status?: string;
     }
   | {
       type: 'preview';
@@ -300,6 +304,10 @@ export interface LinkUiState {
     fps: number;
     latencyP95Ms: number;
     recognizer: string;
+    hasTemplates: boolean;
+    piecesReady: boolean;
+    isAnimating: boolean;
+    followStatus: string;
   } | null;
   unreadCount: number;
 }

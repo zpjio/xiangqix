@@ -148,6 +148,38 @@ pub struct RiskNoticeDto {
     pub accepted: bool,
 }
 
+fn is_self_xiangqix_window(title: &str, app_name: &str) -> bool {
+    let hay = format!("{title} {app_name}").to_lowercase();
+    hay.contains("xiangqix")
+        || hay.contains("xiangqi x")
+        || title.contains("象棋X")
+        || app_name.contains("象棋X")
+}
+
+/// Prefer a single clear board hit; if several look similar, leave recommendation empty
+/// so the UI asks the user to confirm.
+fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
+    if scored.is_empty() {
+        return None;
+    }
+    let mut ranked = scored.to_vec();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let (best_id, best_score) = ranked[0];
+    if best_score < 0.35 {
+        return None;
+    }
+    if ranked.len() == 1 {
+        return Some(best_id);
+    }
+    let second = ranked[1].1;
+    // Clear winner only — otherwise require explicit user confirmation.
+    if best_score >= second + 0.12 {
+        Some(best_id)
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsListDto, String> {
     let do_probe = detect_boards.unwrap_or(false);
@@ -159,15 +191,18 @@ pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsLis
         let caps = xq_link_input::default_driver().capabilities();
 
         let mut candidates = Vec::with_capacity(windows.len());
-        let mut hit_ids = Vec::new();
+        let mut scored_hits: Vec<(u64, f32)> = Vec::new();
         for w in windows {
+            if is_self_xiangqix_window(&w.title, &w.app_name) {
+                continue;
+            }
             let score = if do_probe {
                 probe_window_board_score(w.id)
             } else {
                 None
             };
-            if score.is_some() {
-                hit_ids.push(w.id);
+            if let Some(s) = score {
+                scored_hits.push((w.id, s));
             }
             candidates.push(TargetCandidateWindowDto {
                 window: w,
@@ -175,8 +210,16 @@ pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsLis
             });
         }
 
-        let recommended_window_id = if hit_ids.len() == 1 {
-            Some(hit_ids[0])
+        // Scored windows first (highest board confidence), then the rest.
+        candidates.sort_by(|a, b| match (a.board_score, b.board_score) {
+            (Some(sa), Some(sb)) => sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.window.title.cmp(&b.window.title),
+        });
+
+        let recommended_window_id = if do_probe {
+            recommend_board_window(&scored_hits)
         } else {
             None
         };
@@ -335,12 +378,130 @@ pub fn link_confirm_autoplay_session(
 }
 
 #[tauri::command]
-pub fn link_resync_fen(
+pub async fn link_resync_fen(
     link_state: State<'_, LinkState>,
     fen: String,
     our_side: Option<String>,
+    orientation: Option<Orientation>,
 ) -> Result<(), String> {
-    link_state.send_command(Command::ResyncWithFen { fen, our_side })
+    let link_state = link_state.inner().clone();
+    let orient = orientation.unwrap_or(Orientation::RedBottom);
+    link_state.send_command(Command::ResyncWithFen {
+        fen: fen.clone(),
+        our_side,
+    })?;
+    // Best-effort template bootstrap. Mid-game FEN often cannot form a complete
+    // bank; keep existing templates when sampling fails.
+    let boot = tauri::async_runtime::spawn_blocking(move || {
+        bootstrap_templates_from_snapshot(&link_state, &fen, orient)
+    })
+    .await
+    .map_err(|e| format!("采样棋子模板任务失败：{e}"))?;
+    boot?;
+    Ok(())
+}
+
+/// One-click sync from the live external window recognition (any position).
+/// Does not use the XiangqiX board as a reference — the study board is pulled
+/// to the recognized FEN via PositionConfirmed after Resync.
+#[tauri::command]
+pub async fn link_resync_vision(
+    link_state: State<'_, LinkState>,
+    our_side: Option<String>,
+    orientation: Option<Orientation>,
+) -> Result<String, String> {
+    let link_state = link_state.inner().clone();
+    let orient = orientation.unwrap_or(Orientation::RedBottom);
+    let resolved = tauri::async_runtime::spawn_blocking({
+        let link_state = link_state.clone();
+        move || resolve_vision_sync_fen(&link_state, orient)
+    })
+    .await
+    .map_err(|e| format!("解析外部局面失败：{e}"))??;
+
+    link_state.send_command(Command::ResyncWithFen {
+        fen: resolved.clone(),
+        our_side,
+    })?;
+    Ok(resolved)
+}
+
+fn resolve_vision_sync_fen(
+    link_state: &LinkState,
+    orientation: Orientation,
+) -> Result<String, String> {
+    let snap = link_state
+        .last_snapshot()
+        .ok_or_else(|| "尚未获取到连线画面帧，请稍候再试".to_string())?;
+    let geom = snap
+        .geometry
+        .clone()
+        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+        .ok_or_else(|| "当前帧未检测到棋盘网格，请确认预览对准外部棋盘".to_string())?;
+
+    if let Some(fen) = snap
+        .recognized_fen
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pos = Position::from_fen(fen).map_err(|e| format!("识别局面无效：{e}"))?;
+        if pos.validate_setup().is_err() {
+            return Err("识别局面不合法，请等画面静止且棋子识别稳定后再同步".into());
+        }
+        bootstrap_templates_from_snapshot(link_state, fen, orientation)?;
+        return Ok(fen.to_string());
+    }
+
+    // Cold start: only auto-bootstrap when the external board still looks like start.
+    match TemplateBank::sample_from_start_position(&snap.frame, &geom) {
+        Ok(bank) => {
+            link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+            link_state.notify_vision(VisionControlMsg::Templates(bank));
+            Ok(Position::start().to_fen())
+        }
+        Err(_) => Err(
+            "尚未识别到稳定局面。请等「棋子识别」就绪且画面静止后再点同步（无需在象棋X摆盘；中局需已有识别模板或先在开局采样一次）"
+                .into(),
+        ),
+    }
+}
+
+fn bootstrap_templates_from_snapshot(
+    link_state: &LinkState,
+    fen: &str,
+    orientation: Orientation,
+) -> Result<(), String> {
+    let snap = link_state
+        .last_snapshot()
+        .ok_or_else(|| "尚未获取到连线画面帧".to_string())?;
+    let had_templates = snap.has_templates;
+    let geom = snap
+        .geometry
+        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
+        .ok_or_else(|| "当前帧未检测到棋盘网格".to_string())?;
+    let pos = Position::from_fen(fen)?;
+    if pos.validate_setup().is_err() {
+        return Err("FEN 局面不合法，无法采样棋子模板".into());
+    }
+    match TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos) {
+        Ok(bank) => {
+            link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+            link_state.notify_vision(VisionControlMsg::Templates(bank));
+            Ok(())
+        }
+        Err(e) => {
+            if had_templates {
+                // Mid-game rarely has all piece classes; keep the live bank.
+                link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+                Ok(())
+            } else {
+                Err(format!(
+                    "棋子模板采样失败：{e}。请等外部仍是开局时同步一次以建立模板，或使用已保存的识别方案"
+                ))
+            }
+        }
+    }
 }
 
 #[tauri::command]

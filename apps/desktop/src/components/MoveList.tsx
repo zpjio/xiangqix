@@ -1057,7 +1057,11 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 <button
                   type="button"
                   onClick={onReturnToMainline}
-                  title="返回主谱分叉处（保留当前变着分支不删除）"
+                  title={
+                    linkUiState?.active
+                      ? '跳到主谱最新同步手并继续跟谱（保留当前变着）'
+                      : '返回主谱分叉处（保留当前变着分支不删除）'
+                  }
                   className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span>回主谱</span>

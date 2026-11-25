@@ -28,13 +28,6 @@ const MODE_LABEL = {
   auto_play: '自动走棋',
 } as const;
 
-const SOURCE_LABEL = {
-  local_book: '本地库',
-  cloud_book: '云库',
-  engine: '引擎',
-  ponder_hit: 'Ponder',
-} as const;
-
 export const LinkPanel: React.FC<LinkPanelProps> = ({
   uiState,
   onSyncNext,
@@ -122,24 +115,15 @@ export const LinkPanel: React.FC<LinkPanelProps> = ({
         </div>
       </div>
 
-      {(uiState.decisionUci || uiState.resyncPrompt) && (
+      {uiState.resyncPrompt && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[0.72rem] xq-text-secondary">
-          {uiState.decisionUci && (
-            <span>
-              建议：<span className="font-mono-tabular font-semibold">{uiState.decisionUci}</span>
-              {uiState.decisionSource && ` (${SOURCE_LABEL[uiState.decisionSource]})`}
-              {uiState.budgetMs ? ` · 预算 ${(uiState.budgetMs / 1000).toFixed(1)}s` : ''}
-            </span>
-          )}
-          {uiState.resyncPrompt && (
-            <button
-              type="button"
-              onClick={onOpenModal}
-              className="text-[var(--xq-accent-gold)] underline cursor-pointer"
-            >
-              检测到局面跳跃，点击前往校准
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onOpenModal}
+            className="text-[var(--xq-accent-gold)] underline cursor-pointer"
+          >
+            局面不同步，去校准
+          </button>
         </div>
       )}
     </div>
