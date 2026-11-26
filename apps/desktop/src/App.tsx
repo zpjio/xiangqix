@@ -45,7 +45,6 @@ import type {
   MistakeCardItem,
   MistakeDrillState,
   MultiPVArrow,
-  PieceCraftStyle,
   Position,
   WorkspaceMode,
 } from './types/xiangqi';
@@ -71,8 +70,7 @@ export default function App() {
   const [fontScale, setFontScale] = useState<FontScale>(initialPrefs.uiScale);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(initialPrefs.soundEnabled);
   const [boardTheme, setBoardTheme] = useState<BoardTheme>(initialPrefs.boardTheme);
-  const [craftStyle, setCraftStyle] = useState<PieceCraftStyle>(initialPrefs.craftStyle);
-  const [fontScheme] = useState<FontScheme>('kaiti-serif');
+  const [fontScheme, setFontScheme] = useState<FontScheme>(initialPrefs.fontScheme);
   const [useTraditionalChar, setUseTraditionalChar] = useState<boolean>(initialPrefs.useTraditionalChar);
   const [showBoardCoordinates, setShowBoardCoordinates] = useState<boolean>(initialPrefs.showBoardCoordinates);
   const [cloudBookEnabled, setCloudBookEnabled] = useState<boolean>(initialPrefs.cloudBookEnabled ?? false);
@@ -496,7 +494,7 @@ export default function App() {
     fontScale,
     soundEnabled,
     boardTheme,
-    craftStyle,
+    fontScheme,
     useTraditionalChar,
     showBoardCoordinates,
     multiPvCount: eng.multiPvCount,
@@ -732,7 +730,7 @@ export default function App() {
     fontScale,
     soundEnabled,
     boardTheme,
-    craftStyle,
+    fontScheme,
     useTraditionalChar,
     showBoardCoordinates,
     flipped: sess.flipped,
@@ -772,7 +770,7 @@ export default function App() {
       setSoundEnabled(enabled);
     },
     onChangeBoardTheme: setBoardTheme,
-    onChangeCraftStyle: setCraftStyle,
+    onChangeFontScheme: setFontScheme,
     onChangeUseTraditionalChar: setUseTraditionalChar,
     onChangeShowBoardCoordinates: setShowBoardCoordinates,
     onToggleCompareMode: handleToggleCompareMode,
@@ -791,7 +789,6 @@ export default function App() {
     fontScale,
     soundEnabled,
     boardTheme,
-    craftStyle,
     fontScheme,
     useTraditionalChar,
     showBoardCoordinates,

@@ -13,7 +13,7 @@ import type {
   ChessClockPresetId,
   EngineSearchMode,
   FontScale,
-  PieceCraftStyle,
+  FontScheme,
 } from "./types/xiangqi";
 
 const KEY = "xiangqix.desktop.prefs.v1";
@@ -56,7 +56,7 @@ export type DesktopPrefs = {
   reviewSpeed: ReviewSpeed;
   gameReviewProfile: GameReviewProfile;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
+  fontScheme: FontScheme;
   threatRadar: boolean;
   useTraditionalChar: boolean;
   engineDepthPreset: 18 | 24 | 30;
@@ -99,7 +99,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   reviewSpeed: "normal",
   gameReviewProfile: "standard",
   boardTheme: "xuan-rosewood",
-  craftStyle: "boxwood-ebony",
+  fontScheme: "kaiti-serif",
   threatRadar: false,
   useTraditionalChar: false,
   engineDepthPreset: 24,
@@ -163,11 +163,11 @@ function parseBoardTheme(v: unknown): BoardTheme {
   return DEFAULT_PREFS.boardTheme;
 }
 
-function parseCraftStyle(v: unknown): PieceCraftStyle {
-  if (v === "boxwood-ebony" || v === "ebony-gilt" || v === "mutton-jade") {
+function parseFontScheme(v: unknown): FontScheme {
+  if (v === "kaiti-serif" || v === "calligraphy-brush" || v === "seal-script") {
     return v;
   }
-  return DEFAULT_PREFS.craftStyle;
+  return DEFAULT_PREFS.fontScheme;
 }
 
 function parseDepthPreset(v: unknown): 18 | 24 | 30 {
@@ -231,7 +231,8 @@ export function loadPrefs(): DesktopPrefs {
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
       gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
       boardTheme: parseBoardTheme(parsed.boardTheme),
-      craftStyle: parseCraftStyle(parsed.craftStyle),
+      // 旧版独立 craftStyle 已废弃：棋子工艺随 boardTheme 捆绑派生，读到也忽略
+      fontScheme: parseFontScheme(parsed.fontScheme),
       threatRadar: Boolean(parsed.threatRadar),
       useTraditionalChar: Boolean(parsed.useTraditionalChar),
       engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),

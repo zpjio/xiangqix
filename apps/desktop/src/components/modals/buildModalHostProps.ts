@@ -17,10 +17,10 @@ import type {
   FontScale,
   GameMetadata,
   HelpManualTab,
+  FontScheme,
   MoveRecord,
   MoveTreeState,
   Piece,
-  PieceCraftStyle,
   WorkspaceMode,
 } from '../../types/xiangqi';
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
@@ -36,7 +36,7 @@ export interface BuildModalHostArgs {
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
+  fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   flipped: boolean;
@@ -81,7 +81,7 @@ export interface BuildModalHostArgs {
   onChangeFontScale: React.Dispatch<React.SetStateAction<FontScale>>;
   onChangeSoundEnabled: (enabled: boolean) => void;
   onChangeBoardTheme: React.Dispatch<React.SetStateAction<BoardTheme>>;
-  onChangeCraftStyle: React.Dispatch<React.SetStateAction<PieceCraftStyle>>;
+  onChangeFontScheme: React.Dispatch<React.SetStateAction<FontScheme>>;
   onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
   onChangeShowBoardCoordinates: React.Dispatch<React.SetStateAction<boolean>>;
   onToggleCompareMode: () => void;
@@ -109,7 +109,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     fontScale: a.fontScale,
     soundEnabled: a.soundEnabled,
     boardTheme: a.boardTheme,
-    craftStyle: a.craftStyle,
+    fontScheme: a.fontScheme,
     useTraditionalChar: a.useTraditionalChar,
     showBoardCoordinates: a.showBoardCoordinates,
     multiPvCount: a.eng.multiPvCount,
@@ -207,7 +207,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeFontScale: a.onChangeFontScale,
     onChangeSoundEnabled: a.onChangeSoundEnabled,
     onChangeBoardTheme: a.onChangeBoardTheme,
-    onChangeCraftStyle: a.onChangeCraftStyle,
+    onChangeFontScheme: a.onChangeFontScheme,
     onChangeUseTraditionalChar: a.onChangeUseTraditionalChar,
     onChangeShowBoardCoordinates: a.onChangeShowBoardCoordinates,
     onChangeMultiPvCount: a.eng.setMultiPvCount,

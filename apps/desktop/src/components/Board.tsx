@@ -16,12 +16,12 @@ import {
   MoveRecord,
   MultiPVArrow,
   Piece,
-  PieceCraftStyle,
   PieceType,
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
 import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
+import { getXiangqiTheme } from '../themes/xiangqiThemes';
 import {
   BLACK_ROAD_NUMERALS,
   RED_ROAD_NUMERALS,
@@ -71,7 +71,6 @@ interface BoardProps {
   onStepBackFromViolation?: () => void;
   boardTheme: BoardTheme;
   appTheme?: AppTheme;
-  craftStyle: PieceCraftStyle;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showCoordinates?: boolean;
@@ -681,10 +680,29 @@ const StaticBoardSurface: React.FC<{
   }
 );
 
+/** 构建围绕某交叉点的四隅折角定位框 SVG 路径（对齐 craft） */
+function buildCornerBracketsPath(cx: number, cy: number, halfSize: number, arm: number): string {
+  const x1 = cx - halfSize;
+  const x2 = cx + halfSize;
+  const y1 = cy - halfSize;
+  const y2 = cy + halfSize;
+  return [
+    `M ${x1} ${y1 + arm} L ${x1} ${y1} L ${x1 + arm} ${y1}`,
+    `M ${x2 - arm} ${y1} L ${x2} ${y1} L ${x2} ${y1 + arm}`,
+    `M ${x1} ${y2 - arm} L ${x1} ${y2} L ${x1 + arm} ${y2}`,
+    `M ${x2 - arm} ${y2} L ${x2} ${y2} L ${x2} ${y2 - arm}`,
+  ].join(' ');
+}
+
 /* ==================== 第 2 层：动态指示箭头层（悬停预览/主变/威胁变化时仅重绘本层） ==================== */
 const DynamicArrowLayer: React.FC<{
   flipped: boolean;
   lastMove: MoveRecord | null;
+  lastMoveStrokes: {
+    lastMoveFromStroke: string;
+    lastMoveToStroke: string;
+    lastMoveTrailStroke: string;
+  };
   checkAttackLines: CheckAttackLine[];
   multiPvArrows: MultiPVArrow[];
   secondaryPvArrow: MultiPVArrow | null;
@@ -698,6 +716,7 @@ const DynamicArrowLayer: React.FC<{
   ({
     flipped,
     lastMove,
+    lastMoveStrokes,
     checkAttackLines,
     multiPvArrows,
     secondaryPvArrow,
@@ -928,29 +947,99 @@ const DynamicArrowLayer: React.FC<{
           );
         })}
 
-        {/* 上一步起止轨迹虚线指示 */}
+        {/* 上一步：起止四隅折角框 + 带箭头方向轨迹（对齐 craft，描边随雅集套系） */}
         {lastMove &&
           (() => {
             const vf = toVisualCoord(lastMove.from.row, lastMove.from.col);
             const vt = toVisualCoord(lastMove.to.row, lastMove.to.col);
+            const x1 = OFFSET_X + vf.vCol * STEP;
+            const y1 = OFFSET_Y + vf.vRow * STEP;
+            const x2 = OFFSET_X + vt.vCol * STEP;
+            const y2 = OFFSET_Y + vt.vRow * STEP;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const dist = Math.hypot(dx, dy);
+            let trail: {
+              sx: number;
+              sy: number;
+              ex: number;
+              ey: number;
+              arrowPoints: string;
+            } | null = null;
+            if (dist > 44) {
+              const ux = dx / dist;
+              const uy = dy / dist;
+              const startTrim = 26;
+              const endTrim = 49;
+              if (dist > startTrim + endTrim + 8) {
+                const sx = x1 + ux * startTrim;
+                const sy = y1 + uy * startTrim;
+                const tipX = x2 - ux * endTrim;
+                const tipY = y2 - uy * endTrim;
+                const headLen = 13;
+                const headHalfW = 7;
+                const baseX = tipX - ux * headLen;
+                const baseY = tipY - uy * headLen;
+                const px = -uy * headHalfW;
+                const py = ux * headHalfW;
+                trail = {
+                  sx,
+                  sy,
+                  ex: baseX,
+                  ey: baseY,
+                  arrowPoints: `${tipX},${tipY} ${baseX + px},${baseY + py} ${baseX - px},${baseY - py}`,
+                };
+              }
+            }
+            const fromStroke = lastMoveStrokes.lastMoveFromStroke;
+            const toStroke = lastMoveStrokes.lastMoveToStroke;
+            const trailStroke = lastMoveStrokes.lastMoveTrailStroke;
             return (
               <g className="pointer-events-none">
-                <line
-                  x1={OFFSET_X + vf.vCol * STEP}
-                  y1={OFFSET_Y + vf.vRow * STEP}
-                  x2={OFFSET_X + vt.vCol * STEP}
-                  y2={OFFSET_Y + vt.vRow * STEP}
-                  stroke="#9E2A2B"
-                  strokeWidth="3"
-                  strokeDasharray="6 4"
-                  strokeOpacity="0.7"
-                />
+                <circle cx={x1} cy={y1} r="20" fill={fromStroke} fillOpacity="0.09" />
+                <circle cx={x1} cy={y1} r="7" fill={fromStroke} fillOpacity="0.78" />
                 <circle
-                  cx={OFFSET_X + vf.vCol * STEP}
-                  cy={OFFSET_Y + vf.vRow * STEP}
-                  r="7"
-                  fill="#9E2A2B"
-                  fillOpacity="0.75"
+                  cx={x1}
+                  cy={y1}
+                  r="12"
+                  fill="none"
+                  stroke={fromStroke}
+                  strokeWidth="1.6"
+                  strokeOpacity="0.45"
+                />
+                <path
+                  d={buildCornerBracketsPath(x1, y1, 29, 11)}
+                  fill="none"
+                  stroke={fromStroke}
+                  strokeWidth="3.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeOpacity="0.86"
+                />
+                {trail && (
+                  <>
+                    <line
+                      x1={trail.sx}
+                      y1={trail.sy}
+                      x2={trail.ex}
+                      y2={trail.ey}
+                      stroke={trailStroke}
+                      strokeWidth="3"
+                      strokeDasharray="8 5"
+                      strokeLinecap="round"
+                      strokeOpacity="0.76"
+                    />
+                    <polygon points={trail.arrowPoints} fill={trailStroke} fillOpacity="0.88" />
+                  </>
+                )}
+                <path
+                  d={buildCornerBracketsPath(x2, y2, 47, 15)}
+                  fill="none"
+                  stroke={toStroke}
+                  strokeWidth="4.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeOpacity="0.94"
                 />
               </g>
             );
@@ -1051,7 +1140,7 @@ const IntersectionCell: React.FC<{
   isAlertShaking: boolean;
   setupValidEmpty?: boolean;
   setupInvalidEmpty?: boolean;
-  craftStyle: PieceCraftStyle;
+  boardTheme: BoardTheme;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   onSelectIntersection: (row: number, col: number) => void;
@@ -1078,7 +1167,7 @@ const IntersectionCell: React.FC<{
     isAlertShaking,
     setupValidEmpty = false,
     setupInvalidEmpty = false,
-    craftStyle,
+    boardTheme,
     fontScheme,
     useTraditionalChar,
     onSelectIntersection,
@@ -1164,7 +1253,7 @@ const IntersectionCell: React.FC<{
                 isLastMove={isLastMoveDest}
                 isInCheck={isPieceInCheck}
                 isAlertShaking={isAlertShaking}
-                craftStyle={craftStyle}
+                themeId={boardTheme}
                 fontScheme={fontScheme}
                 useTraditionalChar={useTraditionalChar}
                 onSelectIntersection={onSelectIntersection}
@@ -1224,7 +1313,6 @@ export const Board: React.FC<BoardProps> = React.memo(
     onStepBackFromViolation,
     boardTheme,
     appTheme = 'dark',
-    craftStyle,
     fontScheme,
     useTraditionalChar,
     showCoordinates = true,
@@ -1780,6 +1868,7 @@ export const Board: React.FC<BoardProps> = React.memo(
               <DynamicArrowLayer
                 flipped={flipped}
                 lastMove={lastMove}
+                lastMoveStrokes={getXiangqiTheme(boardTheme).board}
                 checkAttackLines={checkAttackLines}
                 multiPvArrows={multiPvArrows}
                 secondaryPvArrow={secondaryPvArrow}
@@ -2056,7 +2145,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                         isAlertShaking={isAlertShaking}
                         setupValidEmpty={isRestrictedSetupPiece && setupAllowed}
                         setupInvalidEmpty={isRestrictedSetupPiece && !setupAllowed}
-                        craftStyle={craftStyle}
+                        boardTheme={boardTheme}
                         fontScheme={fontScheme}
                         useTraditionalChar={useTraditionalChar}
                         onSelectIntersection={handleIntersectionSelectWrapped}
@@ -2081,7 +2170,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                   <XiangqiPiece
                     piece={dragVisual.piece}
                     isSelected
-                    craftStyle={craftStyle}
+                    themeId={boardTheme}
                     fontScheme={fontScheme}
                     useTraditionalChar={useTraditionalChar}
                   />

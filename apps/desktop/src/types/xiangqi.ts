@@ -103,7 +103,10 @@ export interface SiblingVariationOption {
   isMainChild: boolean;
 }
 
+/** 捆绑雅集套系 id（棋盘 + 棋子同调）；与 craft XiangqiThemeId 对齐 */
 export type BoardTheme = 'xuan-rosewood' | 'imperial-lacquer' | 'song-celadon';
+export type XiangqiThemeId = BoardTheme;
+/** 套系内部派生的棋子工艺；不再作为独立用户偏好 */
 export type PieceCraftStyle = 'boxwood-ebony' | 'ebony-gilt' | 'mutton-jade';
 export type FontScheme = 'kaiti-serif' | 'calligraphy-brush' | 'seal-script';
 export type AppTheme = 'dark' | 'light' | 'eyecare';

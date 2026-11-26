@@ -17,7 +17,6 @@ import type {
   MoveTreeState,
   MultiPVArrow,
   Piece,
-  PieceCraftStyle,
   PieceType,
   PlayOpponentMode,
   Position,
@@ -55,7 +54,6 @@ export interface WorkspaceCenterStageProps {
   showBoardCoordinates: boolean;
   boardTheme: BoardTheme;
   appTheme: AppTheme;
-  craftStyle: PieceCraftStyle;
   fontScheme: FontScheme;
   isStudySpoilerMasked: boolean;
   displayArrows: MultiPVArrow[];
@@ -155,7 +153,6 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
     showBoardCoordinates,
     boardTheme,
     appTheme,
-    craftStyle,
     fontScheme,
     isStudySpoilerMasked,
     displayArrows,
@@ -308,7 +305,6 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             onStepBackFromViolation={props.onStepBackFromViolation}
             boardTheme={boardTheme}
             appTheme={appTheme}
-            craftStyle={craftStyle}
             fontScheme={fontScheme}
             useTraditionalChar={useTraditionalChar}
             showCoordinates={showBoardCoordinates}

@@ -20,7 +20,6 @@ import type {
   ImpactEffect,
   MoveRecord,
   MultiPVArrow,
-  PieceCraftStyle,
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
@@ -39,7 +38,6 @@ export interface BuildWorkspacePropsArgs {
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
@@ -123,7 +121,6 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
     showBoardCoordinates: a.showBoardCoordinates,
     boardTheme: a.boardTheme,
     appTheme: a.appTheme,
-    craftStyle: a.craftStyle,
     fontScheme: a.fontScheme,
     isStudySpoilerMasked: a.isStudySpoilerMasked,
     displayArrows: a.eng.displayArrows,

@@ -25,7 +25,6 @@ import type {
   MoveTreeState,
   ParsedImportSession,
   Piece,
-  PieceCraftStyle,
   WorkspaceMode,
 } from '../../types/xiangqi';
 import { parseImportedGameFile } from '../../utils/fileImportExport';
@@ -55,7 +54,6 @@ export interface ImportExportModalProps {
   ioTab?: 'import' | 'export';
   appTheme: AppTheme;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   currentFen: string;
@@ -91,7 +89,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   ioTab = 'import',
   appTheme,
   boardTheme,
-  craftStyle,
   useTraditionalChar,
   showBoardCoordinates,
   currentFen,
@@ -282,7 +279,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       metadata,
       boardTheme,
       appTheme,
-      craftStyle,
       useTraditionalChar,
       showCoordinates: showBoardCoordinates,
       flipped: exportFlipped,
@@ -297,7 +293,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     metadata,
     boardTheme,
     appTheme,
-    craftStyle,
     useTraditionalChar,
     showBoardCoordinates,
     exportFlipped,

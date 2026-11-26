@@ -20,21 +20,20 @@ import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
 import { WEBSITE_LABEL } from '../../productLinks';
 import { computeDualQuotaPreview } from '../../state/workspaceSessions';
 import type {
-  AppTheme,
   BoardTheme,
   EngineInstallStatus,
   ExternalOpeningBookDataset,
   FontScale,
-  PieceCraftStyle,
+  FontScheme,
 } from '../../types/xiangqi';
 import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
+import { FONT_SCHEMES, XIANGQI_THEME_LIST } from '../../themes/xiangqiThemes';
 
 export interface EngineSettingsModalProps {
-  appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
+  fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   multiPvCount: 1 | 2 | 3;
@@ -73,11 +72,10 @@ export interface EngineSettingsModalProps {
   onOpenWebsite?: () => void;
   onOpenDownloadPage?: () => void;
   onClose: () => void;
-  onChangeAppTheme: (theme: AppTheme) => void;
   onChangeFontScale: (scale: FontScale) => void;
   onChangeSoundEnabled: (enabled: boolean) => void;
   onChangeBoardTheme: (theme: BoardTheme) => void;
-  onChangeCraftStyle: (style: PieceCraftStyle) => void;
+  onChangeFontScheme: (scheme: FontScheme) => void;
   onChangeUseTraditionalChar: (useTrad: boolean) => void;
   onChangeShowBoardCoordinates: (show: boolean) => void;
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
@@ -112,11 +110,10 @@ export interface EngineSettingsModalProps {
 }
 
 export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
-  appTheme,
   fontScale,
   soundEnabled,
   boardTheme,
-  craftStyle,
+  fontScheme,
   useTraditionalChar,
   showBoardCoordinates,
   multiPvCount,
@@ -153,11 +150,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onOpenWebsite,
   onOpenDownloadPage,
   onClose,
-  onChangeAppTheme,
   onChangeFontScale,
   onChangeSoundEnabled,
   onChangeBoardTheme,
-  onChangeCraftStyle,
+  onChangeFontScheme,
   onChangeUseTraditionalChar,
   onChangeShowBoardCoordinates,
   onChangeMultiPvCount,
@@ -701,104 +697,86 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         )}
       </div>
 
-      {/* 外观与棋具 */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-xs xq-text-secondary">
-              界面主题（与顶栏按钮同步）
-            </span>
-            <span className="text-xs xq-text-muted">低蓝光防眩校准</span>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'dark', label: '深色夜案' },
-                { id: 'light', label: '清朗浅色' },
-                { id: 'eyecare', label: '温润护眼' },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onChangeAppTheme(item.id)}
-                className={`py-1.5 rounded-md text-xs cursor-pointer whitespace-nowrap ${
-                  appTheme === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+      {/* 棋具：套系 + 字形/书法收在同一块（界面主题由顶栏切换） */}
+      <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-xs xq-text-secondary">棋具</span>
+          <span className="text-xs xq-text-muted">盘面与棋子同调</span>
         </div>
-
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="font-semibold text-xs xq-text-secondary">棋子字形</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => onChangeUseTraditionalChar(false)}
-              className={`py-1.5 rounded-md text-xs cursor-pointer ${
-                !useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              标准简体 (车马炮)
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeUseTraditionalChar(true)}
-              className={`py-1.5 rounded-md text-xs cursor-pointer ${
-                useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              传统繁体 (俥傌炮)
-            </button>
-          </div>
-        </div>
-
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="font-semibold text-xs xq-text-secondary">棋盘材质样式</div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'xuan-rosewood', label: '宣纸紫檀' },
-                { id: 'imperial-lacquer', label: '深色黑金' },
-                { id: 'song-celadon', label: '宋韵青瓷' },
-              ] as const
-            ).map((item) => (
+        <div className="grid grid-cols-3 gap-1.5">
+          {XIANGQI_THEME_LIST.map((item) => {
+            const isSelected = boardTheme === item.id;
+            return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onChangeBoardTheme(item.id)}
-                className={`py-1.5 rounded-md text-xs cursor-pointer ${
-                  boardTheme === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                className={`p-2 rounded-md text-left cursor-pointer flex items-center gap-2 border transition-colors ${
+                  isSelected
+                    ? 'xq-btn-option-active border-[var(--xq-accent-gold)]'
+                    : 'xq-btn-option border-transparent'
                 }`}
               >
-                {item.label}
+                <span
+                  className="w-8 h-8 rounded-md shrink-0 border-2 flex items-center justify-center gap-0.5 shadow-inner"
+                  style={{
+                    backgroundColor: item.preview.boardSwatch,
+                    borderColor: item.preview.frameSwatch,
+                  }}
+                  aria-hidden="true"
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-[#A62626]/70"
+                    style={{ backgroundColor: item.preview.redPieceSwatch }}
+                  />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-[#D4AF37]/70"
+                    style={{ backgroundColor: item.preview.blackPieceSwatch }}
+                  />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold truncate">{item.name}</span>
+                  <span className="block text-[10px] xq-text-muted truncate">{item.pieceLabel}</span>
+                </span>
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
-
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="font-semibold text-xs xq-text-secondary">棋子工艺样式</div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'boxwood-ebony', label: '黄杨乌木' },
-                { id: 'ebony-gilt', label: '乌木描金' },
-                { id: 'mutton-jade', label: '温润白玉' },
-              ] as const
-            ).map((item) => (
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] xq-text-muted shrink-0 w-7">字形</span>
+          <div className="grid grid-cols-2 gap-1 w-[7.5rem] shrink-0">
+            <button
+              type="button"
+              onClick={() => onChangeUseTraditionalChar(false)}
+              className={`py-1 rounded-md text-xs cursor-pointer ${
+                !useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              简体
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeUseTraditionalChar(true)}
+              className={`py-1 rounded-md text-xs cursor-pointer ${
+                useTraditionalChar ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              繁体
+            </button>
+          </div>
+          <span className="text-[10px] xq-text-muted shrink-0 w-7 text-right">字体</span>
+          <div className="grid grid-cols-3 gap-1 flex-1 min-w-0">
+            {FONT_SCHEMES.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onChangeCraftStyle(item.id)}
-                className={`py-1.5 rounded-md text-xs cursor-pointer ${
-                  craftStyle === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                onClick={() => onChangeFontScheme(item.id)}
+                className={`py-1 px-1 rounded-md text-xs cursor-pointer truncate ${
+                  fontScheme === item.id ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
+                title={item.desc}
               >
-                {item.label}
+                {item.name}
               </button>
             ))}
           </div>

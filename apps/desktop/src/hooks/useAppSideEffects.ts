@@ -12,12 +12,12 @@ import type {
   ChessClockPresetId,
   EngineSearchMode,
   FontScale,
+  FontScheme,
   GameMetadata,
   ImpactEffect,
   MoveRecord,
   MoveTreeState,
   Piece,
-  PieceCraftStyle,
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
@@ -29,7 +29,7 @@ export interface UseAppSideEffectsArgs {
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
-  craftStyle: PieceCraftStyle;
+  fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   multiPvCount: number;
@@ -75,7 +75,7 @@ export interface UseAppSideEffectsArgs {
 
 export function useAppSideEffects(args: UseAppSideEffectsArgs) {
   const {
-    appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
+    appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
     multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
@@ -100,7 +100,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       uiScale: fontScale,
       soundEnabled,
       boardTheme,
-      craftStyle,
+      fontScheme,
       useTraditionalChar,
       showBoardCoordinates,
       multipv: multiPvCount,
@@ -127,7 +127,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       cloudBookEndpoint,
     });
   }, [
-    appTheme, fontScale, soundEnabled, boardTheme, craftStyle, useTraditionalChar, showBoardCoordinates,
+    appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
     multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,

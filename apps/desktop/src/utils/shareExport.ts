@@ -17,6 +17,7 @@ import {
   Piece,
   PieceCraftStyle,
 } from '../types/xiangqi';
+import { getXiangqiTheme } from '../themes/xiangqiThemes';
 import {
   buildBoardGrid,
   calculateMaterialAndCaptures,
@@ -264,7 +265,6 @@ export interface BattlePosterRenderOptions {
   metadata: GameMetadata;
   boardTheme: BoardTheme;
   appTheme: AppTheme;
-  craftStyle: PieceCraftStyle;
   useTraditionalChar: boolean;
   showCoordinates: boolean;
   flipped: boolean;
@@ -943,7 +943,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
       pt.y,
       pieceRadius,
       p,
-      options.craftStyle,
+      getXiangqiTheme(options.boardTheme).craftStyle,
       options.useTraditionalChar,
       isLastDest,
       isKingInCheck
