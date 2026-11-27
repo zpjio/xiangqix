@@ -42,11 +42,7 @@ pub fn evaluate(signed_in: bool, plan_code: Option<&str>) -> LinkAccess {
     }
 }
 
-pub fn from_cloud(
-    app: &AppHandle,
-    games: &GamesState,
-    cloud: &CloudSyncState,
-) -> LinkAccess {
+pub fn from_cloud(app: &AppHandle, games: &GamesState, cloud: &CloudSyncState) -> LinkAccess {
     let (signed_in, plan_code) = cloud_sync::peek_link_credentials(app, games, cloud);
     evaluate(signed_in, plan_code.as_deref())
 }
@@ -68,11 +64,7 @@ pub fn clamp_config_mode(cfg: &mut LinkConfig, access: LinkAccess) {
 }
 
 /// After logout / entitlements drop: stop session or demote AutoPlay.
-pub fn enforce_after_auth_change(
-    app: &AppHandle,
-    link: &LinkState,
-    access: LinkAccess,
-) {
+pub fn enforce_after_auth_change(app: &AppHandle, link: &LinkState, access: LinkAccess) {
     if !access.can_observe {
         link.stop(app);
         if let Ok(mut cfg) = link.get_config(app) {

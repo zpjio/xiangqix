@@ -190,7 +190,7 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
       {playOpponentMode === 'ai' && (
         <div className="space-y-1.5">
           <label className="block xq-text-secondary font-medium">
-            3. 电脑棋力难度（含开局库变化；初级会漏招）
+            3. 电脑棋力难度（初级会漏招；大师全程用权重搜索）
           </label>
           <div className="grid grid-cols-4 gap-1.5">
             {(

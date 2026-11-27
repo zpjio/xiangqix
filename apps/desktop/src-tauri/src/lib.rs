@@ -3,6 +3,7 @@ mod cloud_sync;
 mod download;
 mod engine_cmd;
 mod engine_install;
+mod engine_net;
 mod games_cmd;
 mod link;
 mod model_install;
@@ -81,7 +82,31 @@ pub fn run() {
         .manage(CloudSyncState::default())
         .setup(|app| {
             apply_window_icons(app.handle());
-            let engine_for_panic = Arc::clone(app.state::<Arc<EngineState>>().inner());
+            let engine_arc = Arc::clone(app.state::<Arc<EngineState>>().inner());
+            match engine_net::resolve_builtin_eval_file(app.handle()) {
+                Ok(path) => {
+                    *engine_arc
+                        .builtin_eval_file
+                        .lock()
+                        .map_err(|e| e.to_string())? = Some(path);
+                    *engine_arc
+                        .builtin_eval_error
+                        .lock()
+                        .map_err(|e| e.to_string())? = None;
+                }
+                Err(err) => {
+                    eprintln!("xiangqix builtin net: {err}");
+                    *engine_arc
+                        .builtin_eval_file
+                        .lock()
+                        .map_err(|e| e.to_string())? = None;
+                    *engine_arc
+                        .builtin_eval_error
+                        .lock()
+                        .map_err(|e| e.to_string())? = Some(err);
+                }
+            }
+            let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
             let prev_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {

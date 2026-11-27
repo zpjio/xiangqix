@@ -268,10 +268,7 @@ impl MacWindowSource {
             .as_ref()
             .map(|w| w.title.clone())
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
-        let bounds = meta
-            .as_ref()
-            .map(|m| m.bounds.clone())
-            .unwrap_or_default();
+        let bounds = meta.as_ref().map(|m| m.bounds.clone()).unwrap_or_default();
         Ok(Self {
             window_id,
             last_bounds: bounds.clone(),
@@ -579,9 +576,7 @@ fn frame_looks_blank(frame: &RgbaFrame) -> bool {
     let mut i = 0usize;
     while i < total {
         let o = i * 4;
-        let v = frame.data[o]
-            .max(frame.data[o + 1])
-            .max(frame.data[o + 2]);
+        let v = frame.data[o].max(frame.data[o + 1]).max(frame.data[o + 2]);
         max_v = max_v.max(v);
         sum += u64::from(v);
         n += 1;

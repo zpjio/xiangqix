@@ -2,8 +2,12 @@
  * Lightweight sanity check for play-vs-engine difficulty helpers.
  * Run: node apps/desktop/scripts/check-play-vs-engine.mjs
  *
- * Mirrors invariants in playVsEngine.ts (no TS loader required).
+ * The table below is the expected contract. It is checked against
+ * apps/desktop/src/playVsEngine.ts so the two cannot drift.
  */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PLAY_DIFFICULTIES = [
   { id: "beginner", label: "入门", thinktype: 1, thinkdepth: 2, movetimeMs: 200, skillLevel: 3, ownBook: true, bookVariety: 80 },
@@ -11,7 +15,7 @@ const PLAY_DIFFICULTIES = [
   { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 8, movetimeMs: 800, skillLevel: 20, ownBook: true, bookVariety: 60 },
   { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 12, movetimeMs: 2500, skillLevel: 20, ownBook: true, bookVariety: 55 },
   { id: "expert", label: "专业", thinktype: 0, thinkdepth: 18, movetimeMs: 5000, skillLevel: 20, ownBook: true, bookVariety: 50 },
-  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: true, bookVariety: 40 },
+  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: false, bookVariety: 0 },
 ];
 
 function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
@@ -39,7 +43,8 @@ for (const d of PLAY_DIFFICULTIES) {
     errors.push(`${d.id} bookVariety`);
   }
   if (d.skillLevel < prevSkill) errors.push(`${d.id} skillLevel not non-decreasing`);
-  if (!d.ownBook) errors.push(`${d.id} play tiers should enable OwnBook`);
+  if (d.id !== "master" && !d.ownBook) errors.push(`${d.id} play tiers below master should enable OwnBook`);
+  if (d.id === "master" && d.ownBook) errors.push("master must search without OwnBook");
   if (d.thinktype === 1) {
     if (d.thinkdepth < prevDepth) errors.push(`${d.id} depth not non-decreasing`);
     prevDepth = d.thinkdepth;
@@ -51,8 +56,58 @@ for (const d of PLAY_DIFFICULTIES) {
   prevSkill = d.skillLevel;
 }
 const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
-if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22) {
-  errors.push("master must be Skill Level 20 with depth >= 22");
+if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22 || master.ownBook) {
+  errors.push("master must be Skill Level 20, depth >= 22, and OwnBook off");
+}
+
+function parseSourceDifficulties(text) {
+  const start = text.indexOf("export const PLAY_DIFFICULTIES");
+  const end = text.indexOf("] as const", start);
+  if (start < 0 || end < 0) return [];
+  return text.slice(start, end).split(/\n\s*\{/).slice(1).map((chunk) => {
+    const grab = (name) => {
+      const matched = chunk.match(new RegExp(`\\b${name}:\\s*([^,\\n/]+)`));
+      if (!matched) return undefined;
+      const raw = matched[1].trim();
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      if (/^-?\d+$/.test(raw)) return Number(raw);
+      const quoted = raw.match(/^["']([^"']+)["']/);
+      return quoted ? quoted[1] : raw;
+    };
+    return {
+      id: grab("id"),
+      thinktype: grab("thinktype"),
+      thinkdepth: grab("thinkdepth"),
+      thinktimeSec: grab("thinktimeSec"),
+      movetimeMs: grab("movetimeMs"),
+      skillLevel: grab("skillLevel"),
+      ownBook: grab("ownBook"),
+      bookVariety: grab("bookVariety"),
+    };
+  });
+}
+
+const sourcePath = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/playVsEngine.ts");
+const fromSource = parseSourceDifficulties(fs.readFileSync(sourcePath, "utf8"));
+if (fromSource.length !== PLAY_DIFFICULTIES.length) {
+  errors.push(`playVsEngine.ts has ${fromSource.length} difficulties, check expects ${PLAY_DIFFICULTIES.length}`);
+}
+for (const expected of PLAY_DIFFICULTIES) {
+  const actual = fromSource.find((d) => d.id === expected.id);
+  if (!actual) {
+    errors.push(`playVsEngine.ts missing ${expected.id}`);
+    continue;
+  }
+  for (const key of ["thinktype", "thinkdepth", "movetimeMs", "skillLevel", "ownBook", "bookVariety"]) {
+    if (actual[key] !== expected[key]) {
+      errors.push(`playVsEngine.ts ${expected.id}.${key}=${actual[key]} expected ${expected[key]}`);
+    }
+  }
+}
+const sourceMaster = fromSource.find((d) => d.id === "master");
+if (!sourceMaster || sourceMaster.thinktimeSec < 90) {
+  errors.push(`master thinktimeSec must be >= 90 (host wait for depth 24), got ${sourceMaster && sourceMaster.thinktimeSec}`);
 }
 
 const tb = [

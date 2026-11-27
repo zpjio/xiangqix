@@ -161,6 +161,9 @@ export interface MultiPVLine {
 
 export type EngineSearchMode = 'depth' | 'movetime' | 'infinite';
 
+/** Study-analysis depth cap. `null` means keep searching. */
+export type DepthCeiling = 18 | 24 | 30 | null;
+
 // 三大桌面工作空间 (Top Bar 导航：拆棋复盘 · 实战对弈 · 局面编辑)
 export type WorkspaceMode =
   | 'study'      // 拆棋复盘（双栏棋谱 + 分支图谱 + 定式参考 + 残局推演 + 讲棋防剧透遮罩）

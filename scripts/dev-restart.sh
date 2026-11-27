@@ -5,7 +5,7 @@
 #   ./scripts/dev-restart.sh              # stop -> frontend build -> cargo build -> tauri dev
 #   ./scripts/dev-restart.sh --no-build   # stop -> tauri dev (dev server rebuilds incrementally)
 #
-# Engines / NNUE are never downloaded by this script.
+# Engines stay external. The pinned builtin .xqnn is fetched (not committed).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,6 +56,9 @@ if [[ "$DO_BUILD" == "1" ]]; then
   echo "==> rust build"
   (cd "$DESKTOP" && cargo build --manifest-path src-tauri/Cargo.toml)
 fi
+
+echo "==> fetch builtin engine net"
+"$ROOT/scripts/fetch-engine-net.sh"
 
 echo "==> starting tauri dev"
 cd "$DESKTOP"

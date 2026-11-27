@@ -223,9 +223,9 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-engine-modes',
     tab: 'study-play',
     tabLabel: '拆棋与对弈',
-    title: '限深 / 限时 / 无限思考模式与双擎对比',
-    summary: '分析舱顶部可切限深(18/24/30)、限时(3s/5s)或无限；悬停候选着法预览，Space 走最佳着，C 开启双擎对比。',
-    keywords: '限深 限时 无限 深度 秒数 双擎对比 最佳着 space 存入变着',
+    title: '持续分析、深度封顶与双擎对比',
+    summary: '拆棋默认持续深算；设置里可选 18/24/30 层封顶。连续翻谱先给短时结果，停住后继续深算。悬停候选着法预览，Space 走最佳着，C 开启双擎对比。',
+    keywords: '持续分析 封顶 深度 翻谱 双擎对比 最佳着 space 存入变着',
   },
   {
     id: 's-play-book',
@@ -785,12 +785,13 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">AI 推演深度、思考时间与双擎对比</div>
+              <div className="font-semibold xq-text-primary">持续分析、深度封顶与双擎对比</div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  右侧分析舱顶部可切三种模式：<strong className="xq-text-primary font-medium">限深 (18/24/30)</strong>（算到指定层数停）、
-                  <strong className="xq-text-primary font-medium">限时 (3s/5s)</strong>（每步固定算几秒）、
-                  <strong className="xq-text-primary font-medium">无限</strong>（持续深算直到手动停），设置会自动记住。
+                  拆棋里的分析默认<strong className="xq-text-primary font-medium">一直深算</strong>，直到你停止或局面变化。设置里的层数是可选封顶（18 / 24 / 30），用来按同一深度对比局面。推演状态显示在「开始分析」旁边，不另占一行。
+                </li>
+                <li>
+                  连续翻谱时先给短时结果，停住约 1 秒后回到持续分析或当前封顶。
                 </li>
                 <li>
                   鼠标悬停在候选着法上，棋盘会即时预览后续几步；点「存入变着」直接收入棋谱树，按{' '}

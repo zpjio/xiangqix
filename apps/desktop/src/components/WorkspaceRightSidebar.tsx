@@ -7,8 +7,8 @@ import type {
   Camp,
   ChessClockPresetId,
   CloudBookStatus,
+  DepthCeiling,
   EngineInstallStatus,
-  EngineSearchMode,
   EngineSkillTier,
   ExternalOpeningBookDataset,
   FontScale,
@@ -70,10 +70,8 @@ export interface WorkspaceRightSidebarProps {
   installProgress: number;
   installProgressMessage: string;
   isAnalyzing: boolean;
-  threatRadarEnabled: boolean;
-  engineSearchMode: EngineSearchMode;
-  engineDepth: 18 | 24 | 30;
-  engineMoveTimeMs: 3000 | 5000;
+  depthCeiling: DepthCeiling;
+  scrubGlance: boolean;
   streamTelemetry: { depth: number; selDepth: number; nodes: number; nps: number; elapsedMs: number };
   analysisFresh: boolean;
   multiPvLines: MultiPVLine[];
@@ -171,9 +169,6 @@ export interface WorkspaceRightSidebarProps {
   onOpenEngineGuidePage: () => void;
   onToggleLiveAnalysis: () => void;
   onToggleCompareMode: () => void;
-  onToggleThreatRadar: () => void;
-  onChangeSearchMode: (m: EngineSearchMode) => void;
-  onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
   onPickSecondaryEngine: () => void;
   onRetryPrimaryEngine: () => void;
   onRetrySecondaryEngine: () => void;
@@ -280,10 +275,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}
           isAnalyzing={props.isAnalyzing}
-          threatRadarEnabled={props.threatRadarEnabled}
-          searchMode={props.engineSearchMode}
-          targetDepth={props.engineDepth}
-          moveTimeMs={props.engineMoveTimeMs}
+          depthCeiling={props.depthCeiling}
+          scrubGlance={props.scrubGlance}
           streamTelemetry={props.streamTelemetry}
           currentTurn={props.turn}
           lines={props.analysisFresh ? props.multiPvLines : []}
@@ -325,9 +318,6 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onOpenEngineSettings={() => props.onOpenModal('settings')}
           onToggleAnalysis={props.onToggleLiveAnalysis}
           onToggleCompare={props.onToggleCompareMode}
-          onToggleThreatRadar={props.onToggleThreatRadar}
-          onChangeSearchMode={props.onChangeSearchMode}
-          onChangeMoveTimeMs={props.onChangeMoveTimeMs}
           onSelectMultiPVMove={props.onExecuteMoveOnBoard}
           onPlayMultiPVStep={props.onPlayMultiPVStep}
           onInsertMultiPVLine={props.onInsertMultiPVLine}

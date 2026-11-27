@@ -26,6 +26,7 @@ import {
   stopSecondaryLiveAnalysis,
 } from '../hostEngine';
 import type { EngineProfilePref, EngineProtocolPref, DesktopPrefs } from '../prefs';
+import { resolveStudyLiveSearch, SCRUB_SETTLE_MS } from '../studyAnalysis';
 import {
   patchEngineElapsed,
   publishEngineTelemetry,
@@ -33,8 +34,8 @@ import {
 } from '../state/engineTelemetryStore';
 import type {
   Camp,
+  DepthCeiling,
   EngineInstallStatus,
-  EngineSearchMode,
   MoveRecord,
   MoveTreeState,
   MultiPVArrow,
@@ -129,13 +130,8 @@ export function useEngineController({
   const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(
     Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3,
   );
-  const [engineDepth, setEngineDepth] = useState<18 | 24 | 30>(initialPrefs.engineDepthPreset);
-  const [engineSearchMode, setEngineSearchMode] = useState<EngineSearchMode>(
-    initialPrefs.engineSearchMode,
-  );
-  const [engineMoveTimeMs, setEngineMoveTimeMs] = useState<3000 | 5000>(
-    initialPrefs.engineMoveTimeMs,
-  );
+  const [depthCeiling, setDepthCeiling] = useState<DepthCeiling>(initialPrefs.depthCeiling);
+  const [scrubGlance, setScrubGlance] = useState(false);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
 
   const streamTelemetry = useMemo(
@@ -144,6 +140,8 @@ export function useEngineController({
   );
   const analysisStartedAtRef = useRef(0);
   const secondaryStartedAtRef = useRef(0);
+  /** True only while this effect owns a study live-analysis stream. */
+  const studyStreamActiveRef = useRef(false);
   const [multiPvData, setMultiPvData] = useState<{
     lines: MultiPVLine[];
     arrows: MultiPVArrow[];
@@ -735,6 +733,25 @@ export function useEngineController({
     setStatusMessage,
   ]);
 
+  const liveSearch = useMemo(
+    () => resolveStudyLiveSearch({ depthCeiling, scrubGlance }),
+    [depthCeiling, scrubGlance],
+  );
+  const scrubPlyRef = useRef(currentPly);
+
+  useEffect(() => {
+    if (workspace !== 'study' || !isAnalyzing) {
+      scrubPlyRef.current = currentPly;
+      setScrubGlance(false);
+      return;
+    }
+    if (scrubPlyRef.current === currentPly) return;
+    scrubPlyRef.current = currentPly;
+    setScrubGlance(true);
+    const timer = window.setTimeout(() => setScrubGlance(false), SCRUB_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [currentPly, workspace, isAnalyzing]);
+
   // Primary engine live MultiPV stream
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -749,13 +766,16 @@ export function useEngineController({
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
       resetEngineTelemetry('primary');
-      // Whole-game review owns primary stop/generation; do not race it with another engine_stop.
-      if (!reviewBusy) {
+      // Only stop a stream this effect started. A blanket stop on every play-mode
+      // position change aborts the in-flight 大师 search and returns a depth-1 move.
+      if (studyStreamActiveRef.current && !reviewBusy) {
+        studyStreamActiveRef.current = false;
         void stopLiveAnalysis();
       }
       return;
     }
     analysisStartedAtRef.current = Date.now();
+    studyStreamActiveRef.current = true;
     resetEngineTelemetry('primary');
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -765,9 +785,9 @@ export function useEngineController({
             turn: deferredTurn,
             fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
-            mode: engineSearchMode,
-            thinkdepth: engineDepth,
-            moveTimeMs: engineMoveTimeMs,
+            mode: liveSearch.mode,
+            thinkdepth: liveSearch.thinkdepth,
+            moveTimeMs: liveSearch.moveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
               if (data.lines.length > 0) {
@@ -844,9 +864,7 @@ export function useEngineController({
     currentPly,
     sessionStartTurn,
     multiPvCount,
-    engineDepth,
-    engineSearchMode,
-    engineMoveTimeMs,
+    liveSearch,
     engineThreads,
     engineHashMb,
     effectiveDualSplit,
@@ -904,9 +922,9 @@ export function useEngineController({
             turn: deferredTurn,
             fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
             multipv: multiPvCount,
-            mode: engineSearchMode,
-            thinkdepth: engineDepth,
-            moveTimeMs: engineMoveTimeMs,
+            mode: liveSearch.mode,
+            thinkdepth: liveSearch.thinkdepth,
+            moveTimeMs: liveSearch.moveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
               if (data.lines.length > 0) {
@@ -987,9 +1005,7 @@ export function useEngineController({
     currentPly,
     sessionStartTurn,
     multiPvCount,
-    engineDepth,
-    engineSearchMode,
-    engineMoveTimeMs,
+    liveSearch,
     engineThreads,
     engineHashMb,
     effectiveDualSplit,
@@ -1146,12 +1162,9 @@ export function useEngineController({
     setIsAnalyzing,
     multiPvCount,
     setMultiPvCount,
-    engineDepth,
-    setEngineDepth,
-    engineSearchMode,
-    setEngineSearchMode,
-    engineMoveTimeMs,
-    setEngineMoveTimeMs,
+    depthCeiling,
+    setDepthCeiling,
+    scrubGlance,
     threatRadarEnabled,
     setThreatRadarEnabled,
     threatArrow,

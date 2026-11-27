@@ -6,6 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+echo "==> fetch builtin engine net"
+"$ROOT/scripts/fetch-engine-net.sh"
+
 echo "==> cargo check link crates"
 cargo check -p xq_link_core -p xq_link_vision -p xq_link_capture -p xq_link_input -p xq_book
 

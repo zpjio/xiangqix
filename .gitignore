@@ -20,6 +20,8 @@ apps/desktop/src-tauri/WixTools/
 # Engines / weights (fetch separately; never commit)
 engines/
 **/*.nnue
+**/*.xqnn
+apps/desktop/src-tauri/resources/nets/*.xqnn
 **/Pikafish*
 **/pikafish*
 

@@ -38,7 +38,7 @@
 |------|------|
 | 推演 | 进对弈前退出推演；对弈中禁用推演 |
 | 连线 | 不可并行；提示先停连线 |
-| 无限分析 | 对弈占用引擎；顶栏改为偷看思路 / 立即走棋 |
+| 实时分析 | 对弈占用主引擎；拆棋里的持续分析不会在对弈中继续跑 |
 
 ## 难度映射
 
@@ -49,9 +49,9 @@
 | 初级 | `scholar` | `beginner` | 3 | on / 80 | depth | 2 |
 | 中级 | `strategist` | `amateur` | 20 | on / 60 | movetime | 0.8s |
 | 高级 | `grandmaster` | `expert` | 20 | on / 50 | movetime | 5s |
-| 大师 | `deity` | `master` | 20 | on / 40 | depth | 24 |
+| 大师 | `deity` | `master` | 20 | off | depth | 24 |
 
-仅初级使用 `Skill Level < 20` 的故意漏招；中级及以上满棋力，只靠搜索预算拉开。人机开启引擎内置 `OwnBook`（加权随机经典开局）；分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。大师用深度搜索（算完即回）；宿主深度超时取 `thinktime_sec`（大师 45s）。
+仅初级使用 `Skill Level < 20` 的故意漏招。中级和高级满棋力，开局 20 步内走内置开局库（加权随机），出库后按搜索预算走。大师关闭开局库，每步都用已加载的 `xiangqix_v3_1.xqnn` 做深度 24 搜索。分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。宿主等待预算取 `thinktime_sec`（大师 90s）。预算用尽时宿主发送 `stop`，并落下已完成迭代的最佳着法，而不是把这步丢掉。
 
 预设表里另有 `novice` / `advanced` 两档，当前侧栏不走；映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
 

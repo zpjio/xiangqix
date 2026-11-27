@@ -34,6 +34,8 @@ pub struct Info {
     pub hashfull: Option<u32>,
     pub time_ms: Option<u64>,
     pub pv: Vec<String>,
+    /// Payload of `info string ...`, when the line is a text message rather than a search update.
+    pub string: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +219,10 @@ fn parse_info(line: &str) -> Info {
                     .collect();
                 break;
             }
-            "string" => break,
+            "string" => {
+                info.string = Some(tokens[i + 1..].join(" "));
+                break;
+            }
             _ => {}
         }
         i += 1;
@@ -321,6 +326,16 @@ mod tests {
             EngineLine::BestMove(b) => {
                 assert_eq!(b.mv, "h2e2");
                 assert_eq!(b.ponder.as_deref(), Some("h9g7"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_info_string_keeps_eval_mode() {
+        match parse_line("info string eval mode=nnue stm=Red cp=70") {
+            EngineLine::Info(i) => {
+                assert_eq!(i.string.as_deref(), Some("eval mode=nnue stm=Red cp=70"));
             }
             other => panic!("{other:?}"),
         }

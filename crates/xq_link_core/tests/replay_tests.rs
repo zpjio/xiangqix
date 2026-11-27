@@ -273,7 +273,9 @@ fn observe_never_searches_or_acts_autoplay_only_on_our_turn() {
         1100,
     );
     assert!(!ap_effs.iter().any(|e| matches!(e, Effect::Search(_))));
-    assert!(!ap_effs.iter().any(|e| matches!(e, Effect::QueryBook { .. })));
+    assert!(!ap_effs
+        .iter()
+        .any(|e| matches!(e, Effect::QueryBook { .. })));
     assert!(!ap_effs.iter().any(|e| matches!(e, Effect::Act { .. })));
 }
 
@@ -759,7 +761,10 @@ fn rapid_two_ply_catchup_after_midgame_resync_does_not_reset_game() {
     assert!(
         !e1.iter().chain(e2.iter()).any(|e| matches!(
             e,
-            Effect::Emit(LinkEvent::PositionConfirmed { is_new_game: true, .. })
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                is_new_game: true,
+                ..
+            })
         )),
         "catch-up must not wipe as new game"
     );
@@ -842,7 +847,13 @@ fn external_new_game_auto_syncs_after_midgame_resync_and_after_play() {
     after.apply(Move::from_uci("h2e2").unwrap()).unwrap();
     let move_eff = sess.handle(
         Input::Observation {
-            obs: Box::new(obs_from_pos(&after, Orientation::RedBottom, 900, &[], false)),
+            obs: Box::new(obs_from_pos(
+                &after,
+                Orientation::RedBottom,
+                900,
+                &[],
+                false,
+            )),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
@@ -850,7 +861,10 @@ fn external_new_game_auto_syncs_after_midgame_resync_and_after_play() {
     );
     assert!(move_eff.iter().any(|e| matches!(
         e,
-        Effect::Emit(LinkEvent::PositionConfirmed { is_new_game: false, .. })
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            is_new_game: false,
+            ..
+        })
     )));
     assert!(!sess.tracker.history.is_empty());
 

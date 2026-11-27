@@ -27,6 +27,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "app", "dmg", "deb", "appimage"],
+    "resources": {
+      "resources/nets/": "nets/"
+    },
     "windows": {
       "nsis": {
         "languages": ["SimpChinese", "English"],

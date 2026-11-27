@@ -97,16 +97,21 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "master",
     label: "大师",
-    // Depth mode: returns as soon as depth is reached (opening won't idle on a
-    // fixed long movetime clock). Host timeout scales with thinkdepth.
+    // Depth mode: returns as soon as depth is reached. thinktimeSec is only the
+    // host wait. Opening depth 24 on the v3.1 net is about 50s at 8 threads, so
+    // 45s used to expire first and the UI dropped the move. If a later position
+    // still exceeds this budget, the host stops the search and plays the best
+    // move of the last finished iteration.
     thinktype: 1,
     thinkdepth: 24,
-    thinktimeSec: 45,
+    thinktimeSec: 90,
     movetimeMs: 8000,
     skillLevel: 20,
-    // Still use book for repertoire variety; lower variety favors stronger lines.
-    ownBook: true,
-    bookVariety: 40,
+    // Pure NNUE search. The builtin book returns immediately at depth 1 for the
+    // first 20 plies and never consults the net, which made 大师 play like a
+    // short repertoire instead of the loaded weights.
+    ownBook: false,
+    bookVariety: 0,
   },
 ] as const;
 
@@ -236,9 +241,10 @@ export function validatePlayDifficultyTable(): string[] {
     !master ||
     master.skillLevel !== 20 ||
     master.thinktype !== 1 ||
-    master.thinkdepth < 22
+    master.thinkdepth < 22 ||
+    master.ownBook
   ) {
-    errors.push("master must be Skill Level 20 with depth >= 22");
+    errors.push("master must be Skill Level 20, depth >= 22, and OwnBook off");
   }
   if (!ids.has(DEFAULT_PLAY_DIFFICULTY)) {
     errors.push("DEFAULT_PLAY_DIFFICULTY missing from table");

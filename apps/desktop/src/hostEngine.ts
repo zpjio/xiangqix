@@ -122,7 +122,7 @@ export type LiveAnalysisOpts = {
   /** Optional FEN halfmove/fullmove clocks (capture-based). */
   fenClock?: { halfmove?: number; fullmove?: number };
   multipv?: number;
-  /** Search mode; defaults to depth-capped for backward compatibility. */
+  /** Search mode. Study analysis passes this explicitly; default is continuous. */
   mode?: 'depth' | 'movetime' | 'infinite';
   /** Depth cap for `depth` mode. */
   thinkdepth?: number;
@@ -169,7 +169,7 @@ async function startSlotLiveAnalysis(
   const flushTimer = window.setInterval(flush, 40);
 
   try {
-    const mode = opts.mode ?? 'depth';
+    const mode = opts.mode ?? 'infinite';
     const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
     streamGen = await startChannelFn(
       {

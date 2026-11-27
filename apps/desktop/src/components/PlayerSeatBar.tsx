@@ -16,6 +16,8 @@ interface PlayerSeatBarProps {
   clockActive?: boolean;
   clockPaused?: boolean;
   onEditGameInfo?: () => void;
+  /** 席位条右侧、子力信息之前的附加控件。 */
+  trailing?: React.ReactNode;
 }
 
 function formatClockMs(ms: number): string {
@@ -44,6 +46,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
   clockActive = false,
   clockPaused = false,
   onEditGameInfo,
+  trailing,
 }) => {
   const isRed = camp === 'red';
   const isLowClock = clockMs !== null && clockMs <= 30_000;
@@ -109,6 +112,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
 
       {/* 右侧：净多子力构成 · 子力分差 · 行棋态 · 将军提示 · 棋钟倒计时 */}
       <div className="flex items-center gap-2 shrink-0 text-xs">
+        {trailing}
         {advantagePieces.length > 0 && (
           <div
             title={advantageTitle}

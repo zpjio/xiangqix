@@ -3,26 +3,23 @@ import {
   AlertTriangle,
   CheckCircle2,
   CircleHelp,
-  Clock,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   GitCompare,
-  Infinity as InfinityIcon,
-  Layers,
   Play,
-  Radar,
   RefreshCw,
   Square,
   Upload,
   Zap,
 } from 'lucide-react';
 import { useEngineTelemetry } from '../state/engineTelemetryStore';
+import { SCRUB_MOVETIME_MS } from '../studyAnalysis';
 import {
   Camp,
+  DepthCeiling,
   EngineInstallStatus,
-  EngineSearchMode,
   MultiPVArrow,
   MultiPVLine,
   Position,
@@ -45,10 +42,8 @@ interface EnginePanelProps {
   /** 引擎完整名（id name / 文件名），tooltip 用；缺省回退 engineLabel。 */
   engineFullName?: string;
   isAnalyzing: boolean;
-  threatRadarEnabled: boolean;
-  searchMode: EngineSearchMode;
-  targetDepth: 18 | 24 | 30;
-  moveTimeMs: 3000 | 5000;
+  depthCeiling: DepthCeiling;
+  scrubGlance: boolean;
   streamTelemetry: EngineStreamTelemetry;
   currentTurn?: Camp;
   lines: MultiPVLine[];
@@ -77,9 +72,6 @@ interface EnginePanelProps {
   onOpenEngineGuidePage: () => void;
   onOpenEngineSettings: () => void;
   onToggleAnalysis: () => void;
-  onToggleThreatRadar: () => void;
-  onChangeSearchMode: (mode: EngineSearchMode) => void;
-  onChangeMoveTimeMs: (ms: 3000 | 5000) => void;
   onSelectMultiPVMove: (from: Position, to: Position) => void;
   onPlayMultiPVStep?: (line: MultiPVLine, stepIndex: number) => void;
   onInsertMultiPVLine?: (line: MultiPVLine) => void;
@@ -99,10 +91,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   engineLabel = '主引擎',
   engineFullName = '',
   isAnalyzing,
-  threatRadarEnabled,
-  searchMode,
-  targetDepth,
-  moveTimeMs,
+  depthCeiling,
+  scrubGlance,
   streamTelemetry,
   currentTurn = 'red',
   lines,
@@ -131,9 +121,6 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   onOpenEngineGuidePage,
   onOpenEngineSettings,
   onToggleAnalysis,
-  onToggleThreatRadar,
-  onChangeSearchMode,
-  onChangeMoveTimeMs,
   onSelectMultiPVMove,
   onPlayMultiPVStep,
   onInsertMultiPVLine,
@@ -183,18 +170,22 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return 'xq-text-muted';
     return cp > 0 ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-secondary';
   };
-  const primaryDepthReached =
-    searchMode === 'depth' && activeTelemetry.depth >= targetDepth;
+  const depthCap = scrubGlance ? null : depthCeiling;
+  const primaryDepthReached = depthCap != null && activeTelemetry.depth >= depthCap;
   const secondaryDepthReached =
+    depthCap == null ||
     !compareMode ||
     !hasSecondaryEngine ||
     !secondaryStarted ||
     Boolean(secondaryError) ||
-    (searchMode === 'depth' &&
-      Math.max(secondaryTelemetry.depth, secondaryTop?.depth ?? 0) >= targetDepth);
+    Math.max(secondaryTelemetry.depth, secondaryTop?.depth ?? 0) >= depthCap;
   const depthReached = primaryDepthReached && secondaryDepthReached;
-  const timeReached =
-    searchMode === 'movetime' && activeTelemetry.elapsedMs >= moveTimeMs;
+  const timeReached = scrubGlance && activeTelemetry.elapsedMs >= SCRUB_MOVETIME_MS;
+  const budgetTitle = scrubGlance
+    ? '连续翻谱时先给出短时结果，停住约 1 秒后继续深算'
+    : depthCeiling != null
+      ? `算到 ${depthCeiling} 层后停止，便于按同一深度对比局面`
+      : '持续深算，直到停止分析或局面变化';
   const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
 
   const isConsensus =
@@ -436,6 +427,26 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 </span>
               )}
 
+              {isAnalyzing && !liveAnalysisHidden && (
+                <span
+                  title={`${budgetTitle} · ${statusTooltip}`}
+                  className="flex items-center gap-1 shrink-0 text-xs text-[var(--xq-accent-jade)]"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] ${
+                      isSearchingNow ? 'animate-pulse' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{isSearchingNow ? '推演中' : '已完成'}</span>
+                  {scrubGlance ? (
+                    <span className="xq-text-muted">速览</span>
+                  ) : depthCeiling != null ? (
+                    <span className="xq-text-muted">封顶{depthCeiling}</span>
+                  ) : null}
+                </span>
+              )}
+
               {!compareMode ? (
                 <span
                   className="text-xs xq-text-muted flex items-center gap-1 min-w-0"
@@ -447,7 +458,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 >
                   {primaryError ? (
                     <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-crimson)] shrink-0" />
-                  ) : (
+                  ) : isAnalyzing ? null : (
                     <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
                   )}
                   <span className="truncate font-medium xq-text-secondary">
@@ -477,19 +488,6 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 <GitCompare className="w-3.5 h-3.5" />
                 <span>双擎对比</span>
               </button>
-
-              <button
-                type="button"
-                onClick={onToggleThreatRadar}
-                disabled={engineStatus !== 'ready'}
-                title="开启后在棋盘用红色虚线预警对方下一步最具威胁的攻着"
-                className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
-                }`}
-              >
-                <Radar className="w-3.5 h-3.5" />
-                <span>预警</span>
-              </button>
             </div>
           </>
         ) : (
@@ -504,74 +502,6 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           </>
         )}
       </div>
-
-      {/* 固定单行分析模式条：禁止折行，右侧采用固定宽度静默状态胶囊消除数字跳动 */}
-      {engineStatus === 'ready' && (
-        <div className="px-3.5 py-1 border-b xq-border bg-[var(--xq-bg-canvas)]/55 flex items-center justify-between gap-2 text-xs whitespace-nowrap shrink-0">
-          <div className="flex items-center gap-1 min-w-0">
-            <button
-              type="button"
-              onClick={() => onChangeSearchMode('depth')}
-              title="限深分析：到达目标深度后自动停止"
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular ${
-                searchMode === 'depth' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
-              }`}
-            >
-              <Layers className="w-3 h-3" />
-              <span>限深 {targetDepth}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (searchMode === 'movetime') {
-                  onChangeMoveTimeMs(moveTimeMs === 3000 ? 5000 : 3000);
-                } else {
-                  onChangeSearchMode('movetime');
-                }
-              }}
-              title="点击切换限时分析（再点一次切换 3 秒 / 5 秒）"
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular ${
-                searchMode === 'movetime' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
-              }`}
-            >
-              <Clock className="w-3 h-3" />
-              <span>限时 {moveTimeMs / 1000}s</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeSearchMode('infinite')}
-              title="无限分析：持续下潜，直到手动停止"
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                searchMode === 'infinite' ? 'xq-btn-option-active font-semibold' : 'xq-btn-option'
-              }`}
-            >
-              <InfinityIcon className="w-3 h-3" />
-              <span>无限</span>
-            </button>
-          </div>
-
-          <div
-            title={statusTooltip}
-            className="w-[4.75rem] flex items-center justify-end gap-1.5 xq-text-muted shrink-0 whitespace-nowrap select-none"
-          >
-            {isAnalyzing && (
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  isSearchingNow
-                    ? 'bg-[var(--xq-accent-jade)] animate-pulse'
-                    : 'bg-[var(--xq-accent-jade)]'
-                }`}
-                aria-hidden="true"
-              />
-            )}
-            <span className="text-right">
-              {!isAnalyzing ? '已暂停' : isSearchingNow ? '推演中' : '已完成'}
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* 双擎对称配对栏 */}
       {engineStatus === 'ready' && compareMode && (

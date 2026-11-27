@@ -212,8 +212,7 @@ impl GameTracker {
         // still fail decode as Ambiguous/Unreachable; landed pieces confirm via
         // soft 1-ply. AutoPlay verify alone still requires a calm frame.
         if obs.quality.is_animating && self.verifying.is_some() {
-            self.settle_until_ms =
-                Some(now_ms.saturating_add(self.animation_wait_ms.max(80)));
+            self.settle_until_ms = Some(now_ms.saturating_add(self.animation_wait_ms.max(80)));
             self.last_follow_status = "animating";
             return TrackerAction::None;
         }
@@ -325,9 +324,10 @@ impl GameTracker {
         // exclusive 2-ply batches ≈ multi-second lag until the opponent moved).
         if self.verifying.is_none() && obs.mean_confidence >= 0.62 {
             if let Some((mv, resulting, _fit)) = best_fit_one_ply(&self.confirmed, obs) {
-                let same = self.pending.as_ref().is_some_and(|p| {
-                    p.moves.len() == 1 && p.resulting == resulting
-                });
+                let same = self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.moves.len() == 1 && p.resulting == resulting);
                 if !same {
                     self.pending = Some(PendingCandidate {
                         moves: vec![mv],
@@ -339,9 +339,10 @@ impl GameTracker {
                 } else if let Some(p) = &mut self.pending {
                     p.streak = p.streak.saturating_add(1);
                 }
-                let ready = self.pending.as_ref().is_some_and(|p| {
-                    p.streak >= self.debounce_frames.max(1)
-                });
+                let ready = self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.streak >= self.debounce_frames.max(1));
                 // Always respect debounce — single-frame high fit caused false
                 // confirms during highlight / noise, then a corrective catch-up.
                 if ready {

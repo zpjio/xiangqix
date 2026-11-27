@@ -591,6 +591,32 @@ impl EngineHost {
         Ok(())
     }
 
+    /// Send `eval` then `isready`, and return the `info string` line that reports `mode=`.
+    /// The engine processes both on its worker queue, so this observes the eval mode after
+    /// a preceding `EvalFile` / `Use NNUE` option.
+    pub fn eval_mode_line(&mut self, timeout: Duration) -> Result<String, HostError> {
+        self.ensure_alive()?;
+        self.write_line("eval")?;
+        self.write_line("isready")?;
+        let deadline = Instant::now() + timeout;
+        let mut mode_line = None;
+        loop {
+            match self.recv_until(deadline, |_| true)? {
+                EngineLine::Info(info) => {
+                    if let Some(text) = info.string.filter(|s| s.contains("mode=")) {
+                        mode_line = Some(text);
+                    }
+                }
+                EngineLine::ReadyOk => {
+                    return mode_line.ok_or_else(|| {
+                        HostError::Protocol("引擎未返回 eval mode（无法确认权重是否加载）".into())
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), HostError> {
         if name.contains(['\r', '\n', '\0']) || value.contains(['\r', '\n', '\0']) {
             return Err(HostError::Protocol(
@@ -671,11 +697,34 @@ impl EngineHost {
         let deadline = Instant::now() + timeout;
         let mut infos = Vec::new();
         loop {
-            let line = self.recv_until(deadline, |_| true)?;
-            match line {
-                EngineLine::Info(info) => infos.push(info),
-                EngineLine::BestMove(bm) => return Ok((bm, infos)),
-                _ => {}
+            match self.recv_until(deadline, |_| true) {
+                Ok(EngineLine::Info(info)) => infos.push(info),
+                Ok(EngineLine::BestMove(bm)) => return Ok((bm, infos)),
+                Ok(_) => {}
+                // The wait budget expired while `go` was still running. Stop the
+                // search and keep the best move of the last finished iteration.
+                // Dropping the result leaves play-vs-engine with a finished
+                // "thinking" spinner and no move on the board.
+                Err(HostError::Timeout) => return self.finish_search_on_timeout(infos),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn finish_search_on_timeout(
+        &mut self,
+        mut infos: Vec<Info>,
+    ) -> Result<(BestMove, Vec<Info>), HostError> {
+        if self.is_running() && self.searching {
+            let _ = self.write_line("stop");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.recv_until(deadline, |_| true) {
+                Ok(EngineLine::Info(info)) => infos.push(info),
+                Ok(EngineLine::BestMove(bm)) => return Ok((bm, infos)),
+                Ok(_) => {}
+                Err(e) => return Err(e),
             }
         }
     }
@@ -1018,6 +1067,37 @@ done
         t.join().expect("join");
         assert_eq!(bm.mv, "h2e2");
         assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
+        let _ = host.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_wait_timeout_stops_search_and_keeps_bestmove() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    uci) echo "id name MockSlow"; echo "uciok" ;;
+    isready) echo "readyok" ;;
+    go*) echo "info depth 16 score cp 48 pv b2e2" ;;
+    stop) echo "bestmove b2e2" ;;
+    quit) exit 0 ;;
+  esac
+done
+"#;
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script.to_string()];
+        let mut host = EngineHost::start(cfg).expect("start mock");
+        let started = Instant::now();
+        let (bm, infos) = host
+            .go_thinktype(1, 1, 24, Duration::from_millis(200))
+            .expect("bestmove after host wait");
+        assert_eq!(bm.mv, "b2e2");
+        assert_eq!(infos.len(), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "stop recovery stalled: {:?}",
+            started.elapsed()
+        );
         let _ = host.quit();
     }
 

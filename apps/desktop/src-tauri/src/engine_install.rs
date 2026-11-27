@@ -74,7 +74,9 @@ fn parse_import_slot(raw: Option<&str>) -> Result<SlotId, String> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("primary") => Ok(SlotId::Primary),
         Some("secondary") => Ok(SlotId::Secondary),
-        Some(other) => Err(format!("未知引擎槽位：{other}（仅支持 primary / secondary）")),
+        Some(other) => Err(format!(
+            "未知引擎槽位：{other}（仅支持 primary / secondary）"
+        )),
     }
 }
 

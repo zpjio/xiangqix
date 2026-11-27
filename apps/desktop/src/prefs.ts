@@ -11,6 +11,7 @@ import type {
   AppTheme,
   BoardTheme,
   ChessClockPresetId,
+  DepthCeiling,
   EngineSearchMode,
   FontScale,
   FontScheme,
@@ -60,6 +61,8 @@ export type DesktopPrefs = {
   threatRadar: boolean;
   useTraditionalChar: boolean;
   engineDepthPreset: 18 | 24 | 30;
+  /** `null` keeps the study engine searching. A number stops at that depth. */
+  depthCeiling: DepthCeiling;
   engineSearchMode: EngineSearchMode;
   engineMoveTimeMs: 3000 | 5000;
   /** User-picked second UCI/UCCI binary. Absent or empty means no second engine. */
@@ -103,7 +106,8 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   threatRadar: false,
   useTraditionalChar: false,
   engineDepthPreset: 24,
-  engineSearchMode: "depth",
+  depthCeiling: null,
+  engineSearchMode: "infinite",
   engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
   compareMode: false,
@@ -175,6 +179,13 @@ function parseDepthPreset(v: unknown): 18 | 24 | 30 {
   return DEFAULT_PREFS.engineDepthPreset;
 }
 
+function parseDepthCeiling(raw: Partial<DesktopPrefs>): DepthCeiling {
+  if (!Object.prototype.hasOwnProperty.call(raw, "depthCeiling")) return null;
+  const v = raw.depthCeiling;
+  if (v === 18 || v === 24 || v === 30) return v;
+  return null;
+}
+
 function parseClockPresetId(v: unknown): ChessClockPresetId {
   if (v === "none" || v === "blitz-5-3" || v === "rapid-10-5" || v === "classical-20-10") {
     return v;
@@ -236,6 +247,7 @@ export function loadPrefs(): DesktopPrefs {
       threatRadar: Boolean(parsed.threatRadar),
       useTraditionalChar: Boolean(parsed.useTraditionalChar),
       engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),
+      depthCeiling: parseDepthCeiling(parsed),
       engineSearchMode:
         parsed.engineSearchMode === "depth" ||
         parsed.engineSearchMode === "movetime" ||

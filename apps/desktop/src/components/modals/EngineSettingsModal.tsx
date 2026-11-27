@@ -21,6 +21,7 @@ import { WEBSITE_LABEL } from '../../productLinks';
 import { computeDualQuotaPreview } from '../../state/workspaceSessions';
 import type {
   BoardTheme,
+  DepthCeiling,
   EngineInstallStatus,
   ExternalOpeningBookDataset,
   FontScale,
@@ -37,7 +38,7 @@ export interface EngineSettingsModalProps {
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   multiPvCount: 1 | 2 | 3;
-  engineDepth: 18 | 24 | 30;
+  depthCeiling: DepthCeiling;
   engineStatus: EngineInstallStatus;
   installProgress: number;
   engineLabel?: string;
@@ -79,7 +80,7 @@ export interface EngineSettingsModalProps {
   onChangeUseTraditionalChar: (useTrad: boolean) => void;
   onChangeShowBoardCoordinates: (show: boolean) => void;
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
-  onChangeEngineDepth: (depth: 18 | 24 | 30) => void;
+  onChangeDepthCeiling: (ceiling: DepthCeiling) => void;
   onImportEngineArchive: () => void;
   onImportSecondaryEngineArchive?: () => void;
   onUseBuiltinSecondaryEngine?: () => void;
@@ -117,7 +118,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   useTraditionalChar,
   showBoardCoordinates,
   multiPvCount,
-  engineDepth,
+  depthCeiling,
   engineStatus,
   installProgress,
   engineLabel = '象棋X 引擎',
@@ -157,7 +158,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeUseTraditionalChar,
   onChangeShowBoardCoordinates,
   onChangeMultiPvCount,
-  onChangeEngineDepth,
+  onChangeDepthCeiling,
   onImportEngineArchive,
   onImportSecondaryEngineArchive,
   onUseBuiltinSecondaryEngine,
@@ -286,8 +287,15 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   主擎
                 </span>
                 {engineStatus === 'ready' && (
-                  <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
-                    {engineIsBuiltin ? '内置' : '外部'}
+                  <span
+                    className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0"
+                    title={engineFullName || undefined}
+                  >
+                    {engineIsBuiltin
+                      ? engineFullName.includes('.xqnn')
+                        ? '内置 NNUE'
+                        : '内置'
+                      : '外部'}
                   </span>
                 )}
               </div>
@@ -786,39 +794,50 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       {/* 引擎核心算力配置 */}
       <div className="grid grid-cols-2 gap-3">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="font-semibold text-xs xq-text-secondary">
-            候选变例 (MultiPV) 与计算深度
+          <div className="font-semibold text-xs xq-text-secondary">候选变例 (MultiPV)</div>
+          <div className="grid grid-cols-3 gap-1">
+            {([1, 2, 3] as const).map((cnt) => (
+              <button
+                key={`mpv-${cnt}`}
+                type="button"
+                onClick={() => onChangeMultiPvCount(cnt)}
+                className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                  multiPvCount === cnt ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {cnt}变
+              </button>
+            ))}
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <div className="grid grid-cols-3 gap-1">
-              {([1, 2, 3] as const).map((cnt) => (
-                <button
-                  key={`mpv-${cnt}`}
-                  type="button"
-                  onClick={() => onChangeMultiPvCount(cnt)}
-                  className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
-                    multiPvCount === cnt ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  {cnt}变
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-3 gap-1">
-              {([18, 24, 30] as const).map((d) => (
-                <button
-                  key={`depth-${d}`}
-                  type="button"
-                  onClick={() => onChangeEngineDepth(d)}
-                  className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
-                    engineDepth === d ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  {d}层
-                </button>
-              ))}
-            </div>
+          <div className="font-semibold text-xs xq-text-secondary">深度封顶</div>
+          <div className="grid grid-cols-4 gap-1">
+            <button
+              type="button"
+              onClick={() => onChangeDepthCeiling(null)}
+              title="一直深算，直到停止分析或局面变化"
+              className={`py-1 rounded-md text-xs cursor-pointer ${
+                depthCeiling == null ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              不封顶
+            </button>
+            {([18, 24, 30] as const).map((d) => (
+              <button
+                key={`depth-${d}`}
+                type="button"
+                onClick={() => onChangeDepthCeiling(d)}
+                title={`算到 ${d} 层后停止，便于按同一深度对比局面`}
+                className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                  depthCeiling === d ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {d}层
+              </button>
+            ))}
           </div>
+          <p className="text-[11px] xq-text-muted leading-snug">
+            默认一直深算。选定层数只作为对比局面的上限。连续翻谱时会先给短时结果，停住后回到这里的设置。
+          </p>
         </div>
 
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">

@@ -191,7 +191,8 @@ impl Session {
                             message: "棋盘网格已锁定，但棋子识别尚未就绪。请打开「校准与预览」，等识别就绪后点「同步当前画面」（开局/中局均可，无需在象棋X摆盘）".into(),
                         }));
                         effects.push(Effect::Emit(LinkEvent::Warning {
-                            message: "棋盘已找到，等待局面同步——请到校准页点「同步当前画面」".into(),
+                            message: "棋盘已找到，等待局面同步——请到校准页点「同步当前画面」"
+                                .into(),
                         }));
                     }
                 }
@@ -516,9 +517,7 @@ impl Session {
                             Some("black" | "b") => xq_rules::Color::Black,
                             Some("red" | "r") => xq_rules::Color::Red,
                             None => match self.tracker.orientation {
-                                xq_link_vision::Orientation::BlackBottom => {
-                                    xq_rules::Color::Black
-                                }
+                                xq_link_vision::Orientation::BlackBottom => xq_rules::Color::Black,
                                 xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
                             },
                             Some(_) => xq_rules::Color::Red,

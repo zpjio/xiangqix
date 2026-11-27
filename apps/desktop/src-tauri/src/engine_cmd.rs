@@ -159,6 +159,9 @@ pub struct EngineState {
     pub last_was_split: AtomicBool,
     /// Bumped to cancel in-flight whole-game review loops.
     pub review_gen: AtomicU64,
+    /// Verified path to bundled builtin `.xqnn` (not user `EvalFile` for external engines).
+    pub builtin_eval_file: Mutex<Option<PathBuf>>,
+    pub builtin_eval_error: Mutex<Option<String>>,
 }
 
 impl Default for EngineState {
@@ -170,6 +173,8 @@ impl Default for EngineState {
             dual_active: AtomicBool::new(false),
             last_was_split: AtomicBool::new(false),
             review_gen: AtomicU64::new(0),
+            builtin_eval_file: Mutex::new(None),
+            builtin_eval_error: Mutex::new(None),
         }
     }
 }
@@ -395,7 +400,7 @@ impl EngineState {
             }
             *slot.engine_name.lock().map_err(|e| e.to_string())? = None;
             *slot.detected_protocol.lock().map_err(|e| e.to_string())? = None;
-            return read_slot_config_dto(slot);
+            return read_slot_config_dto(self, slot);
         }
         if trimmed == BUILTIN_ENGINE_ID {
             slot.shutdown();
@@ -407,7 +412,7 @@ impl EngineState {
             *slot.engine_name.lock().map_err(|e| e.to_string())? =
                 Some(xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
             *slot.detected_protocol.lock().map_err(|e| e.to_string())? = Some(EngineProtocol::Uci);
-            return read_slot_config_dto(slot);
+            return read_slot_config_dto(self, slot);
         }
         let path = PathBuf::from(trimmed);
         validate_external_engine_path(slot.slot.label(), &path)?;
@@ -433,7 +438,7 @@ impl EngineState {
         slot.shutdown();
         *slot.engine_name.lock().map_err(|e| e.to_string())? = None;
         *slot.detected_protocol.lock().map_err(|e| e.to_string())? = None;
-        read_slot_config_dto(slot)
+        read_slot_config_dto(self, slot)
     }
 
     fn current_allocation(&self) -> Result<QuotaAllocation, String> {
@@ -559,7 +564,7 @@ pub(crate) fn resolve_primary_engine_config(state: &EngineState) -> Result<Engin
     Ok(cfg)
 }
 
-fn read_slot_config_dto(slot: &EngineSlot) -> Result<EngineConfigDto, String> {
+fn read_slot_config_dto(state: &EngineState, slot: &EngineSlot) -> Result<EngineConfigDto, String> {
     let target_opt = slot.resolve_target().ok();
     let is_builtin = matches!(target_opt, Some(ResolvedEngine::Builtin));
     let mut path = slot
@@ -586,6 +591,23 @@ fn read_slot_config_dto(slot: &EngineSlot) -> Result<EngineConfigDto, String> {
     let mut engine_name = slot.engine_name.lock().map_err(|e| e.to_string())?.clone();
     if engine_name.is_none() && is_builtin {
         engine_name = Some(xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
+    }
+    if is_builtin {
+        if let Some(file) = state
+            .builtin_eval_file
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            let base = engine_name
+                .clone()
+                .unwrap_or_else(|| xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
+            if !base.contains(file) {
+                engine_name = Some(format!("{base} · {file}"));
+            }
+        }
     }
     let proto_pref = *slot.protocol_pref.lock().map_err(|e| e.to_string())?;
     let detected = *slot.detected_protocol.lock().map_err(|e| e.to_string())?;
@@ -639,11 +661,61 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
 
     let mut host = EngineHost::start(cfg)
         .map_err(|e| format_engine_start_error(slot.slot.label(), &desc, e))?;
-    if matches!(target, ResolvedEngine::External(_)) {
-        if let Some(ef) = eval {
-            if !ef.is_empty() {
-                let _ = host.set_option("EvalFile", &ef);
+    if matches!(target, ResolvedEngine::Builtin) {
+        let net = state
+            .builtin_eval_file
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        match net {
+            Some(p) => {
+                let pstr = p.display().to_string();
+                host.set_option("EvalFile", &pstr).map_err(|e| {
+                    format!(
+                        "{} 内置权重 EvalFile 设置失败（{pstr}）：{e}",
+                        slot.slot.label()
+                    )
+                })?;
+                host.set_option("Use NNUE", "true").map_err(|e| {
+                    format!(
+                        "{} 内置权重 Use NNUE 设置失败（{pstr}）：{e}",
+                        slot.slot.label()
+                    )
+                })?;
+                let mode = host.eval_mode_line(Duration::from_secs(8)).map_err(|e| {
+                    format!("{} 内置权重未确认生效（{pstr}）：{e}", slot.slot.label())
+                })?;
+                if !mode.contains("mode=nnue") {
+                    return Err(format!(
+                        "{} 未加载内置权重（{mode}）。期望 mode=nnue，文件 {pstr}",
+                        slot.slot.label()
+                    ));
+                }
+                eprintln!(
+                    "xiangqix builtin net: {} ({})",
+                    pstr,
+                    mode.split_whitespace()
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
             }
+            None => {
+                let detail = state
+                    .builtin_eval_error
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .clone()
+                    .unwrap_or_else(|| "内置权重未就绪".to_string());
+                return Err(format!(
+                    "{} 无法启动：{detail}。请运行 ./scripts/fetch-engine-net.sh 后重试。",
+                    slot.slot.label()
+                ));
+            }
+        }
+    } else if let Some(ef) = eval {
+        if !ef.is_empty() {
+            let _ = host.set_option("EvalFile", &ef);
         }
     }
     if let Some(t) = alloc.threads {
@@ -654,7 +726,20 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
     }
 
     let ctrl = host.control();
-    let engine_name = host.engine_name().map(str::to_string);
+    let mut engine_name = host.engine_name().map(str::to_string);
+    if matches!(target, ResolvedEngine::Builtin) {
+        if let Some(file) = state
+            .builtin_eval_file
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            let base = engine_name.unwrap_or_else(|| "XiangqiX Engine".to_string());
+            engine_name = Some(format!("{base} · {file}"));
+        }
+    }
     let detected = host.protocol();
     *guard = Some(host);
     *slot.ctrl.lock().map_err(|e| e.to_string())? = Some(ctrl);
@@ -938,7 +1023,7 @@ pub async fn engine_use_builtin(
 
 #[tauri::command]
 pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineConfigDto, String> {
-    read_slot_config_dto(&state.primary)
+    read_slot_config_dto(state.inner(), &state.primary)
 }
 
 #[tauri::command]
@@ -958,7 +1043,7 @@ pub async fn engine_set_config(
 pub fn engine_get_secondary_config(
     state: State<'_, Arc<EngineState>>,
 ) -> Result<EngineConfigDto, String> {
-    read_slot_config_dto(&state.secondary)
+    read_slot_config_dto(state.inner(), &state.secondary)
 }
 
 #[tauri::command]
@@ -1369,6 +1454,8 @@ pub async fn engine_analyze(
             .map_err(|e| e.to_string())?;
 
         // Depth searches use thinktime_sec as host wait budget (not a forced think pad).
+        // When the budget expires, the host stops the search and still returns
+        // the best move of the last finished iteration.
         let timeout = if thinktype == 1 {
             Duration::from_secs(thinktime.max(30))
         } else {
@@ -1985,7 +2072,7 @@ mod tests {
     #[test]
     fn builtin_engine_default_and_switch_work_cleanly() {
         let state = EngineState::default();
-        let dto = read_slot_config_dto(&state.primary).unwrap();
+        let dto = read_slot_config_dto(&state, &state.primary).unwrap();
         assert!(dto.available);
         assert!(dto.is_builtin);
         assert_eq!(dto.resolved.as_deref(), Some(BUILTIN_ENGINE_ID));

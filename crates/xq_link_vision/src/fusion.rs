@@ -206,16 +206,10 @@ impl HybridRecognizer {
             // the last confirmed board (any skin). Suppress the expected class on
             // drifted cells so we cannot sit in high-conf Unchanged on a stale
             // template match. No fixed animation-duration assumptions.
-            let drifted = self.apply_expected_residual(
-                frame,
-                &geom,
-                orientation,
-                &mut tpl_cells,
-                &mut stats,
-            );
+            let drifted =
+                self.apply_expected_residual(frame, &geom, orientation, &mut tpl_cells, &mut stats);
 
-            let low_tpl = stats.min_confidence < self.low_conf_tau
-                || stats.mean_confidence < 0.72;
+            let low_tpl = stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72;
             let cooled = ts_ms >= self.detector_cooldown_until_ms;
             let need_detector = self.strategy == RecognitionStrategy::Hybrid
                 && self.detector.is_some()
@@ -301,9 +295,7 @@ impl HybridRecognizer {
         // Grid locked but no piece templates / AI model yet.
         // Still emit a low-confidence observation so the session leaves Acquiring
         // (preview already has geometry) and the UI can prompt for FEN sampling / model.
-        let orientation = self
-            .orientation_override
-            .unwrap_or(Orientation::RedBottom);
+        let orientation = self.orientation_override.unwrap_or(Orientation::RedBottom);
         Ok(Observation {
             frame_ts_ms: ts_ms,
             geometry: geom,
@@ -329,9 +321,8 @@ impl HybridRecognizer {
             return false;
         };
 
-        let matches_expected = (0..RANKS as usize).all(|r| {
-            (0..FILES as usize).all(|f| cells[r][f].argmax().0 == expected[r][f])
-        });
+        let matches_expected = (0..RANKS as usize)
+            .all(|r| (0..FILES as usize).all(|f| cells[r][f].argmax().0 == expected[r][f]));
 
         if self.expected_patches.is_none() {
             if matches_expected && stats.mean_confidence >= 0.55 {

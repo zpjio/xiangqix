@@ -126,9 +126,13 @@ pub struct BookResult {
 pub enum ActuatorEvent {
     Completed,
     UserIntervened,
-    PermissionDenied { message: String },
+    PermissionDenied {
+        message: String,
+    },
     TargetNotForeground,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
     /// Cancelled before click (abort / superseded by a newer act generation).
     Aborted,
 }

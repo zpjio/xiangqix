@@ -6,6 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+echo "==> fetch builtin engine net (xiangqix_v3_1.xqnn)"
+"$ROOT/scripts/fetch-engine-net.sh"
+
 ENGINE="${XIANGQIX_ENGINE:-}"
 NNUE_HINT=""
 

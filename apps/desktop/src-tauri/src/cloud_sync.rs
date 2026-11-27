@@ -14,10 +14,10 @@ use tauri::{AppHandle, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
     AuthResponse, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
-    EntitlementsResponse, LogoutRequest, MetaResponse, MutationOp, Platform,
-    ProblemDetails, PullResponse, PushRequest, PushResponse, QrTicketCreateRequest,
-    QrTicketCreateResponse, QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse,
-    RefreshRequest, TokenPair, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
+    EntitlementsResponse, LogoutRequest, MetaResponse, MutationOp, Platform, ProblemDetails,
+    PullResponse, PushRequest, PushResponse, QrTicketCreateRequest, QrTicketCreateResponse,
+    QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair,
+    UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
 };
 
 use crate::games_cmd::{with_db, GamesState};
@@ -1008,9 +1008,7 @@ pub async fn cloud_complete_pending_auth(
 
 /// Drop a pending QR auth without signing in (user cancelled the merge/keep dialog).
 #[tauri::command]
-pub async fn cloud_cancel_pending_auth(
-    cloud: State<'_, CloudSyncState>,
-) -> Result<(), String> {
+pub async fn cloud_cancel_pending_auth(cloud: State<'_, CloudSyncState>) -> Result<(), String> {
     if let Ok(mut rt) = cloud.runtime.lock() {
         rt.pending_auth = None;
     }

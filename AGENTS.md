@@ -13,6 +13,7 @@ Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rul
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
 | [docs/account-sync.md](docs/account-sync.md) | Multi-platform account, light membership, and cloud sync protocol |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |
+| [docs/engine-mobile-weights.md](docs/engine-mobile-weights.md) | Mobile/weapp NNUE integration roadmap vs desktop bundled `.xqnn` |
 | [docs/game-review.md](docs/game-review.md) | Whole-game analysis / eval graph |
 | [docs/link.md](docs/link.md) | Link / 自动连线架构、风控与验收 |
 | [docs/link-dataset.md](docs/link-dataset.md) | 连线视觉数据集与标注规范 |

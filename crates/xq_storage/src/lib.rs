@@ -2862,7 +2862,6 @@ pub(crate) struct NewGameRow<'a> {
     pub(crate) tree_json: Option<&'a str>,
 }
 
-
 pub(crate) struct PgnColumns {
     pub(crate) red: String,
     pub(crate) black: String,
@@ -3798,7 +3797,8 @@ mod tests {
         assert_eq!(mob_rec.origin, "study");
 
         // Mark all dirty then clear sync state checks; custom API base must survive.
-        db.set_sync_meta("cloud.api_base", "http://127.0.0.1:8080").unwrap();
+        db.set_sync_meta("cloud.api_base", "http://127.0.0.1:8080")
+            .unwrap();
         assert!(db.cloud_mark_all_dirty().unwrap() >= 2);
         assert!(db.cloud_count_dirty().unwrap() >= 2);
         db.cloud_clear_sync_state().unwrap();

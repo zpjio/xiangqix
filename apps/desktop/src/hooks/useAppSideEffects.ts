@@ -10,7 +10,7 @@ import type {
   BoardTheme,
   Camp,
   ChessClockPresetId,
-  EngineSearchMode,
+  DepthCeiling,
   FontScale,
   FontScheme,
   GameMetadata,
@@ -33,9 +33,7 @@ export interface UseAppSideEffectsArgs {
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   multiPvCount: number;
-  engineDepth: 18 | 24 | 30;
-  engineSearchMode: EngineSearchMode;
-  engineMoveTimeMs: 3000 | 5000;
+  depthCeiling: DepthCeiling;
   engineThreads: string;
   engineHashMb: string;
   enginePath: string;
@@ -76,7 +74,7 @@ export interface UseAppSideEffectsArgs {
 export function useAppSideEffects(args: UseAppSideEffectsArgs) {
   const {
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
-    multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
+    multiPvCount, depthCeiling, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
@@ -104,9 +102,9 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       useTraditionalChar,
       showBoardCoordinates,
       multipv: multiPvCount,
-      engineDepthPreset: engineDepth,
-      engineSearchMode,
-      engineMoveTimeMs,
+      depthCeiling,
+      engineDepthPreset: depthCeiling ?? 24,
+      engineSearchMode: depthCeiling == null ? 'infinite' : 'depth',
       threads: engineThreads,
       hashMb: engineHashMb,
       enginePath,
@@ -128,7 +126,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     });
   }, [
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
-    multiPvCount, engineDepth, engineSearchMode, engineMoveTimeMs, engineThreads, engineHashMb,
+    multiPvCount, depthCeiling, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,

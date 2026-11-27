@@ -341,18 +341,21 @@ impl LinkState {
                     return Err(e);
                 }
             };
-        let (act_tx, act_handle) =
-            match spawn_actuator_worker(abort_act_flag.clone(), act_gen.clone(), input_tx.clone()) {
-                Ok(v) => v,
-                Err(e) => {
-                    stop_flag.store(true, Ordering::Relaxed);
-                    let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
-                    let _ = book_tx.send(BookWorkerMsg::Shutdown);
-                    let _ = engine_handle.join();
-                    let _ = book_handle.join();
-                    return Err(e);
-                }
-            };
+        let (act_tx, act_handle) = match spawn_actuator_worker(
+            abort_act_flag.clone(),
+            act_gen.clone(),
+            input_tx.clone(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                return Err(e);
+            }
+        };
 
         let capture_handle = match spawn_capture_thread(
             source,
@@ -685,9 +688,7 @@ fn spawn_vision_thread(
                 }
 
                 let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
-                let has_templates = recognizer
-                    .templates()
-                    .is_some_and(|b| b.is_complete());
+                let has_templates = recognizer.templates().is_some_and(|b| b.is_complete());
 
                 let geom = obs_res
                     .as_ref()
@@ -699,8 +700,7 @@ fn spawn_vision_thread(
                 let (mean_confidence, pieces_ready, is_animating, recognized_fen, rec_name) =
                     match &obs_res {
                         Ok(obs) => {
-                            let ready =
-                                obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+                            let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
                             let fen = if ready {
                                 // Prefer a setup that validates; try both STMs so
                                 // black-to-move midgames are not dropped as illegal.
@@ -822,8 +822,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                     // newer snapshot that vision may already have written.
                     last_conf_pct =
                         Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8);
-                    last_pieces_ready =
-                        obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+                    last_pieces_ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
                     last_is_animating = obs.quality.is_animating;
                     last_rec_name = match obs.source {
                         RecognizerUsed::Template => "template".to_string(),
@@ -905,9 +904,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 ..
                             } = ev
                             {
-                                let _ = args.vision_tx.send(VisionControlMsg::ExpectedBoard(
-                                    Some(fen.clone()),
-                                ));
+                                let _ = args
+                                    .vision_tx
+                                    .send(VisionControlMsg::ExpectedBoard(Some(fen.clone())));
                                 if sess.config.advanced.export_dataset_opt_in {
                                     if let Some(snap) =
                                         args.last_snapshot.lock().ok().and_then(|g| g.clone())
@@ -962,9 +961,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 last_has_templates = snap.has_templates;
                                 last_pieces_ready = snap.pieces_ready;
                                 last_is_animating = snap.is_animating;
-                                last_conf_pct = Some(
-                                    (snap.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8,
-                                );
+                                last_conf_pct =
+                                    Some((snap.mean_confidence * 100.0).round().clamp(0.0, 100.0)
+                                        as u8);
                             }
                         }
                         let diag = LinkEvent::Diagnostics {
@@ -1283,7 +1282,10 @@ fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> 
 }
 
 fn append_event_log(path: &Path, ev: &LinkEvent) {
-    if matches!(ev, LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. }) {
+    if matches!(
+        ev,
+        LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. }
+    ) {
         return;
     }
     append_jsonl_with_ts(path, ev);

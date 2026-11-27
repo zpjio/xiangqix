@@ -5,6 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+if [[ -x "$ROOT/scripts/fetch-engine-net.sh" ]]; then
+  echo "==> fetch builtin engine net"
+  "$ROOT/scripts/fetch-engine-net.sh"
+fi
+
 echo "==> rustfmt (check)"
 cargo fmt --all -- --check
 cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check

@@ -1050,10 +1050,7 @@ impl StorageDb {
                         .map_err(|e| e.to_string())?;
                     return Ok(());
                 }
-                return Err(format!(
-                    "cannot apply game {}: {err_msg}",
-                    rec.entity_id
-                ));
+                return Err(format!("cannot apply game {}: {err_msg}", rec.entity_id));
             }
         };
 
