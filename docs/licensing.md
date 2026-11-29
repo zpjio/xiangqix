@@ -16,7 +16,7 @@
 
 ## 引擎（内置 + 终用户外部引擎）
 
-- **内置默认引擎**：`xiangqix` 内置独立自研纯 Rust 开源引擎 [`xiangqix-engine`](https://github.com/zpjio/xiangqix-engine)（双许可 `MIT OR Apache-2.0`，清洁室实现）与配套自训评估网 **`xiangqix_v3_1.xqnn`**（钉扎于 [`apps/desktop/src-tauri/engine-net.json`](../apps/desktop/src-tauri/engine-net.json)，构建前由 [`scripts/fetch-engine-net.sh`](../scripts/fetch-engine-net.sh) 拉取，不进 git），开箱即用
+- **内置默认引擎**：`xiangqix` 内置独立自研纯 Rust 开源引擎 [`xiangqix-engine`](https://github.com/zpjio/xiangqix-engine)（双许可 `MIT OR Apache-2.0`，清洁室实现）与配套自训评估网 **`xiangqix_v4_0.xqnn`**（钉扎于 [`apps/desktop/src-tauri/engine-net.json`](../apps/desktop/src-tauri/engine-net.json)，构建前由 [`scripts/fetch-engine-net.sh`](../scripts/fetch-engine-net.sh) 拉取，不进 git），开箱即用
 - **安装包不捆绑且不内置自动下载**第三方引擎（如 Pikafish）或其 `pikafish.nnue`，亦不在运行时修补或重签第三方二进制
 - 桌面端通过 **外部引擎指南**（`https://xiangqix.com/engines`）引导用户自行获取第三方官方发布压缩包（`.7z` / `.zip`）后在客户端内直接导入配置，或手动选择本地 UCI / UCCI 引擎可执行文件（也可随时一键切回内置引擎）
 - 第三方许可注意：Pikafish 引擎源码适用 **GPL-3.0**，而官方 `pikafish.nnue` 神经网络权重适用其单独的非商业许可条款；终端用户自行从官方渠道下载供个人使用，象棋X 不再分发或镜像托管第三方权重/二进制

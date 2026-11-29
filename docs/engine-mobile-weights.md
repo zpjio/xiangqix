@@ -1,6 +1,6 @@
 # 移动端 / 小程序如何使用引擎权重
 
-桌面端已随包分发 **xiangqix-engine v3.1.0** + **`xiangqix_v3_1.xqnn`**（约 5.5 MiB，清单见 [`xiangqix-engine` `docs/nets.md`](https://github.com/zpjio/xiangqix-engine/blob/v3.1.0/docs/nets.md)）。
+桌面端已随包分发 **xiangqix-engine v4.0.0** + **`xiangqix_v4_0.xqnn`**（约 5.6 MiB，清单见 [`xiangqix-engine` `docs/nets.md`](https://github.com/zpjio/xiangqix-engine/blob/v4.0.0/docs/nets.md)）。
 
 ## 现状（xiangqix-mobile）
 
@@ -13,7 +13,7 @@
 
 ## 为何不能「抄表」
 
-`xiangqix_v3_1.xqnn` 为量化 HalfKA NNUE（`7560 → 384×2 → 8` 输出桶），推理在 Rust [`xiangqix-engine/src/eval/nnue.rs`](https://github.com/zpjio/xiangqix-engine/blob/v3.1.0/src/eval/nnue.rs)。移动端 TypeScript 引擎为独立轻量实现，与桌面权重格式不兼容。
+`xiangqix_v4_0.xqnn` 为量化 HalfKA NNUE（`7560 → 384×2 → 8` 输出桶），推理在 Rust [`xiangqix-engine/src/eval/nnue.rs`](https://github.com/zpjio/xiangqix-engine/blob/v4.0.0/src/eval/nnue.rs)。移动端 TypeScript 引擎为独立轻量实现，与桌面权重格式不兼容。
 
 ## 推荐接入路线（后续迭代）
 

@@ -1,7 +1,7 @@
 {
-  "engineRef": "v3.1.0",
-  "file": "xiangqix_v3_1.xqnn",
-  "bytes": 5819212,
-  "sha256": "21f873ce17330c61ea245bae7324082b505a02fb6fefaa51beee894b286064e6",
-  "url": "https://github.com/zpjio/xiangqix-engine/releases/download/v3.1.0/xiangqix_v3_1.xqnn"
+  "engineRef": "v4.0.0",
+  "file": "xiangqix_v4_0.xqnn",
+  "bytes": 5857100,
+  "sha256": "427bbcaf06492262237efe871c481216f3548222932030af1d1c6f9ffd9ecba9",
+  "url": "https://github.com/zpjio/xiangqix-engine/releases/download/v4.0.0/xiangqix_v4_0.xqnn"
 }
