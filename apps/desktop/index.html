@@ -1,6 +1,21 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="dark" class="dark">
   <head>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('xiangqix.desktop.prefs.v1');
+          if (!raw) return;
+          var uiTheme = (JSON.parse(raw) || {}).uiTheme;
+          if (uiTheme !== 'dark' && uiTheme !== 'light' && uiTheme !== 'eyecare') return;
+          document.documentElement.setAttribute('data-theme', uiTheme);
+          if (uiTheme === 'dark') document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
+        } catch (err) {
+          /* 保持文档默认深色 */
+        }
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/xq-logo.svg" />
