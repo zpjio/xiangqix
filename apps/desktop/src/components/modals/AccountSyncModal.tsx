@@ -6,7 +6,6 @@ import {
   LogOut,
   Mail,
   RefreshCw,
-  Server,
   Smartphone,
   Ticket,
   Trash2,
@@ -87,11 +86,6 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   const [bindSuccess, setBindSuccess] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Server URL advanced config
-  const [showAdvancedServer, setShowAdvancedServer] = useState(false);
-  const [serverUrlInput, setServerUrlInput] = useState(status?.apiBase ?? 'https://api.xiangqix.com');
-  const [savingServer, setSavingServer] = useState(false);
-
   // Redeem code input
   const [showRedeem, setShowRedeem] = useState(false);
   const [redeemInput, setRedeemInput] = useState('');
@@ -103,12 +97,6 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     void cloud.refreshMeta();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (status?.apiBase) {
-      setServerUrlInput(status.apiBase);
-    }
-  }, [status?.apiBase]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -258,19 +246,6 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
       setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
       setBinding(false);
-    }
-  };
-
-  const handleSaveServerUrl = async () => {
-    setSavingServer(true);
-    setLocalError(null);
-    try {
-      await cloud.setApiBase(serverUrlInput);
-      setShowAdvancedServer(false);
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingServer(false);
     }
   };
 
@@ -727,35 +702,6 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
           </>
         )}
 
-        <div className="pt-1 border-t xq-border">
-          <button
-            type="button"
-            onClick={() => setShowAdvancedServer((v) => !v)}
-            className="text-[11px] xq-text-muted hover:underline flex items-center gap-1 cursor-pointer"
-          >
-            <Server className="w-3 h-3" />
-            <span>高级：服务器地址（{status?.apiBase ?? 'https://api.xiangqix.com'}）</span>
-          </button>
-          {showAdvancedServer && (
-            <div className="mt-2 flex items-center gap-2">
-              <input
-                type="url"
-                value={serverUrlInput}
-                onChange={(e) => setServerUrlInput(e.target.value)}
-                placeholder="https://api.xiangqix.com"
-                className="flex-1 px-2.5 py-1 rounded border xq-border bg-transparent text-xs font-mono-tabular xq-text-primary outline-none"
-              />
-              <button
-                type="button"
-                disabled={savingServer}
-                onClick={() => void handleSaveServerUrl()}
-                className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer disabled:opacity-50"
-              >
-                {savingServer ? '保存中…' : '保存'}
-              </button>
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

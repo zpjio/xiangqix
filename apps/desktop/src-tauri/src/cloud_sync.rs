@@ -27,7 +27,6 @@ const KEYRING_SERVICE: &str = "com.xiangqix.desktop";
 const KEYRING_ACCOUNT: &str = "cloud_tokens_v1";
 const TOKEN_FALLBACK_FILE: &str = "cloud_tokens.json";
 
-const META_API_BASE: &str = "cloud.api_base";
 const META_CURSOR: &str = "cloud.cursor";
 const META_USER_ID: &str = "cloud.user_id";
 const META_USER_JSON: &str = "cloud.user_json";
@@ -166,27 +165,6 @@ fn default_device_name() -> String {
     "XiangqiX 桌面端".to_string()
 }
 
-fn normalize_api_base(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_CLOUD_API_BASE.to_string());
-    }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("服务器地址必须以 https:// 或 http:// 开头".to_string());
-    }
-    if trimmed.len() <= 8 {
-        return Err("服务器地址格式无效".to_string());
-    }
-    let authority = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or("");
-    if authority.contains('@') {
-        return Err("服务器地址不能包含用户名或密码".to_string());
-    }
-    Ok(trimmed.to_string())
-}
-
 fn percent_encode_url_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
@@ -309,20 +287,8 @@ impl TokenVault {
     }
 }
 
-fn load_api_base(app: &AppHandle, games_state: &GamesState) -> Result<String, String> {
-    let saved = with_db(app, games_state, |db| db.get_sync_meta(META_API_BASE))?;
-    if let Some(raw) = saved {
-        let clean = raw.trim();
-        if !clean.is_empty() {
-            return normalize_api_base(clean);
-        }
-    }
-    if let Ok(env_url) = std::env::var("XIANGQIX_CLOUD_API_BASE") {
-        let clean = env_url.trim();
-        if !clean.is_empty() {
-            return normalize_api_base(clean);
-        }
-    }
+/// Cloud API base is fixed at build time — no per-user override, no env override.
+fn load_api_base(_app: &AppHandle, _games_state: &GamesState) -> Result<String, String> {
     Ok(DEFAULT_CLOUD_API_BASE.to_string())
 }
 
@@ -839,30 +805,6 @@ pub async fn cloud_get_status(
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        build_status_snapshot(&app, &games_state, &cloud_state)
-    })
-    .await
-    .map_err(|e| format!("任务执行失败：{e}"))?
-}
-
-#[tauri::command]
-pub async fn cloud_set_api_base(
-    app: AppHandle,
-    games: State<'_, GamesState>,
-    cloud: State<'_, CloudSyncState>,
-    api_base: String,
-) -> Result<CloudAccountStatusDto, String> {
-    let games_state = games.inner().clone();
-    let cloud_state = cloud.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let normalized = normalize_api_base(&api_base)?;
-        with_db(&app, &games_state, |db| {
-            db.set_sync_meta(META_API_BASE, &normalized)
-        })?;
-        if let Ok(mut rt) = cloud_state.runtime.lock() {
-            rt.server_meta = None;
-            rt.last_error = None;
-        }
         build_status_snapshot(&app, &games_state, &cloud_state)
     })
     .await
@@ -1606,18 +1548,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_api_base_accepts_default_http_https_and_rejects_bad() {
-        assert_eq!(normalize_api_base("").unwrap(), DEFAULT_CLOUD_API_BASE);
+    fn api_base_is_fixed_to_default() {
         assert_eq!(
-            normalize_api_base("  https://api.xiangqix.com/  ").unwrap(),
+            DEFAULT_CLOUD_API_BASE,
             "https://api.xiangqix.com"
         );
-        assert_eq!(
-            normalize_api_base("http://39.96.162.151/").unwrap(),
-            "http://39.96.162.151"
-        );
-        assert!(normalize_api_base("ftp://example.com").is_err());
-        assert!(normalize_api_base("https://").is_err());
     }
 
     #[test]
@@ -1678,11 +1613,6 @@ mod tests {
         assert!(normalize_and_validate_email("no-at").is_err());
         assert!(normalize_otp_code("123456").is_ok());
         assert!(normalize_otp_code("12ab56").is_err());
-    }
-
-    #[test]
-    fn normalize_api_base_rejects_embedded_credentials() {
-        assert!(normalize_api_base("https://user:pass@api.xiangqix.com").is_err());
     }
 
     #[test]

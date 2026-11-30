@@ -264,8 +264,6 @@ impl StorageDb {
 
     /// Resets cloud sync cursors & server versions while keeping all local library data intact.
     ///
-    /// Preserves `cloud.api_base` so a custom gateway survives account switches /
-    /// sync-state resets (everything else under `cloud_%` is wiped).
     /// When `mark_dirty` is true (merge into new account), local entities are
     /// flagged for push; when false (keep offline), versions detach but stay clean.
     pub fn cloud_clear_sync_state(&self) -> Result<(), String> {
@@ -278,14 +276,10 @@ impl StorageDb {
     /// `mark_dirty = false` → keep-offline path (pull new cloud data only).
     pub fn cloud_prepare_account_switch(&self, mark_dirty: bool) -> Result<(), String> {
         self.with_savepoint("sp_cloud_prepare_account_switch", || {
-            let api_base = self.get_sync_meta("cloud.api_base")?;
             let last_linked = self.get_sync_meta("cloud.last_linked_user_id")?;
             self.conn
                 .execute("DELETE FROM sync_meta WHERE key LIKE 'cloud_%'", [])
                 .map_err(|e| e.to_string())?;
-            if let Some(base) = api_base.filter(|v| !v.trim().is_empty()) {
-                self.set_sync_meta("cloud.api_base", &base)?;
-            }
             // Preserve across prepare; persist_auth_session overwrites with the new uid.
             if let Some(uid) = last_linked.filter(|v| !v.trim().is_empty()) {
                 self.set_sync_meta("cloud.last_linked_user_id", &uid)?;

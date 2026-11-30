@@ -13,7 +13,6 @@ import {
   cloudRedeemCode,
   cloudRefreshEntitlements,
   cloudRevokeDevice,
-  cloudSetApiBase,
   cloudSyncNow,
   isCloudDesktopRuntime,
   type AccountLinkStrategy,
@@ -328,16 +327,6 @@ export function useCloudSyncController({
     [onStatusMessage, refreshStatus],
   );
 
-  const setApiBase = useCallback(
-    async (apiBase: string) => {
-      setError(null);
-      const next = await cloudSetApiBase(apiBase);
-      setStatus(next);
-      await refreshMeta();
-    },
-    [refreshMeta],
-  );
-
   const dismissNudge = useCallback((permanent: boolean) => {
     setNudgeDismissed(true);
     try {
@@ -383,7 +372,6 @@ export function useCloudSyncController({
     revokeDevice,
     redeemCode,
     logout,
-    setApiBase,
     clearError: () => setError(null),
   };
 }

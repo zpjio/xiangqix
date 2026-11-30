@@ -145,10 +145,6 @@ export async function cloudGetStatus(): Promise<CloudAccountStatus | null> {
   return await invoke<CloudAccountStatus>('cloud_get_status');
 }
 
-export async function cloudSetApiBase(apiBase: string): Promise<CloudAccountStatus> {
-  return await invoke<CloudAccountStatus>('cloud_set_api_base', { apiBase });
-}
-
 export async function cloudFetchMeta(): Promise<CloudServerMeta> {
   return await invoke<CloudServerMeta>('cloud_fetch_meta');
 }
