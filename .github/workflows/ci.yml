@@ -228,10 +228,66 @@ jobs:
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: configure apple signing & notarization
+        # Optional. Set APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD to sign;
+        # set APPLE_API_ISSUER + APPLE_API_KEY + APPLE_API_KEY_P8 (base64 .p8) to notarize,
+        # or APPLE_ID + APPLE_PASSWORD (app-specific password) as the fallback.
+        # When unset, the build stays unsigned and the rest of the job is unchanged.
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'xiangqix-ci' }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            echo "::notice title=macOS signing::Apple 签名 Secrets 未配置，本次构建为未签名 DMG（不可官网直装）"
+            exit 0
+          fi
+          CERT_P12="$RUNNER_TEMP/xq-apple-cert.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/xq-signing.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -t 3600 -u "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_P12" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          EXISTING=$(security list-keychains -d user | sed 's/^[[:space:]]*//;s/"//g' | tr '\n' ' ')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING
+          security default-keychain -s "$KEYCHAIN_PATH"
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep 'Developer ID Application' | head -1 | awk -F'"' '{print $2}')
+          if [ -z "${IDENTITY:-}" ]; then
+            echo "::error::证书中没有 Developer ID Application 身份，请检查 APPLE_CERTIFICATE"
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "::add-mask::$IDENTITY"
+          rm -f "$CERT_P12"
+          echo "signing identity imported"
+
+          if [ -n "${APPLE_API_KEY_P8:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY:-}" ]; then
+            P8_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$P8_PATH"
+            chmod 600 "$P8_PATH"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER" >> "$GITHUB_ENV"
+            echo "APPLE_API_KEY=$APPLE_API_KEY" >> "$GITHUB_ENV"
+            echo "APPLE_API_KEY_PATH=$P8_PATH" >> "$GITHUB_ENV"
+            echo "notarization via App Store Connect API key configured"
+          elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ]; then
+            echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
+            echo "APPLE_PASSWORD=$APPLE_PASSWORD" >> "$GITHUB_ENV"
+            echo "notarization via Apple ID app-specific password configured"
+          else
+            echo "::warning::公证凭据未配置；DMG 会签名但未公证，Gatekeeper 仍会拦截"
+          fi
       - name: tauri build (dmg)
         working-directory: xiangqix/apps/desktop
-        # Optional signing/notarization secrets: APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
-        # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID.
+        # Env for signing/notarization is exported by the step above via GITHUB_ENV.
+        # Tauri 2 signs and notarizes automatically when those variables are present.
         run: npm run tauri build
       - name: upload macos dmg
         uses: actions/upload-artifact@v4

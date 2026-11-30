@@ -51,7 +51,36 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ## macOS
 
-- CI `desktop-macos` / 本机：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）；签名与公证可在 CI 中配置 `APPLE_CERTIFICATE` / `APPLE_ID` 等 Secrets。
+- CI `desktop-macos` / 本机：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）。
+- 官网直装的 DMG **必须签名 + 公证 + staple**,否则 macOS 15+ 的 Gatekeeper 会直接拦截(不是「右键打开」能绕过的)。仓库里的 `desktop-macos` job 已接好这条链路：**Secrets 配齐则自动签名公证,没配则退化为未签名 DMG**,其余 job 不受影响。
+
+### 一次性凭证配置
+
+在本机(需 `gh` 已登录账号且有 repo 权限)运行:
+
+```bash
+./scripts/setup-macos-signing.sh
+```
+
+脚本会引导你在 Apple Developer 生成 **Developer ID Application** 证书(只有 Account Holder 能创建)与 **App Store Connect API Key**,把 `.p12` 与 `.p8` 导出成 base64,并通过 `gh secret set` 写入以下 Secrets:
+
+| Secret | 说明 |
+|--------|------|
+| `APPLE_CERTIFICATE` | Developer ID Application 证书 `.p12` 的 base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | 上面 `.p12` 的导出密码 |
+| `KEYCHAIN_PASSWORD` | CI 临时 keychain 密码(可选,默认 `xiangqix-ci`) |
+| `APPLE_API_ISSUER` | App Store Connect 的 Issuer ID |
+| `APPLE_API_KEY` | API Key 的 Key ID |
+| `APPLE_API_KEY_P8` | 下载的 `.p8` 私钥的 base64 |
+
+旧方式(Apple ID + 应用专用密码)仍作为回退:若未设 `APPLE_API_*`,可改用 `APPLE_ID` + `APPLE_PASSWORD`(须是 app-specific password,不是登录密码)。脚本生成的 `.p12`/`.p8` 中间文件在运行结束时删除,私钥只以加密 Secret 形式留在仓库。
+
+### CI 流程
+
+`desktop-macos` 的 `configure apple signing & notarization` 步骤会:解码证书 → 建临时 keychain → 导入并提取 Developer ID 身份 → 恢复 `.p8` → 注入环境变量。随后 `npm run tauri build` 由 Tauri 2 自动完成签名、公证与 staple。产物在 `bundle/dmg/`,可用 `xcrun stapler validate <dmg>` 验证票证。
+
+本机发版:证书装进 login 钥匙串后直接 `./scripts/build-desktop.sh`,Tauri 会用 `security find-identity` 找到的身份签名;可用 `spctl -a -vvv -t install <app>` 与 `xcrun stapler validate` 验证。
+
 
 ## Release 清单
 
