@@ -1,0 +1,486 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Crown,
+  ExternalLink,
+  Loader2,
+  QrCode,
+  Sparkles,
+} from 'lucide-react';
+import { openExternalUrl } from '../../appBridge';
+import {
+  cloudBillingCreateOrder,
+  cloudBillingFetchQrcode,
+  cloudBillingGetOrder,
+  cloudBillingListSkus,
+  cloudBillingMarkPaid,
+  type CloudBillingChannel,
+  type CloudBillingOrder,
+  type CloudBillingSku,
+} from '../../cloudBridge';
+
+export interface MembershipUpgradePanelProps {
+  currentPlanCode?: string;
+  onBack: () => void;
+  onPaidSuccess: () => Promise<void> | void;
+}
+
+function formatYuan(cents: number): string {
+  const yuan = cents / 100;
+  return Number.isInteger(yuan) ? String(yuan) : yuan.toFixed(2);
+}
+
+function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
+  currentPlanCode,
+  onBack,
+  onPaidSuccess,
+}) => {
+  const [skus, setSkus] = useState<CloudBillingSku[]>([]);
+  const [loadingSkus, setLoadingSkus] = useState(true);
+  const [selectedSku, setSelectedSku] = useState<string>('pro_yearly');
+  const [channel, setChannel] = useState<CloudBillingChannel>('alipay');
+  const [creating, setCreating] = useState(false);
+  const [order, setOrder] = useState<CloudBillingOrder | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [loadingQr, setLoadingQr] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [markingPaid, setMarkingPaid] = useState(false);
+  const [markCooldown, setMarkCooldown] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setLoadingSkus(true);
+    setError(null);
+    cloudBillingListSkus()
+      .then((res) => {
+        if (!alive) return;
+        setSkus(res.skus);
+        const rec = res.skus.find((s) => s.recommended) ?? res.skus[0];
+        if (rec) setSelectedSku(rec.code);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (alive) setLoadingSkus(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (markCooldown <= 0) return;
+    const t = window.setTimeout(() => setMarkCooldown((v) => Math.max(0, v - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [markCooldown]);
+
+  useEffect(() => {
+    if (!order) {
+      setSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      setSecondsLeft(Math.max(0, Math.floor((order.expiresAt - Date.now()) / 1000)));
+    };
+    tick();
+    const t = window.setInterval(tick, 1000);
+    return () => window.clearInterval(t);
+  }, [order?.orderId, order?.expiresAt]);
+
+  // Poll order status every 3s while pending or awaiting_approval.
+  useEffect(() => {
+    if (!order) return;
+    if (order.status !== 'pending' && order.status !== 'awaiting_approval') return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await cloudBillingGetOrder(order.orderId);
+        setOrder(next);
+        if (next.status === 'paid') {
+          await onPaidSuccess();
+        }
+      } catch {
+        // Ignore transient network hiccups while polling.
+      }
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [order, onPaidSuccess]);
+
+  const handleCreateOrder = async () => {
+    if (!selectedSku || creating) return;
+    setCreating(true);
+    setError(null);
+    setNotice(null);
+    setQrDataUrl(null);
+    try {
+      const created = await cloudBillingCreateOrder(selectedSku, channel);
+      setOrder(created);
+      setLoadingQr(true);
+      try {
+        const dataUrl = await cloudBillingFetchQrcode(channel);
+        setQrDataUrl(dataUrl);
+      } catch (qrErr) {
+        setError(
+          qrErr instanceof Error
+            ? `${qrErr.message}（可点击下方在浏览器打开收银台）`
+            : '收款码加载失败，请点击下方在浏览器打开收银台',
+        );
+      } finally {
+        setLoadingQr(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCopyRemark = async () => {
+    if (!order?.remarkCode) return;
+    try {
+      await navigator.clipboard.writeText(order.remarkCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      setNotice(`请手动复制付款口令：${order.remarkCode}`);
+    }
+  };
+
+  const handleMarkPaid = async () => {
+    if (!order || markingPaid || markCooldown > 0) return;
+    setMarkingPaid(true);
+    setError(null);
+    try {
+      const res = await cloudBillingMarkPaid(order.orderId);
+      setNotice(res.message);
+      setMarkCooldown(60);
+      setOrder((prev) => (prev ? { ...prev, status: res.status } : prev));
+      if (res.status === 'paid') {
+        await onPaidSuccess();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMarkingPaid(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={onBack}
+          className="text-xs xq-text-muted hover:xq-text-primary flex items-center gap-1 cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>返回账号概览</span>
+        </button>
+        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--xq-accent-gold)]">
+          <Crown className="w-3.5 h-3.5" />
+          <span>桌面端 · 移动端双端通用</span>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-2.5 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-400">
+          {error}
+        </div>
+      )}
+
+      {order?.status === 'paid' ? (
+        <div className="p-6 rounded-xl border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-center space-y-3">
+          <CheckCircle2 className="w-10 h-10 text-[var(--xq-accent-jade)] mx-auto" />
+          <div className="text-base font-semibold xq-text-primary">象棋X Pro 已生效</div>
+          <div className="text-xs xq-text-secondary">
+            已为您开通「{order.skuName}」，桌面端与移动端权益已自动同步，续费时长自动顺延叠加。
+          </div>
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-4 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
+          >
+            返回查看最新权益
+          </button>
+        </div>
+      ) : order?.status === 'expired' || order?.status === 'rejected' ? (
+        <div className="p-6 rounded-xl border border-amber-500/35 bg-amber-500/10 text-center space-y-3">
+          <div className="text-sm font-semibold xq-text-primary">
+            {order.status === 'rejected' ? '订单核销未通过（已驳回）' : '订单已超时关闭'}
+          </div>
+          <div className="text-xs xq-text-secondary leading-relaxed">
+            {order.status === 'rejected'
+              ? '如您已完成转账，请联系客服核对 6 位口令或重新发起订单。'
+              : '收款单有效期已过，请重新生成收款码与新的 6 位口令。'}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setOrder(null);
+              setQrDataUrl(null);
+              setNotice(null);
+              setError(null);
+            }}
+            className="px-4 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
+          >
+            重新选择套餐并下单
+          </button>
+        </div>
+      ) : order ? (
+        <div className="p-4 rounded-xl border xq-border xq-elevated space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b xq-border">
+            <div>
+              <div className="text-sm font-semibold xq-text-primary">
+                {order.skuName} ·{' '}
+                <span className="text-[var(--xq-accent-gold)]">¥{order.amountYuan}</span>
+              </div>
+              <div className="text-[0.7rem] xq-text-muted">
+                订单号：{order.outTradeNo} · 渠道：
+                {order.channel === 'alipay' ? '支付宝' : '微信支付'}
+                {secondsLeft > 0 ? ` · 剩余 ${formatCountdown(secondsLeft)}` : ''}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setOrder(null);
+                setQrDataUrl(null);
+                setNotice(null);
+                setError(null);
+              }}
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+            >
+              更换套餐/渠道
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div className="flex flex-col items-center justify-center p-3 rounded-xl bg-white">
+              {loadingQr ? (
+                <div className="w-44 h-44 flex items-center justify-center text-xs text-neutral-500">
+                  <Loader2 className="w-5 h-5 animate-spin mr-1.5" />
+                  正在加载收款码…
+                </div>
+              ) : qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={order.channel === 'alipay' ? '支付宝收款码' : '微信收款码'}
+                  className="w-44 h-44 object-contain"
+                />
+              ) : (
+                <div className="w-44 h-44 flex flex-col items-center justify-center text-xs text-neutral-500 gap-2 text-center px-2">
+                  <QrCode className="w-8 h-8 opacity-40" />
+                  <span>收款码未加载，请使用下方浏览器收银台</span>
+                </div>
+              )}
+              <div className="mt-1.5 text-[0.7rem] text-neutral-600 font-medium">
+                请使用{order.channel === 'alipay' ? '支付宝' : '微信'}扫码支付 ¥{order.amountYuan}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="p-3 rounded-lg border xq-border bg-black/15 space-y-1.5">
+                <div className="text-[0.7rem] xq-text-muted">转账时请务必备注以下 6 位口令：</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xl font-bold tracking-widest text-[var(--xq-accent-gold)]">
+                    {order.remarkCode || '------'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRemark()}
+                    className="px-2.5 py-1 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>复制口令</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <ol className="text-xs xq-text-secondary space-y-1 list-decimal list-inside leading-relaxed">
+                <li>手机扫码按原价转账 ¥{order.amountYuan}</li>
+                <li>转账备注填写上方 6 位数字口令</li>
+                <li>点击下方「我已支付」，核销后本页自动生效</li>
+              </ol>
+
+              <button
+                type="button"
+                disabled={markingPaid || markCooldown > 0}
+                onClick={() => void handleMarkPaid()}
+                className="w-full py-2 rounded-lg xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {markingPaid ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>正在通知核销…</span>
+                  </>
+                ) : markCooldown > 0 ? (
+                  <span>已通知核销，等待确认中（{markCooldown}s）</span>
+                ) : (
+                  <span>我已支付，通知站长核销</span>
+                )}
+              </button>
+
+              {notice && (
+                <div className="text-[0.72rem] text-[var(--xq-accent-jade)] leading-relaxed">
+                  {notice}
+                </div>
+              )}
+
+              {order.status === 'awaiting_approval' && (
+                <div className="text-[0.7rem] xq-text-muted flex items-center gap-1.5">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>正在自动检测核销状态，确认后 3 秒内自动解锁…</span>
+                </div>
+              )}
+
+              {order.cashierUrl && (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(order.cashierUrl!)}
+                  className="text-[0.7rem] xq-text-muted hover:xq-text-primary flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>二维码异常？在浏览器中打开收银台</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="p-3 rounded-xl border xq-border xq-elevated text-xs xq-text-secondary leading-relaxed space-y-1">
+            <div className="font-medium xq-text-primary flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+              <span>象棋X Pro 会员权益（当前方案：{currentPlanCode || 'free'}）</span>
+            </div>
+            <div>
+              • <strong>5,000 局</strong>云同步棋谱 + <strong>5 台设备</strong>同时登录 + 30 天云端快照
+            </div>
+            <div>• 桌面端整局引擎复盘报告同步至手机端 + Pro 精选谱库频道 + 每日 100 次 AI 识谱</div>
+            <div className="text-[var(--xq-accent-gold)]">
+              • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」模式
+            </div>
+          </div>
+
+          {loadingSkus ? (
+            <div className="py-8 text-center text-xs xq-text-muted flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>正在加载会员方案…</span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {skus.map((sku) => {
+                const active = selectedSku === sku.code;
+                return (
+                  <button
+                    key={sku.code}
+                    type="button"
+                    onClick={() => setSelectedSku(sku.code)}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer relative ${
+                      active
+                        ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+                        : 'xq-border xq-elevated hover:border-[var(--xq-accent-gold)]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold xq-text-primary">{sku.name}</span>
+                      {sku.badge && (
+                        <span className="px-1.5 py-0.5 rounded text-[0.65rem] font-medium bg-[var(--xq-accent-gold)]/20 text-[var(--xq-accent-gold)]">
+                          {sku.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex items-baseline gap-1.5">
+                      <span className="text-xl font-bold text-[var(--xq-accent-gold)]">
+                        ¥{formatYuan(sku.priceCents)}
+                      </span>
+                      {sku.originalPriceCents && sku.originalPriceCents > sku.priceCents && (
+                        <span className="text-xs line-through xq-text-muted">
+                          ¥{formatYuan(sku.originalPriceCents)}
+                        </span>
+                      )}
+                      <span className="text-[0.7rem] xq-text-muted ml-auto">
+                        {sku.durationDays ? `${sku.durationDays} 天` : '永久有效'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 text-[0.7rem] xq-text-muted leading-snug">
+                      {sku.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="xq-text-muted">支付方式：</span>
+              <button
+                type="button"
+                onClick={() => setChannel('alipay')}
+                className={`px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                  channel === 'alipay' ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                支付宝
+              </button>
+              <button
+                type="button"
+                onClick={() => setChannel('wechat')}
+                className={`px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                  channel === 'wechat' ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                微信支付
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingSkus || creating || !selectedSku}
+              onClick={() => void handleCreateOrder()}
+              className="px-4 py-2 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {creating ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>正在生成收款码…</span>
+                </>
+              ) : (
+                <>
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>立即扫码开通 / 续费</span>
+                </>
+              )}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

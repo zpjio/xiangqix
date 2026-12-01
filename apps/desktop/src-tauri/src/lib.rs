@@ -10,11 +10,12 @@ mod model_install;
 
 use app_update::{app_check_update, app_get_version, app_open_url, app_product_links};
 use cloud_sync::{
-    cloud_cancel_pending_auth, cloud_complete_pending_auth, cloud_download_content_pack,
-    cloud_email_bind, cloud_email_send, cloud_fetch_meta, cloud_get_status,
-    cloud_list_content_packs, cloud_list_devices, cloud_logout, cloud_qr_create, cloud_qr_poll,
-    cloud_redeem_code, cloud_refresh_entitlements, cloud_revoke_device, cloud_sync_now,
-    CloudSyncState,
+    cloud_billing_create_order, cloud_billing_fetch_qrcode, cloud_billing_get_order,
+    cloud_billing_list_skus, cloud_billing_mark_paid, cloud_cancel_pending_auth,
+    cloud_complete_pending_auth, cloud_download_content_pack, cloud_email_bind, cloud_email_send,
+    cloud_fetch_meta, cloud_get_status, cloud_list_content_packs, cloud_list_devices,
+    cloud_logout, cloud_qr_create, cloud_qr_poll, cloud_redeem_code, cloud_refresh_entitlements,
+    cloud_revoke_device, cloud_sync_now, CloudSyncState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream, engine_get_config,
@@ -232,6 +233,11 @@ pub fn run() {
             cloud_list_devices,
             cloud_revoke_device,
             cloud_redeem_code,
+            cloud_billing_list_skus,
+            cloud_billing_create_order,
+            cloud_billing_mark_paid,
+            cloud_billing_get_order,
+            cloud_billing_fetch_qrcode,
             cloud_logout,
             cloud_list_content_packs,
             cloud_download_content_pack,

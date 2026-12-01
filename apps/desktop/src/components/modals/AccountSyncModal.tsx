@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
+  Crown,
   Laptop,
   LogOut,
   Mail,
@@ -16,6 +17,7 @@ import type { CloudSyncController } from '../../hooks/useCloudSyncController';
 import type { CloudQrTicket } from '../../cloudBridge';
 import { PRIVACY_URL, TERMS_URL } from '../../productLinks';
 import { AccountSwitchConfirmPanel } from './AccountSwitchConfirmPanel';
+import { MembershipUpgradePanel } from './MembershipUpgradePanel';
 
 export interface AccountSyncModalProps {
   cloud: CloudSyncController;
@@ -91,6 +93,8 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   const [redeemInput, setRedeemInput] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
+  // Inline QR membership upgrade / renewal view
+  const [showUpgrade, setShowUpgrade] = useState(false);
 
   useEffect(() => {
     void cloud.refreshAccountDetails();
@@ -314,6 +318,15 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
         )}
 
         {signedIn && status?.user ? (
+          showUpgrade ? (
+            <MembershipUpgradePanel
+              currentPlanCode={status.entitlements?.planName || status.entitlements?.planCode}
+              onBack={() => setShowUpgrade(false)}
+              onPaidSuccess={async () => {
+                await cloud.refreshAccountDetails();
+              }}
+            />
+          ) : (
           <>
             <section className="p-4 rounded-xl border xq-border xq-elevated flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -538,16 +551,32 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
             </section>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              {(meta?.features.redeemUiEnabled ?? true) && (
-                <button
-                  type="button"
-                  onClick={() => setShowRedeem((v) => !v)}
-                  className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Ticket className="w-3.5 h-3.5 opacity-80" />
-                  <span>兑换会员码</span>
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {meta?.features.billingEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpgrade(true)}
+                    className="px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    <span>
+                      {status.entitlements?.planCode && status.entitlements.planCode !== 'free'
+                        ? '续费 / 升级 Pro'
+                        : '升级 Pro（限时5折）'}
+                    </span>
+                  </button>
+                )}
+                {(meta?.features.redeemUiEnabled ?? true) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRedeem((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Ticket className="w-3.5 h-3.5 opacity-80" />
+                    <span>兑换会员码</span>
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
@@ -586,6 +615,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               <div className="text-xs text-[var(--xq-accent-jade)]">{redeemSuccess}</div>
             )}
           </>
+          )
         ) : awaitingAccountChoice && pendingAccountChoice ? (
           <AccountSwitchConfirmPanel
             choice={pendingAccountChoice}

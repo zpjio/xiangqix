@@ -26,16 +26,10 @@ impl LinkAccess {
     };
 }
 
-/// Pure gate: signed-in → observe; non-`free` plan → autoplay.
-pub fn evaluate(signed_in: bool, plan_code: Option<&str>) -> LinkAccess {
+/// Pure gate: signed-in → observe; yearly/lifetime entitlement (`link_auto_play`) → autoplay.
+pub fn evaluate(signed_in: bool, link_auto_play: bool) -> LinkAccess {
     let can_observe = signed_in;
-    let can_autoplay = signed_in
-        && plan_code
-            .map(|code| {
-                let trimmed = code.trim();
-                !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("free")
-            })
-            .unwrap_or(false);
+    let can_autoplay = signed_in && link_auto_play;
     LinkAccess {
         can_observe,
         can_autoplay,
@@ -43,8 +37,8 @@ pub fn evaluate(signed_in: bool, plan_code: Option<&str>) -> LinkAccess {
 }
 
 pub fn from_cloud(app: &AppHandle, games: &GamesState, cloud: &CloudSyncState) -> LinkAccess {
-    let (signed_in, plan_code) = cloud_sync::peek_link_credentials(app, games, cloud);
-    evaluate(signed_in, plan_code.as_deref())
+    let (signed_in, link_auto_play) = cloud_sync::peek_link_credentials(app, games, cloud);
+    evaluate(signed_in, link_auto_play)
 }
 
 pub fn deny_observe_msg() -> &'static str {
@@ -52,7 +46,7 @@ pub fn deny_observe_msg() -> &'static str {
 }
 
 pub fn deny_autoplay_msg() -> &'static str {
-    "自动走棋为付费会员功能，请登录并升级会员后启用"
+    "连线自动下棋仅对 Pro 年卡 / 终身版开放，请登录并升级年卡后启用"
 }
 
 /// Clamp config mode according to access (Assist→Observe always via validate).
@@ -96,44 +90,37 @@ mod tests {
 
     #[test]
     fn unsigned_cannot_use_link() {
-        let a = evaluate(false, None);
+        let a = evaluate(false, false);
         assert!(!a.can_observe);
         assert!(!a.can_autoplay);
-        let a = evaluate(false, Some("member"));
+        let a = evaluate(false, true);
         assert!(!a.can_observe);
         assert!(!a.can_autoplay);
     }
 
     #[test]
-    fn free_can_observe_only() {
-        let a = evaluate(true, Some("free"));
-        assert!(a.can_observe);
-        assert!(!a.can_autoplay);
-        let a = evaluate(true, None);
+    fn free_or_monthly_can_observe_only() {
+        let a = evaluate(true, false);
         assert!(a.can_observe);
         assert!(!a.can_autoplay);
     }
 
     #[test]
-    fn paid_can_autoplay() {
-        let a = evaluate(true, Some("member"));
+    fn yearly_or_lifetime_can_autoplay() {
+        let a = evaluate(true, true);
         assert!(a.can_observe);
         assert!(a.can_autoplay);
-        let a = evaluate(true, Some("pro"));
-        assert!(a.can_autoplay);
-        let a = evaluate(true, Some("FREE"));
-        assert!(!a.can_autoplay);
     }
 
     #[test]
     fn clamp_strips_autoplay_without_access() {
         let mut cfg = LinkConfig::default();
         cfg.mode = LinkMode::AutoPlay;
-        clamp_config_mode(&mut cfg, evaluate(true, Some("free")));
+        clamp_config_mode(&mut cfg, evaluate(true, false));
         assert_eq!(cfg.mode, LinkMode::Observe);
 
         cfg.mode = LinkMode::Assist;
-        clamp_config_mode(&mut cfg, evaluate(true, Some("member")));
+        clamp_config_mode(&mut cfg, evaluate(true, true));
         assert_eq!(cfg.mode, LinkMode::Observe);
     }
 }

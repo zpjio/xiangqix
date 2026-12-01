@@ -110,7 +110,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
       label: '自动走棋',
       desc: '需指定我方、风险确认并前台走子',
       locked: !canLinkAutoPlay,
-      lockHint: canLinkObserve ? '付费会员可用' : '登录并升级会员后可用',
+      lockHint: canLinkObserve ? 'Pro 年卡 / 终身版可用' : '登录并升级 Pro 年卡后可用',
     },
   ];
 

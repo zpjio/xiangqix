@@ -675,6 +675,9 @@ pub struct PlanFeaturesDto {
     pub cloud_book_channel: String,
     pub vision_daily: u32,
     pub snapshot_days: u32,
+    /// Unlocks desktop Link automatic move execution (`auto_play`); yearly & lifetime tiers only.
+    #[serde(default)]
+    pub link_auto_play: bool,
 }
 
 /// Current usage counters against plan limits.
@@ -736,6 +739,182 @@ pub struct MetaFeatureFlags {
     pub cloud_books_enabled: bool,
     pub vision_enabled: bool,
     pub login_nudges_enabled: bool,
+    /// Enables self-service QR billing/renewal endpoints & UI (never shown inside WeChat Mini Program).
+    #[serde(default)]
+    pub billing_enabled: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Billing / QR Renewal DTOs (DoloPay & pluggable gateways)
+// ---------------------------------------------------------------------------
+
+/// Supported personal QR / payment channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BillingChannel {
+    Alipay,
+    Wechat,
+}
+
+impl BillingChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Alipay => "alipay",
+            Self::Wechat => "wechat",
+        }
+    }
+}
+
+impl fmt::Display for BillingChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for BillingChannel {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "alipay" => Ok(Self::Alipay),
+            "wechat" => Ok(Self::Wechat),
+            other => Err(format!("unknown billing channel: {other}")),
+        }
+    }
+}
+
+/// Lifecycle state of a billing order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BillingOrderStatus {
+    Pending,
+    AwaitingApproval,
+    Paid,
+    Expired,
+    Rejected,
+    Refunded,
+}
+
+impl BillingOrderStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Paid => "paid",
+            Self::Expired => "expired",
+            Self::Rejected => "rejected",
+            Self::Refunded => "refunded",
+        }
+    }
+}
+
+impl FromStr for BillingOrderStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "pending" => Ok(Self::Pending),
+            "awaiting_approval" => Ok(Self::AwaitingApproval),
+            "paid" => Ok(Self::Paid),
+            "expired" => Ok(Self::Expired),
+            "rejected" => Ok(Self::Rejected),
+            "refunded" => Ok(Self::Refunded),
+            other => Err(format!("unknown billing order status: {other}")),
+        }
+    }
+}
+
+/// Purchasable membership SKU returned by `GET /v1/billing/skus`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SkuDto {
+    pub code: String,
+    pub name: String,
+    pub description: String,
+    pub plan_code: String,
+    /// `None` means lifetime entitlement (`ends_at IS NULL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_days: Option<i32>,
+    pub price_cents: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_price_cents: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub includes_link_auto_play: bool,
+}
+
+/// Catalog response for `GET /v1/billing/skus`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BillingSkusResponse {
+    pub skus: Vec<SkuDto>,
+    pub channels: Vec<BillingChannel>,
+}
+
+/// Request body for `POST /v1/billing/orders`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateOrderRequest {
+    pub sku_code: String,
+    pub channel: BillingChannel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_url: Option<String>,
+}
+
+/// Order snapshot returned by `POST /v1/billing/orders` and `GET /v1/billing/orders/{order_id}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BillingOrderDto {
+    pub order_id: Uuid,
+    pub out_trade_no: String,
+    pub sku_code: String,
+    pub sku_name: String,
+    pub plan_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_days: Option<i32>,
+    pub amount_cents: i32,
+    pub amount_yuan: String,
+    pub channel: BillingChannel,
+    pub status: BillingOrderStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark_code: Option<String>,
+    /// Server-proxied personal QR code image path (e.g. `/v1/billing/qrcode/alipay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_image_url: Option<String>,
+    /// Fallback external DoloPay cashier URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cashier_url: Option<String>,
+    pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_at: Option<i64>,
+    pub created_at: i64,
+}
+
+/// Response for `POST /v1/billing/orders/{order_id}/mark-paid`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MarkPaidResponse {
+    pub order_id: Uuid,
+    pub status: BillingOrderStatus,
+    pub message: String,
+}
+
+/// Response for `GET /v1/billing/orders`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BillingOrdersListResponse {
+    pub orders: Vec<BillingOrderDto>,
 }
 
 /// Minimum supported client version per platform.

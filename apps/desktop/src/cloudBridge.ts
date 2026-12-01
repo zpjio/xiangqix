@@ -20,6 +20,7 @@ export interface CloudPlanFeatures {
   cloudBookChannel: string;
   visionDaily: number;
   snapshotDays: number;
+  linkAutoPlay?: boolean;
 }
 
 export interface CloudUsage {
@@ -47,6 +48,7 @@ export interface CloudMetaFeatures {
   cloudBooksEnabled: boolean;
   visionEnabled: boolean;
   loginNudgesEnabled: boolean;
+  billingEnabled?: boolean;
 }
 
 export interface CloudServerMeta {
@@ -197,6 +199,81 @@ export async function cloudRevokeDevice(sessionId: string): Promise<void> {
 
 export async function cloudRedeemCode(code: string): Promise<CloudRedeemResult> {
   return await invoke<CloudRedeemResult>('cloud_redeem_code', { code });
+}
+
+export type CloudBillingChannel = 'alipay' | 'wechat';
+export type CloudBillingOrderStatus =
+  | 'pending'
+  | 'awaiting_approval'
+  | 'paid'
+  | 'expired'
+  | 'rejected'
+  | 'refunded';
+
+export interface CloudBillingSku {
+  code: string;
+  name: string;
+  description: string;
+  planCode: string;
+  durationDays?: number | null;
+  priceCents: number;
+  originalPriceCents?: number | null;
+  badge?: string | null;
+  recommended: boolean;
+  includesLinkAutoPlay: boolean;
+}
+
+export interface CloudBillingSkusResponse {
+  skus: CloudBillingSku[];
+  channels: CloudBillingChannel[];
+}
+
+export interface CloudBillingOrder {
+  orderId: string;
+  outTradeNo: string;
+  skuCode: string;
+  skuName: string;
+  planCode: string;
+  durationDays?: number | null;
+  amountCents: number;
+  amountYuan: string;
+  channel: CloudBillingChannel;
+  status: CloudBillingOrderStatus;
+  remarkCode?: string | null;
+  qrImageUrl?: string | null;
+  cashierUrl?: string | null;
+  expiresAt: number;
+  paidAt?: number | null;
+  createdAt: number;
+}
+
+export interface CloudMarkPaidResult {
+  orderId: string;
+  status: CloudBillingOrderStatus;
+  message: string;
+}
+
+export async function cloudBillingListSkus(): Promise<CloudBillingSkusResponse> {
+  return await invoke<CloudBillingSkusResponse>('cloud_billing_list_skus');
+}
+
+export async function cloudBillingCreateOrder(
+  skuCode: string,
+  channel: CloudBillingChannel,
+): Promise<CloudBillingOrder> {
+  return await invoke<CloudBillingOrder>('cloud_billing_create_order', { skuCode, channel });
+}
+
+export async function cloudBillingMarkPaid(orderId: string): Promise<CloudMarkPaidResult> {
+  return await invoke<CloudMarkPaidResult>('cloud_billing_mark_paid', { orderId });
+}
+
+export async function cloudBillingGetOrder(orderId: string): Promise<CloudBillingOrder> {
+  return await invoke<CloudBillingOrder>('cloud_billing_get_order', { orderId });
+}
+
+export async function cloudBillingFetchQrcode(channel: CloudBillingChannel): Promise<string> {
+  return await invoke<string>('cloud_billing_fetch_qrcode', { channel });
 }
 
 export async function cloudLogout(allDevices = false): Promise<void> {

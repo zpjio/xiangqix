@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use reqwest::blocking::Client;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -13,11 +14,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
-    AuthResponse, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
-    EntitlementsResponse, LogoutRequest, MetaResponse, MutationOp, Platform, ProblemDetails,
-    PullResponse, PushRequest, PushResponse, QrTicketCreateRequest, QrTicketCreateResponse,
-    QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair,
-    UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
+    AuthResponse, BillingChannel, BillingOrderDto, BillingOrderStatus, BillingSkusResponse,
+    CreateOrderRequest, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
+    EntitlementsResponse, LogoutRequest, MarkPaidResponse, MetaResponse, MutationOp, Platform,
+    ProblemDetails, PullResponse, PushRequest, PushResponse, QrTicketCreateRequest,
+    QrTicketCreateResponse, QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse,
+    RefreshRequest, TokenPair, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
 };
 
 use crate::games_cmd::{with_db, GamesState};
@@ -693,7 +695,7 @@ pub fn peek_link_credentials(
     app: &AppHandle,
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
-) -> (bool, Option<String>) {
+) -> (bool, bool) {
     let has_tokens = TokenVault::load(app).is_some();
     let user = with_db(app, games_state, |db| {
         let user_raw = db.get_sync_meta(META_USER_JSON)?;
@@ -702,12 +704,13 @@ pub fn peek_link_credentials(
     .ok()
     .flatten();
     let signed_in = has_tokens && user.is_some();
-    let plan_code = cloud_state
+    let link_auto_play = cloud_state
         .runtime
         .lock()
         .ok()
-        .and_then(|rt| rt.entitlements.as_ref().map(|e| e.plan_code.clone()));
-    (signed_in, plan_code)
+        .and_then(|rt| rt.entitlements.as_ref().map(|e| e.features.link_auto_play))
+        .unwrap_or(false);
+    (signed_in, link_auto_play)
 }
 
 /// Best-effort entitlements refresh for Link start; failures leave cache unchanged.
@@ -1135,6 +1138,196 @@ pub async fn cloud_redeem_code(
 }
 
 #[tauri::command]
+pub async fn cloud_billing_list_skus(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+) -> Result<BillingSkusResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let url = format!("{}/v1/billing/skus", api_base.trim_end_matches('/'));
+        let resp = cloud_state
+            .http
+            .get(&url)
+            .send()
+            .map_err(|e| format!("获取会员套餐失败：{e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("获取会员套餐失败（HTTP {}）", resp.status()));
+        }
+        resp.json::<BillingSkusResponse>()
+            .map_err(|e| format!("解析会员套餐失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_billing_create_order(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    sku_code: String,
+    channel: BillingChannel,
+) -> Result<BillingOrderDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let req = CreateOrderRequest {
+            sku_code: sku_code.trim().to_string(),
+            channel,
+            return_url: None,
+        };
+        authorized_json(ctx, Method::POST, "/v1/billing/orders", Some(&req))
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_billing_mark_paid(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    order_id: String,
+) -> Result<MarkPaidResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean = order_id.trim().to_string();
+        if clean.is_empty() {
+            return Err("订单号不能为空".to_string());
+        }
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let path = format!(
+            "/v1/billing/orders/{}/mark-paid",
+            percent_encode_url_component(&clean)
+        );
+        authorized_json::<(), MarkPaidResponse>(ctx, Method::POST, &path, None)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_billing_get_order(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
+    order_id: String,
+) -> Result<BillingOrderDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean = order_id.trim().to_string();
+        if clean.is_empty() {
+            return Err("订单号不能为空".to_string());
+        }
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let path = format!(
+            "/v1/billing/orders/{}",
+            percent_encode_url_component(&clean)
+        );
+        let order: BillingOrderDto =
+            authorized_json::<(), BillingOrderDto>(ctx, Method::GET, &path, None)?;
+        if order.status == BillingOrderStatus::Paid {
+            if let Ok(ent) = authorized_json::<(), EntitlementsResponse>(
+                ctx,
+                Method::GET,
+                "/v1/me/entitlements",
+                None,
+            ) {
+                if let Ok(mut rt) = cloud_state.runtime.lock() {
+                    rt.entitlements = Some(ent);
+                }
+            }
+            let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
+            crate::link::access::enforce_after_auth_change(&app, &link_state, access);
+        }
+        Ok(order)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+/// Fetches the proxied personal QR code image as a `data:<mime>;base64,...` URL
+/// so the Tauri WebView can render it inline without external CORS/CSP friction.
+#[tauri::command]
+pub async fn cloud_billing_fetch_qrcode(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    channel: BillingChannel,
+) -> Result<String, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let url = format!(
+            "{}/v1/billing/qrcode/{}",
+            api_base.trim_end_matches('/'),
+            channel.as_str()
+        );
+        let resp = cloud_state
+            .http
+            .get(&url)
+            .send()
+            .map_err(|e| format!("获取收款码图片失败：{e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "收款码尚未配置或加载失败（HTTP {}）",
+                resp.status()
+            ));
+        }
+        let mime = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/png")
+            .split(';')
+            .next()
+            .unwrap_or("image/png")
+            .trim()
+            .to_string();
+        let bytes = resp
+            .bytes()
+            .map_err(|e| format!("读取收款码图片失败：{e}"))?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(format!("data:{mime};base64,{b64}"))
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
 pub async fn cloud_logout(
     app: AppHandle,
     games: State<'_, GamesState>,
@@ -1549,10 +1742,7 @@ mod tests {
 
     #[test]
     fn api_base_is_fixed_to_default() {
-        assert_eq!(
-            DEFAULT_CLOUD_API_BASE,
-            "https://api.xiangqix.com"
-        );
+        assert_eq!(DEFAULT_CLOUD_API_BASE, "https://api.xiangqix.com");
     }
 
     #[test]

@@ -241,9 +241,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
     canLinkObserve: Boolean(a.cloud.status?.signedIn),
     canLinkAutoPlay: Boolean(
-      a.cloud.status?.signedIn &&
-        a.cloud.status?.entitlements?.planCode &&
-        a.cloud.status.entitlements.planCode.toLowerCase() !== 'free',
+      a.cloud.status?.signedIn && a.cloud.status?.entitlements?.features?.linkAutoPlay === true,
     ),
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
