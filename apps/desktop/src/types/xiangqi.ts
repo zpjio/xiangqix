@@ -198,6 +198,7 @@ export type ActiveModalId =
   | 'link'
   | 'game-info'
   | 'account'
+  | 'inbox'
   | 'help'
   | 'settings';
 

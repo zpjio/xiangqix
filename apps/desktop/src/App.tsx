@@ -22,6 +22,7 @@ import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
+import { cloudMessagesUnreadCount } from './cloudBridge';
 import { useAppVersionAndUpdate } from './hooks/useAppVersionAndUpdate';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
@@ -98,6 +99,7 @@ export default function App() {
   });
 
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
+  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [helpTab, setHelpTab] = useState<HelpManualTab>('quickstart');
@@ -306,6 +308,23 @@ export default function App() {
     onDataSynced: lib.refreshLibrary,
     onStatusMessage: setStatusMessage,
   });
+
+  // Fetch unread inbox count once signed in so the Titlebar bell shows an accurate badge.
+  useEffect(() => {
+    if (!cloud.isTauri || !cloud.status?.signedIn) {
+      setUnreadInboxCount(0);
+      return;
+    }
+    let alive = true;
+    cloudMessagesUnreadCount()
+      .then((res) => {
+        if (alive) setUnreadInboxCount(res.unreadCount);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [cloud.isTauri, cloud.status?.signedIn, cloud.status?.lastSyncAt]);
 
   const appUpdate = useAppVersionAndUpdate({
     onStatusMessage: setStatusMessage,
@@ -724,6 +743,7 @@ export default function App() {
     importTab,
     exportTab,
     helpTab,
+    onUnreadInboxCountChange: setUnreadInboxCount,
     appTheme,
     fontScale,
     soundEnabled,
@@ -856,6 +876,7 @@ export default function App() {
         cloudSyncing={cloud.syncing}
         cloudNickname={cloud.status?.user?.nickname}
         cloudEmailBound={Boolean(cloud.status?.user?.providers?.includes('email'))}
+        unreadInboxCount={unreadInboxCount}
         hasUpdate={appUpdate.hasUpdate}
         latestVersion={appUpdate.updateInfo?.latest ?? null}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}

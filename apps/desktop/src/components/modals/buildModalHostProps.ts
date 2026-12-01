@@ -64,6 +64,7 @@ export interface BuildModalHostArgs {
   link: ReturnType<typeof useLinkController>;
   review: ReturnType<typeof useGameReviewController>;
   cloud: CloudSyncController;
+  onUnreadInboxCountChange?: (count: number) => void;
   appUpdate: ReturnType<typeof useAppVersionAndUpdate>;
   onClose: () => void;
   onOpenModal: (
@@ -255,6 +256,9 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onStartGameReview: a.review.openGameReviewAndStart,
     onAnalyzeThisGame: a.onAnalyzeThisGame,
     cloud: a.cloud,
+    cloudSignedIn: Boolean(a.cloud.status?.signedIn),
+    onOpenAccount: () => a.onOpenModal('account'),
+    onUnreadCountChange: a.onUnreadInboxCountChange,
     showCloudNudge: a.cloud.shouldShowLibraryNudge,
     localLibraryGameCount: a.cloud.status?.localLibraryCount ?? a.lib.libraryGames.length,
     onOpenCloudAccountModal: () => a.onOpenModal('account'),

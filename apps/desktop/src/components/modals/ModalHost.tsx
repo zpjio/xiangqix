@@ -8,6 +8,7 @@ import type { GameMetadataModalProps } from './GameMetadataModal';
 import type { ImportExportModalProps } from './ImportExportModal';
 import type { AccountSyncModalProps } from './AccountSyncModal';
 import type { HelpManualModalProps } from './HelpManualModal';
+import type { InboxModalProps } from './InboxModal';
 
 const CommandPaletteModal = React.lazy(() =>
   import('./CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })),
@@ -30,6 +31,9 @@ const ImportExportModal = React.lazy(() =>
 const AccountSyncModal = React.lazy(() =>
   import('./AccountSyncModal').then((m) => ({ default: m.AccountSyncModal })),
 );
+const InboxModal = React.lazy(() =>
+  import('./InboxModal').then((m) => ({ default: m.InboxModal })),
+);
 const HelpManualModal = React.lazy(() =>
   import('./HelpManualModal').then((m) => ({ default: m.HelpManualModal })),
 );
@@ -43,6 +47,7 @@ export type ModalHostProps = {
   LinkModalProps &
   GameMetadataModalProps &
   AccountSyncModalProps &
+  InboxModalProps &
   HelpManualModalProps &
   EngineSettingsModalProps;
 
@@ -81,6 +86,14 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
           {activeModal === 'link' && <LinkModal {...props} />}
           {activeModal === 'game-info' && <GameMetadataModal {...props} />}
           {activeModal === 'account' && <AccountSyncModal {...props} />}
+          {activeModal === 'inbox' && (
+            <InboxModal
+              cloudSignedIn={props.cloudSignedIn}
+              onClose={props.onClose}
+              onOpenAccount={props.onOpenCloudAccountModal}
+              onUnreadCountChange={props.onUnreadCountChange}
+            />
+          )}
           {activeModal === 'help' && <HelpManualModal {...props} />}
           {activeModal === 'settings' && <EngineSettingsModal {...props} />}
         </React.Suspense>

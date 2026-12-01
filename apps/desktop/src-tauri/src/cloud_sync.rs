@@ -16,10 +16,11 @@ use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
     AuthResponse, BillingChannel, BillingOrderDto, BillingOrderStatus, BillingSkusResponse,
     CreateOrderRequest, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
-    EntitlementsResponse, LogoutRequest, MarkPaidResponse, MetaResponse, MutationOp, Platform,
-    ProblemDetails, PullResponse, PushRequest, PushResponse, QrTicketCreateRequest,
-    QrTicketCreateResponse, QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse,
-    RefreshRequest, TokenPair, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
+    EntitlementsResponse, InboxListResponse, LogoutRequest, MarkMessagesReadRequest,
+    MarkPaidResponse, MessageSource, MetaResponse, MutationOp, Platform, ProblemDetails,
+    PullResponse, PushRequest, PushResponse, QrTicketCreateRequest, QrTicketCreateResponse,
+    QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair,
+    UnreadCountResponse, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
 };
 
 use crate::games_cmd::{with_db, GamesState};
@@ -1322,6 +1323,122 @@ pub async fn cloud_billing_fetch_qrcode(
             .map_err(|e| format!("读取收款码图片失败：{e}"))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(format!("data:{mime};base64,{b64}"))
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_messages_list(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    limit: Option<u32>,
+) -> Result<InboxListResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let path = format!("/v1/messages?platform=desktop&limit={}", limit.unwrap_or(40));
+        authorized_json::<(), InboxListResponse>(ctx, Method::GET, &path, None)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_messages_unread_count(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+) -> Result<UnreadCountResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        authorized_json::<(), UnreadCountResponse>(
+            ctx,
+            Method::GET,
+            "/v1/messages/unread-count?platform=desktop",
+            None,
+        )
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_messages_mark_read(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    req: MarkMessagesReadRequest,
+) -> Result<UnreadCountResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        authorized_json(
+            ctx,
+            Method::POST,
+            "/v1/messages/read?platform=desktop",
+            Some(&req),
+        )
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_messages_delete(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    source: MessageSource,
+    id: String,
+) -> Result<(), String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let path = format!(
+            "/v1/messages/{}/{}",
+            source.as_str(),
+            percent_encode_url_component(id.trim())
+        );
+        authorized_empty::<()>(ctx, Method::DELETE, &path, None)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Bell,
   BookOpen,
   CircleHelp,
   Cloud,
@@ -31,6 +32,7 @@ interface TitlebarProps {
   cloudSyncing?: boolean;
   cloudNickname?: string;
   cloudEmailBound?: boolean;
+  unreadInboxCount?: number;
   hasUpdate?: boolean;
   latestVersion?: string | null;
   onChangeWorkspace: (ws: WorkspaceMode) => void;
@@ -50,6 +52,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   cloudSyncing = false,
   cloudNickname,
   cloudEmailBound = false,
+  unreadInboxCount = 0,
   hasUpdate = false,
   latestVersion = null,
   onChangeWorkspace,
@@ -231,6 +234,26 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
             />
           )}
         </button>
+
+        {cloudSignedIn && (
+          <button
+            type="button"
+            onClick={() => onOpenModal('inbox')}
+            title={unreadInboxCount > 0 ? `消息中心（${unreadInboxCount} 条未读）` : '消息中心'}
+            aria-label="消息中心"
+            className="relative p-1.5 rounded-md xq-btn-secondary shrink-0 cursor-pointer"
+          >
+            <Bell className="w-4 h-4 opacity-85" />
+            {unreadInboxCount > 0 && (
+              <span
+                className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-[var(--xq-accent-gold)] text-black text-[9px] font-bold flex items-center justify-center leading-none"
+                aria-hidden="true"
+              >
+                {unreadInboxCount > 9 ? '9+' : unreadInboxCount}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

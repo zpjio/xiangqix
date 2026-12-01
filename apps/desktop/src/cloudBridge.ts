@@ -276,6 +276,59 @@ export async function cloudBillingFetchQrcode(channel: CloudBillingChannel): Pro
   return await invoke<string>('cloud_billing_fetch_qrcode', { channel });
 }
 
+export type CloudMessageCategory = 'system' | 'membership' | 'promo' | 'content';
+export type CloudMessageSource = 'direct' | 'campaign';
+export type CloudMessageActionType = 'none' | 'open_upgrade' | 'open_url' | 'open_sync';
+
+export interface CloudInboxMessage {
+  id: string;
+  source: CloudMessageSource;
+  category: CloudMessageCategory;
+  title: string;
+  body: string;
+  actionType: CloudMessageActionType;
+  actionLabel?: string | null;
+  actionTarget?: string | null;
+  read: boolean;
+  createdAt: number;
+}
+
+export interface CloudInboxListResponse {
+  messages: CloudInboxMessage[];
+  unreadCount: number;
+}
+
+export interface CloudUnreadCountResponse {
+  unreadCount: number;
+}
+
+export async function cloudMessagesList(limit = 40): Promise<CloudInboxListResponse> {
+  return await invoke<CloudInboxListResponse>('cloud_messages_list', { limit });
+}
+
+export async function cloudMessagesUnreadCount(): Promise<CloudUnreadCountResponse> {
+  return await invoke<CloudUnreadCountResponse>('cloud_messages_unread_count');
+}
+
+export async function cloudMessagesMarkRead(params: {
+  all?: boolean;
+  items?: { id: string; source: CloudMessageSource }[];
+}): Promise<CloudUnreadCountResponse> {
+  return await invoke<CloudUnreadCountResponse>('cloud_messages_mark_read', {
+    req: {
+      all: Boolean(params.all),
+      items: params.items ?? [],
+    },
+  });
+}
+
+export async function cloudMessagesDelete(
+  source: CloudMessageSource,
+  id: string,
+): Promise<void> {
+  await invoke<void>('cloud_messages_delete', { source, id });
+}
+
 export async function cloudLogout(allDevices = false): Promise<void> {
   await invoke<void>('cloud_logout', { allDevices });
 }

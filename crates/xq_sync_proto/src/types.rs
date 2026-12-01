@@ -951,3 +951,158 @@ pub struct HealthResponse {
     pub version: String,
     pub timestamp_ms: i64,
 }
+
+// ---------------------------------------------------------------------------
+// Inbox / Site Messages DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCategory {
+    System,
+    Membership,
+    Promo,
+    Content,
+}
+
+impl MessageCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Membership => "membership",
+            Self::Promo => "promo",
+            Self::Content => "content",
+        }
+    }
+}
+
+impl FromStr for MessageCategory {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" => Ok(Self::System),
+            "membership" => Ok(Self::Membership),
+            "promo" => Ok(Self::Promo),
+            "content" => Ok(Self::Content),
+            other => Err(format!("unknown message category: {other}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSource {
+    Direct,
+    Campaign,
+}
+
+impl MessageSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Campaign => "campaign",
+        }
+    }
+}
+
+impl FromStr for MessageSource {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "direct" => Ok(Self::Direct),
+            "campaign" => Ok(Self::Campaign),
+            other => Err(format!("unknown message source: {other}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MessageActionType {
+    #[default]
+    None,
+    OpenUpgrade,
+    OpenUrl,
+    OpenSync,
+}
+
+impl MessageActionType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::OpenUpgrade => "open_upgrade",
+            Self::OpenUrl => "open_url",
+            Self::OpenSync => "open_sync",
+        }
+    }
+}
+
+impl FromStr for MessageActionType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "" => Ok(Self::None),
+            "open_upgrade" => Ok(Self::OpenUpgrade),
+            "open_url" => Ok(Self::OpenUrl),
+            "open_sync" => Ok(Self::OpenSync),
+            other => Err(format!("unknown message action_type: {other}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct InboxMessageDto {
+    pub id: Uuid,
+    pub source: MessageSource,
+    pub category: MessageCategory,
+    pub title: String,
+    pub body: String,
+    pub action_type: MessageActionType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_target: Option<String>,
+    pub read: bool,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct InboxListResponse {
+    pub messages: Vec<InboxMessageDto>,
+    pub unread_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadCountResponse {
+    pub unread_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRef {
+    pub id: Uuid,
+    pub source: MessageSource,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MarkMessagesReadRequest {
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub items: Vec<MessageRef>,
+}
