@@ -587,6 +587,20 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                   </div>
                 </div>
 
+                {m.motifs && m.motifs.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {m.motifs.map((motif) => (
+                      <span
+                        key={`${m.ply}-${motif.code}`}
+                        title={motif.detailZh}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] leading-none"
+                      >
+                        {motif.labelZh}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {m.comment && (
                   <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
                 )}

@@ -43,6 +43,8 @@ export interface MoveRecord {
   bestFrom?: Position;
   bestTo?: Position;
   comment?: string;
+  /** Structured tactical motifs identified by in-process explainable move review. */
+  motifs?: Array<{ code: string; labelZh: string; detailZh: string; severity: number }>;
   annotations?: BoardAnnotationSnapshot; // 随步保存的棋盘画线与标点标注
   inCheck?: boolean; // 走后是否造成对方受将（用于 O(1) 和棋/长将计算）
   piecesSnapshot: Piece[];

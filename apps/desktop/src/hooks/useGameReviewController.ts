@@ -1,6 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import { accuracyFromQualities } from '../constants/xiangqiConstants';
-import { engineNewGame, engineReviewGameChannel, isTauriRuntime, replayAllFens } from '../engineBridge';
+import {
+  engineNewGame,
+  engineReviewGameChannel,
+  isTauriRuntime,
+  replayAllFens,
+  reviewMove,
+} from '../engineBridge';
 import { moveToUci, parseUciMove } from '../fenAdapter';
 import {
   analyzeOptsForProfile,
@@ -329,6 +335,55 @@ export function useGameReviewController({
       setMainMoves(reviewed);
       setStudyMoveTree((prevTree) => applyBatchReviewToTreeMainline(prevTree, reviewed));
       setStatusMessage('整局棋谱分析完成');
+
+      // V6.5c: Zero-IPC in-process tactical motif & Chinese explanation enrichment for 缓/败 mistakes
+      if (isTauriRuntime()) {
+        const mistakeIndices = reviewed
+          .map((mv, idx) => ({ mv, idx }))
+          .filter(({ mv }) => mv.quality === '败' || mv.quality === '缓')
+          .sort((a, b) => (a.mv.quality === '败' ? 0 : 1) - (b.mv.quality === '败' ? 0 : 1))
+          .slice(0, 8);
+        if (mistakeIndices.length > 0) {
+          const enriched = [...reviewed];
+          let anyEnriched = false;
+          for (const { mv, idx } of mistakeIndices) {
+            if (gen !== reviewGenRef.current || reviewCancelRef.current) return;
+            const beforeFen = fens[mv.ply - 1];
+            const playedUci = uciMoves[mv.ply - 1];
+            if (!beforeFen || !playedUci) continue;
+            try {
+              const explain = await reviewMove({ fen: beforeFen, playedUci, depth: 6 });
+              if (!explain || gen !== reviewGenRef.current) continue;
+              const seen = new Set<string>();
+              const combinedMotifs = [...explain.newBlunderMotifs, ...explain.missedMotifs]
+                .filter((t) => {
+                  if (seen.has(t.code)) return false;
+                  seen.add(t.code);
+                  return true;
+                })
+                .slice(0, 4)
+                .map((t) => ({
+                  code: t.code,
+                  labelZh: t.labelZh,
+                  detailZh: t.detailZh,
+                  severity: t.severity,
+                }));
+              enriched[idx] = {
+                ...enriched[idx],
+                motifs: combinedMotifs.length > 0 ? combinedMotifs : enriched[idx].motifs,
+                comment: explain.explanationZh || enriched[idx].comment,
+              };
+              anyEnriched = true;
+            } catch {
+              // Non-fatal: keep base centipawn review comment
+            }
+          }
+          if (anyEnriched && gen === reviewGenRef.current) {
+            setMainMoves(enriched);
+            setStudyMoveTree((prevTree) => applyBatchReviewToTreeMainline(prevTree, enriched));
+          }
+        }
+      }
     })();
   }, [
     mainMoves,

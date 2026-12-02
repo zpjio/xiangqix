@@ -409,11 +409,16 @@ impl EngineState {
         }
     }
 
-    /// Gracefully stop and quit all running engine child processes (used on app exit).
+    /// Gracefully stop and quit all running engine child processes and in-process hosts (used on app exit).
     pub fn shutdown_all(&self) {
         self.review_gen.fetch_add(1, Ordering::SeqCst);
         self.primary.shutdown();
         self.secondary.shutdown();
+        if let Ok(mut guard) = self.builtin_inprocess.lock() {
+            if let Some(host) = guard.take() {
+                host.shutdown();
+            }
+        }
     }
 
     pub(crate) fn configure_slot_sync(
@@ -492,6 +497,14 @@ impl EngineState {
     }
 
     fn apply_allocation_to_running_slot(&self, id: SlotId, alloc: QuotaAllocation, cpus: u32) {
+        if is_builtin_slot(self, id) {
+            if let Ok(guard) = self.builtin_inprocess.lock() {
+                if let Some(host) = guard.as_ref() {
+                    sync_inprocess_allocation(host, alloc, cpus);
+                }
+            }
+            return;
+        }
         let slot = self.slot(id);
         let Ok(mut guard) = slot.host.lock() else {
             return;
@@ -521,6 +534,193 @@ fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_c
     } else if host.has_applied_option("Hash") {
         let _ = host.set_option_if_changed("Hash", "256");
     }
+}
+
+fn is_builtin_slot(state: &EngineState, id: SlotId) -> bool {
+    matches!(state.slot(id).resolve_target(), Ok(ResolvedEngine::Builtin))
+}
+
+fn sync_inprocess_allocation(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    alloc: QuotaAllocation,
+    logical_cpus: u32,
+) {
+    let threads = alloc.threads.unwrap_or_else(|| logical_cpus.max(1)) as usize;
+    let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::Threads(threads));
+    if let Some(h) = alloc.hash_mb {
+        let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(h as usize));
+    }
+}
+
+fn apply_inprocess_option(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    use xiangqix_engine::EngineOptionUpdate as Opt;
+    let key = name.trim().to_ascii_lowercase();
+    let val = value.trim();
+    let parse_bool = |v: &str| v.eq_ignore_ascii_case("true") || v == "1";
+    let opt = match key.as_str() {
+        "hash" => Opt::HashMb(
+            val.parse::<usize>()
+                .map_err(|e| format!("invalid Hash: {e}"))?,
+        ),
+        "threads" => Opt::Threads(
+            val.parse::<usize>()
+                .map_err(|e| format!("invalid Threads: {e}"))?,
+        ),
+        "multipv" => Opt::MultiPv(
+            val.parse::<u32>()
+                .map_err(|e| format!("invalid MultiPV: {e}"))?,
+        ),
+        "skill level" => Opt::SkillLevel(
+            val.parse::<u8>()
+                .map_err(|e| format!("invalid Skill Level: {e}"))?,
+        ),
+        "uci_limitstrength" => Opt::LimitStrength(parse_bool(val)),
+        "uci_elo" => Opt::UciElo(
+            val.parse::<u16>()
+                .map_err(|e| format!("invalid UCI_Elo: {e}"))?,
+        ),
+        "move overhead" => Opt::MoveOverheadMs(
+            val.parse::<u64>()
+                .map_err(|e| format!("invalid Move Overhead: {e}"))?,
+        ),
+        "use nnue" => Opt::UseNnue(parse_bool(val)),
+        "evalfile" => Opt::EvalFile(val.to_string()),
+        "ownbook" => Opt::OwnBook(parse_bool(val)),
+        "bookfile" => Opt::BookFile(val.to_string()),
+        "bookvariety" => Opt::BookVariety(
+            val.parse::<u8>()
+                .map_err(|e| format!("invalid BookVariety: {e}"))?,
+        ),
+        "tablebasepath" => Opt::TablebasePath(val.to_string()),
+        "contempt" => Opt::Contempt(
+            val.parse::<i32>()
+                .map_err(|e| format!("invalid Contempt: {e}"))?,
+        ),
+        "uci_showwdl" => Opt::ShowWdl(parse_bool(val)),
+        "clear hash" => Opt::ClearHash,
+        // Ignore unknown/external-only options (e.g. Ponder) without failing builtin host
+        _ => return Ok(()),
+    };
+    host.apply_option(opt)
+}
+
+fn search_line_to_dto(line: &xiangqix_engine::SearchLine) -> AnalysisLineDto {
+    let pv_uci: Vec<String> = line.pv.iter().map(|m| m.to_uci()).collect();
+    let bestmove = pv_uci.first().cloned().unwrap_or_default();
+    let score_cp = if let Some(m) = line.mate_in {
+        if m >= 0 {
+            100_000 - m
+        } else {
+            -100_000 - m
+        }
+    } else {
+        line.score_cp
+    };
+    AnalysisLineDto {
+        multipv: line.multipv,
+        depth: line.depth,
+        seldepth: line.seldepth,
+        score_cp,
+        nodes: line.nodes,
+        nps: (line.nps > 0).then_some(line.nps),
+        time_ms: Some(line.time_ms),
+        hashfull: Some(line.hashfull),
+        pv: pv_uci.join(" "),
+        bestmove,
+    }
+}
+
+fn build_inprocess_limits(
+    opts: &AnalyzeOpts,
+    default_thinktype: u8,
+) -> xiangqix_engine::SearchLimits {
+    let thinktype = opts.thinktype.unwrap_or(default_thinktype);
+    let thinktime = opts.thinktime_sec.unwrap_or(1).max(1);
+    let thinkdepth = opts
+        .thinkdepth
+        .unwrap_or(if default_thinktype == 2 { 24 } else { 12 });
+    let movetime = opts
+        .movetime_ms
+        .unwrap_or_else(|| thinktime.saturating_mul(1000))
+        .max(50);
+    let mut limits = xiangqix_engine::SearchLimits::default();
+    if thinktype == 1 {
+        limits.depth = Some(thinkdepth);
+    } else if thinktype == 0 {
+        limits.movetime_ms = Some(movetime);
+    } else {
+        limits.infinite = true;
+    }
+    limits
+}
+
+fn analyze_builtin_inprocess(
+    state_arc: &EngineState,
+    opts: &AnalyzeOpts,
+    allow_strength_and_book: bool,
+) -> Result<AnalysisResultDto, String> {
+    let host = state_arc.ensure_inprocess_host()?;
+    host.stop();
+    if let Ok(alloc) = state_arc.current_allocation() {
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        sync_inprocess_allocation(&host, alloc, cpus);
+    }
+    let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
+    host.apply_option(xiangqix_engine::EngineOptionUpdate::MultiPv(multipv))?;
+    if allow_strength_and_book {
+        let limit = opts.limit_strength.unwrap_or(false);
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LimitStrength(limit))?;
+        if limit {
+            let elo = opts.uci_elo.unwrap_or(1800).clamp(800, 2800);
+            host.apply_option(xiangqix_engine::EngineOptionUpdate::UciElo(elo))?;
+        }
+        let skill = opts.skill_level.unwrap_or(20).min(20) as u8;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::SkillLevel(skill))?;
+        let own_book = opts.own_book.unwrap_or(false);
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::OwnBook(own_book))?;
+        if own_book {
+            let variety = opts.book_variety.unwrap_or(50).min(100) as u8;
+            host.apply_option(xiangqix_engine::EngineOptionUpdate::BookVariety(variety))?;
+        }
+    } else {
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LimitStrength(false))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::SkillLevel(20))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::OwnBook(false))?;
+    }
+    if opts.new_game {
+        host.new_game()?;
+    }
+    let pos = xiangqix_engine::Position::from_fen(opts.fen.trim())?;
+    let limits = build_inprocess_limits(opts, 0);
+    let outcome = host.search_blocking(pos, limits, |_| {})?;
+    let bestmove = outcome.bestmove.to_uci();
+    let ponder = outcome.ponder.map(|m| m.to_uci());
+    let mut lines: Vec<AnalysisLineDto> = outcome.lines.iter().map(search_line_to_dto).collect();
+    if lines.is_empty() {
+        lines.push(AnalysisLineDto {
+            multipv: 1,
+            depth: 0,
+            seldepth: 0,
+            score_cp: 0,
+            nodes: outcome.nodes,
+            nps: None,
+            time_ms: None,
+            hashfull: None,
+            pv: bestmove.clone(),
+            bestmove: bestmove.clone(),
+        });
+    }
+    Ok(AnalysisResultDto {
+        lines,
+        bestmove,
+        ponder,
+    })
 }
 
 /// Apply UCI strength options (`Skill Level`, `UCI_LimitStrength`, `UCI_Elo`).
@@ -706,46 +906,32 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
         *c = None;
     }
 
-    let mut host = EngineHost::start(cfg)
-        .map_err(|e| format_engine_start_error(slot.slot.label(), &desc, e))?;
+    // V6.5b: Builtin engine runs 100% in-process via EmbeddedEngineHost (zero child process / IPC).
     if matches!(target, ResolvedEngine::Builtin) {
         let net = state
             .builtin_eval_file
             .lock()
             .map_err(|e| e.to_string())?
             .clone();
+        let host = state.ensure_inprocess_host()?;
         match net {
             Some(p) => {
                 let pstr = p.display().to_string();
-                host.set_option("EvalFile", &pstr).map_err(|e| {
-                    format!(
-                        "{} 内置权重 EvalFile 设置失败（{pstr}）：{e}",
-                        slot.slot.label()
-                    )
-                })?;
-                host.set_option("Use NNUE", "true").map_err(|e| {
-                    format!(
-                        "{} 内置权重 Use NNUE 设置失败（{pstr}）：{e}",
-                        slot.slot.label()
-                    )
-                })?;
-                let mode = host.eval_mode_line(Duration::from_secs(8)).map_err(|e| {
-                    format!("{} 内置权重未确认生效（{pstr}）：{e}", slot.slot.label())
-                })?;
-                if !mode.contains("mode=nnue") {
-                    return Err(format!(
-                        "{} 未加载内置权重（{mode}）。期望 mode=nnue，文件 {pstr}",
-                        slot.slot.label()
-                    ));
-                }
-                eprintln!(
-                    "xiangqix builtin net: {} ({})",
-                    pstr,
-                    mode.split_whitespace()
-                        .take(4)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
+                host.apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(pstr.clone()))
+                    .map_err(|e| {
+                        format!(
+                            "{} 内置权重 EvalFile 加载失败（{pstr}）：{e}",
+                            slot.slot.label()
+                        )
+                    })?;
+                host.apply_option(xiangqix_engine::EngineOptionUpdate::UseNnue(true))
+                    .map_err(|e| {
+                        format!(
+                            "{} 内置权重 Use NNUE 启用失败（{pstr}）：{e}",
+                            slot.slot.label()
+                        )
+                    })?;
+                eprintln!("xiangqix builtin net (in-process): {pstr}");
             }
             None => {
                 let detail = state
@@ -760,7 +946,32 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
                 ));
             }
         }
-    } else if let Some(ef) = eval {
+        let cpus = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        sync_inprocess_allocation(&host, alloc, cpus);
+
+        let mut engine_name = Some(xiangqix_engine::ENGINE_DISPLAY_NAME.to_string());
+        if let Some(file) = state
+            .builtin_eval_file
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            let base = engine_name.unwrap_or_else(|| "XiangqiX Engine".to_string());
+            engine_name = Some(format!("{base} · {file}"));
+        }
+        *slot.engine_name.lock().map_err(|e| e.to_string())? = engine_name;
+        *slot.detected_protocol.lock().map_err(|e| e.to_string())? = Some(EngineProtocol::Uci);
+        state.last_was_split.store(alloc.is_split, Ordering::SeqCst);
+        return Ok(format!("started {desc} (in-process)"));
+    }
+
+    let mut host = EngineHost::start(cfg)
+        .map_err(|e| format_engine_start_error(slot.slot.label(), &desc, e))?;
+    if let Some(ef) = eval {
         if !ef.is_empty() {
             let _ = host.set_option("EvalFile", &ef);
         }
@@ -1176,12 +1387,57 @@ pub async fn engine_start(state: State<'_, Arc<EngineState>>) -> Result<String, 
         .map_err(|e| format!("启动引擎任务失败：{e}"))?
 }
 
+fn builtin_engine_options() -> Vec<EngineOption> {
+    let spin = |name: &str, def: &str, min: &str, max: &str| EngineOption {
+        name: name.to_string(),
+        opt_type: "spin".to_string(),
+        default: Some(def.to_string()),
+        min: Some(min.to_string()),
+        max: Some(max.to_string()),
+        vars: Vec::new(),
+    };
+    let check = |name: &str, def: &str| EngineOption {
+        name: name.to_string(),
+        opt_type: "check".to_string(),
+        default: Some(def.to_string()),
+        min: None,
+        max: None,
+        vars: Vec::new(),
+    };
+    let string_opt = |name: &str| EngineOption {
+        name: name.to_string(),
+        opt_type: "string".to_string(),
+        default: Some(String::new()),
+        min: None,
+        max: None,
+        vars: Vec::new(),
+    };
+    vec![
+        spin("Hash", "64", "1", "4096"),
+        spin("Threads", "1", "1", "64"),
+        spin("MultiPV", "1", "1", "10"),
+        spin("Skill Level", "20", "0", "20"),
+        check("UCI_LimitStrength", "false"),
+        spin("UCI_Elo", "2200", "800", "2800"),
+        check("Use NNUE", "true"),
+        string_opt("EvalFile"),
+        check("OwnBook", "false"),
+        spin("BookVariety", "50", "0", "100"),
+        string_opt("TablebasePath"),
+        spin("Contempt", "0", "-100", "100"),
+        check("UCI_ShowWDL", "false"),
+    ]
+}
+
 #[tauri::command]
 pub async fn engine_options(
     state: State<'_, Arc<EngineState>>,
 ) -> Result<Vec<EngineOption>, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        if is_builtin_slot(&state_arc, SlotId::Primary) {
+            return Ok(builtin_engine_options());
+        }
         ensure_slot(&state_arc, SlotId::Primary)?;
         let guard = state_arc.primary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_ref().ok_or("engine not started")?;
@@ -1198,6 +1454,10 @@ pub async fn engine_set_option(
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        if is_builtin_slot(&state_arc, SlotId::Primary) {
+            let host = state_arc.ensure_inprocess_host()?;
+            return apply_inprocess_option(&host, &args.name, &args.value);
+        }
         ensure_slot(&state_arc, SlotId::Primary)?;
         let mut guard = state_arc.primary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("engine not started")?;
@@ -1383,7 +1643,6 @@ fn start_slot_stream(
     channel: Option<Channel<EngineChannelEvent>>,
 ) -> Result<u64, String> {
     Position::from_fen(&opts.fen)?;
-    ensure_slot(&state_arc, id)?;
     let slot = state_arc.slot(id);
     let default_multipv = match id {
         SlotId::Primary => 3,
@@ -1392,6 +1651,99 @@ fn start_slot_stream(
     let multipv = opts.multipv.unwrap_or(default_multipv).clamp(1, 8);
     let gen = slot.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
     stop_ctrl(&slot.ctrl);
+
+    // V6.5b: Zero-IPC in-process streaming for Builtin engine.
+    if is_builtin_slot(&state_arc, id) {
+        let host = state_arc.ensure_inprocess_host()?;
+        host.stop();
+        if let Ok(alloc) = state_arc.current_allocation() {
+            let cpus = thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(4);
+            sync_inprocess_allocation(&host, alloc, cpus);
+        }
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::MultiPv(multipv))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LimitStrength(false))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::SkillLevel(20))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::OwnBook(false))?;
+
+        let pos = xiangqix_engine::Position::from_fen(opts.fen.trim())?;
+        let limits = build_inprocess_limits(&opts, 2);
+        let slot_name = id.as_str().to_string();
+        let info_event = id.info_event();
+        let bestmove_event = id.bestmove_event();
+        let state_info = Arc::clone(&state_arc);
+        let state_done = Arc::clone(&state_arc);
+        let app_info = app.clone();
+        let app_done = app;
+        let fen_info = opts.fen.clone();
+        let fen_done = opts.fen;
+        let ch_info = channel.clone();
+        let ch_done = channel;
+
+        let mut latest_by_pv: Vec<Option<AnalysisLineDto>> = vec![None; multipv as usize];
+        let mut last_emit: Option<Instant> = None;
+        let mut last_depth: u32 = 0;
+
+        host.start_search(
+            pos,
+            limits,
+            move |line| {
+                if state_info.slot(id).stream_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let dto = search_line_to_dto(line);
+                let idx = dto.multipv.saturating_sub(1) as usize;
+                if idx < latest_by_pv.len() {
+                    latest_by_pv[idx] = Some(dto);
+                }
+                let should_emit = last_emit.is_none()
+                    || line.depth > last_depth
+                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50));
+                if should_emit {
+                    let lines: Vec<AnalysisLineDto> =
+                        latest_by_pv.iter().filter_map(|x| x.clone()).collect();
+                    if !lines.is_empty() {
+                        last_depth = last_depth.max(line.depth);
+                        last_emit = Some(Instant::now());
+                        let payload = StreamInfoEvent {
+                            slot: slot_name.clone(),
+                            gen,
+                            fen: fen_info.clone(),
+                            protocol: "uci".to_string(),
+                            lines,
+                            hashfull: Some(line.hashfull),
+                        };
+                        if let Some(ch) = ch_info.as_ref() {
+                            let _ = ch.send(EngineChannelEvent::Info(payload));
+                        } else {
+                            let _ = app_info.emit(info_event, payload);
+                        }
+                    }
+                }
+            },
+            move |outcome| {
+                if state_done.slot(id).stream_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let payload = StreamBestmoveEvent {
+                    slot: id.as_str().to_string(),
+                    gen,
+                    fen: fen_done,
+                    bestmove: outcome.bestmove.to_uci(),
+                    ponder: outcome.ponder.map(|m| m.to_uci()),
+                };
+                if let Some(ch) = ch_done.as_ref() {
+                    let _ = ch.send(EngineChannelEvent::Bestmove(payload));
+                } else {
+                    let _ = app_done.emit(bestmove_event, payload);
+                }
+            },
+        )?;
+        return Ok(gen);
+    }
+
+    ensure_slot(&state_arc, id)?;
 
     let protocol_str = {
         let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
@@ -1456,6 +1808,14 @@ fn stop_slot(state_arc: &EngineState, id: SlotId) -> Result<(), String> {
     let slot = state_arc.slot(id);
     slot.stream_gen.fetch_add(1, Ordering::SeqCst);
     stop_ctrl(&slot.ctrl);
+    if is_builtin_slot(state_arc, id) {
+        if let Ok(guard) = state_arc.builtin_inprocess.lock() {
+            if let Some(host) = guard.as_ref() {
+                host.stop();
+            }
+        }
+        return Ok(());
+    }
     let mut guard = slot.host.lock().map_err(|e| e.to_string())?;
     if let Some(host) = guard.as_mut() {
         host.stop_and_drain(Duration::from_millis(800))
@@ -1475,6 +1835,9 @@ pub async fn engine_analyze(
         let slot = state_arc.slot(SlotId::Primary);
         slot.stream_gen.fetch_add(1, Ordering::SeqCst);
         stop_ctrl(&slot.ctrl);
+        if is_builtin_slot(&state_arc, SlotId::Primary) {
+            return analyze_builtin_inprocess(&state_arc, &opts, true);
+        }
         ensure_slot(&state_arc, SlotId::Primary)?;
         let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
         let thinktype = opts.thinktype.unwrap_or(0);
@@ -1603,6 +1966,11 @@ pub async fn engine_new_game(state: State<'_, Arc<EngineState>>) -> Result<(), S
                 host.stop_and_drain(Duration::from_millis(800))
                     .map_err(|e| e.to_string())?;
                 host.new_game().map_err(|e| e.to_string())?;
+            }
+        }
+        if let Ok(guard) = state_arc.builtin_inprocess.lock() {
+            if let Some(host) = guard.as_ref() {
+                let _ = host.new_game();
             }
         }
         Ok(())
@@ -1870,6 +2238,12 @@ fn analyze_fen_blocking(
     let slot = state_arc.slot(SlotId::Primary);
     slot.stream_gen.fetch_add(1, Ordering::SeqCst);
     stop_ctrl(&slot.ctrl);
+    if is_builtin_slot(state_arc, SlotId::Primary) {
+        if opts.thinktype == Some(2) {
+            return Err("review channel does not support thinktype=2 (infinite)".into());
+        }
+        return analyze_builtin_inprocess(state_arc, opts, false);
+    }
     ensure_slot(state_arc, SlotId::Primary)?;
     let multipv = opts.multipv.unwrap_or(1).clamp(1, 8);
     let thinktype = opts.thinktype.unwrap_or(0);
@@ -2433,5 +2807,34 @@ mod tests {
             enoexec_msg.contains("不兼容"),
             "unexpected msg: {enoexec_msg}"
         );
+    }
+
+    #[test]
+    fn inprocess_builtin_analyze_works_without_subprocess() {
+        let state = EngineState::default();
+        assert!(is_builtin_slot(&state, SlotId::Primary));
+        let opts = AnalyzeOpts {
+            fen: START_FEN.to_string(),
+            movetime_ms: None,
+            multipv: Some(2),
+            ponder: None,
+            thinktype: Some(1),
+            thinktime_sec: Some(2),
+            thinkdepth: Some(2),
+            skill_level: None,
+            limit_strength: None,
+            uci_elo: None,
+            own_book: Some(false),
+            book_variety: None,
+            new_game: true,
+        };
+        let res = analyze_fen_blocking(&state, &opts).expect("in-process builtin analyze");
+        assert_eq!(res.bestmove.len(), 4, "bestmove={}", res.bestmove);
+        assert!(!res.lines.is_empty());
+        assert!(
+            state.primary.host.lock().unwrap().is_none(),
+            "should not spawn subprocess"
+        );
+        state.shutdown_all();
     }
 }

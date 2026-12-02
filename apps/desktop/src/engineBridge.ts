@@ -43,6 +43,7 @@ export type PositionReportDto = {
   materialDiffCp: number;
   endgameScale12: number;
   endgameLabel: string | null;
+  openingNameZh: string | null;
   motifs: TacticalMotifDto[];
   summaryZh: string;
 };

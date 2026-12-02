@@ -1778,6 +1778,8 @@ export function applyBatchReviewToTreeMainline(
         bestAlternative: rev.bestAlternative,
         bestFrom: rev.bestFrom,
         bestTo: rev.bestTo,
+        ...(rev.comment !== undefined ? { comment: rev.comment } : {}),
+        ...(rev.motifs !== undefined ? { motifs: rev.motifs } : {}),
       },
     };
   }
