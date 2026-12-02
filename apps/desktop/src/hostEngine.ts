@@ -255,6 +255,8 @@ export async function engineBestMove(opts: {
   thinkdepth?: number;
   movetimeMs?: number;
   skillLevel?: number;
+  limitStrength?: boolean;
+  uciElo?: number;
   ownBook?: boolean;
   bookVariety?: number;
   /** Reset engine hash (`ucinewgame`) before this search. */
@@ -269,6 +271,8 @@ export async function engineBestMove(opts: {
     thinkdepth: opts.thinkdepth ?? 12,
     movetimeMs: opts.movetimeMs ?? 800,
     skillLevel: opts.skillLevel,
+    limitStrength: opts.limitStrength,
+    uciElo: opts.uciElo,
     ownBook: opts.ownBook,
     bookVariety: opts.bookVariety,
     newGame: opts.newGame,

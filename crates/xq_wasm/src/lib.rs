@@ -1,11 +1,24 @@
 //! Zero-external-CLI WebAssembly bridge exposing `xq_rules` and `xq_pgn`
 //! as the authoritative single source of truth for web & desktop frontends.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use xiangqix_engine::{
+    EngineOptionUpdate, LocalEngineSession, Move as EngineMove, Position as EnginePosition,
+    SearchConfig, SearchLimits,
+};
 use xq_pgn::{Game, MoveTree};
 use xq_rules::{adjudicate_history, Color, Move, PieceKind, Position, Square, FILES, RANKS};
+
+thread_local! {
+    static WASM_ENGINE: RefCell<LocalEngineSession> = RefCell::new(LocalEngineSession::new(SearchConfig {
+        hash_mb: 16,
+        threads: 1,
+        ..SearchConfig::default()
+    }));
+}
 
 #[derive(Serialize)]
 struct ErrorOut {
@@ -365,7 +378,109 @@ fn handle_pgn_export(req_json: &str) -> String {
         .unwrap_or_else(|e| err_json(e.to_string()))
 }
 
-/// Dispatch JSON operation synchronously against `xq_rules` / `xq_pgn`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineSearchReq {
+    fen: String,
+    depth: Option<u32>,
+    nodes: Option<u64>,
+    limit_strength: Option<bool>,
+    uci_elo: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineReviewMoveReq {
+    fen: String,
+    played_uci: String,
+    depth: Option<u32>,
+}
+
+fn handle_engine_search(req_json: &str) -> String {
+    let req: EngineSearchReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let pos = match EnginePosition::from_fen(req.fen.trim()) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
+    };
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let limit = req.limit_strength.unwrap_or(false);
+        let _ = session.apply_option(EngineOptionUpdate::LimitStrength(limit));
+        if let Some(elo) = req.uci_elo {
+            let _ = session.apply_option(EngineOptionUpdate::UciElo(elo));
+        }
+        let limits = SearchLimits {
+            depth: req.depth.map(|d| d.clamp(1, 20)).or(Some(6)),
+            nodes: req.nodes,
+            ..SearchLimits::default()
+        };
+        let out = session.search(&pos, &limits, |_| {});
+        let score_cp = out.lines.first().map(|l| l.score_cp).unwrap_or(0);
+        let depth = out.lines.first().map(|l| l.depth).unwrap_or(0);
+        let pv: Vec<String> = out
+            .lines
+            .first()
+            .map(|l| l.pv.iter().map(|m| m.to_uci()).collect())
+            .unwrap_or_default();
+        serde_json::json!({
+            "ok": true,
+            "bestmove": out.bestmove.to_uci(),
+            "ponder": out.ponder.map(|m| m.to_uci()),
+            "scoreCp": score_cp,
+            "depth": depth,
+            "nodes": out.nodes,
+            "pv": pv,
+        })
+        .to_string()
+    })
+}
+
+fn handle_engine_explain(req_json: &str) -> String {
+    let req: FenReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let pos = match EnginePosition::from_fen(req.fen.trim()) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
+    };
+    WASM_ENGINE.with(|cell| {
+        let session = cell.borrow();
+        let report = session.explain_position(&pos);
+        format!("{{\"ok\":true,\"report\":{}}}", report.to_json())
+    })
+}
+
+fn handle_engine_review_move(req_json: &str) -> String {
+    let req: EngineReviewMoveReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let pos = match EnginePosition::from_fen(req.fen.trim()) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
+    };
+    let Some(mv) = EngineMove::from_uci(req.played_uci.trim()) else {
+        return err_json(format!("invalid uci move: {}", req.played_uci));
+    };
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let _ = session.apply_option(EngineOptionUpdate::LimitStrength(false));
+        let limits = SearchLimits {
+            depth: req.depth.map(|d| d.clamp(1, 16)).or(Some(6)),
+            ..SearchLimits::default()
+        };
+        match session.review_move(&pos, mv, &limits) {
+            Ok(rev) => format!("{{\"ok\":true,\"review\":{}}}", rev.to_json()),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+/// Dispatch JSON operation synchronously against `xq_rules`, `xq_pgn`, and `xiangqix-engine`.
 pub fn dispatch_op(op: &str, req_json: &str) -> String {
     match op {
         "validate_setup" => handle_validate_setup(req_json),
@@ -376,6 +491,9 @@ pub fn dispatch_op(op: &str, req_json: &str) -> String {
         "position_keys" => handle_position_keys(req_json),
         "pgn_parse" => handle_pgn_parse(req_json),
         "pgn_export" => handle_pgn_export(req_json),
+        "engine_search" => handle_engine_search(req_json),
+        "engine_explain" => handle_engine_explain(req_json),
+        "engine_review_move" => handle_engine_review_move(req_json),
         other => err_json(format!("unknown operation: {other}")),
     }
 }
@@ -490,5 +608,41 @@ mod tests {
         .unwrap();
         assert_eq!(keys["isSymmetric"], true);
         assert_eq!(keys["exactHex"], keys["mirrorHex"]);
+
+        // Verify embedded xiangqix-engine WASM ops: search, explain, review_move
+        let search: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_search",
+            &serde_json::json!({
+                "fen": START_FEN,
+                "depth": 3,
+                "limitStrength": true,
+                "uciElo": 1400
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(search["ok"], true);
+        assert_eq!(search["bestmove"].as_str().unwrap().len(), 4);
+
+        let explain: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_explain",
+            &serde_json::json!({ "fen": "4k4/9/9/9/9/9/9/4C4/9/4K4 w - - 0 1" }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(explain["ok"], true);
+        assert!(!explain["report"]["motifs"].as_array().unwrap().is_empty());
+
+        let review: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_review_move",
+            &serde_json::json!({
+                "fen": "4k4/9/9/9/4r4/9/4R4/9/9/3K5 w - - 0 1",
+                "playedUci": "e3a3",
+                "depth": 3
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(review["ok"], true);
+        assert_eq!(review["review"]["bestUci"], "e3e5");
     }
 }

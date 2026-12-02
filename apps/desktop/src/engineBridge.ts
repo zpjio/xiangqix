@@ -23,6 +23,68 @@ export type AnalysisResult = {
   ponder?: string | null;
 };
 
+export type TacticalMotifDto = {
+  code: string;
+  labelZh: string;
+  side: "red" | "black";
+  severity: number;
+  squares: string[];
+  detailZh: string;
+};
+
+export type PositionReportDto = {
+  fen: string;
+  sideToMove: "red" | "black";
+  evalMode: "nnue" | "hce";
+  scoreCp: number;
+  redCp: number;
+  wdl: [number, number, number];
+  phase: "opening" | "middlegame" | "endgame";
+  materialDiffCp: number;
+  endgameScale12: number;
+  endgameLabel: string | null;
+  motifs: TacticalMotifDto[];
+  summaryZh: string;
+};
+
+export type MoveReviewDto = {
+  playedUci: string;
+  playedZh: string;
+  bestUci: string;
+  bestZh: string;
+  beforeScoreCp: number;
+  afterPlayedScoreCp: number;
+  lossCp: number;
+  winProbDropBp: number;
+  grade: "brilliant" | "great" | "good" | "inaccuracy" | "mistake" | "blunder";
+  gradeZh: string;
+  pvBestZh: string[];
+  pvRefutationZh: string[];
+  newBlunderMotifs: TacticalMotifDto[];
+  missedMotifs: TacticalMotifDto[];
+  explanationZh: string;
+};
+
+export async function explainPosition(fen: string): Promise<PositionReportDto | null> {
+  if (!inTauri()) return null;
+  return invoke<PositionReportDto>("engine_explain_position", { fen });
+}
+
+export async function reviewMove(opts: {
+  fen: string;
+  playedUci: string;
+  depth?: number;
+  movetimeMs?: number;
+}): Promise<MoveReviewDto | null> {
+  if (!inTauri()) return null;
+  return invoke<MoveReviewDto>("engine_review_move", {
+    fen: opts.fen,
+    playedUci: opts.playedUci,
+    depth: opts.depth ?? 8,
+    movetimeMs: opts.movetimeMs ?? null,
+  });
+}
+
 export type EngineOptionDto = {
   name: string;
   opt_type: string;
@@ -270,6 +332,10 @@ export async function analyzeFen(opts: {
   thinkdepth?: number;
   /** UCI Skill Level 0..=20; omit to restore full strength (20). */
   skillLevel?: number;
+  /** UCI `UCI_LimitStrength` — calibrated human sparring mode. */
+  limitStrength?: boolean;
+  /** UCI `UCI_Elo` (800..=2800) when `limitStrength` is enabled. */
+  uciElo?: number;
   /** UCI OwnBook; omit/false keeps pure search (analysis default). */
   ownBook?: boolean;
   /** UCI BookVariety 0..=100 when ownBook is enabled. */
@@ -301,6 +367,8 @@ export async function analyzeFen(opts: {
       thinktime_sec: opts.thinktimeSec ?? 1,
       thinkdepth: opts.thinkdepth ?? 12,
       skill_level: opts.skillLevel,
+      limit_strength: opts.limitStrength,
+      uci_elo: opts.uciElo,
       own_book: opts.ownBook,
       book_variety: opts.bookVariety,
       new_game: opts.newGame ?? false,

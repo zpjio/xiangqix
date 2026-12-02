@@ -813,6 +813,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             thinkdepth: diffOpts.thinkdepth,
             movetimeMs: diffOpts.movetimeMs,
             skillLevel: diffOpts.skillLevel,
+            limitStrength: diffOpts.limitStrength,
+            uciElo: diffOpts.uciElo,
             ownBook: diffOpts.ownBook,
             bookVariety: diffOpts.bookVariety,
             // AI 先手时 start 里的 void engineNewGame 可能尚未完成；ply 0 搜索前强制复位 TT。

@@ -3,7 +3,12 @@
  * See docs/game-review.md.
  */
 
-import { analyzeFen, stopEngine, type AnalysisResult } from "./engineBridge";
+import {
+  analyzeFen,
+  stopEngine,
+  type AnalysisResult,
+  type TacticalMotifDto,
+} from "./engineBridge";
 import { toRedAdvantageCp } from "./formatEval";
 import { parseFen, type Side } from "./fen";
 
@@ -28,6 +33,10 @@ export type MoveAnnotation = {
   quality: MoveQuality;
   /** Loss in cp for the side that moved (higher = worse). */
   lossCp: number;
+  /** Optional tactical motifs detected for this blunder/key move. */
+  motifs?: TacticalMotifDto[];
+  /** Optional natural Chinese tactical explanation from engine explain API. */
+  explanationZh?: string;
 };
 
 export type PhaseId = "opening" | "middlegame" | "endgame";

@@ -28,8 +28,12 @@ export type PlayDifficulty = {
   thinktimeSec: number;
   thinkdepth: number;
   movetimeMs: number;
-  /** UCI `Skill Level` 0..=20 (20 = full strength). */
+  /** UCI `Skill Level` 0..=20 (20 = full strength; legacy fallback for external engines). */
   skillLevel: number;
+  /** UCI `UCI_LimitStrength` — enables calibrated human-like Elo sparring. */
+  limitStrength: boolean;
+  /** UCI `UCI_Elo` (800..=2800) when `limitStrength` is enabled. */
+  uciElo: number;
   /** Enable built-in UCI OwnBook for opening variety. */
   ownBook: boolean;
   /** UCI `BookVariety` 0..=100 (0 = always top-weight book move). */
@@ -40,22 +44,26 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "beginner",
     label: "入门",
-    thinktype: 1,
-    thinkdepth: 2,
+    thinktype: 0,
+    thinkdepth: 3,
     thinktimeSec: 1,
-    movetimeMs: 200,
-    skillLevel: 3,
+    movetimeMs: 400,
+    skillLevel: 2,
+    limitStrength: true,
+    uciElo: 1000,
     ownBook: true,
     bookVariety: 80,
   },
   {
     id: "novice",
     label: "新手",
-    thinktype: 1,
-    thinkdepth: 3,
+    thinktype: 0,
+    thinkdepth: 4,
     thinktimeSec: 1,
-    movetimeMs: 400,
-    skillLevel: 6,
+    movetimeMs: 600,
+    skillLevel: 5,
+    limitStrength: true,
+    uciElo: 1300,
     ownBook: true,
     bookVariety: 70,
   },
@@ -63,11 +71,12 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     id: "amateur",
     label: "业余",
     thinktype: 0,
-    thinkdepth: 8,
+    thinkdepth: 6,
     thinktimeSec: 1,
-    movetimeMs: 800,
-    // Full skill: short think only — no deliberate weaker-move noise.
-    skillLevel: 20,
+    movetimeMs: 900,
+    skillLevel: 9,
+    limitStrength: true,
+    uciElo: 1650,
     ownBook: true,
     bookVariety: 60,
   },
@@ -75,10 +84,12 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     id: "advanced",
     label: "进阶",
     thinktype: 0,
-    thinkdepth: 12,
+    thinkdepth: 9,
     thinktimeSec: 2,
-    movetimeMs: 2500,
-    skillLevel: 20,
+    movetimeMs: 1800,
+    skillLevel: 13,
+    limitStrength: true,
+    uciElo: 2000,
     ownBook: true,
     bookVariety: 55,
   },
@@ -86,11 +97,12 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     id: "expert",
     label: "专业",
     thinktype: 0,
-    thinkdepth: 18,
-    thinktimeSec: 5,
-    movetimeMs: 5000,
-    // Full skill; strength gap vs master is search budget only.
-    skillLevel: 20,
+    thinkdepth: 13,
+    thinktimeSec: 4,
+    movetimeMs: 3500,
+    skillLevel: 17,
+    limitStrength: true,
+    uciElo: 2350,
     ownBook: true,
     bookVariety: 50,
   },
@@ -98,18 +110,15 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     id: "master",
     label: "大师",
     // Depth mode: returns as soon as depth is reached. thinktimeSec is only the
-    // host wait. Opening depth 24 on the v3.1 net is about 50s at 8 threads, so
-    // 45s used to expire first and the UI dropped the move. If a later position
-    // still exceeds this budget, the host stops the search and plays the best
-    // move of the last finished iteration.
+    // host wait. If a position exceeds this budget, the host stops the search
+    // and plays the best move of the last finished iteration.
     thinktype: 1,
     thinkdepth: 24,
     thinktimeSec: 90,
     movetimeMs: 8000,
     skillLevel: 20,
-    // Pure NNUE search. The builtin book returns immediately at depth 1 for the
-    // first 20 plies and never consults the net, which made 大师 play like a
-    // short repertoire instead of the loaded weights.
+    limitStrength: false,
+    uciElo: 2800,
     ownBook: false,
     bookVariety: 0,
   },
@@ -156,6 +165,8 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
   thinkdepth: number;
   movetimeMs: number;
   skillLevel: number;
+  limitStrength: boolean;
+  uciElo: number;
   ownBook: boolean;
   bookVariety: number;
 } {
@@ -168,6 +179,8 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
     thinkdepth: d.thinkdepth,
     movetimeMs: d.movetimeMs,
     skillLevel: d.skillLevel,
+    limitStrength: d.limitStrength,
+    uciElo: d.uciElo,
     ownBook: d.ownBook,
     bookVariety: d.bookVariety,
   };
@@ -197,6 +210,7 @@ export function validatePlayDifficultyTable(): string[] {
   const errors: string[] = [];
   const ids = new Set<string>();
   let prevSkill = -1;
+  let prevElo = -1;
   let prevDepth = -1;
   let prevMovetime = -1;
   for (const d of PLAY_DIFFICULTIES) {
@@ -214,6 +228,12 @@ export function validatePlayDifficultyTable(): string[] {
     }
     if (!Number.isInteger(d.skillLevel) || d.skillLevel < 0 || d.skillLevel > 20) {
       errors.push(`${d.id}: skillLevel must be 0..=20`);
+    }
+    if (!Number.isInteger(d.uciElo) || d.uciElo < 800 || d.uciElo > 2800) {
+      errors.push(`${d.id}: uciElo must be 800..=2800`);
+    }
+    if (d.uciElo <= prevElo) {
+      errors.push(`${d.id}: uciElo must be strictly increasing down the table`);
     }
     if (!Number.isInteger(d.bookVariety) || d.bookVariety < 0 || d.bookVariety > 100) {
       errors.push(`${d.id}: bookVariety must be 0..=100`);
@@ -235,16 +255,18 @@ export function validatePlayDifficultyTable(): string[] {
       prevMovetime = d.movetimeMs;
     }
     prevSkill = d.skillLevel;
+    prevElo = d.uciElo;
   }
   const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
   if (
     !master ||
     master.skillLevel !== 20 ||
+    master.limitStrength ||
     master.thinktype !== 1 ||
     master.thinkdepth < 22 ||
     master.ownBook
   ) {
-    errors.push("master must be Skill Level 20, depth >= 22, and OwnBook off");
+    errors.push("master must be full strength (limitStrength=false, Skill Level 20), depth >= 22, and OwnBook off");
   }
   if (!ids.has(DEFAULT_PLAY_DIFFICULTY)) {
     errors.push("DEFAULT_PLAY_DIFFICULTY missing from table");

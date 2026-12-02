@@ -11,5 +11,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+xiangqix-engine = { path = "../../../xiangqix-engine" }
 xq_pgn = { path = "../xq_pgn" }
 xq_rules = { path = "../xq_rules" }

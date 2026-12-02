@@ -162,6 +162,8 @@ pub struct EngineState {
     /// Verified path to bundled builtin `.xqnn` (not user `EvalFile` for external engines).
     pub builtin_eval_file: Mutex<Option<PathBuf>>,
     pub builtin_eval_error: Mutex<Option<String>>,
+    /// Zero-IPC in-process `EmbeddedEngineHost` for instant tactical explain & move review.
+    pub builtin_inprocess: Mutex<Option<Arc<xiangqix_engine::EmbeddedEngineHost>>>,
 }
 
 impl Default for EngineState {
@@ -175,7 +177,40 @@ impl Default for EngineState {
             review_gen: AtomicU64::new(0),
             builtin_eval_file: Mutex::new(None),
             builtin_eval_error: Mutex::new(None),
+            builtin_inprocess: Mutex::new(None),
         }
+    }
+}
+
+impl EngineState {
+    /// Lazily initializes and returns the in-process `EmbeddedEngineHost` (with bundled `.xqnn` if available).
+    pub fn ensure_inprocess_host(
+        &self,
+    ) -> Result<Arc<xiangqix_engine::EmbeddedEngineHost>, String> {
+        let mut guard = self
+            .builtin_inprocess
+            .lock()
+            .map_err(|_| "in-process engine lock poisoned".to_string())?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let host = Arc::new(xiangqix_engine::EmbeddedEngineHost::start(
+            xiangqix_engine::SearchConfig {
+                hash_mb: 32,
+                threads: 1,
+                ..xiangqix_engine::SearchConfig::default()
+            },
+        ));
+        if let Ok(eval_guard) = self.builtin_eval_file.lock() {
+            if let Some(path) = eval_guard.as_ref() {
+                if let Some(s) = path.to_str() {
+                    let _ = host
+                        .apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(s.to_string()));
+                }
+            }
+        }
+        *guard = Some(Arc::clone(&host));
+        Ok(host)
     }
 }
 
@@ -488,8 +523,20 @@ fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_c
     }
 }
 
-/// Apply UCI Skill Level. Missing/None restores 20 so play weakness cannot leak.
-fn apply_skill_level(host: &mut EngineHost, skill_level: Option<u32>) -> Result<(), String> {
+/// Apply UCI strength options (`Skill Level`, `UCI_LimitStrength`, `UCI_Elo`).
+/// Missing/None restores full strength so play weakness cannot leak into analysis/review.
+fn apply_strength_options(
+    host: &mut EngineHost,
+    skill_level: Option<u32>,
+    limit_strength: Option<bool>,
+    uci_elo: Option<u16>,
+) -> Result<(), String> {
+    let limit = limit_strength.unwrap_or(false);
+    let _ = host.set_option_if_changed("UCI_LimitStrength", if limit { "true" } else { "false" });
+    if limit {
+        let elo = uci_elo.unwrap_or(1800).clamp(800, 2800);
+        let _ = host.set_option_if_changed("UCI_Elo", &elo.to_string());
+    }
     let level = skill_level.unwrap_or(20).min(20);
     host.set_option_if_changed("Skill Level", &level.to_string())
         .map_err(|e| e.to_string())
@@ -846,6 +893,12 @@ pub struct AnalyzeOpts {
     /// play-vs-engine weakness never leaks into analysis streams.
     #[serde(default)]
     pub skill_level: Option<u32>,
+    /// UCI `UCI_LimitStrength` — calibrated human-like sparring strength limiter.
+    #[serde(default)]
+    pub limit_strength: Option<bool>,
+    /// UCI `UCI_Elo` (800..=2800) when `limit_strength` is enabled.
+    #[serde(default)]
+    pub uci_elo: Option<u16>,
     /// UCI `OwnBook`. Omit / None → false so analysis / review stay pure search.
     #[serde(default)]
     pub own_book: Option<bool>,
@@ -1358,7 +1411,7 @@ fn start_slot_stream(
                 .map_err(|e| e.to_string())?;
         }
         // Streams are analysis / peek — full strength, no opening book.
-        apply_skill_level(host, None)?;
+        apply_strength_options(host, None, None, None)?;
         apply_own_book(host, None, None)?;
         host.position_fen(&opts.fen, &[])
             .map_err(|e| e.to_string())?;
@@ -1445,7 +1498,7 @@ pub async fn engine_analyze(
             host.set_option_if_changed("Ponder", if p { "true" } else { "false" })
                 .map_err(|e| e.to_string())?;
         }
-        apply_skill_level(host, opts.skill_level)?;
+        apply_strength_options(host, opts.skill_level, opts.limit_strength, opts.uci_elo)?;
         apply_own_book(host, opts.own_book, opts.book_variety)?;
         if opts.new_game {
             host.new_game().map_err(|e| e.to_string())?;
@@ -1841,7 +1894,7 @@ fn analyze_fen_blocking(
             .map_err(|e| e.to_string())?;
     }
     // Game-review one-shots always run at full strength without opening book.
-    apply_skill_level(host, None)?;
+    apply_strength_options(host, None, None, None)?;
     apply_own_book(host, None, None)?;
     if opts.new_game {
         host.new_game().map_err(|e| e.to_string())?;
@@ -1885,6 +1938,52 @@ fn analyze_fen_blocking(
         bestmove: bm.mv,
         ponder: bm.ponder,
     })
+}
+
+/// In-process explainable position diagnosis (zero subprocess IPC).
+#[tauri::command]
+pub async fn engine_explain_position(
+    state: State<'_, Arc<EngineState>>,
+    fen: String,
+) -> Result<serde_json::Value, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = state_arc.ensure_inprocess_host()?;
+        let pos = xiangqix_engine::Position::from_fen(fen.trim())?;
+        let report = host.explain_position(pos)?;
+        serde_json::from_str(&report.to_json())
+            .map_err(|e| format!("failed to parse position report JSON: {e}"))
+    })
+    .await
+    .map_err(|e| format!("局面诊断任务失败：{e}"))?
+}
+
+/// In-process move-vs-bestmove comparative tactical explanation (zero subprocess IPC).
+#[tauri::command]
+pub async fn engine_review_move(
+    state: State<'_, Arc<EngineState>>,
+    fen: String,
+    played_uci: String,
+    depth: Option<u32>,
+    movetime_ms: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = state_arc.ensure_inprocess_host()?;
+        let pos = xiangqix_engine::Position::from_fen(fen.trim())?;
+        let mv = xiangqix_engine::Move::from_uci(played_uci.trim())
+            .ok_or_else(|| format!("非法 UCI 着法：{played_uci}"))?;
+        let limits = xiangqix_engine::SearchLimits {
+            depth: depth.map(|d| d.clamp(1, 20)).or(Some(8)),
+            movetime_ms,
+            ..xiangqix_engine::SearchLimits::default()
+        };
+        let review = host.review_move(pos, mv, limits)?;
+        serde_json::from_str(&review.to_json())
+            .map_err(|e| format!("failed to parse move review JSON: {e}"))
+    })
+    .await
+    .map_err(|e| format!("着法复盘解释任务失败：{e}"))?
 }
 
 /// Whole-game review: validate FENs once, analyze plies end→start for hash locality, stream progress.
