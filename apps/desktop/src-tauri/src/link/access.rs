@@ -114,8 +114,10 @@ mod tests {
 
     #[test]
     fn clamp_strips_autoplay_without_access() {
-        let mut cfg = LinkConfig::default();
-        cfg.mode = LinkMode::AutoPlay;
+        let mut cfg = LinkConfig {
+            mode: LinkMode::AutoPlay,
+            ..LinkConfig::default()
+        };
         clamp_config_mode(&mut cfg, evaluate(true, false));
         assert_eq!(cfg.mode, LinkMode::Observe);
 

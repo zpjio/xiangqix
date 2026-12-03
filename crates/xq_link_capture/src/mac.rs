@@ -268,10 +268,10 @@ impl MacWindowSource {
             .as_ref()
             .map(|w| w.title.clone())
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
-        let bounds = meta.as_ref().map(|m| m.bounds.clone()).unwrap_or_default();
+        let bounds = meta.as_ref().map(|m| m.bounds).unwrap_or_default();
         Ok(Self {
             window_id,
-            last_bounds: bounds.clone(),
+            last_bounds: bounds,
             last_info: SourceInfo {
                 kind: SourceKind::Window,
                 id: window_id,
@@ -300,12 +300,12 @@ impl FrameSource for MacWindowSource {
         // via CGWindowListCreateImage(IncludingWindow). Only fail hard if the window
         // disappeared entirely and we have no cached bounds.
         if let Some(meta) = lookup_window(self.window_id, false) {
-            self.last_bounds = meta.bounds.clone();
+            self.last_bounds = meta.bounds;
             if !meta.title.is_empty() {
                 self.last_info.title = meta.title;
             }
         } else if let Some(meta) = lookup_window(self.window_id, true) {
-            self.last_bounds = meta.bounds.clone();
+            self.last_bounds = meta.bounds;
             if !meta.title.is_empty() {
                 self.last_info.title = meta.title;
             }
@@ -331,7 +331,7 @@ impl FrameSource for MacWindowSource {
                 "截到的窗口画面为空。开发启动请在「屏幕录制」中勾选「xiangqix-desktop」（不是「象棋X」），勾选后完全退出再开；连线选外部象棋【窗口】即可，不必并排同屏".into(),
             ));
         }
-        let win_rect = self.last_bounds.clone();
+        let win_rect = self.last_bounds;
         let scale = if win_rect.width > 1.0 {
             frame.width as f64 / win_rect.width
         } else {

@@ -896,7 +896,7 @@ pub async fn cloud_qr_poll(
 
         let mut out = CloudQrPollResultDto {
             ticket_id: resp.ticket_id.to_string(),
-            status: resp.status.clone(),
+            status: resp.status,
             expires_at: resp.expires_at,
             auth: None,
             needs_account_choice: false,

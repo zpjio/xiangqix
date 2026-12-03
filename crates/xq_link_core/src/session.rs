@@ -596,6 +596,9 @@ impl Session {
         }
     }
 
+    // Board-jump handling carries one event's worth of context; keep the explicit
+    // argument list rather than hiding it behind a single-use parameter struct.
+    #[allow(clippy::too_many_arguments)]
     fn on_board_jump(
         &mut self,
         pos: xq_rules::Position,
