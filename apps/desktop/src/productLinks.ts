@@ -29,8 +29,6 @@ export const ENGINES_GUIDE_URL = "https://xiangqix.com/engines";
 /** Customer support / 联系客服 (mailto, chat page, or form). */
 export const SUPPORT_URL = "";
 
-export const SUPPORT_LABEL = "联系客服";
-
 /**
  * Fallback download page when the manifest has no `downloadUrl`.
  */
@@ -41,7 +39,3 @@ export const DOWNLOAD_URL = "https://xiangqix.com";
  * Mirrored in `src-tauri/src/app_update.rs` — keep both in sync.
  */
 export const UPDATE_MANIFEST_URL = "https://xiangqix.com/version.json";
-
-export function hasUrl(url: string): boolean {
-  return url.trim().length > 0;
-}

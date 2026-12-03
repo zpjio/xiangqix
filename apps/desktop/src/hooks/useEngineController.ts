@@ -780,7 +780,7 @@ export function useEngineController({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          stop = await startLiveAnalysis({
+          const stopFn = await startLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
             fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
@@ -832,6 +832,11 @@ export function useEngineController({
               setStatusMessage(text);
             },
           });
+          if (cancelled) {
+            stopFn();
+            return;
+          }
+          stop = stopFn;
           setPrimaryError(null);
           void refreshEngineLabel();
         } catch (e) {
@@ -917,7 +922,7 @@ export function useEngineController({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          stop = await startSecondaryLiveAnalysis({
+          const stopFn = await startSecondaryLiveAnalysis({
             pieces: deferredPieces,
             turn: deferredTurn,
             fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
@@ -968,6 +973,11 @@ export function useEngineController({
               setStatusMessage(`第二引擎异常退出：${msg}`);
             },
           });
+          if (cancelled) {
+            stopFn();
+            return;
+          }
+          stop = stopFn;
           const secCfg = await getSecondaryEngineConfig();
           if (!cancelled && secCfg) {
             setSecondaryDetectedProtocol(secCfg.detectedProtocol ?? null);

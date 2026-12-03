@@ -1347,7 +1347,10 @@ pub async fn cloud_messages_list(
             api_base: &api_base,
             device_id: &device_id,
         };
-        let path = format!("/v1/messages?platform=desktop&limit={}", limit.unwrap_or(40));
+        let path = format!(
+            "/v1/messages?platform=desktop&limit={}",
+            limit.unwrap_or(40)
+        );
         authorized_json::<(), InboxListResponse>(ctx, Method::GET, &path, None)
     })
     .await

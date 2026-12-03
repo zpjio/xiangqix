@@ -74,6 +74,7 @@ export function useCloudSyncController({
   );
 
   const lastAutoSyncAttemptRef = useRef<number>(0);
+  const syncingRef = useRef<boolean>(false);
 
   const refreshStatus = useCallback(async (): Promise<CloudAccountStatus | null> => {
     if (!isTauri) return null;
@@ -83,9 +84,7 @@ export function useCloudSyncController({
       if (next?.serverMeta) {
         setMeta(next.serverMeta);
       }
-      if (next?.lastError) {
-        setError(next.lastError);
-      }
+      setError(next?.lastError ?? null);
       return next;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -108,7 +107,8 @@ export function useCloudSyncController({
 
   const syncNow = useCallback(
     async (silent = false): Promise<CloudSyncRunReport | null> => {
-      if (!isTauri) return null;
+      if (!isTauri || syncingRef.current) return null;
+      syncingRef.current = true;
       setSyncing(true);
       if (!silent) setError(null);
       try {
@@ -137,6 +137,7 @@ export function useCloudSyncController({
         await refreshStatus();
         return null;
       } finally {
+        syncingRef.current = false;
         setSyncing(false);
       }
     },

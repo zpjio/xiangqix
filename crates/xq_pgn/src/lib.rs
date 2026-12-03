@@ -25,22 +25,6 @@ pub(crate) fn escape_pgn_tag_value(raw: &str) -> String {
     out
 }
 
-/// Unescape a quoted PGN tag value (`\\` and `\"`).
-pub(crate) fn unescape_pgn_tag_value(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn sanitize_pgn_tag_key(key: &str) -> String {
     let trimmed = key.trim();
     if trimmed.is_empty() {
@@ -84,8 +68,6 @@ pub(crate) fn parse_pgn_tag_value_token(rest: &str) -> String {
             }
         }
         val
-    } else if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
-        unescape_pgn_tag_value(&rest[1..rest.len() - 1])
     } else {
         rest.to_string()
     }
