@@ -192,14 +192,22 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
       updatedAt: new Date().toISOString(),
       syncStatus: 'local-only',
     };
+    savedPlayHistoryKeyRef.current = key;
     void (async () => {
       try {
         const upserted = await gamesUpsert(libraryItemToUpsertPayload(item, null));
-        if (!upserted) return;
-        savedPlayHistoryKeyRef.current = key;
+        if (!upserted) {
+          if (savedPlayHistoryKeyRef.current === key) {
+            savedPlayHistoryKeyRef.current = null;
+          }
+          return;
+        }
         await refreshLibrary();
       } catch {
-        // Leave savedPlayHistoryKeyRef unset so the effect can retry on the next render.
+        // Reset guard so the effect can retry on the next render.
+        if (savedPlayHistoryKeyRef.current === key) {
+          savedPlayHistoryKeyRef.current = null;
+        }
       }
     })();
   }, [

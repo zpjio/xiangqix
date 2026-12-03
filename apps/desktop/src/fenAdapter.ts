@@ -141,19 +141,23 @@ export function analysisLinesToMultiPv(
       ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
       : uci;
     const isMateScore = Math.abs(line.scoreCp) >= 90_000;
-    const stmMate = isMateScore
-      ? line.scoreCp > 0
-        ? 100_000 - line.scoreCp
-        : -100_000 - line.scoreCp
+    const stmWinningMate = line.scoreCp > 0;
+    const redWinningMate = turn === "red" ? stmWinningMate : !stmWinningMate;
+    const matePlies = isMateScore
+      ? Math.max(0, 100_000 - Math.abs(line.scoreCp))
       : undefined;
     const redMate =
-      stmMate !== undefined ? (turn === "red" ? stmMate : -stmMate) : undefined;
+      matePlies !== undefined
+        ? redWinningMate
+          ? matePlies
+          : -matePlies
+        : undefined;
     const scorePawns = line.scoreCp / 100;
     // Engine scores are side-to-move relative; convert to red-centric for UI.
     const redScore = turn === "red" ? scorePawns : -scorePawns;
     const scoreText =
       redMate !== undefined
-        ? `${redMate >= 0 ? "红杀" : "黑杀"}${Math.max(1, Math.abs(redMate))}`
+        ? `${redWinningMate ? "红杀" : "黑杀"}${Math.max(1, Math.abs(redMate))}`
         : `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
     // Walk the PV on a working board copy so every following move also
     // renders in Chinese notation instead of raw UCI coordinates (e2e5…).
@@ -161,15 +165,18 @@ export function analysisLinesToMultiPv(
     const workBoard = pieces.map((p) => ({ ...p }));
     const pvMoves: string[] = [];
     const pvSteps: { from: Position; to: Position; notation: string }[] = [];
+    let expectedCamp: Camp = turn;
     for (let i = 0; i < pvTokens.length; i += 1) {
       const step = parseUciMove(pvTokens[i]);
       if (!step) break;
       const movingPiece = getPieceAt(workBoard, step.from.row, step.from.col);
-      if (!movingPiece) break;
-      const stepNotation =
-        i === 0
-          ? notation
-          : formatChineseMoveNotation(movingPiece, step.from, step.to, workBoard);
+      if (!movingPiece || movingPiece.camp !== expectedCamp) break;
+      const stepNotation = formatChineseMoveNotation(
+        movingPiece,
+        step.from,
+        step.to,
+        workBoard,
+      );
       pvMoves.push(stepNotation);
       pvSteps.push({
         from: { row: step.from.row, col: step.from.col },
@@ -187,11 +194,12 @@ export function analysisLinesToMultiPv(
       if (!mover) break;
       mover.row = step.to.row;
       mover.col = step.to.col;
+      expectedCamp = expectedCamp === "red" ? "black" : "red";
     }
 
     const summaryText =
       redMate !== undefined
-        ? redMate >= 0
+        ? redWinningMate
           ? `红方 ${Math.max(1, Math.abs(redMate))} 步成杀`
           : `黑方 ${Math.max(1, Math.abs(redMate))} 步成杀`
         : redScore > 1.2

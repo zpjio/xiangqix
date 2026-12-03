@@ -18,7 +18,7 @@ describe('lossForMove', () => {
     ).toBe(0);
   });
 
-  it('caps loss in already-winning positions', () => {
+  it('caps loss in already-winning positions when still winning', () => {
     const loss = lossForMove({
       mover: 'red',
       beforeRed: 800,
@@ -27,6 +27,17 @@ describe('lossForMove', () => {
       bestmove: 'a0a1',
     });
     expect(loss).toBeLessThanOrEqual(60);
+  });
+
+  it('does not cap loss when throwing away a won position', () => {
+    const loss = lossForMove({
+      mover: 'red',
+      beforeRed: 800,
+      afterRed: 0,
+      played: 'h2e2',
+      bestmove: 'a0a1',
+    });
+    expect(loss).toBeGreaterThanOrEqual(250);
   });
 
   it('uses win-rate curve for moderate mistakes', () => {
