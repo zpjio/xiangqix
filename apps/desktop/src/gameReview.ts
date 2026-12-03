@@ -139,8 +139,9 @@ export function cpToWinProbability(cpRedAdvantage: number): number {
   return 1 / (1 + Math.exp(-0.004 * cpRedAdvantage));
 }
 
-/** Caps loss in already-winning positions so solid winning moves aren't tagged as blunders. */
+/** Caps loss in already-winning positions only when the position remains decisively winning. */
 const WON_POSITION_WIN_RATE = 0.94;
+const STILL_WINNING_WIN_RATE = 0.90;
 const WON_POSITION_LOSS_CAP_CP = 60;
 
 export function lossForMove(opts: {
@@ -159,7 +160,10 @@ export function lossForMove(opts: {
   const moverWrAfter = mover === "red" ? afterWr : 1 - afterWr;
   let lossCp = Math.max(0, (moverWrBefore - moverWrAfter) * 8000);
 
-  if (moverWrBefore >= WON_POSITION_WIN_RATE) {
+  if (
+    moverWrBefore >= WON_POSITION_WIN_RATE &&
+    moverWrAfter >= STILL_WINNING_WIN_RATE
+  ) {
     lossCp = Math.min(lossCp, WON_POSITION_LOSS_CAP_CP);
   }
   return Math.round(lossCp);
@@ -425,7 +429,8 @@ export function extractEvalComments(movetext: string): {
         return " ";
       }
       const matePly = Math.abs(n);
-      const redCp = (n >= 0 ? 1 : -1) * (100_000 - matePly);
+      const isNegativeMate = raw.startsWith("#-");
+      const redCp = (isNegativeMate ? -1 : 1) * (100_000 - matePly);
       evalsAfterMove.push(redCp);
       return " ";
     }
