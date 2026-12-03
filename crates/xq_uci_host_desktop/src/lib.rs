@@ -159,6 +159,17 @@ pub struct EngineHost {
 
 impl EngineHost {
     pub fn start(config: EngineConfig) -> Result<Self, HostError> {
+        Self::start_with_timeout(config, Duration::from_secs(10))
+    }
+
+    /// `start` with a caller-controlled handshake timeout (also used by tests).
+    ///
+    /// A failed handshake must never leave the spawned engine alive: on macOS
+    /// there is no parent-death guard, and an orphan `--builtin-engine` child
+    /// holding its stdin pipe makes the next e2e run time out. Reap the child
+    /// before returning the error instead of relying on `Drop` timing at the
+    /// call site (which does not run at all if the host process is killed).
+    fn start_with_timeout(config: EngineConfig, timeout: Duration) -> Result<Self, HostError> {
         let mut host = Self {
             config,
             child: None,
@@ -174,7 +185,10 @@ impl EngineHost {
             searching: false,
         };
         host.spawn()?;
-        host.handshake(Duration::from_secs(10))?;
+        if let Err(err) = host.handshake(timeout) {
+            host.clear_process();
+            return Err(err);
+        }
         Ok(host)
     }
 
@@ -940,6 +954,59 @@ pub fn engine_dir(program: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed handshake must reap the child process. Otherwise an orphan
+    /// `--builtin-engine` left by an interrupted e2e run holds its stdin pipe
+    /// and makes the next run time out (macOS has no parent-death guard).
+    #[cfg(unix)]
+    #[test]
+    fn failed_handshake_reaps_engine_child() {
+        use std::fs;
+
+        let pid_file =
+            std::env::temp_dir().join(format!("xq_uci_host_handshake_{}.pid", std::process::id()));
+        let _ = fs::remove_file(&pid_file);
+        // `exec` keeps the recorded pid on the process we spawn (no grandchild).
+        let script = format!("echo $$ > '{}'; exec sleep 10", pid_file.display());
+        let mut cfg = EngineConfig::new("/bin/sh");
+        cfg.args = vec!["-c".to_string(), script];
+        cfg.protocol_preference = Some(EngineProtocol::Uci);
+        cfg.auto_restart = false;
+
+        let err = EngineHost::start_with_timeout(cfg, Duration::from_millis(250))
+            .err()
+            .expect("handshake against a silent engine must fail");
+        assert!(
+            matches!(
+                err,
+                HostError::Timeout | HostError::NotRunning | HostError::Protocol(_)
+            ),
+            "unexpected error: {err}"
+        );
+
+        let mut recorded = None;
+        for _ in 0..20 {
+            if let Ok(text) = fs::read_to_string(&pid_file) {
+                recorded = Some(text);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let pid: i32 = recorded
+            .expect("fake engine recorded its pid")
+            .trim()
+            .parse()
+            .expect("valid pid");
+        let _ = fs::remove_file(&pid_file);
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "engine child {pid} survived a failed handshake");
+    }
 
     const START: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
