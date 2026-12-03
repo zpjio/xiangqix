@@ -418,7 +418,21 @@ fn handle_engine_search(req_json: &str) -> String {
             ..SearchLimits::default()
         };
         let out = session.search(&pos, &limits, |_| {});
-        let score_cp = out.lines.first().map(|l| l.score_cp).unwrap_or(0);
+        let score_cp = out
+            .lines
+            .first()
+            .map(|l| {
+                if let Some(m) = l.mate_in {
+                    if m >= 0 {
+                        100_000 - m
+                    } else {
+                        -100_000 - m
+                    }
+                } else {
+                    l.score_cp
+                }
+            })
+            .unwrap_or(0);
         let depth = out.lines.first().map(|l| l.depth).unwrap_or(0);
         let pv: Vec<String> = out
             .lines
