@@ -221,7 +221,7 @@ impl Position {
             let fen_rank = 9 - ri; // FEN first rank is black's back rank (rank 9)
             let mut file: u8 = 0;
             for ch in rank_str.chars() {
-                if ch.is_ascii_digit() {
+                if matches!(ch, '1'..='9') {
                     file = file
                         .checked_add(ch.to_digit(10).unwrap() as u8)
                         .ok_or("file overflow")?;
@@ -759,7 +759,7 @@ pub fn adjudicate_history(start: &Position, moves: &[Move]) -> Result<DrawRuleSt
     let mut is_threefold_repetition = false;
 
     if repetition_count >= 3 {
-        let first_idx = occ[0];
+        let first_idx = occ[occ.len() - 3];
         let cycle = &step_records[first_idx..];
         let mut red_count = 0usize;
         let mut red_all_check = true;
