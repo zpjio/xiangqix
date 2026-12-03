@@ -24,6 +24,7 @@ const STDOUT_CHANNEL_CAP: usize = 4096;
 fn is_critical_engine_line(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with("bestmove")
+        || t.starts_with("nobestmove")
         || t.starts_with("uciok")
         || t.starts_with("ucciok")
         || t.starts_with("readyok")
@@ -408,6 +409,7 @@ impl EngineHost {
         max_timeout: Duration,
     ) -> Result<(), HostError> {
         self.options.clear();
+        self.engine_name = None;
         let init_cmd = match proto {
             EngineProtocol::Uci => "uci",
             EngineProtocol::Ucci => "ucci",
