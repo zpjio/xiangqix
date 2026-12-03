@@ -984,20 +984,7 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
     }
 
     let ctrl = host.control();
-    let mut engine_name = host.engine_name().map(str::to_string);
-    if matches!(target, ResolvedEngine::Builtin) {
-        if let Some(file) = state
-            .builtin_eval_file
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-        {
-            let base = engine_name.unwrap_or_else(|| "XiangqiX Engine".to_string());
-            engine_name = Some(format!("{base} · {file}"));
-        }
-    }
+    let engine_name = host.engine_name().map(str::to_string);
     let detected = host.protocol();
     *guard = Some(host);
     *slot.ctrl.lock().map_err(|e| e.to_string())? = Some(ctrl);
@@ -1726,6 +1713,24 @@ fn start_slot_stream(
                 if state_done.slot(id).stream_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
+                if !outcome.lines.is_empty() {
+                    let final_lines: Vec<AnalysisLineDto> =
+                        outcome.lines.iter().map(search_line_to_dto).collect();
+                    let hashfull = outcome.lines.first().map(|l| l.hashfull);
+                    let info_payload = StreamInfoEvent {
+                        slot: id.as_str().to_string(),
+                        gen,
+                        fen: fen_done.clone(),
+                        protocol: "uci".to_string(),
+                        lines: final_lines,
+                        hashfull,
+                    };
+                    if let Some(ch) = ch_done.as_ref() {
+                        let _ = ch.send(EngineChannelEvent::Info(info_payload));
+                    } else {
+                        let _ = app_done.emit(info_event, info_payload);
+                    }
+                }
                 let payload = StreamBestmoveEvent {
                     slot: id.as_str().to_string(),
                     gen,
@@ -2124,6 +2129,10 @@ pub async fn engine_secondary_set_option(
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        if is_builtin_slot(&state_arc, SlotId::Secondary) {
+            let host = state_arc.ensure_inprocess_host()?;
+            return apply_inprocess_option(&host, &args.name, &args.value);
+        }
         ensure_slot(&state_arc, SlotId::Secondary)?;
         let mut guard = state_arc.secondary.host.lock().map_err(|e| e.to_string())?;
         let host = guard.as_mut().ok_or("secondary engine not started")?;
