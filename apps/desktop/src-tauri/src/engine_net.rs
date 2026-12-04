@@ -91,9 +91,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_matches_shipped_v5_0_net() {
+    fn manifest_matches_shipped_v6_0_net() {
         let m = manifest().unwrap();
-        assert_eq!(m.file, "xiangqix_v5_0.xqnn");
+        assert_eq!(m.file, "xiangqix_v6_l384_l2_16_118m.xqnn");
         assert_eq!(m.bytes, 5_978_060);
         let dev = dev_resource_path(&m);
         if dev.is_file() {
