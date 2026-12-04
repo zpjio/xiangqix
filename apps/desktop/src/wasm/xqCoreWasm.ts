@@ -263,3 +263,112 @@ export function wasmPgnExport(payload: {
   const res = invokeWasmRaw<{ ok: boolean; pgn: string }>('pgn_export', payload);
   return res?.ok ? res.pgn : null;
 }
+
+export interface WasmEngineSearchResult {
+  ok: boolean;
+  bestmove: string;
+  ponder?: string | null;
+  scoreCp: number;
+  wdl: [number, number, number];
+  depth: number;
+  nodes: number;
+  pv: string[];
+}
+
+export interface WasmEngineOpeningResult {
+  ok: boolean;
+  openingNameZh: string | null;
+  matchedPly?: number | null;
+}
+
+export interface WasmEngineLoadPackResult {
+  ok: boolean;
+  assetKind: 'nnue' | 'book' | 'tb' | string;
+  version: number;
+  keyId: number;
+  plainLen: number;
+}
+
+export interface WasmEngineLoadAssetResult {
+  ok: boolean;
+  bytes: number;
+}
+
+export interface WasmEngineAdjudicate2020Result {
+  ok: boolean;
+  status: 'none' | 'draw' | 'perpetual_check' | 'perpetual_chase';
+  violator?: 'red' | 'black' | null;
+  isForbidden: boolean;
+  isDraw: boolean;
+}
+
+export function wasmEngineSearch(opts: {
+  fen: string;
+  depth?: number;
+  nodes?: number;
+  limitStrength?: boolean;
+  uciElo?: number;
+}): WasmEngineSearchResult | null {
+  return invokeWasmRaw<WasmEngineSearchResult>('engine_search', opts);
+}
+
+export function wasmEngineExplain<T = unknown>(
+  fen: string,
+): { ok: boolean; report: T } | null {
+  return invokeWasmRaw<{ ok: boolean; report: T }>('engine_explain', { fen });
+}
+
+export function wasmEngineReviewMove<T = unknown>(opts: {
+  fen: string;
+  playedUci: string;
+  depth?: number;
+}): { ok: boolean; review: T } | null {
+  return invokeWasmRaw<{ ok: boolean; review: T }>('engine_review_move', opts);
+}
+
+export function wasmEngineIdentifyOpening(opts: {
+  fen?: string;
+  startFen?: string;
+  movesUci?: string[];
+}): WasmEngineOpeningResult | null {
+  return invokeWasmRaw<WasmEngineOpeningResult>('engine_identify_opening', opts);
+}
+
+export function wasmEngineLoadPack(opts: {
+  bytes?: number[];
+  dataBase64?: string;
+  keyHex: string;
+}): WasmEngineLoadPackResult | null {
+  return invokeWasmRaw<WasmEngineLoadPackResult>('engine_load_pack', opts);
+}
+
+export function wasmEngineLoadTablebase(opts: {
+  bytes?: number[];
+  dataBase64?: string;
+}): WasmEngineLoadAssetResult | null {
+  return invokeWasmRaw<WasmEngineLoadAssetResult>('engine_load_tablebase', opts);
+}
+
+export function wasmEngineLoadNnue(opts: {
+  bytes?: number[];
+  dataBase64?: string;
+}): WasmEngineLoadAssetResult | null {
+  return invokeWasmRaw<WasmEngineLoadAssetResult>('engine_load_nnue', opts);
+}
+
+export function wasmEngineLoadBook(opts: {
+  bytes?: number[];
+  dataBase64?: string;
+}): WasmEngineLoadAssetResult | null {
+  return invokeWasmRaw<WasmEngineLoadAssetResult>('engine_load_book', opts);
+}
+
+export function wasmEngineAdjudicate2020(
+  startFen: string,
+  movesUci: string[],
+): WasmEngineAdjudicate2020Result | null {
+  return invokeWasmRaw<WasmEngineAdjudicate2020Result>('engine_adjudicate_2020', {
+    startFen,
+    movesUci,
+  });
+}
