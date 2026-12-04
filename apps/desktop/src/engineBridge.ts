@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ENGINES_GUIDE_URL } from "./productLinks";
+import { wasmEngineExplain, wasmEngineIdentifyOpening } from "./wasm/xqCoreWasm";
 
 export type AnalysisLine = {
   multipv: number;
@@ -66,9 +67,60 @@ export type MoveReviewDto = {
   explanationZh: string;
 };
 
+export type IdentifyOpeningResultDto = {
+  openingNameZh: string | null;
+  matchedPly: number | null;
+};
+
+export type XqpackLoadResultDto = {
+  assetKind: string;
+  version: number;
+  keyId: number;
+  plainLen: number;
+};
+
 export async function explainPosition(fen: string): Promise<PositionReportDto | null> {
-  if (!inTauri()) return null;
+  if (!inTauri()) {
+    const res = wasmEngineExplain<PositionReportDto>(fen);
+    return res?.ok ? res.report : null;
+  }
   return invoke<PositionReportDto>("engine_explain_position", { fen });
+}
+
+export async function identifyOpening(opts: {
+  fen?: string;
+  startFen?: string;
+  movesUci?: string[];
+}): Promise<IdentifyOpeningResultDto | null> {
+  const movesUci = opts.movesUci ?? [];
+  if (!inTauri()) {
+    const res = wasmEngineIdentifyOpening({
+      fen: opts.fen,
+      startFen: opts.startFen,
+      movesUci,
+    });
+    return res?.ok
+      ? {
+          openingNameZh: res.openingNameZh ?? null,
+          matchedPly: res.matchedPly ?? null,
+        }
+      : null;
+  }
+  return invoke<IdentifyOpeningResultDto>("engine_identify_opening", {
+    startFen: opts.startFen ?? opts.fen ?? null,
+    movesUci,
+  });
+}
+
+export async function loadXqpackAsset(opts: {
+  path: string;
+  keyHex: string;
+}): Promise<XqpackLoadResultDto | null> {
+  if (!inTauri()) return null;
+  return invoke<XqpackLoadResultDto>("engine_load_xqpack", {
+    path: opts.path,
+    keyHex: opts.keyHex,
+  });
 }
 
 export async function reviewMove(opts: {

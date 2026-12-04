@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { accuracyFromQualities } from '../constants/xiangqiConstants';
 import {
   engineNewGame,
   engineReviewGameChannel,
+  identifyOpening,
   isTauriRuntime,
   replayAllFens,
   reviewMove,
@@ -108,8 +109,31 @@ export function useGameReviewController({
     red: number | null;
     black: number | null;
   }>({ red: null, black: null });
+  const [reviewOpeningNameZh, setReviewOpeningNameZh] = useState<string | null>(null);
   const reviewGenRef = useRef(0);
   const reviewCancelRef = useRef(false);
+
+  useEffect(() => {
+    if (mainMoves.length === 0) {
+      setReviewOpeningNameZh(null);
+      return;
+    }
+    let cancelled = false;
+    const startFen = startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn);
+    const movesUci = mainMoves.slice(0, 24).map((m) => moveToUci(m.from, m.to));
+    void identifyOpening({ startFen, movesUci })
+      .then((res) => {
+        if (!cancelled) {
+          setReviewOpeningNameZh(res?.openingNameZh ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setReviewOpeningNameZh(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mainMoves, sessionStartPieces, sessionStartTurn]);
 
   const [retryMistakePly, setRetryMistakePly] = useState<number | null>(null);
   const [retryTargetMove, setRetryTargetMove] = useState<{
@@ -498,6 +522,7 @@ export function useGameReviewController({
     setReviewRuntime,
     reviewAccuracy,
     setReviewAccuracy,
+    reviewOpeningNameZh,
     reviewGenRef,
     retryMistakePly,
     setRetryMistakePly,

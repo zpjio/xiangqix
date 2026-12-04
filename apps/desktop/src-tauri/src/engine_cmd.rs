@@ -203,14 +203,46 @@ impl EngineState {
         ));
         if let Ok(eval_guard) = self.builtin_eval_file.lock() {
             if let Some(path) = eval_guard.as_ref() {
-                if let Some(s) = path.to_str() {
-                    let _ = host
-                        .apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(s.to_string()));
-                }
+                let _ = apply_eval_asset_to_host(&host, path);
+            }
+        }
+        if let Ok(tb_dir) = std::env::var("XIANGQIX_TB_PATH") {
+            let trimmed = tb_dir.trim();
+            if !trimmed.is_empty() {
+                let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::TablebasePath(
+                    trimmed.to_string(),
+                ));
             }
         }
         *guard = Some(Arc::clone(&host));
         Ok(host)
+    }
+}
+
+fn apply_eval_asset_to_host(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let is_pack = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xqpack"));
+    if is_pack {
+        let key_hex = std::env::var("XIANGQIX_PACK_KEY").map_err(|_| {
+            "缺少 .xqpack 解密密钥环境变量 XIANGQIX_PACK_KEY（64 位十六进制密钥）".to_string()
+        })?;
+        let key = xiangqix_engine::parse_key_hex(key_hex.trim())?;
+        let data = std::fs::read(path)
+            .map_err(|e| format!("读取加密权重 {} 失败：{e}", path.display()))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
+            data: Arc::from(data),
+            key,
+        })
+    } else {
+        let s = path
+            .to_str()
+            .ok_or_else(|| format!("非法权重路径：{}", path.display()))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(s.to_string()))
     }
 }
 
@@ -917,13 +949,12 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
         match net {
             Some(p) => {
                 let pstr = p.display().to_string();
-                host.apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(pstr.clone()))
-                    .map_err(|e| {
-                        format!(
-                            "{} 内置权重 EvalFile 加载失败（{pstr}）：{e}",
-                            slot.slot.label()
-                        )
-                    })?;
+                apply_eval_asset_to_host(&host, &p).map_err(|e| {
+                    format!(
+                        "{} 内置权重 EvalFile 加载失败（{pstr}）：{e}",
+                        slot.slot.label()
+                    )
+                })?;
                 host.apply_option(xiangqix_engine::EngineOptionUpdate::UseNnue(true))
                     .map_err(|e| {
                         format!(
@@ -2479,6 +2510,82 @@ pub fn parity_thinktype_help() -> String {
     "AnalyzeOpts.thinktype: 0=movetime (thinktime_sec / movetime_ms), 1=depth (thinkdepth), ponder → setoption Ponder, skill_level → setoption Skill Level (default 20), own_book/book_variety → OwnBook (default false), hashfull from info; thinktype=2 → go infinite stream. MultiPV via AnalyzeOpts.multipv.".into()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XqpackLoadResultDto {
+    pub asset_kind: String,
+    pub version: u32,
+    pub key_id: u32,
+    pub plain_len: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentifyOpeningDto {
+    pub opening_name_zh: Option<String>,
+    pub matched_ply: Option<usize>,
+}
+
+/// Loads an encrypted `.xqpack` asset (NNUE / Book / Tablebase) into the in-process engine strictly in memory.
+#[tauri::command]
+pub async fn engine_load_xqpack(
+    state: State<'_, Arc<EngineState>>,
+    path: String,
+    key_hex: String,
+) -> Result<XqpackLoadResultDto, String> {
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = state_arc.ensure_inprocess_host()?;
+        let data = std::fs::read(path.trim())
+            .map_err(|e| format!("读取 .xqpack 失败（{}）：{e}", path.trim()))?;
+        let key = xiangqix_engine::parse_key_hex(key_hex.trim())?;
+        let hdr = xiangqix_engine::inspect_pack_header(&data)?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
+            data: Arc::from(data),
+            key,
+        })?;
+        Ok(XqpackLoadResultDto {
+            asset_kind: hdr.asset_kind.name().to_string(),
+            version: hdr.version,
+            key_id: hdr.key_id,
+            plain_len: hdr.plain_len,
+        })
+    })
+    .await
+    .map_err(|e| format!("加载加密资源包失败：{e}"))?
+}
+
+/// Identifies the deepest classical Chinese Xiangqi opening name (`openingNameZh`) along a move list.
+#[tauri::command]
+pub fn engine_identify_opening(
+    start_fen: Option<String>,
+    moves_uci: Vec<String>,
+) -> Result<IdentifyOpeningDto, String> {
+    let start_str = start_fen
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(START_FEN);
+    let pos = xiangqix_engine::Position::from_fen(start_str)?;
+    if moves_uci.is_empty() {
+        return Ok(IdentifyOpeningDto {
+            opening_name_zh: xiangqix_engine::identify_opening(&pos).map(str::to_string),
+            matched_ply: None,
+        });
+    }
+    let mut moves = Vec::with_capacity(moves_uci.len());
+    for u in &moves_uci {
+        let mv = xiangqix_engine::Move::from_uci(u.trim())
+            .ok_or_else(|| format!("非法 UCI 着法：{u}"))?;
+        moves.push(mv);
+    }
+    let matched = xiangqix_engine::identify_opening_from_moves(&pos, &moves);
+    Ok(IdentifyOpeningDto {
+        opening_name_zh: matched.map(|(_, name)| name.to_string()),
+        matched_ply: matched.map(|(ply, _)| ply),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2845,5 +2952,50 @@ mod tests {
             "should not spawn subprocess"
         );
         state.shutdown_all();
+    }
+
+    #[test]
+    fn inprocess_xqpack_decrypt_and_opening_id_work() {
+        let book = xiangqix_engine::OpeningBook::init_builtin();
+        let raw_book = book.to_binary_bytes();
+        let key = [0x5Au8; 32];
+        let nonce = [0x11u8; 12];
+        let packed = xiangqix_engine::pack_asset(
+            xiangqix_engine::PackAssetKind::Book,
+            9,
+            &key,
+            &nonce,
+            &raw_book,
+        );
+        let state = EngineState::default();
+        let host = state.ensure_inprocess_host().expect("inprocess host");
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
+            data: Arc::from(packed),
+            key,
+        })
+        .expect("in-memory xqpack load should succeed");
+        state.shutdown_all();
+
+        let id_res = engine_identify_opening(
+            None,
+            vec![
+                "h2e2".to_string(),
+                "h9g7".to_string(),
+                "h0g2".to_string(),
+                "i9h9".to_string(),
+                "i0h0".to_string(),
+                "b9c7".to_string(),
+                "c3c4".to_string(),
+                "g6g5".to_string(),
+                "h0h6".to_string(),
+                "g7f5".to_string(),
+            ],
+        )
+        .expect("opening id should succeed");
+        assert_eq!(
+            id_res.opening_name_zh.as_deref(),
+            Some("中炮过河车对屏风马左马盘河")
+        );
+        assert_eq!(id_res.matched_ply, Some(10));
     }
 }

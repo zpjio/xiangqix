@@ -91,6 +91,7 @@ export interface WorkspaceRightSidebarProps {
   activeDrillCard: MistakeCardItem | null;
   reviewRuntime: GameReviewRuntime | null;
   reviewAccuracy: { red: number | null; black: number | null };
+  reviewOpeningNameZh?: string | null;
   gameReviewProfile: GameReviewProfile;
   // Play panel
   playOpponentMode: PlayOpponentMode;
@@ -578,6 +579,12 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 retryFeedback={props.retryFeedback}
                 accuracyRed={props.reviewAccuracy.red}
                 accuracyBlack={props.reviewAccuracy.black}
+                openingNameZh={
+                  props.reviewOpeningNameZh ??
+                  props.matchedOpeningNode?.openingName ??
+                  props.lastMatchedOpeningInfo?.openingName ??
+                  null
+                }
                 reviewStatus={
                   props.engineStatus !== 'ready' && props.reviewRuntime?.status !== 'done'
                     ? 'unavailable'

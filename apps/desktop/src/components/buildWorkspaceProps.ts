@@ -213,6 +213,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     activeDrillCard: a.opening.activeDrillCard,
     reviewRuntime: a.review.reviewRuntime,
     reviewAccuracy: a.review.reviewAccuracy,
+    reviewOpeningNameZh: a.review.reviewOpeningNameZh,
     gameReviewProfile: a.review.gameReviewProfile,
     playOpponentMode: a.gameplay.playOpponentMode,
     playHumanCamp: a.gameplay.playHumanCamp,

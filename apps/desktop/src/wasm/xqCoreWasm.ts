@@ -52,6 +52,7 @@ export interface XqWasmStatus {
 
 let instanceExports: XqWasmExports | null = null;
 let initPromise: Promise<boolean> | null = null;
+let smallNetLoadPromise: Promise<boolean> | null = null;
 let lastInitError: string | null = null;
 const statusListeners = new Set<(status: XqWasmStatus) => void>();
 
@@ -105,7 +106,45 @@ function bindInstance(inst: WebAssembly.Instance): boolean {
   instanceExports = exp as XqWasmExports;
   lastInitError = null;
   notifyStatusListeners();
+  if (
+    typeof window !== 'undefined' &&
+    !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+  ) {
+    void ensureWasmSmallNetLoaded();
+  }
   return true;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const CHUNK = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+/** Lazily loads the lightweight 2.07 MB Web small NNUE (`xiangqix_v6_0_small.xqnn`) in browser mode. */
+export async function ensureWasmSmallNetLoaded(
+  url = '/nets/xiangqix_v6_0_small.xqnn',
+): Promise<boolean> {
+  if (!instanceExports) return false;
+  if (smallNetLoadPromise) return smallNetLoadPromise;
+  smallNetLoadPromise = (async () => {
+    try {
+      if (typeof fetch !== 'function' || typeof btoa !== 'function') return false;
+      const resp = await fetch(url);
+      if (!resp.ok) return false;
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (buf.byteLength < 64) return false;
+      const res = wasmEngineLoadNnue({ dataBase64: uint8ToBase64(buf) });
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  })();
+  return smallNetLoadPromise;
 }
 
 export async function initXqWasmFromBytes(bytes: BufferSource): Promise<boolean> {

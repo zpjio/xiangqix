@@ -511,10 +511,7 @@ fn engine_color_str(c: EngineColor) -> &'static str {
 }
 
 fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !cleaned.chunks_exact(4).remainder().is_empty() {
         return Err("invalid base64 length".to_string());
     }

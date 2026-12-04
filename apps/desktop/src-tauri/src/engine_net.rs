@@ -22,7 +22,7 @@ pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
         serde_json::from_str(raw).map_err(|e| format!("engine-net.json 解析失败：{e}"))?;
     if !valid_net_filename(&manifest.file) {
         return Err(format!(
-            "engine-net.json 的 file 必须是单个 *.xqnn 文件名，收到 {}",
+            "engine-net.json 的 file 必须是单个 *.xqnn 或 *.xqpack 文件名，收到 {}",
             manifest.file
         ));
     }
@@ -31,7 +31,7 @@ pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
 
 fn valid_net_filename(file: &str) -> bool {
     !file.is_empty()
-        && file.ends_with(".xqnn")
+        && (file.ends_with(".xqnn") || file.ends_with(".xqpack"))
         && !file.contains("..")
         && file
             .chars()

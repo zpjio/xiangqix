@@ -23,6 +23,7 @@ interface GameReviewPanelProps {
   retryFeedback: string | null;
   accuracyRed: number | null;
   accuracyBlack: number | null;
+  openingNameZh?: string | null;
   reviewStatus: 'idle' | 'running' | 'done' | 'cancelled' | 'unavailable';
   reviewProgress: { done: number; total: number; etaMs?: number | null } | null;
   reviewProfile: GameReviewProfile;
@@ -68,6 +69,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   retryFeedback,
   accuracyRed,
   accuracyBlack,
+  openingNameZh,
   reviewStatus,
   reviewProgress,
   reviewProfile,
@@ -197,7 +199,17 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   return (
     <div className="flex-1 overflow-y-auto xq-scrollbar p-3.5 space-y-3.5 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="xq-text-secondary font-medium">棋谱分析</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="xq-text-secondary font-medium shrink-0">棋谱分析</span>
+          {openingNameZh && (
+            <span
+              title={`布局识别：${openingNameZh}`}
+              className="px-2 py-0.5 rounded-full text-[11px] border xq-border bg-[var(--xq-bg-canvas)] text-[var(--xq-accent-gold)] truncate max-w-[11rem]"
+            >
+              {openingNameZh}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1.5">
           {reviewStatus === 'running' ? (
             <button
