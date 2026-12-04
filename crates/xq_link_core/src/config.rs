@@ -290,8 +290,10 @@ mod tests {
 
     #[test]
     fn validate_normalizes_assist_to_observe() {
-        let mut cfg = LinkConfig::default();
-        cfg.mode = LinkMode::Assist;
+        let mut cfg = LinkConfig {
+            mode: LinkMode::Assist,
+            ..LinkConfig::default()
+        };
         cfg.validate();
         assert_eq!(cfg.mode, LinkMode::Observe);
     }

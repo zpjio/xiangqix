@@ -363,7 +363,7 @@ impl GameTracker {
                 if let Some(p) = &self.pending {
                     if p.moves.len() == 1
                         && count_matching_cells(&p.resulting, obs)
-                            >= count_matching_cells(&self.confirmed, obs) + 1
+                            > count_matching_cells(&self.confirmed, obs)
                     {
                         self.last_follow_status = "unchanged_hold";
                         return TrackerAction::None;
@@ -494,7 +494,7 @@ impl GameTracker {
                 }
 
                 let accepted = self.pending.take().expect("checked");
-                return self.confirm_pending_moves(accepted, obs, now_ms);
+                self.confirm_pending_moves(accepted, obs, now_ms)
             }
             DecodeOutcome::Unreachable {
                 argmax_pos,

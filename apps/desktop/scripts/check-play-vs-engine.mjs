@@ -10,11 +10,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PLAY_DIFFICULTIES = [
-  { id: "beginner", label: "入门", thinktype: 1, thinkdepth: 2, movetimeMs: 200, skillLevel: 3, ownBook: true, bookVariety: 80 },
-  { id: "novice", label: "新手", thinktype: 1, thinkdepth: 3, movetimeMs: 400, skillLevel: 6, ownBook: true, bookVariety: 70 },
-  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 8, movetimeMs: 800, skillLevel: 20, ownBook: true, bookVariety: 60 },
-  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 12, movetimeMs: 2500, skillLevel: 20, ownBook: true, bookVariety: 55 },
-  { id: "expert", label: "专业", thinktype: 0, thinkdepth: 18, movetimeMs: 5000, skillLevel: 20, ownBook: true, bookVariety: 50 },
+  { id: "beginner", label: "入门", thinktype: 0, thinkdepth: 3, movetimeMs: 400, skillLevel: 2, ownBook: true, bookVariety: 80 },
+  { id: "novice", label: "新手", thinktype: 0, thinkdepth: 4, movetimeMs: 600, skillLevel: 5, ownBook: true, bookVariety: 70 },
+  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 6, movetimeMs: 900, skillLevel: 9, ownBook: true, bookVariety: 60 },
+  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 9, movetimeMs: 1800, skillLevel: 13, ownBook: true, bookVariety: 55 },
+  { id: "expert", label: "专业", thinktype: 0, thinkdepth: 13, movetimeMs: 3500, skillLevel: 17, ownBook: true, bookVariety: 50 },
   { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: false, bookVariety: 0 },
 ];
 

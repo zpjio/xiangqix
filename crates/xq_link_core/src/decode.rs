@@ -181,7 +181,7 @@ pub fn decode_observation(
         let soft_one_ply = best.moves.len() == 1
             && obs.mean_confidence >= 0.70
             && fit >= 85
-            && fit >= base_fit + 1
+            && fit > base_fit
             && improvement >= (cfg.margin * 0.5);
         if !soft_one_ply {
             return DecodeOutcome::Ambiguous;
