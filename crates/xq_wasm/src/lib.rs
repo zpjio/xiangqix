@@ -3,11 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use xiangqix_engine::position::RepetitionKind;
 use xiangqix_engine::{
-    EngineOptionUpdate, LocalEngineSession, Move as EngineMove, Position as EnginePosition,
-    SearchConfig, SearchLimits,
+    identify_opening, identify_opening_from_moves, inspect_pack_header, parse_key_hex,
+    Color as EngineColor, EngineOptionUpdate, LocalEngineSession, Move as EngineMove,
+    Position as EnginePosition, SearchConfig, SearchLimits,
 };
 use xq_pgn::{Game, MoveTree};
 use xq_rules::{adjudicate_history, Color, Move, PieceKind, Position, Square, FILES, RANKS};
@@ -434,6 +437,11 @@ fn handle_engine_search(req_json: &str) -> String {
             })
             .unwrap_or(0);
         let depth = out.lines.first().map(|l| l.depth).unwrap_or(0);
+        let wdl: [u32; 3] = out
+            .lines
+            .first()
+            .map(|l| [l.wdl.0, l.wdl.1, l.wdl.2])
+            .unwrap_or([0, 1000, 0]);
         let pv: Vec<String> = out
             .lines
             .first()
@@ -444,6 +452,7 @@ fn handle_engine_search(req_json: &str) -> String {
             "bestmove": out.bestmove.to_uci(),
             "ponder": out.ponder.map(|m| m.to_uci()),
             "scoreCp": score_cp,
+            "wdl": wdl,
             "depth": depth,
             "nodes": out.nodes,
             "pv": pv,
@@ -494,6 +503,283 @@ fn handle_engine_review_move(req_json: &str) -> String {
     })
 }
 
+fn engine_color_str(c: EngineColor) -> &'static str {
+    match c {
+        EngineColor::Red => "red",
+        EngineColor::Black => "black",
+    }
+}
+
+fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if !cleaned.chunks_exact(4).remainder().is_empty() {
+        return Err("invalid base64 length".to_string());
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if i < 2 {
+                    return Err("invalid base64 padding".to_string());
+                }
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                if pad > 0 {
+                    return Err("unexpected base64 character after padding".to_string());
+                }
+                vals[i] = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a' + 26,
+                    b'0'..=b'9' => b - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    _ => return Err(format!("invalid base64 byte: {b}")),
+                };
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pad == 0 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_payload_bytes(
+    bytes: Option<Vec<u8>>,
+    data_base64: Option<String>,
+) -> Result<Vec<u8>, String> {
+    if let Some(raw) = bytes {
+        return Ok(raw);
+    }
+    if let Some(b64) = data_base64 {
+        return decode_base64_std(&b64);
+    }
+    Err("missing bytes or dataBase64".to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineOpeningReq {
+    fen: Option<String>,
+    start_fen: Option<String>,
+    moves_uci: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineLoadPackReq {
+    bytes: Option<Vec<u8>>,
+    data_base64: Option<String>,
+    key_hex: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineLoadBytesReq {
+    bytes: Option<Vec<u8>>,
+    data_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineAdjudicate2020Req {
+    start_fen: Option<String>,
+    moves_uci: Vec<String>,
+}
+
+fn handle_engine_identify_opening(req_json: &str) -> String {
+    let req: EngineOpeningReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    if let Some(moves_uci) = req.moves_uci.filter(|m| !m.is_empty()) {
+        let start_str = req
+            .start_fen
+            .as_deref()
+            .or(req.fen.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(xq_rules::START_FEN);
+        let start = match EnginePosition::from_fen(start_str) {
+            Ok(p) => p,
+            Err(e) => return err_json(e),
+        };
+        let mut moves = Vec::with_capacity(moves_uci.len());
+        for u in &moves_uci {
+            let Some(mv) = EngineMove::from_uci(u.trim()) else {
+                return err_json(format!("invalid uci move: {u}"));
+            };
+            moves.push(mv);
+        }
+        let matched = identify_opening_from_moves(&start, &moves);
+        return serde_json::json!({
+            "ok": true,
+            "openingNameZh": matched.map(|(_, name)| name),
+            "matchedPly": matched.map(|(ply, _)| ply),
+        })
+        .to_string();
+    }
+    let Some(fen_str) = req
+        .fen
+        .as_deref()
+        .or(req.start_fen.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return err_json("missing fen or movesUci");
+    };
+    let pos = match EnginePosition::from_fen(fen_str) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
+    };
+    let name = identify_opening(&pos);
+    serde_json::json!({
+        "ok": true,
+        "openingNameZh": name,
+        "matchedPly": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+fn handle_engine_load_pack(req_json: &str) -> String {
+    let req: EngineLoadPackReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let raw = match resolve_payload_bytes(req.bytes, req.data_base64) {
+        Ok(b) => b,
+        Err(e) => return err_json(e),
+    };
+    let key = match parse_key_hex(&req.key_hex) {
+        Ok(k) => k,
+        Err(e) => return err_json(e),
+    };
+    let hdr = match inspect_pack_header(&raw) {
+        Ok(h) => h,
+        Err(e) => return err_json(e),
+    };
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        match session.apply_option(EngineOptionUpdate::LoadPackBytes {
+            data: Arc::from(raw),
+            key,
+        }) {
+            Ok(()) => serde_json::json!({
+                "ok": true,
+                "assetKind": hdr.asset_kind.name(),
+                "version": hdr.version,
+                "keyId": hdr.key_id,
+                "plainLen": hdr.plain_len,
+            })
+            .to_string(),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+fn handle_engine_load_tablebase(req_json: &str) -> String {
+    let req: EngineLoadBytesReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let raw = match resolve_payload_bytes(req.bytes, req.data_base64) {
+        Ok(b) => b,
+        Err(e) => return err_json(e),
+    };
+    let len = raw.len();
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        match session.apply_option(EngineOptionUpdate::TablebaseBytes(Arc::from(raw))) {
+            Ok(()) => serde_json::json!({ "ok": true, "bytes": len }).to_string(),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+fn handle_engine_load_nnue(req_json: &str) -> String {
+    let req: EngineLoadBytesReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let raw = match resolve_payload_bytes(req.bytes, req.data_base64) {
+        Ok(b) => b,
+        Err(e) => return err_json(e),
+    };
+    let len = raw.len();
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        match session.apply_option(EngineOptionUpdate::EvalBytes(Arc::from(raw))) {
+            Ok(()) => serde_json::json!({ "ok": true, "bytes": len }).to_string(),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+fn handle_engine_load_book(req_json: &str) -> String {
+    let req: EngineLoadBytesReq = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let raw = match resolve_payload_bytes(req.bytes, req.data_base64) {
+        Ok(b) => b,
+        Err(e) => return err_json(e),
+    };
+    let len = raw.len();
+    WASM_ENGINE.with(|cell| {
+        let mut session = cell.borrow_mut();
+        match session.apply_option(EngineOptionUpdate::BookBytes(Arc::from(raw))) {
+            Ok(()) => serde_json::json!({ "ok": true, "bytes": len }).to_string(),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+fn handle_engine_adjudicate_2020(req_json: &str) -> String {
+    let req: EngineAdjudicate2020Req = match serde_json::from_str(req_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("bad request: {e}")),
+    };
+    let start_str = req
+        .start_fen
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(xq_rules::START_FEN);
+    let mut pos = match EnginePosition::from_fen(start_str) {
+        Ok(p) => p,
+        Err(e) => return err_json(e),
+    };
+    for u in &req.moves_uci {
+        if let Err(e) = pos.apply_uci_move(u.trim()) {
+            return err_json(e);
+        }
+    }
+    let (status, violator) = match pos.game_repetition_status() {
+        RepetitionKind::None => ("none", None),
+        RepetitionKind::Draw => ("draw", None),
+        RepetitionKind::PerpetualCheckBy(c) => ("perpetual_check", Some(engine_color_str(c))),
+        RepetitionKind::PerpetualChaseBy(c) => ("perpetual_chase", Some(engine_color_str(c))),
+    };
+    serde_json::json!({
+        "ok": true,
+        "status": status,
+        "violator": violator,
+        "isForbidden": violator.is_some(),
+        "isDraw": status == "draw",
+    })
+    .to_string()
+}
+
 /// Dispatch JSON operation synchronously against `xq_rules`, `xq_pgn`, and `xiangqix-engine`.
 pub fn dispatch_op(op: &str, req_json: &str) -> String {
     match op {
@@ -508,6 +794,12 @@ pub fn dispatch_op(op: &str, req_json: &str) -> String {
         "engine_search" => handle_engine_search(req_json),
         "engine_explain" => handle_engine_explain(req_json),
         "engine_review_move" => handle_engine_review_move(req_json),
+        "engine_identify_opening" => handle_engine_identify_opening(req_json),
+        "engine_load_pack" => handle_engine_load_pack(req_json),
+        "engine_load_tablebase" => handle_engine_load_tablebase(req_json),
+        "engine_load_nnue" => handle_engine_load_nnue(req_json),
+        "engine_load_book" => handle_engine_load_book(req_json),
+        "engine_adjudicate_2020" => handle_engine_adjudicate_2020(req_json),
         other => err_json(format!("unknown operation: {other}")),
     }
 }
@@ -658,5 +950,125 @@ mod tests {
         .unwrap();
         assert_eq!(review["ok"], true);
         assert_eq!(review["review"]["bestUci"], "e3e5");
+
+        // Verify WDL permille tuple in engine_search
+        let wdl = search["wdl"].as_array().unwrap();
+        assert_eq!(wdl.len(), 3);
+        let wdl_sum: u64 = wdl.iter().map(|v| v.as_u64().unwrap()).sum();
+        assert_eq!(wdl_sum, 1000);
+    }
+
+    #[test]
+    fn wasm_engine_v6_openings_pack_tb_and_rules_2020() {
+        // 1. Classical opening identification (FEN and move list)
+        let after_h2e2 = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR b - - 0 1";
+        let mut p = EnginePosition::from_fen(START_FEN).unwrap();
+        p.apply_uci_move("h2e2").unwrap();
+        let op_fen: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_identify_opening",
+            &serde_json::json!({ "fen": after_h2e2 }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(op_fen["ok"], true);
+        assert_eq!(op_fen["openingNameZh"], "中炮局");
+
+        let op_moves: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_identify_opening",
+            &serde_json::json!({
+                "startFen": START_FEN,
+                "movesUci": ["h2e2", "h9g7"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(op_moves["ok"], true);
+        assert_eq!(op_moves["openingNameZh"], "中炮对屏风马");
+        assert_eq!(op_moves["matchedPly"], 2);
+
+        // 2. Encrypted .xqpack AEAD in-memory load & tamper rejection
+        let key_hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let key = parse_key_hex(key_hex).unwrap();
+        let nonce = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let raw_book = xiangqix_engine::book::OpeningBook::init_builtin().to_binary_bytes();
+        let packed = xiangqix_engine::pack_asset(
+            xiangqix_engine::PackAssetKind::Book,
+            1,
+            &key,
+            &nonce,
+            &raw_book,
+        );
+        let load_ok: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_load_pack",
+            &serde_json::json!({
+                "bytes": packed,
+                "keyHex": key_hex
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(load_ok["ok"], true);
+        assert_eq!(load_ok["assetKind"], "book");
+        assert_eq!(load_ok["keyId"], 1);
+
+        let mut tampered = packed;
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        let load_bad: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_load_pack",
+            &serde_json::json!({
+                "bytes": tampered,
+                "keyHex": key_hex
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(load_bad["ok"], false);
+
+        // 3. Endgame tablebase (.xqtb) in-memory load
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            p.hash,
+            (
+                xiangqix_engine::TbWdl::Win,
+                Some(2),
+                EngineMove::from_uci("h9g7"),
+            ),
+        );
+        let tb_bytes = xiangqix_engine::Tablebase::encode_entries(&entries);
+        let tb_ok: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_load_tablebase",
+            &serde_json::json!({ "bytes": tb_bytes }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(tb_ok["ok"], true);
+
+        // 4. 2020 Xiangqi Competition Rules repetition adjudication
+        let adj_perp: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_adjudicate_2020",
+            &serde_json::json!({
+                "startFen": "4ka3/R8/9/3R5/9/9/9/9/9/5K3 w - - 0 1",
+                "movesUci": ["d6e6", "e9d9", "e6d6", "d9e9", "d6e6", "e9d9", "e6d6", "d9e9"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(adj_perp["ok"], true);
+        assert_eq!(adj_perp["status"], "perpetual_check");
+        assert_eq!(adj_perp["violator"], "red");
+        assert_eq!(adj_perp["isForbidden"], true);
+
+        let adj_draw: serde_json::Value = serde_json::from_str(&dispatch_op(
+            "engine_adjudicate_2020",
+            &serde_json::json!({
+                "startFen": "4k4/9/9/9/9/9/9/9/9/3K5 w - - 0 1",
+                "movesUci": ["d0d1", "e9e8", "d1d0", "e8e9", "d0d1", "e9e8", "d1d0", "e8e9"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(adj_draw["ok"], true);
+        assert_eq!(adj_draw["status"], "draw");
+        assert_eq!(adj_draw["isDraw"], true);
+        assert_eq!(adj_draw["isForbidden"], false);
     }
 }
