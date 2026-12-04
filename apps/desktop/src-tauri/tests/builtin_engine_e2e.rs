@@ -21,7 +21,12 @@ fn builtin_engine_binary_supports_multipv_play_and_review() {
     cfg.protocol_preference = Some(EngineProtocol::Uci);
     cfg.auto_restart = false;
 
-    let mut host = EngineHost::start(cfg).expect("start builtin engine subprocess");
+    let mut host = EngineHost::start(cfg).unwrap_or_else(|e| {
+        panic!(
+            "start builtin engine subprocess failed: {e}; \
+             a stale `xiangqix-desktop --builtin-engine` child from an earlier run may still hold the pipe"
+        )
+    });
     assert_eq!(host.protocol(), EngineProtocol::Uci);
     assert!(
         host.engine_name()

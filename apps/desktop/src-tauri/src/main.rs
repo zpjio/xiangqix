@@ -40,8 +40,32 @@ fn apply_linux_webkit_workarounds() {
     }
 }
 
+/// macOS has no `PR_SET_PDEATHSIG` / JobObject equivalent in
+/// `xq_uci_host_desktop::os_guard`, so a `--builtin-engine` child can outlive a
+/// killed parent (e.g. an interrupted `cargo test`) and block the next e2e run.
+/// Watch the parent pid and exit as soon as it changes.
+#[cfg(target_os = "macos")]
+fn watch_parent_exit() {
+    extern "C" {
+        fn getppid() -> i32;
+    }
+    let parent = unsafe { getppid() };
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if unsafe { getppid() } != parent {
+            std::process::exit(0);
+        }
+    });
+}
+
+/// Linux uses `PR_SET_PDEATHSIG` and Windows a kill-on-close JobObject; both
+/// are set up by the host's `spawn_guarded`, so no watchdog is needed there.
+#[cfg(not(target_os = "macos"))]
+fn watch_parent_exit() {}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--builtin-engine")) {
+        watch_parent_exit();
         xiangqix_engine::uci::run_stdio();
         return;
     }

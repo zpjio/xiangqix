@@ -1,5 +1,9 @@
 name: ci
-# Note: sibling `xiangqix-engine` is checked out at tag v4.0.0 (pairs with bundled `xiangqix_v4_0.xqnn`).
+# Note: sibling `xiangqix-engine` is checked out at tag v6.0.0 — the desktop
+# in-process host (`EmbeddedEngineHost` / TablebasePath option) requires it.
+# The bundled NNUE is pinned independently by apps/desktop/src-tauri/engine-net.json
+# (currently the v5.1.0 release asset `xiangqix_v5_0.xqnn`); keep the two in sync
+# when upgrading the engine.
 # `./scripts/fetch-engine-net.sh` runs before desktop-related Rust steps.
 # The net is a private release asset: fetch steps need secrets.XIANGQIX_ENGINE_TOKEN
 # (contents:read on zpjio/xiangqix-engine). The deploy key only checks out source.
@@ -26,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v4.0.0
+          ref: v6.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -34,10 +38,12 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - name: fetch builtin engine net
+      - name: patch engine sibling & fetch builtin net
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
+        run: |
+          ./scripts/patch-engine-sibling.sh
+          ./scripts/fetch-engine-net.sh
       - name: fmt
         run: |
           cargo fmt --all -- --check
@@ -92,7 +98,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v4.0.0
+          ref: v6.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -105,10 +111,12 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin engine net
+      - name: patch engine sibling & fetch builtin net
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
+        run: |
+          ./scripts/patch-engine-sibling.sh
+          ./scripts/fetch-engine-net.sh
       - name: install linux tauri deps
         run: |
           sudo apt-get update -qq
@@ -148,7 +156,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v4.0.0
+          ref: v6.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -161,11 +169,13 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin engine net
+      - name: patch engine sibling & fetch builtin net
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
+        run: |
+          ./scripts/patch-engine-sibling.sh
+          ./scripts/fetch-engine-net.sh
       - name: build wasm core
         shell: bash
         run: ./scripts/build-wasm.sh
@@ -200,7 +210,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v4.0.0
+          ref: v6.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -213,10 +223,12 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin engine net
+      - name: patch engine sibling & fetch builtin net
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
+        run: |
+          ./scripts/patch-engine-sibling.sh
+          ./scripts/fetch-engine-net.sh
       - name: build wasm core
         run: ./scripts/build-wasm.sh
       - name: test macos link crates
