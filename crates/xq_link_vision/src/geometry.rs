@@ -17,9 +17,9 @@ impl Mat3 {
 
     pub fn mul(&self, rhs: &Self) -> Self {
         let mut out = [[0.0; 3]; 3];
-        for r in 0..3 {
-            for c in 0..3 {
-                out[r][c] = self.0[r][0] * rhs.0[0][c]
+        for (r, out_row) in out.iter_mut().enumerate() {
+            for (c, cell) in out_row.iter_mut().enumerate() {
+                *cell = self.0[r][0] * rhs.0[0][c]
                     + self.0[r][1] * rhs.0[1][c]
                     + self.0[r][2] * rhs.0[2][c];
             }

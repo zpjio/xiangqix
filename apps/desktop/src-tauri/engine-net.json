@@ -1,7 +1,11 @@
 {
-  "engineRef": "v6.0.0",
-  "file": "xiangqix_v6_l384_l2_16_118m.xqnn",
-  "bytes": 5978060,
-  "sha256": "de33d99f65cb42a06185d2cc50959b264990628332106a96bb5d604b7c2789fa",
-  "url": "https://github.com/zpjio/xiangqix-engine/releases/download/v6.0.0/xiangqix_v6_l384_l2_16_118m.xqnn"
+  "engineRef": "v7.0.0",
+  "file": "xiangqix_v7_0.xqnn",
+  "bytes": 7930060,
+  "sha256": "668065445f8c3ec21bc7c40cfc349a5717a114a4e8840d6e3fb168a6039b94c6",
+  "url": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_v7_0.xqnn",
+  "webSmallFile": "xiangqix_v6_0_small.xqnn",
+  "webSmallBytes": 2074060,
+  "webSmallSha256": "95cdd76f07c04d04777da08e558321f11e9da517e5e7648b59a79617d1e82172",
+  "webSmallUrl": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_v6_0_small.xqnn"
 }

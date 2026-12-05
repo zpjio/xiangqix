@@ -1,12 +1,8 @@
 name: ci
-# Note: sibling `xiangqix-engine` is checked out at tag v6.0.0 — the desktop
-# in-process host (`EmbeddedEngineHost` / TablebasePath option) requires it.
-# The bundled NNUE is pinned independently by apps/desktop/src-tauri/engine-net.json
-# (currently the v5.1.0 release asset `xiangqix_v5_0.xqnn`); keep the two in sync
-# when upgrading the engine.
-# `./scripts/fetch-engine-net.sh` runs before desktop-related Rust steps.
-# The net is a private release asset: fetch steps need secrets.XIANGQIX_ENGINE_TOKEN
-# (contents:read on zpjio/xiangqix-engine). The deploy key only checks out source.
+# Note: sibling `xiangqix-engine` is checked out at tag v7.0.0 — the desktop
+# in-process host (`EmbeddedEngineHost` / TablebasePath / .xqpack) and xq_wasm require it.
+# Bundled NNUE weights are pinned in apps/desktop/src-tauri/engine-net.json.
+# `./scripts/fetch-engine-net.sh` fetches both the desktop flagship net and the Web small net.
 
 on:
   push:
@@ -30,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v6.0.0
+          ref: v7.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -38,12 +34,13 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - name: patch engine sibling & fetch builtin net
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xiangqix
+      - name: fetch builtin nets
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: |
-          ./scripts/patch-engine-sibling.sh
-          ./scripts/fetch-engine-net.sh
+        run: ./scripts/fetch-engine-net.sh
       - name: fmt
         run: |
           cargo fmt --all -- --check
@@ -61,19 +58,31 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: apps/desktop
+        working-directory: xiangqix/apps/desktop
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: xiangqix
+      - uses: actions/checkout@v4
+        with:
+          repository: zpjio/xiangqix-engine
+          ref: v7.0.0
+          path: xiangqix-engine
+          ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xiangqix
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: xiangqix/apps/desktop/package-lock.json
       - name: build wasm core
-        working-directory: .
+        working-directory: xiangqix
         run: ./scripts/build-wasm.sh
       - name: npm install
         run: npm install
@@ -98,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v6.0.0
+          ref: v7.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -106,17 +115,20 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            xiangqix
+            xiangqix/apps/desktop/src-tauri
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: patch engine sibling & fetch builtin net
+      - name: fetch builtin nets
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: |
-          ./scripts/patch-engine-sibling.sh
-          ./scripts/fetch-engine-net.sh
+        run: ./scripts/fetch-engine-net.sh
       - name: install linux tauri deps
         run: |
           sudo apt-get update -qq
@@ -156,7 +168,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v6.0.0
+          ref: v7.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -164,18 +176,21 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            xiangqix
+            xiangqix/apps/desktop/src-tauri
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: patch engine sibling & fetch builtin net
+      - name: fetch builtin nets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: |
-          ./scripts/patch-engine-sibling.sh
-          ./scripts/fetch-engine-net.sh
+        run: ./scripts/fetch-engine-net.sh
       - name: build wasm core
         shell: bash
         run: ./scripts/build-wasm.sh
@@ -210,7 +225,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v6.0.0
+          ref: v7.0.0
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -218,17 +233,20 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            xiangqix
+            xiangqix/apps/desktop/src-tauri
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: patch engine sibling & fetch builtin net
+      - name: fetch builtin nets
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: |
-          ./scripts/patch-engine-sibling.sh
-          ./scripts/fetch-engine-net.sh
+        run: ./scripts/fetch-engine-net.sh
       - name: build wasm core
         run: ./scripts/build-wasm.sh
       - name: test macos link crates
@@ -241,10 +259,6 @@ jobs:
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: configure apple signing & notarization
-        # Optional. Set APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD to sign;
-        # set APPLE_API_ISSUER + APPLE_API_KEY + APPLE_API_KEY_P8 (base64 .p8) to notarize,
-        # or APPLE_ID + APPLE_PASSWORD (app-specific password) as the fallback.
-        # When unset, the build stays unsigned and the rest of the job is unchanged.
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -298,8 +312,6 @@ jobs:
           fi
       - name: tauri build (dmg)
         working-directory: xiangqix/apps/desktop
-        # Env for signing/notarization is exported by the step above via GITHUB_ENV.
-        # Tauri 2 signs and notarizes automatically when those variables are present.
         run: npm run tauri build
       - name: upload macos dmg
         uses: actions/upload-artifact@v4

@@ -165,8 +165,8 @@ impl RgbaFrame {
         let w11 = fx * fy;
 
         let mut out = [0.0f32; 4];
-        for c in 0..4 {
-            out[c] = self.data[i00 + c] as f32 * w00
+        for (c, slot) in out.iter_mut().enumerate() {
+            *slot = self.data[i00 + c] as f32 * w00
                 + self.data[i10 + c] as f32 * w10
                 + self.data[i01 + c] as f32 * w01
                 + self.data[i11 + c] as f32 * w11;

@@ -323,7 +323,20 @@ impl EngineHost {
     }
 
     fn write_line(&mut self, cmd: &str) -> Result<(), HostError> {
-        self.control().write_cmd(cmd)
+        match self.control().write_cmd(cmd) {
+            Ok(()) => Ok(()),
+            Err(HostError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                let (code, signal) = self.capture_exit_info(None);
+                if code.is_some() || signal.is_some() {
+                    Err(HostError::Protocol(
+                        self.format_exit_message(code, signal, false),
+                    ))
+                } else {
+                    Err(HostError::Io(e))
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn capture_exit_info(&mut self, fallback: Option<i32>) -> (Option<i32>, Option<i32>) {
