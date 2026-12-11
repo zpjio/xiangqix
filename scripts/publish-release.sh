@@ -127,7 +127,7 @@ for SUMS in "$DIST"/SHA256SUMS-*.txt; do
     [[ -f "$file" ]] || { echo "校验失败：缺少 $base" >&2; exit 1; }
     actual="$(sha_of "$file")"
     if [[ "$actual" != "$expected" ]]; then
-      echo "校验失败：$base 期望 $expected，实际 $actual" >&2
+      echo "校验失败：${base} 期望 ${expected}，实际 ${actual}" >&2
       exit 1
     fi
     echo "  OK $base"
@@ -136,7 +136,7 @@ done
 
 # 远端目标路径：版本化、不可变。切勿覆盖旧版本目录。
 REMOTE_DIR="$OSS_BUCKET/dl/$VERSION"
-echo "==> 上传安装包到 $REMOTE_DIR（版本化路径，不覆盖旧版）"
+echo "==> 上传安装包到 ${REMOTE_DIR}（版本化路径，不覆盖旧版）"
 
 # macOS 自带 bash 3.2，无 mapfile / declare -A，用兼容写法收集文件。
 DMG=(); EXE=(); APPIM=(); DEB=()
