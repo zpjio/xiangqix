@@ -1,8 +1,26 @@
 # 安装包（v1.0）
 
-**内置** `xiangqix-engine` 与钉扎自训网 `xiangqix_v4_0.xqnn` 打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用）。
+**内置** `xiangqix-engine` 与钉扎自训网 `xiangqix_v7_0.xqnn` 打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用）。
 
 版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.0.0**。
+
+## 发版流程（三层）
+
+打包耗时约 25 分钟且 macOS runner 计费，因此验证与打包分离：
+
+| 层 | Workflow / 脚本 | 触发 | 产出 |
+|----|-----------------|------|------|
+| L1 快速检查 | `.github/workflows/ci.yml` | 每次 push / PR | fmt/clippy/test/wasm build/前端 build，约 1 分钟，不出包 |
+| L2 打包发布 | `.github/workflows/release.yml` | 手动 Run workflow 或推送 `v*` tag | 四平台安装包 + SHA-256，上传 GitHub Release |
+| L3 上线官网 | `./scripts/publish-release.sh` | 人工执行（建议审批后） | 复用 WorkBuddy 的阿里云凭证上传到 OSS 版本化路径 → 校验 → 原子更新 `version.json` |
+
+发版步骤：
+1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
+2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.0.1 && git push origin v1.0.1`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
+3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
+4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
+
+> 注意：当前 `https://xiangqix.com/version.json` 会 301 到 `https://www.xiangqix.com/version.json`，而官网桶里还没有 `version.json`，访问时回落到官网 `index.html`。发布脚本会把真正的 JSON 放到该桶；发布前客户端更新检查会静默失败。
 
 ## 一键脚本
 
@@ -41,8 +59,8 @@ cd apps/desktop && npx tauri icon app-icon-src/xq-logo-1024.png -o src-tauri/ico
 | 二进制 | `target/release/` 下主程序 |
 | 图形栈兼容 | 启动时若检测到 Wayland 或 NVIDIA 专有驱动且未显式覆盖，自动设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 避免 WebKitGTK DMABUF 白屏/崩溃；如需强制开启可设置 `XIANGQIX_FORCE_DMABUF=1` |
 
-CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri build`。
-（若使用 GitHub Actions 三端矩阵，见 `.github/workflows/ci.yml` 的 `desktop-tauri`、`desktop-windows`、`desktop-macos`；本机发版可执行 `./scripts/build-desktop.sh`。）
+CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri build`。
+（三端打包矩阵见 `.github/workflows/release.yml`；快速检查 `ci.yml` 不出包；本机发版可执行 `./scripts/build-desktop.sh`。）
 
 ## Windows
 
@@ -51,8 +69,8 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ## macOS
 
-- CI `desktop-macos` / 本机：`npm run tauri build` → `.app` / DMG（`bundle.targets` 含 `app`、`dmg`）。
-- 官网直装的 DMG **必须签名 + 公证 + staple**,否则 macOS 15+ 的 Gatekeeper 会直接拦截(不是「右键打开」能绕过的)。仓库里的 `desktop-macos` job 已接好这条链路：**Secrets 配齐则自动签名公证,没配则退化为未签名 DMG**,其余 job 不受影响。
+- 本机默认 `npm run tauri build` 只出当前架构 DMG；发布用 universal：`npm run tauri build -- --target universal-apple-darwin -b dmg`，产出 `target/universal-apple-darwin/release/bundle/dmg/` 下的单个 DMG，**Intel 与 Apple Silicon 通吃**（体积约为单架构两倍）。客户端 `app_update.rs` 按 `macos` 一个键取包，universal 使架构路由无需改动。
+- 官网直装的 DMG **必须签名 + 公证 + staple**,否则 macOS 15+ 的 Gatekeeper 会直接拦截(不是「右键打开」能绕过的)。发布流水线 `release.yml` 的 `build-macos` job 接好这条链路：**Secrets 缺失直接失败**（不产出不可用的未签名/未公证包），并在上传前用 `codesign --verify` / `spctl` / `xcrun stapler validate` 逐项校验。快速检查 `ci.yml` 已不再构建 DMG。
 
 ### 一次性凭证配置
 
@@ -77,7 +95,7 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
 
 ### CI 流程
 
-`desktop-macos` 的 `configure apple signing & notarization` 步骤会:解码证书 → 建临时 keychain → 导入并提取 Developer ID 身份 → 恢复 `.p8` → 注入环境变量。随后 `npm run tauri build` 由 Tauri 2 自动完成签名、公证与 staple。产物在 `bundle/dmg/`,可用 `xcrun stapler validate <dmg>` 验证票证。
+`release.yml` 的 `build-macos` 中 `configure apple signing & notarization` 步骤会:解码证书 → 建临时 keychain → 导入并提取 Developer ID 身份 → 恢复 `.p8` → 注入环境变量。随后 `npm run tauri build -- --target universal-apple-darwin -b dmg` 由 Tauri 2 自动完成签名、公证与 staple。产物在 `target/universal-apple-darwin/release/bundle/dmg/`，上传前用 `xcrun stapler validate <dmg>` 验证票证。
 
 本机发版:证书装进 login 钥匙串后直接 `./scripts/build-desktop.sh`,Tauri 会用 `security find-identity` 找到的身份签名;可用 `spctl -a -vvv -t install <app>` 与 `xcrun stapler validate` 验证。
 
@@ -97,9 +115,9 @@ CI：`desktop-tauri` job 在 Ubuntu 安装 WebKit/GTK 后执行 `npm run tauri b
   "version": "1.0.1",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://xiangqix.com/dl/XiangqiX-1.0.1.dmg",
-    "windows": "https://xiangqix.com/dl/XiangqiX-1.0.1-setup.exe",
-    "linux": "https://xiangqix.com/dl/XiangqiX-1.0.1.AppImage"
+    "macos": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-universal.dmg",
+    "windows": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-setup.exe",
+    "linux": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1.AppImage"
   },
   "notes": ""
 }

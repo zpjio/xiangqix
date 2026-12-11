@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# L3 publish: GitHub Release -> OSS (versioned immutable paths) -> atomic version.json update.
+#
+# This is the LAST step of a release. The client polls https://xiangqix.com/version.json
+# every 24h, so installer files MUST be uploaded and verified BEFORE the manifest
+# points at them, otherwise users see "update available" with a 404 download.
+#
+# OSS 账号沿用 WorkBuddy 里已连接的阿里云：从 Workbench CLI 的 active profile
+# (~/.workbench/config.json) 读取 AccessKey；本机 ossutil 的默认 profile 是另一个账号，
+# 看不到官网桶，所以这里显式传凭证。也可用 OSS_ACCESS_KEY_ID/SECRET 覆盖。
+#
+# Requires: gh (logged in), ossutil, workbench (已 config), python3, curl, sha256sum/shasum.
+#
+# Environment variables (all optional, defaults shown):
+#   OSS_BUCKET          default: oss://xiangqix-website
+#   OSS_ENDPOINT        default: oss-cn-beijing.aliyuncs.com
+#   OSS_PUBLIC_BASE     default: https://www.xiangqix.com
+#   VERSION_JSON_URL    default: https://xiangqix.com/version.json
+#   WORKBENCH_PROFILE   optional Workbench profile name (default: active profile)
+#   OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET   override Workbench credentials
+#   RELEASE_TAG         e.g. v1.0.1 (default: latest release)
+#   CDN_PURGE_URL       optional: CDN refresh URL after upload
+#   DRY_RUN=1           only print actions, do not upload
+#
+# Usage:
+#   DRY_RUN=1 ./scripts/publish-release.sh       # preview
+#   ./scripts/publish-release.sh                 # publish latest release
+#   RELEASE_TAG=v1.0.1 ./scripts/publish-release.sh
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+OSS_BUCKET="${OSS_BUCKET:-oss://xiangqix-website}"
+OSS_ENDPOINT="${OSS_ENDPOINT:-oss-cn-beijing.aliyuncs.com}"
+OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE:-https://www.xiangqix.com}"
+VERSION_JSON_URL="${VERSION_JSON_URL:-https://xiangqix.com/version.json}"
+OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE%/}"
+WORKBENCH_PROFILE="${WORKBENCH_PROFILE:-}"
+RELEASE_TAG="${RELEASE_TAG:-}"
+DRY_RUN="${DRY_RUN:-0}"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+for cmd in gh ossutil curl python3; do
+  command -v "$cmd" >/dev/null 2>&1 || { echo "缺少命令: $cmd" >&2; exit 1; }
+done
+
+# 从 Workbench CLI（WorkBuddy 的阿里云连接）读取 AccessKey，不打印、不落盘。
+load_workbench_credentials() {
+  python3 - "$WORKBENCH_PROFILE" 2>/dev/null <<'PY'
+import json, os, sys
+path = os.path.expanduser("~/.workbench/config.json")
+name = sys.argv[1] or None
+try:
+    cfg = json.load(open(path, encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+profiles = cfg.get("profiles") or {}
+key = name or cfg.get("current") or "default"
+p = profiles.get(key) if isinstance(profiles, dict) else None
+if not p or not p.get("access_key_id") or not p.get("access_key_secret"):
+    sys.exit(0)
+print(p["access_key_id"])
+print(p["access_key_secret"])
+PY
+}
+
+AK="${OSS_ACCESS_KEY_ID:-}"
+SK="${OSS_ACCESS_KEY_SECRET:-}"
+if [[ -z "$AK" || -z "$SK" ]] && command -v workbench >/dev/null 2>&1; then
+  WB_CRED_TEXT="$(load_workbench_credentials)"
+  if [[ -n "$WB_CRED_TEXT" ]]; then
+    WB_AK="$(printf '%s\n' "$WB_CRED_TEXT" | sed -n '1p')"
+    WB_SK="$(printf '%s\n' "$WB_CRED_TEXT" | sed -n '2p')"
+    AK="${AK:-$WB_AK}"
+    SK="${SK:-$WB_SK}"
+  fi
+fi
+if [[ -z "$AK" || -z "$SK" ]]; then
+  echo "缺少 OSS 凭证：请保持 Workbench CLI 已配置（workbench config），或设置 OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET" >&2
+  exit 1
+fi
+
+OSS_ARGS=(--endpoint "$OSS_ENDPOINT" --access-key-id "$AK" --access-key-secret "$SK")
+
+oss() { ossutil "${OSS_ARGS[@]}" "$@"; }
+run() {
+  if [[ "$DRY_RUN" = "1" ]]; then
+    echo "[dry-run] $*"
+  else
+    "$@"
+  fi
+}
+
+if [[ -n "$RELEASE_TAG" ]]; then
+  echo "==> 获取 Release $RELEASE_TAG"
+else
+  RELEASE_TAG="$(gh release view --json tagName -q .tagName)"
+  echo "==> 使用最新 Release: $RELEASE_TAG"
+fi
+
+VERSION="${RELEASE_TAG#v}"
+DIST="$WORK/dist"
+mkdir -p "$DIST"
+echo "==> 下载 Release 产物到临时目录"
+gh release download "$RELEASE_TAG" --dir "$DIST" --clobber
+
+# 校验 SHA-256（Release 内含 SHA256SUMS-*.txt，逐项核对实际文件）
+echo "==> 校验产物 SHA-256"
+for SUMS in "$DIST"/SHA256SUMS-*.txt; do
+  [[ -f "$SUMS" ]] || continue
+  while read -r expected name; do
+    [[ -n "$expected" && -n "$name" ]] || continue
+    base="$(basename "$name")"
+    file="$DIST/$base"
+    [[ -f "$file" ]] || { echo "校验失败：缺少 $base" >&2; exit 1; }
+    if command -v shasum >/dev/null 2>&1; then
+      actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    else
+      actual="$(sha256sum "$file" | awk '{print $1}')"
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+      echo "校验失败：$base 期望 $expected，实际 $actual" >&2
+      exit 1
+    fi
+    echo "  OK $base"
+  done < "$SUMS"
+done
+
+# 远端目标路径：版本化、不可变。切勿覆盖旧版本目录。
+REMOTE_DIR="$OSS_BUCKET/dl/$VERSION"
+echo "==> 上传安装传到 $REMOTE_DIR（版本化路径，不覆盖旧版）"
+
+declare -A TARGET   # 本地文件 -> 远端目标文件名（统一命名，便于 version.json 引用）
+mapfile -t DMG   < <(find "$DIST" -maxdepth 1 -name '*.dmg'   -print)
+mapfile -t EXE   < <(find "$DIST" -maxdepth 1 -name '*.exe'   -print)
+mapfile -t APPIM < <(find "$DIST" -maxdepth 1 -name '*.AppImage' -print)
+mapfile -t DEB   < <(find "$DIST" -maxdepth 1 -name '*.deb'   -print)
+
+MACOS_URL="" WINDOWS_URL="" LINUX_URL=""
+upload_one() {
+  local src="$1" dst="$2"
+  [[ -f "$src" ]] || return 0
+  run oss cp -f "$src" "$REMOTE_DIR/$dst"
+}
+
+if [[ ${#DMG[@]} -gt 0 ]]; then
+  DST="XiangqiX-$VERSION-universal.dmg"
+  upload_one "${DMG[0]}" "$DST"
+  MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+fi
+if [[ ${#EXE[@]} -gt 0 ]]; then
+  DST="XiangqiX-$VERSION-setup.exe"
+  upload_one "${EXE[0]}" "$DST"
+  WINDOWS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+fi
+if [[ ${#APPIM[@]} -gt 0 ]]; then
+  DST="XiangqiX-$VERSION.AppImage"
+  upload_one "${APPIM[0]}" "$DST"
+  LINUX_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+fi
+for deb in "${DEB[@]}"; do
+  upload_one "$deb" "$(basename "$deb")"
+done
+
+# 所有包上传完成后，HEAD 校验可达性
+echo "==> 校验安装包 URL 可达"
+for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL"; do
+  [[ -n "$url" ]] || continue
+  if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
+  [[ "$code" = "200" ]] || { echo "URL 不可达($code): $url" >&2; exit 1; }
+  echo "  OK $url"
+done
+
+# 原子更新 version.json：先下载旧清单，合并 platforms，写临时文件，上传覆盖。
+# 保留远端备份 version.json.bak，便于回滚。
+echo "==> 原子更新 version.json"
+OLD="$WORK/version.old.json"
+NEW="$WORK/version.new.json"
+if [[ "$DRY_RUN" = "1" ]]; then
+  echo "[dry-run] curl -o $OLD $VERSION_JSON_URL"
+  printf '{"version":"%s","platforms":{},"notes":""}\n' "$VERSION" > "$NEW"
+else
+  if ! curl -fsSL "$VERSION_JSON_URL" -o "$OLD"; then
+    echo '{}' > "$OLD"
+  elif ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$OLD" 2>/dev/null; then
+    echo "警告：$VERSION_JSON_URL 当前返回的不是 JSON（官网桶尚未放置 version.json），按空清单处理" >&2
+    echo '{}' > "$OLD"
+  fi
+  RELEASE_NOTES="$(gh release view "$RELEASE_TAG" --json body -q .body)"
+  VERSION="$VERSION" MACOS_URL="$MACOS_URL" WINDOWS_URL="$WINDOWS_URL" LINUX_URL="$LINUX_URL" \
+  NOTES="$RELEASE_NOTES" OLD="$OLD" NEW="$NEW" python3 - <<'PY'
+import json, os
+old = json.load(open(os.environ["OLD"]))
+platforms = old.get("platforms") or {}
+def seturl(k, v):
+    if v:
+        platforms[k] = v
+seturl("macos", os.environ["MACOS_URL"])
+seturl("windows", os.environ["WINDOWS_URL"])
+seturl("linux", os.environ["LINUX_URL"])
+out = dict(old)
+out["version"] = os.environ["VERSION"]
+out["platforms"] = platforms
+out["notes"] = os.environ.get("NOTES", "")[:500]
+json.dump(out, open(os.environ["NEW"], "w"), ensure_ascii=False, indent=2)
+print("新清单:", json.dumps(out, ensure_ascii=False))
+PY
+  run oss cp "$OSS_BUCKET/version.json" "$OSS_BUCKET/version.json.bak" 2>/dev/null || true
+fi
+run oss cp -f --content-type application/json --cache-control no-cache "$NEW" "$OSS_BUCKET/version.json"
+
+if [[ -n "${CDN_PURGE_URL:-}" && "$DRY_RUN" != "1" ]]; then
+  echo "==> 刷新 CDN 缓存"
+  curl -fsSL "$CDN_PURGE_URL" >/dev/null || echo "::warning::CDN 刷新失败，请手动处理"
+fi
+
+echo "==> 发布完成：version.json 已指向 v$VERSION"
+echo "回滚：ossutil cp $OSS_BUCKET/version.json.bak 覆盖 $OSS_BUCKET/version.json"

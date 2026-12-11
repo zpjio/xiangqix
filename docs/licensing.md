@@ -16,7 +16,7 @@
 
 ## 引擎（内置 + 用户自备）
 
-- **内置默认引擎**：`xiangqix` 内置独立自研纯 Rust 开源引擎 `xiangqix-engine` 与配套自训评估网 **`xiangqix_v4_0.xqnn`**（钉扎于 [`apps/desktop/src-tauri/engine-net.json`](../apps/desktop/src-tauri/engine-net.json)，构建前由 [`scripts/fetch-engine-net.sh`](../scripts/fetch-engine-net.sh) 拉取，不进 git），开箱即用
+- **内置默认引擎**：`xiangqix` 内置独立自研纯 Rust 开源引擎 `xiangqix-engine` 与配套自训评估网 **`xiangqix_v7_0.xqnn`**（钉扎于 [`apps/desktop/src-tauri/engine-net.json`](../apps/desktop/src-tauri/engine-net.json)，构建前由 [`scripts/fetch-engine-net.sh`](../scripts/fetch-engine-net.sh) 拉取，不进 git），开箱即用
 - **安装包不捆绑且不内置自动下载**外部引擎二进制或权重，亦不在运行时修补或重签外部二进制
 - 桌面端通过 **外部引擎指南**（`https://xiangqix.com/engines`）引导用户自行获取标准 UCI / UCCI 引擎压缩包（`.7z` / `.zip`）后在客户端内直接导入配置，或手动选择本地可执行文件（也可随时一键切回内置引擎）
 - 自备引擎与权重的许可由提供方负责，本仓库不分发或镜像托管外部权重/二进制
