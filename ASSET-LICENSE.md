@@ -13,9 +13,9 @@ including without limitation:
 3. Built local opening book databases (`.xqbook.sqlite`) officially distributed by
    XiangqiX.
 
-Note: The XiangqiX **source code** in this repository remains dual-licensed under
-`MIT OR Apache-2.0` (see `LICENSE-MIT` and `LICENSE-APACHE`). This Asset License
-does **not** restrict your rights under MIT or Apache-2.0 with respect to source code.
+Note: The XiangqiX **source code** in this repository is licensed under
+`Apache-2.0` (see `LICENSE-APACHE`). This Asset License
+does **not** restrict your rights under Apache-2.0 with respect to source code.
 
 ## Terms for Protected Assets
 

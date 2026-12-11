@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: MIT OR Apache-2.0
+ * SPDX-License-Identifier: Apache-2.0
  */
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';

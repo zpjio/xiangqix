@@ -19,10 +19,10 @@ find_engine() {
   fi
   local c
   for c in \
-    "$ROOT/engines/Pikafish-Linux-x86-64-universal" \
-    "$ROOT/engines/pikafish" \
-    "$ROOT/engines/Pikafish.exe" \
-    "./Pikafish"
+    "$ROOT/engines/uci-engine-Linux-x86-64-universal" \
+    "$ROOT/engines/uci-engine" \
+    "$ROOT/engines/uci-engine.exe" \
+    "./uci-engine"
   do
     if [[ -x "$c" ]]; then
       echo "$c"
@@ -36,12 +36,12 @@ if ENG="$(find_engine)"; then
   export XIANGQIX_ENGINE="$(cd "$(dirname "$ENG")" && pwd)/$(basename "$ENG")"
   echo "==> XIANGQIX_ENGINE=$XIANGQIX_ENGINE"
   ENG_DIR="$(dirname "$XIANGQIX_ENGINE")"
-  if [[ -f "$ENG_DIR/pikafish.nnue" ]]; then
-    NNUE_HINT="$ENG_DIR/pikafish.nnue"
+  if [[ -f "$ENG_DIR/engine.nnue" ]]; then
+    NNUE_HINT="$ENG_DIR/engine.nnue"
   elif ls "$ROOT"/engines/*.nnue >/dev/null 2>&1; then
     NNUE_HINT="$(ls "$ROOT"/engines/*.nnue | head -1)"
   else
-    echo "!! 未找到 engines/*.nnue — 将 EvalFile 指到本机 NNUE，或把 pikafish.nnue 放在引擎同目录。"
+    echo "!! 未找到 engines/*.nnue — 将 EvalFile 指到本机权重，或把 engine.nnue 放在引擎同目录。"
   fi
   if [[ -n "$NNUE_HINT" ]]; then
     echo "==> NNUE candidate: $NNUE_HINT"

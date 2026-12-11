@@ -4,10 +4,9 @@ Clean-room training, synthetic dataset generation, ONNX export, and evaluation t
 
 ## Licensing & Clean-Room Rules
 
-- **Allowed training stacks**: **MIT** (e.g. YOLOv9-t) or **Apache-2.0** (e.g. YOLOX-nano) codebases only.
-- **Strictly forbidden**:
-  - AGPL training stacks (such as Ultralytics YOLOv5 / YOLOv8 / YOLOv11) for any weights or scripts distributed with or hosted for XiangqiX.
-  - Any third-party proprietary UI screenshots, GPL XiangQiLink / VinXiangQi weights, or scraped commercial platform icon packs.
+- Repository source code is licensed under **Apache-2.0** (see root `LICENSE-APACHE`).
+- Training and export use auditable local toolchains; any weights distributed with or hosted for XiangqiX must retain provenance metadata.
+- Proprietary UI screenshots, scraped commercial icon packs, and unlicensed external weights are not accepted.
 - **Asset & Brand Protection**: All datasets, trained weights, and exported `.onnx` artifacts carry `xiangqix.com` / `XiangqiX-Asset-1.0` metadata and are governed by [ASSET-LICENSE.md](../../ASSET-LICENSE.md).
 
 ## Scripts

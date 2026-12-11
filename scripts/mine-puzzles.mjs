@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Zero-ops Xiangqi tactical puzzle miner powered by local Pikafish UCI (MultiPV=2).
+ * Zero-ops Xiangqi tactical puzzle miner powered by a local UCI engine (MultiPV=2).
  *
  * Scans single or multi-game ICCS/UCI PGN archives, replays mainline positions,
- * asks Pikafish for MultiPV=2 analysis, and extracts unique 1-3 move winning
+ * asks the engine for MultiPV=2 analysis, and extracts unique 1-3 move winning
  * tactical puzzles (unique forced mate or huge CP gain over 2nd-best move)
  * into a JSON file directly importable by `xiangqix-server` `/admin`.
  *
  * Usage:
- *   node scripts/mine-puzzles.mjs --pgn games.pgn --engine /path/to/pikafish --out pool.json
+ *   node scripts/mine-puzzles.mjs --pgn games.pgn --engine /path/to/uci-engine --out pool.json
  *   node scripts/mine-puzzles.mjs --self-test
  */
 
@@ -330,7 +330,7 @@ function parseInfoLine(line) {
   return { multipv, scoreType, scoreValue, moves };
 }
 
-class PikafishClient {
+class UciEngineClient {
   constructor(enginePath) {
     this.proc = spawn(enginePath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.rl = readline.createInterface({ input: this.proc.stdout });
@@ -418,7 +418,7 @@ class PikafishClient {
 function parseCliArgs(argv) {
   const args = {
     pgnPaths: [],
-    engine: process.env.PIKAFISH_PATH || '',
+    engine: process.env.ENGINE_PATH || '',
     out: './mined-puzzles.json',
     maxPuzzles: 200,
     depth: 12,
@@ -454,13 +454,13 @@ function parseCliArgs(argv) {
       console.log(
         [
           'Usage:',
-          '  node scripts/mine-puzzles.mjs --pgn <file-or-dir> --engine <pikafish> [options]',
+          '  node scripts/mine-puzzles.mjs --pgn <file-or-dir> --engine <uci-engine> [options]',
           '  node scripts/mine-puzzles.mjs --self-test',
           '',
           'Options:',
           '  --out <path>         Output JSON path (default: ./mined-puzzles.json)',
           '  --max-puzzles <n>    Max puzzles to mine (default: 200)',
-          '  --depth <n>          Pikafish search depth (default: 12)',
+          '  --depth <n>          engine search depth (default: 12)',
           '  --movetime <ms>      Search time in ms instead of fixed depth',
           '  --min-cp <cp>        Min PV1 centipawn score when non-mate (default: 400)',
           '  --min-gap <cp>       Min gap between PV1 & PV2 for uniqueness (default: 200)',
@@ -572,7 +572,7 @@ async function main() {
     throw new Error('请通过 --pgn <文件或目录> 指定包含 ICCS/UCI 着法的 PGN 棋谱');
   }
   if (!args.engine) {
-    throw new Error('请通过 --engine <pikafish路径> 或环境变量 PIKAFISH_PATH 指定本地皮卡鱼引擎');
+    throw new Error('请通过 --engine <引擎路径> 或环境变量 ENGINE_PATH 指定本地 UCI 引擎');
   }
   if (!fs.existsSync(args.engine)) {
     throw new Error(`找不到引擎可执行文件：${args.engine}`);
@@ -583,7 +583,7 @@ async function main() {
     throw new Error('未在指定路径找到 .pgn 文件');
   }
 
-  const client = new PikafishClient(args.engine);
+  const client = new UciEngineClient(args.engine);
   await client.init();
 
   const seenBoards = new Set();

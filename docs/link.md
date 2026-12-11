@@ -1,6 +1,6 @@
 # 象棋X 自动连线（Link）规范
 
-清洁室实现；源码双许可 `MIT OR Apache-2.0`，护城河资产（官方识别模型、合成/标注数据集与成品开局库）适用 [`ASSET-LICENSE.md`](../ASSET-LICENSE.md)（`XiangqiX-Asset-1.0`）。不分发第三方商业象棋软件图包、商标或 `.skcc` / `.obk` 私有数据结构。
+清洁室实现；源码许可 `Apache-2.0`，护城河资产（官方识别模型、合成/标注数据集与成品开局库）适用 [`ASSET-LICENSE.md`](../ASSET-LICENSE.md)（`XiangqiX-Asset-1.0`）。不分发第三方商业象棋软件图包、商标或 `.skcc` / `.obk` 私有数据结构。
 
 ## 管线与架构
 

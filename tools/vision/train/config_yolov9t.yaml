@@ -1,13 +1,13 @@
-# XiangqiX Clean-Room YOLOv9-t Configuration (MIT License Training Stack Only)
-# Do NOT run with AGPL Ultralytics stacks.
+# XiangqiX Clean-Room YOLOv9-t Configuration
+# Auditable local training stack only.
 
 brand: xiangqix.com
 asset_license: XiangqiX-Asset-1.0
-license_policy: MIT_OR_APACHE2_CODE_ONLY
+license_policy: APACHE2_ONLY
 
 model:
   family: yolov9-t
-  variant: mit-cleanroom
+  variant: cleanroom
   input_size: 416
   opset: 17
   nc: 15

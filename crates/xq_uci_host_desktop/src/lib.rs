@@ -1,7 +1,7 @@
 //! Desktop UCI engine process host (spawn / line IO / restart).
 //!
-//! Does not bundle Pikafish. Point `EngineConfig::program` at a local binary
-//! (and usually place `pikafish.nnue` beside it or set EvalFile).
+//! Does not bundle an external engine. Point `EngineConfig::program` at a local binary
+//! (and usually place its evaluation weights beside it or set EvalFile).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -149,7 +149,7 @@ pub struct EngineHost {
     applied_options: Vec<(String, String)>,
     /// Options advertised during the last `uci`/`ucci` handshake.
     pub options: Vec<EngineOption>,
-    /// `id name` reported during the last handshake (e.g. "Pikafish 2024-09-06").
+    /// `id name` reported during the last handshake (e.g. "Example Engine 2024-09-06").
     engine_name: Option<String>,
     /// Protocol negotiated for this running process (`Uci` or `Ucci`).
     detected_protocol: EngineProtocol,
@@ -935,11 +935,11 @@ pub fn resolve_default_engine() -> Option<PathBuf> {
         }
     }
     let candidates = [
-        "./engines/Pikafish-Linux-x86-64-universal",
-        "./engines/pikafish",
-        "./engines/Pikafish.exe",
-        "./Pikafish",
-        "./Pikafish.exe",
+        "./engines/uci-engine-Linux-x86-64-universal",
+        "./engines/uci-engine",
+        "./engines/uci-engine.exe",
+        "./uci-engine",
+        "./uci-engine.exe",
     ];
     candidates
         .into_iter()
@@ -1067,7 +1067,7 @@ mod tests {
     #[test]
     fn spawn_and_bestmove() {
         let Some(cfg) = maybe_config() else {
-            eprintln!("skip: set XIANGQIX_ENGINE to a Pikafish binary");
+            eprintln!("skip: set XIANGQIX_ENGINE to a UCI engine binary");
             return;
         };
         let mut host = match EngineHost::start(cfg) {
@@ -1206,7 +1206,7 @@ done
         let mut cfg = EngineConfig::new("/bin/sh");
         cfg.args = vec!["-c".to_string(), script];
         let mut host = EngineHost::start(cfg).expect("start mock");
-        host.set_option("EvalFile", "/tmp/pikafish.nnue")
+        host.set_option("EvalFile", "/tmp/engine.nnue")
             .expect("set eval");
         host.set_option("Threads", "4").expect("set threads");
         host.set_option("Hash", "256").expect("set hash");
@@ -1223,7 +1223,7 @@ done
             "expected at least 2 boots in log: {content}"
         );
         let second_boot = boots[2];
-        assert!(second_boot.contains("setoption name EvalFile value /tmp/pikafish.nnue"));
+        assert!(second_boot.contains("setoption name EvalFile value /tmp/engine.nnue"));
         assert!(second_boot.contains("setoption name Threads value 6"));
         assert!(second_boot.contains("setoption name Hash value 256"));
         let _ = host.quit();

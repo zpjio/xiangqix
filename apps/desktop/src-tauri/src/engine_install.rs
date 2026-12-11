@@ -87,7 +87,6 @@ fn is_non_executable_name(lower: &str) -> bool {
     if matches!(
         lower,
         "license"
-            | "license-mit"
             | "license-apache"
             | "copying"
             | "notice"
@@ -636,7 +635,7 @@ mod tests {
     #[test]
     fn find_binary_prefers_platform_universal_and_skips_docs() {
         let root = temp_test_dir("find_bin");
-        fs::write(root.join("LICENSE"), "GPL").unwrap();
+        fs::write(root.join("LICENSE"), "license-text").unwrap();
         fs::write(root.join("README.md"), "docs").unwrap();
         fs::write(root.join("eval.nnue"), "weights").unwrap();
 

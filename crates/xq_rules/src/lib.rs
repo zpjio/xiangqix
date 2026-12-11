@@ -9,7 +9,7 @@ use std::fmt;
 pub const FILES: u8 = 9;
 pub const RANKS: u8 = 10;
 
-/// Starting position used by Pikafish / common UCI hosts.
+/// Starting position used by common UCI hosts.
 pub const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

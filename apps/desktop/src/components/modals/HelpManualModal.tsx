@@ -92,7 +92,7 @@ const FAQ_ITEMS: FaqItem[] = [
       '1. 系统与架构匹配：macOS 请选 Mach-O（arm64 / x86_64 / universal），Windows 请选 .exe（勿选 .7z / .zip 压缩包或 .nnue 权重文件），Linux 请选对应 x86_64 / arm64 可执行文件。',
       '2. CPU 指令集不兼容（SIGILL / 信号 4 / 退出码 132）：若较老处理器运行高指令集构建（如 AVX-512 / VNNI）会直接崩溃，请换用 AVX2、BMI2 或通用（universal / generic）编译版本；如在 macOS x86_64 机型上，可优先选用兼容 AVX2 的历史稳定版本。',
       '3. macOS 系统隔离拦截（SIGKILL / 信号 9）：浏览器单独下载的未签名引擎会在启动时被系统拦截。请在「访达」中右键该引擎文件选「打开」放行（或在系统设置「隐私与安全性」中点击「仍要打开」），放行后点「重试启动」即可。',
-      '4. 权限与权重缺失：Linux / macOS 需具备可执行权限（chmod +x），Windows 若被杀毒软件拦截请加入白名单；若引擎依赖独立权重文件（如 pikafish.nnue），请确保权重文件就在引擎同一目录下且完整未损坏。',
+      '4. 权限与权重缺失：Linux / macOS 需具备可执行权限（chmod +x），Windows 若被杀毒软件拦截请加入白名单；若引擎依赖独立权重文件（如 engine.nnue），请确保权重文件就在引擎同一目录下且完整未损坏。',
     ].join('\n'),
     keywords:
       '外部引擎 启动失败 格式不兼容 sigill sigkill 132 avx2 avx512 bmi2 通用版 universal macos windows linux arm64 x86_64 gatekeeper 隐私与安全性 放行 权重 nnue 副引擎 闪退 信号4 信号9',

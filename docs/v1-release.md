@@ -5,12 +5,12 @@
 - **桌面分析宿主**（Tauri）：UCI / UCCI 流式 MultiPV、双引擎对比、FEN/PGN/XQF、嵌套着法树复盘、整局棋谱分析（见 [game-review.md](game-review.md)）、实战对弈（见 [play-vs-engine.md](play-vs-engine.md)）、三栏 SQLite 棋谱库（见 [game-library.md](game-library.md)）、四源开局库与云库、自动连线（默认观棋，见 [link.md](link.md)）
 - **内置 + 外置引擎**：默认内置自研纯 Rust 开源引擎 `xiangqix-engine`（`--builtin-engine` 子进程）实现开箱即用；安装包不捆绑第三方二进制，桌面端提供 **外部引擎指南**（`https://xiangqix.com/engines`），支持直接导入本地 `.7z` / `.zip` 引擎压缩包或手动指定 UCI / UCCI 可执行文件并可随时切回内置引擎
 - **安装包**：Windows NSIS + macOS dmg（`.app`）+ Linux deb/AppImage
-- **许可**：壳 MIT OR Apache-2.0；护城河非代码资产适用 `XiangqiX-Asset-1.0`；见根目录 `LICENSE*` / `NOTICE` / `ASSET-LICENSE.md`
+- **许可**：壳 Apache-2.0；护城河非代码资产适用 `XiangqiX-Asset-1.0`；见根目录 `LICENSE-APACHE` / `NOTICE` / `ASSET-LICENSE.md`
 
 ## 非范围（OUT / 非正式表面）
 
 - 移动端与小程序：在**独立仓库**开发，不在本仓库范围内
-- 捆绑 Pikafish/NNUE、第三方商业象棋软件商标/预置方案包、Enigma/注册、Electron、`.xqb`
+- 捆绑外部引擎/权重、第三方商业象棋软件商标/预置方案包、Enigma/注册、Electron、`.xqb`
 - 无真实后端支撑的占位账号/付费收银台与前端模拟引擎/假胜率数据
 
 ## 验收门槛
@@ -48,4 +48,4 @@
 ## 版本之后
 
 - **持续演进**：连线三端真窗与摄像头实拍扩展（见 [link.md](link.md) / [link-dataset.md](link-dataset.md)）
-- **更后**：可选引擎捆绑+GPLv3 offer；移动端/小程序经独立仓库消费 `xq_wasm` 等领域制品
+- **更后**：可选引擎捆绑及对应合规义务；移动端/小程序经独立仓库消费 `xq_wasm` 等领域制品

@@ -52,18 +52,18 @@ describe('resolveInitialEngineStatus', () => {
 
   it('restores a saved external engine path with its workingDir, evalFile, and protocol', async () => {
     const status = await resolveInitialEngineStatus({
-      enginePath: '/opt/engines/pikafish',
+      enginePath: '/opt/engines/uci-engine',
       engineWorkDir: '/opt/engines',
-      evalFile: '/opt/engines/pikafish.nnue',
+      evalFile: '/opt/engines/engine.nnue',
       engineProtocol: 'uci',
     });
 
     expect(status).toBe('ready');
     expect(bridgeMocks.setEngineConfig).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.setEngineConfig).toHaveBeenCalledWith({
-      path: '/opt/engines/pikafish',
+      path: '/opt/engines/uci-engine',
       workingDir: '/opt/engines',
-      evalFile: '/opt/engines/pikafish.nnue',
+      evalFile: '/opt/engines/engine.nnue',
       protocol: 'uci',
     });
     expect(bridgeMocks.getEngineInstallStatus).not.toHaveBeenCalled();
@@ -76,21 +76,21 @@ describe('resolveInitialEngineStatus', () => {
     bridgeMocks.getEngineInstallStatus.mockResolvedValueOnce({
       tag: 'imported',
       installed: true,
-      path: '/app/engines/imported/pikafish',
-      evalFile: '/app/engines/imported/pikafish.nnue',
+      path: '/app/engines/imported/uci-engine',
+      evalFile: '/app/engines/imported/engine.nnue',
       installDir: '/app/engines/imported',
     });
 
     const status = await resolveInitialEngineStatus({
-      enginePath: '/deleted/pikafish',
+      enginePath: '/deleted/uci-engine',
       engineProtocol: 'auto',
     });
 
     expect(status).toBe('ready');
     expect(bridgeMocks.getEngineInstallStatus).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.setEngineConfig).toHaveBeenNthCalledWith(2, {
-      path: '/app/engines/imported/pikafish',
-      evalFile: '/app/engines/imported/pikafish.nnue',
+      path: '/app/engines/imported/uci-engine',
+      evalFile: '/app/engines/imported/engine.nnue',
       protocol: 'auto',
     });
   });

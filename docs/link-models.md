@@ -7,8 +7,8 @@
 
 ## 训练框架许可红线
 
-- **严禁使用 AGPL 许可的训练栈**（如 Ultralytics YOLOv5/v8/v11）产出随 XiangqiX 分发或官方托管的模型权重。
-- `tools/vision/train/` 采用 **MIT 许可（YOLOv9-t）** 或 **Apache-2.0（YOLOX-nano）** 训练并导出 ONNX（Opset 17，FP32 / INT8，输入 `416×416`，目标文件 ≤ 6MB）。
+- 严禁使用无法审计或与分发许可冲突的训练栈产出随 XiangqiX 分发或官方托管的模型权重。
+- `tools/vision/train/` 采用 YOLOv9-t / YOLOX-nano 训练并导出 ONNX（Opset 17，FP32 / INT8，输入 `416×416`，目标文件 ≤ 6MB）。
 
 ## 清单格式与密码学校验
 

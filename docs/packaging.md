@@ -1,6 +1,6 @@
 # 安装包（v1.0）
 
-**内置** `xiangqix-engine` 与钉扎自训网 `xiangqix_v4_0.xqnn` 打进安装包（见 [licensing.md](licensing.md)）；**第三方**引擎与 `pikafish.nnue` 仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用）。
+**内置** `xiangqix-engine` 与钉扎自训网 `xiangqix_v4_0.xqnn` 打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用）。
 
 版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.0.0**。
 

@@ -650,7 +650,7 @@ export function parseExternalOpeningBookBuffer(
     }
   }
 
-  // 路径 B：标准 Polyglot / 皮卡鱼 16 字节定长二进制记录 (Big-Endian 优先，自动兼容 Little-Endian)
+  // 路径 B：标准 16 字节定长二进制开局库记录 (Big-Endian 优先，自动兼容 Little-Endian)
   const view = new DataView(buffer);
   const tryRead16ByteRecords = (startOffset: number, littleEndian: boolean): number => {
     let valid = 0;

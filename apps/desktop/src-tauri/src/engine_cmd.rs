@@ -383,7 +383,7 @@ fn format_engine_start_error(slot_label: &str, _desc: &str, err: HostError) -> S
     let platform = host_platform_label();
     match err {
         HostError::Timeout => format!(
-            "{slot_label}启动或协议握手超时，请确认文件为当前 {platform} 可用的 UCI / UCCI 引擎，且同目录包含所需权重文件（如 pikafish.nnue）"
+            "{slot_label}启动或协议握手超时，请确认文件为当前 {platform} 可用的 UCI / UCCI 引擎，且同目录包含所需权重文件（如 engine.nnue）"
         ),
         HostError::Io(io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => format!(
             "{slot_label}无执行权限或被系统安全策略拦截（{platform}）：{io_err}"
@@ -2769,7 +2769,7 @@ mod tests {
             "unexpected error: {dir_err}"
         );
 
-        let archive_path = base_dir.join("Pikafish.7z");
+        let archive_path = base_dir.join("uci-engine.7z");
         std::fs::write(&archive_path, b"7z").unwrap();
         let archive_err = state
             .configure_slot_sync(
@@ -2787,7 +2787,7 @@ mod tests {
             "unexpected error: {archive_err}"
         );
 
-        let nnue_path = base_dir.join("pikafish.nnue");
+        let nnue_path = base_dir.join("engine.nnue");
         std::fs::write(&nnue_path, b"nnue").unwrap();
         let nnue_err = state
             .configure_slot_sync(
@@ -2868,7 +2868,7 @@ mod tests {
     fn format_start_error_explains_sigill_sigkill_and_bad_exec_format() {
         let sigill_msg = format_engine_start_error(
             "第二引擎",
-            "/tmp/pikafish",
+            "/tmp/uci-engine",
             HostError::Protocol("engine exited (signal 4)".into()),
         );
         assert!(
@@ -2882,7 +2882,7 @@ mod tests {
 
         let sigkill_msg = format_engine_start_error(
             "第二引擎",
-            "/tmp/pikafish",
+            "/tmp/uci-engine",
             HostError::Protocol("engine exited (signal 9)".into()),
         );
         if cfg!(target_os = "macos") {
@@ -2899,7 +2899,7 @@ mod tests {
 
         let legacy_none_msg = format_engine_start_error(
             "第二引擎",
-            "/tmp/pikafish",
+            "/tmp/uci-engine",
             HostError::Protocol("engine exited (None)".into()),
         );
         if cfg!(target_os = "macos") {
@@ -2916,7 +2916,7 @@ mod tests {
 
         let enoexec_msg = format_engine_start_error(
             "第二引擎",
-            "/tmp/pikafish.exe",
+            "/tmp/uci-engine.exe",
             HostError::Io(std::io::Error::from_raw_os_error(8)),
         );
         assert!(
