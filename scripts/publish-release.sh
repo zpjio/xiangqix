@@ -117,21 +117,39 @@ sha_of() {
   fi
 }
 
-# 校验 SHA-256（Release 内含 SHA256SUMS-*.txt，逐项核对实际文件）
+# 校验 SHA-256（Release 内含 SHA256SUMS-*.txt，逐项核对实际文件）。
+# 注意：productName 为中文「象棋X」时，GitHub Release 产物的实际文件名被归一成
+# 「X_...」（如 X_1.0.1_universal.dmg），而 SHA256SUMS 里仍写「象棋X_1.0.1_universal.dmg」，
+# 且带 deb/ dmg/ appimage/ nsis/ 等子目录前缀。这里做归一化后再匹配：
+#   1) 去目录前缀（basename）；2) 中文「象棋X」前缀归一为「X」。
 echo "==> 校验产物 SHA-256"
 for SUMS in "$DIST"/SHA256SUMS-*.txt; do
   [[ -f "$SUMS" ]] || continue
   while read -r expected name; do
     [[ -n "$expected" && -n "$name" ]] || continue
     base="$(basename "$name")"
+    base="${base#象棋X}"
+    base="X${base#X}"
     file="$DIST/$base"
-    [[ -f "$file" ]] || { echo "校验失败：缺少 $base" >&2; exit 1; }
+    if [[ ! -f "$file" ]]; then
+      # 兜底：按扩展名在 DIST 里找唯一同名（去前缀）文件
+      ext="${base##*.}"
+      match=()
+      while IFS= read -r f; do match+=("$f"); done \
+        < <(find "$DIST" -maxdepth 1 -name "*.${ext}" -print 2>/dev/null)
+      if [[ ${#match[@]} -eq 1 ]]; then
+        file="${match[0]}"
+      else
+        echo "校验失败：缺少 $base（SHA256SUMS 记录名 $(basename "$name")）" >&2
+        exit 1
+      fi
+    fi
     actual="$(sha_of "$file")"
     if [[ "$actual" != "$expected" ]]; then
-      echo "校验失败：${base} 期望 ${expected}，实际 ${actual}" >&2
+      echo "校验失败：$(basename "$file") 期望 ${expected}，实际 ${actual}" >&2
       exit 1
     fi
-    echo "  OK $base"
+    echo "  OK $(basename "$file")"
   done < "$SUMS"
 done
 
