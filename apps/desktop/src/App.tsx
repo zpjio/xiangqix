@@ -899,6 +899,11 @@ export default function App() {
         currentVersion={appUpdate.appVersion}
         latestVersion={appUpdate.updateInfo?.latest ?? null}
         updateNotes={appUpdate.updateInfo?.notes ?? null}
+        onOneClickUpdate={() => {
+          void appUpdate.oneClickUpdate();
+        }}
+        updateDownloading={appUpdate.updateDownloading}
+        updateDownloadProgress={appUpdate.updateDownloadProgress}
         onOpenUpdateDownload={() => {
           void appUpdate.openDownloadPage();
         }}
@@ -966,6 +971,9 @@ export default function App() {
           void appUpdate.openWebsite();
         }}
         onOpenVersionAbout={() => handleOpenModal('help', { helpTab: 'about' })}
+        onOneClickUpdateDownload={() => {
+          void appUpdate.oneClickUpdate();
+        }}
         onOpenUpdateDownload={() => {
           void appUpdate.openDownloadPage();
         }}

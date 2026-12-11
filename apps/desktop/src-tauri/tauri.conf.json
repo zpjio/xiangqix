@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "XiangqiX",
+  "productName": "象棋X",
   "version": "1.0.0",
   "identifier": "com.xiangqix.desktop",
   "build": {

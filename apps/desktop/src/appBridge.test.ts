@@ -44,6 +44,7 @@ describe('appBridge version & update helpers', () => {
           macos: 'https://xiangqix.com/dl/mac.dmg',
           windows: 'https://xiangqix.com/dl/win.exe',
         },
+        sha256: { macos: 'a'.repeat(64), windows: 'bad' },
         notes: '  新增用户手册与版本提示  ',
       },
       'macos',
@@ -52,6 +53,8 @@ describe('appBridge version & update helpers', () => {
     expect(res.status).toBe('ok');
     expect(res.latest).toBe('1.1.0');
     expect(res.downloadUrl).toBe('https://xiangqix.com/dl/mac.dmg');
+    expect(res.sha256).toBe('a'.repeat(64));
+    expect(parseUpdateManifest('1.0.0', { version: '1.1.0', sha256: { macos: 'a'.repeat(64) } }, 'windows').sha256).toBeNull();
     expect(res.notes).toBe('新增用户手册与版本提示');
     expect(res.message).toBe('发现新版本 v1.1.0');
   });
@@ -89,6 +92,7 @@ describe('appBridge version & update helpers', () => {
         latest: '1.0.1',
         hasUpdate: true,
         downloadUrl: 'https://xiangqix.com/release',
+        sha256: null,
         notes: null,
         status: 'ok',
         message: '发现新版本 v1.0.1',
@@ -102,6 +106,7 @@ describe('appBridge version & update helpers', () => {
           latest: '1.0.1',
           hasUpdate: true,
           downloadUrl: 'http://insecure.example',
+          sha256: null,
           notes: null,
           status: 'ok',
           message: '发现新版本 v1.0.1',
@@ -143,6 +148,7 @@ describe('appBridge version & update helpers', () => {
         latest: '1.1.0',
         hasUpdate: true,
         downloadUrl: 'https://xiangqix.com/dl/mac.dmg',
+        sha256: 'a'.repeat(64),
         notes: '性能提升',
         status: 'ok',
         message: '发现新版本 v1.1.0',
@@ -165,6 +171,7 @@ describe('appBridge version & update helpers', () => {
             latest: '1.0.0',
             hasUpdate: false,
             downloadUrl: null,
+            sha256: null,
             notes: null,
             status: 'up_to_date',
             message: '已是最新版本',

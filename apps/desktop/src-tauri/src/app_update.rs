@@ -4,7 +4,9 @@
 //! Fill these in when the official site / support / download / manifest are ready.
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::download::{download_file_with_progress, verify_sha256};
 
 /// Official website (官网).
 const WEBSITE_URL: &str = "https://xiangqix.com";
@@ -36,6 +38,8 @@ pub struct UpdateCheckDto {
     pub latest: Option<String>,
     pub has_update: bool,
     pub download_url: Option<String>,
+    /// SHA-256 of the platform installer from version.json (hex, lower case).
+    pub sha256: Option<String>,
     pub notes: Option<String>,
     /// `ok` | `up_to_date` | `unconfigured` | `error`
     pub status: String,
@@ -53,6 +57,17 @@ struct PlatformDownloads {
     linux: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sha256Downloads {
+    #[serde(default)]
+    macos: Option<String>,
+    #[serde(default)]
+    windows: Option<String>,
+    #[serde(default)]
+    linux: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateManifest {
@@ -62,8 +77,48 @@ struct UpdateManifest {
     #[serde(default)]
     platforms: Option<PlatformDownloads>,
     #[serde(default)]
+    sha256: Option<Sha256Downloads>,
+    #[serde(default)]
     notes: Option<String>,
 }
+
+/// Only accept a 64-char hex digest; anything else would silently skip verification.
+fn normalize_sha256_hex(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim().to_ascii_lowercase();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn manifest_sha256(manifest: &UpdateManifest, platform: &str) -> Option<String> {
+    let sums = manifest.sha256.as_ref()?;
+    normalize_sha256_hex(match platform {
+        "macos" => sums.macos.as_deref(),
+        "windows" => sums.windows.as_deref(),
+        "linux" => sums.linux.as_deref(),
+        _ => None,
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadDto {
+    pub version: String,
+    pub file_name: String,
+    /// Absolute path of the verified installer in the app cache.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+pub const UPDATE_PROGRESS_EVENT: &str = "xq-update-download-progress";
 
 fn trim_url(s: &str) -> Option<&str> {
     let t = s.trim();
@@ -128,6 +183,7 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
                 latest: None,
                 has_update: false,
                 download_url: None,
+                sha256: None,
                 notes: None,
                 status: "error".into(),
                 message: format!("版本清单格式无效：{e}"),
@@ -142,6 +198,7 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
             latest: None,
             has_update: false,
             download_url: None,
+            sha256: None,
             notes: None,
             status: "error".into(),
             message: "版本清单缺少有效版本号".into(),
@@ -167,6 +224,7 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
         .or_else(|| manifest.download_url.as_deref().and_then(trim_https_url))
         .or_else(|| trim_https_url(DOWNLOAD_URL))
         .map(str::to_string);
+    let hash = manifest_sha256(&manifest, platform);
 
     let has_update = is_newer(&latest, current);
     if !has_update {
@@ -175,6 +233,7 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
             latest: Some(latest),
             has_update: false,
             download_url: download,
+            sha256: hash,
             notes,
             status: "up_to_date".into(),
             message: "已是最新版本".into(),
@@ -198,6 +257,7 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
         latest: Some(latest),
         has_update: true,
         download_url: download,
+        sha256: hash,
         notes,
         status: "ok".into(),
         message,
@@ -246,6 +306,7 @@ pub async fn app_check_update(app: AppHandle) -> UpdateCheckDto {
             latest: None,
             has_update: false,
             download_url: None,
+            sha256: None,
             notes: None,
             status: "error".into(),
             message: format!("更新检查任务失败：{e}"),
@@ -260,6 +321,7 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
             latest: None,
             has_update: false,
             download_url: None,
+            sha256: None,
             notes: None,
             status: "unconfigured".into(),
             message: "更新检查暂未配置（版本清单地址后期补充）".into(),
@@ -282,6 +344,7 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
                 latest: None,
                 has_update: false,
                 download_url: None,
+                sha256: None,
                 notes: None,
                 status: "error".into(),
                 message: format!("无法创建网络：{e}"),
@@ -302,6 +365,7 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
                     latest: None,
                     has_update: false,
                     download_url: None,
+                    sha256: None,
                     notes: None,
                     status: "error".into(),
                     message: format!("读取版本清单失败：{e}"),
@@ -314,6 +378,7 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
                 latest: None,
                 has_update: false,
                 download_url: None,
+                sha256: None,
                 notes: None,
                 status: "error".into(),
                 message: format!("获取版本清单失败：{e}"),
@@ -322,6 +387,161 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
     };
 
     evaluate_manifest(&current, &body, current_platform())
+}
+
+/// Re-read the official manifest before downloading so the client cannot be
+/// tricked into fetching an arbitrary URL by a stale or tampered cache entry.
+fn resolve_download_target(app: &AppHandle) -> Result<(String, String, String), String> {
+    let manifest_url = resolve_manifest_url().ok_or_else(|| "更新清单地址未配置".to_string())?;
+    let body = crate::download::fetch_text(&manifest_url, 15)?;
+    let checked = evaluate_manifest(&current_version(app), &body, current_platform());
+    if !checked.has_update {
+        return Err("已是最新版本，无需下载".into());
+    }
+    let url = checked
+        .download_url
+        .filter(|u| u.starts_with("https://"))
+        .ok_or_else(|| "版本清单缺少安全的下载地址".to_string())?;
+    let sha256 = checked
+        .sha256
+        .ok_or_else(|| "版本清单缺少安装包校验值，已取消自动下载".to_string())?;
+    let version = checked
+        .latest
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if version.is_empty() {
+        return Err("版本清单缺少有效版本号".into());
+    }
+    Ok((version, url, sha256))
+}
+
+fn safe_file_stem(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('.')
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn installer_file_name(url: &str, version: &str) -> String {
+    let ext = match current_platform() {
+        "macos" => "dmg",
+        "windows" => "exe",
+        _ => "AppImage",
+    };
+    let last = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let clean = safe_file_stem(last);
+    if clean.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        clean
+    } else {
+        format!("XiangqiX-{}.{}", safe_file_stem(version), ext)
+    }
+}
+
+fn download_update_sync(
+    app: AppHandle,
+    version: String,
+    url: String,
+    sha256: String,
+) -> Result<UpdateDownloadDto, String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("无法定位缓存目录：{e}"))?
+        .join("updates")
+        .join(safe_file_stem(&version));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录：{e}"))?;
+    let file_name = installer_file_name(&url, &version);
+    let path = dir.join(&file_name);
+
+    if path.is_file() && verify_sha256(&path, &sha256).is_ok() {
+        return Ok(UpdateDownloadDto {
+            version,
+            file_name,
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+
+    let emit_app = app.clone();
+    download_file_with_progress(&url, &path, 300, move |downloaded, total| {
+        let _ = emit_app.emit(
+            UPDATE_PROGRESS_EVENT,
+            UpdateDownloadProgress { downloaded, total },
+        );
+    })
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        e
+    })?;
+    if let Err(e) = verify_sha256(&path, &sha256) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+
+    Ok(UpdateDownloadDto {
+        version,
+        file_name,
+        path: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// Download the newest installer from the official manifest, verify SHA-256,
+/// and return its cache path. One-click UI should call the install command next.
+#[tauri::command]
+pub async fn app_download_update(app: AppHandle) -> Result<UpdateDownloadDto, String> {
+    let (version, url, sha256) = resolve_download_target(&app)?;
+    tauri::async_runtime::spawn_blocking(move || download_update_sync(app, version, url, sha256))
+        .await
+        .map_err(|e| format!("下载任务失败：{e}"))?
+}
+
+/// Open the verified installer. Keep this restricted to files downloaded by
+/// `app_download_update` so a malicious frontend cannot launch arbitrary paths.
+#[tauri::command]
+pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
+    let cache_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("无法定位缓存目录：{e}"))?
+        .join("updates");
+    let root = cache_root
+        .canonicalize()
+        .map_err(|e| format!("下载目录不存在：{e}"))?;
+    let target = std::fs::canonicalize(&path).map_err(|e| format!("安装包不存在：{e}"))?;
+    if !target.starts_with(&root) {
+        return Err("只允许打开本应用下载的安装包".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    let launched = std::process::Command::new("open").arg(&target).spawn();
+    #[cfg(target_os = "windows")]
+    let launched = std::process::Command::new(&target).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let launched = std::process::Command::new("xdg-open")
+        .arg(target.parent().unwrap_or(&root))
+        .spawn();
+
+    launched
+        .map(|_| ())
+        .map_err(|e| format!("无法打开安装包：{e}"))
 }
 
 #[cfg(test)]
@@ -438,5 +658,38 @@ mod tests {
         let res_empty = evaluate_manifest("1.0.0", empty_ver, "macos");
         assert!(!res_empty.has_update);
         assert_eq!(res_empty.status, "error");
+    }
+
+    #[test]
+    fn manifest_hash_is_validated_and_selected_per_platform() {
+        let hash = "a".repeat(64);
+        let body = format!(
+            r#"{{"version":"1.2.0","platforms":{{"macos":"https://x/dmg","windows":"https://x/exe"}},"sha256":{{"macos":"{hash}","windows":"BAD"}}}}"#
+        );
+        let res = evaluate_manifest("1.0.0", &body, "macos");
+        assert_eq!(res.sha256.as_deref(), Some(hash.as_str()));
+        assert_eq!(evaluate_manifest("1.0.0", &body, "windows").sha256, None);
+        assert_eq!(normalize_sha256_hex(Some("abc")), None);
+        assert_eq!(normalize_sha256_hex(None), None);
+    }
+
+    #[test]
+    fn installer_file_name_is_sanitized_and_platform_specific() {
+        let ext = match current_platform() {
+            "macos" => "dmg",
+            "windows" => "exe",
+            _ => "AppImage",
+        };
+        let name = installer_file_name(
+            "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-universal.dmg?x=1",
+            "1.0.1",
+        );
+        assert!(name.ends_with(&format!(".{ext}")));
+        assert!(!name.contains('?'));
+        assert!(!name.contains('/'));
+
+        let fallback = installer_file_name("https://x.y/page", "1.0.2");
+        assert!(fallback.contains("1.0.2"));
+        assert!(fallback.ends_with(&format!(".{ext}")));
     }
 }

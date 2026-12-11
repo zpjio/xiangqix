@@ -1,5 +1,6 @@
 import React from 'react';
 import { Download, ShieldAlert, Upload, X } from 'lucide-react';
+import type { UpdateDownloadProgress } from '../appBridge';
 import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
@@ -16,6 +17,9 @@ export interface AppTopBannersProps {
   currentVersion?: string;
   latestVersion?: string | null;
   updateNotes?: string | null;
+  onOneClickUpdate?: () => void;
+  updateDownloading?: boolean;
+  updateDownloadProgress?: UpdateDownloadProgress | null;
   onOpenUpdateDownload?: () => void;
   onOpenUpdateDetails?: () => void;
   onDismissUpdateBanner?: () => void;
@@ -47,6 +51,11 @@ function formatVer(v?: string | null): string {
   return /^[vV]/.test(t) ? t : `v${t}`;
 }
 
+function formatProgress(p?: UpdateDownloadProgress | null): string {
+  if (!p || p.total <= 0) return '下载中…';
+  return `下载中 ${Math.min(100, Math.round((p.downloaded / p.total) * 100))}%`;
+}
+
 export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   isRootFileDragging,
   isAutoPlayActive = false,
@@ -56,6 +65,9 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   currentVersion = '1.0.0',
   latestVersion = null,
   updateNotes = null,
+  onOneClickUpdate,
+  updateDownloading = false,
+  updateDownloadProgress = null,
   onOpenUpdateDownload,
   onOpenUpdateDetails,
   onDismissUpdateBanner,
@@ -94,13 +106,24 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
               查看详情
             </button>
           )}
+          {onOneClickUpdate && (
+            <button
+              type="button"
+              disabled={updateDownloading}
+              onClick={onOneClickUpdate}
+              className="px-2.5 py-0.5 rounded xq-btn-primary cursor-pointer disabled:opacity-60"
+            >
+              {updateDownloading ? formatProgress(updateDownloadProgress) : '一键更新'}
+            </button>
+          )}
           {onOpenUpdateDownload && (
             <button
               type="button"
+              disabled={updateDownloading}
               onClick={onOpenUpdateDownload}
-              className="px-2.5 py-0.5 rounded xq-btn-primary cursor-pointer"
+              className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer disabled:opacity-60"
             >
-              立即下载
+              手动下载
             </button>
           )}
           {onDismissUpdateBanner && (

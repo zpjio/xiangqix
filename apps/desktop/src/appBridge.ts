@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   DOWNLOAD_URL,
   SUPPORT_URL,
@@ -22,6 +23,8 @@ export type UpdateCheckResult = {
   latest: string | null;
   hasUpdate: boolean;
   downloadUrl: string | null;
+  /** SHA-256 of the platform installer from version.json (hex). */
+  sha256: string | null;
   notes: string | null;
   status: "ok" | "up_to_date" | "unconfigured" | "error" | string;
   message: string;
@@ -107,6 +110,7 @@ export function parseUpdateManifest(
       latest: null,
       hasUpdate: false,
       downloadUrl: fallbackDownload,
+      sha256: null,
       notes: null,
       status: "error",
       message: "版本清单格式无效",
@@ -121,6 +125,7 @@ export function parseUpdateManifest(
       latest: null,
       hasUpdate: false,
       downloadUrl: fallbackDownload,
+      sha256: null,
       notes: null,
       status: "error",
       message: "版本清单缺少有效版本号",
@@ -143,6 +148,14 @@ export function parseUpdateManifest(
     typeof obj.downloadUrl === "string" ? sanitizeHttpsUrl(obj.downloadUrl) : null;
   const downloadUrl = platformDownload ?? directDownload ?? fallbackDownload;
 
+  let sha256: string | null = null;
+  if (platform && obj.sha256 && typeof obj.sha256 === "object" && !Array.isArray(obj.sha256)) {
+    const rawHash = (obj.sha256 as Record<string, unknown>)[platform];
+    if (typeof rawHash === "string" && /^[0-9a-fA-F]{64}$/.test(rawHash.trim())) {
+      sha256 = rawHash.trim().toLowerCase();
+    }
+  }
+
   const hasUpdate = isNewerVersion(latest, current);
   if (!hasUpdate) {
     return {
@@ -150,6 +163,7 @@ export function parseUpdateManifest(
       latest,
       hasUpdate: false,
       downloadUrl,
+      sha256,
       notes,
       status: "up_to_date",
       message: "已是最新版本",
@@ -162,6 +176,7 @@ export function parseUpdateManifest(
     latest,
     hasUpdate: true,
     downloadUrl,
+    sha256,
     notes,
     status: "ok",
     message: downloadUrl
@@ -202,6 +217,7 @@ export function getValidCachedUpdate(
     ...res,
     current: currentVersion,
     downloadUrl: sanitizeHttpsUrl(res.downloadUrl) ?? sanitizeHttpsUrl(DOWNLOAD_URL),
+    sha256: typeof res.sha256 === "string" && res.sha256.length === 64 ? res.sha256 : null,
   };
 }
 
@@ -264,6 +280,7 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
         latest: null,
         hasUpdate: false,
         downloadUrl: null,
+        sha256: null,
         notes: null,
         status: "unconfigured",
         message: "更新检查暂未配置（版本清单地址后期补充）",
@@ -284,6 +301,7 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
         latest: null,
         hasUpdate: false,
         downloadUrl: DOWNLOAD_URL,
+        sha256: null,
         notes: null,
         status: "error",
         message: "无法连接更新服务，可前往官网查看最新版本",
@@ -293,4 +311,42 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
     }
   }
   return invoke<UpdateCheckResult>("app_check_update");
+}
+
+export type UpdateDownloadResult = {
+  version: string;
+  fileName: string;
+  path: string;
+};
+
+export type UpdateDownloadProgress = {
+  downloaded: number;
+  total: number;
+};
+
+const UPDATE_PROGRESS_EVENT = "xq-update-download-progress";
+
+/** Subscribe to download progress emitted by the Rust downloader. */
+export async function listenUpdateProgress(
+  onProgress: (progress: UpdateDownloadProgress) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<UpdateDownloadProgress>(UPDATE_PROGRESS_EVENT, (event) => {
+    onProgress(event.payload);
+  });
+}
+
+/**
+ * Download the installer declared by the official version.json and verify its
+ * SHA-256 on the Rust side. Never accepts a URL supplied by the renderer.
+ */
+export async function downloadAppUpdate(): Promise<UpdateDownloadResult> {
+  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  return invoke<UpdateDownloadResult>("app_download_update");
+}
+
+/** Open the verified installer from the app cache. */
+export async function installAppUpdate(result: UpdateDownloadResult): Promise<void> {
+  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  await invoke("app_install_update", { path: result.path });
 }

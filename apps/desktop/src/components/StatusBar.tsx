@@ -33,6 +33,7 @@ interface StatusBarProps {
   latestVersion?: string | null;
   onOpenWebsite?: () => void;
   onOpenVersionAbout?: () => void;
+  onOneClickUpdateDownload?: () => void;
   onOpenUpdateDownload?: () => void;
 }
 
@@ -90,6 +91,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   latestVersion = null,
   onOpenWebsite,
   onOpenVersionAbout,
+  onOneClickUpdateDownload,
   onOpenUpdateDownload,
 }) => {
   const resource =
@@ -252,11 +254,11 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
         {hasUpdate && latestVersion && (
           <button
             type="button"
-            onClick={onOpenUpdateDownload}
-            title={`下载新版本 ${/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`}`}
+            onClick={onOneClickUpdateDownload ?? onOpenUpdateDownload}
+            title={`一键下载并安装新版本 ${/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`}`}
             className="text-[var(--xq-accent-gold)] font-semibold hover:underline cursor-pointer"
           >
-            ↑ {/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`} 下载
+            ↑ {/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`} 一键更新
           </button>
         )}
       </div>

@@ -7,6 +7,7 @@
  *   "version": "1.0.1",
  *   "downloadUrl": "https://xiangqix.com",
  *   "platforms": { "macos": "...", "windows": "...", "linux": "..." },
+ *   "sha256": { "macos": "...", "windows": "...", "linux": "..." },
  *   "notes": ""
  * }
  * ```

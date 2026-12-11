@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkAppUpdate,
+  downloadAppUpdate,
   getAppVersion,
   getProductLinks,
   getValidCachedUpdate,
+  installAppUpdate,
+  listenUpdateProgress,
   openExternalUrl,
   resolveUpdateDownloadUrl,
   sanitizeHttpsUrl,
@@ -11,6 +14,8 @@ import {
   type CachedAutoUpdateState,
   type ProductLinks,
   type UpdateCheckResult,
+  type UpdateDownloadProgress,
+  type UpdateDownloadResult,
 } from '../appBridge';
 import {
   DOWNLOAD_URL,
@@ -98,6 +103,10 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     getValidCachedUpdate(initialCached, '1.0.0'),
   );
   const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateDownloadProgress, setUpdateDownloadProgress] =
+    useState<UpdateDownloadProgress | null>(null);
+  const [updateDownloaded, setUpdateDownloaded] = useState<UpdateDownloadResult | null>(null);
   const [hasManualCheckResult, setHasManualCheckResult] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() => readDismissedVersion());
 
@@ -242,6 +251,7 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
           latest: null,
           hasUpdate: false,
           downloadUrl: DOWNLOAD_URL,
+          sha256: null,
           notes: null,
           status: 'error',
           message,
@@ -289,6 +299,37 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     [updateInfo, productLinks, onStatusMessage],
   );
 
+  /**
+   * One-click update: download the installer declared by version.json, verify
+   * SHA-256 on the Rust side, then hand it to the OS installer. The browser
+   * download link remains available as a manual fallback.
+   */
+  const oneClickUpdate = useCallback(async () => {
+    if (updateDownloading) return;
+    setUpdateDownloading(true);
+    setUpdateDownloaded(null);
+    setUpdateDownloadProgress({ downloaded: 0, total: 0 });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listenUpdateProgress(setUpdateDownloadProgress);
+      const downloaded = await downloadAppUpdate();
+      setUpdateDownloaded(downloaded);
+      await installAppUpdate(downloaded);
+      onStatusMessage?.(
+        `已下载 ${
+          downloaded.fileName
+        } 并打开安装包，请按系统提示完成安装（安装前请先保存当前对局）`,
+      );
+    } catch (e) {
+      const message = String(e).replace(/^Error:\s*/, '') || '一键更新失败';
+      onStatusMessage?.(`${message}，可使用「手动下载」前往官网获取安装包`);
+    } finally {
+      unlisten?.();
+      setUpdateDownloading(false);
+      setUpdateDownloadProgress(null);
+    }
+  }, [onStatusMessage, updateDownloading]);
+
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
   const showUpdateBanner = hasUpdate && updateInfo?.latest !== dismissedVersion;
 
@@ -297,6 +338,9 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     productLinks,
     updateInfo,
     updateChecking,
+    updateDownloading,
+    updateDownloadProgress,
+    updateDownloaded,
     hasManualCheckResult,
     lastCheckedAt,
     hasUpdate,
@@ -305,5 +349,6 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     dismissUpdateBanner,
     openWebsite,
     openDownloadPage,
+    oneClickUpdate,
   };
 }

@@ -276,6 +276,11 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onOpenWebsite: () => {
       void a.appUpdate.openWebsite();
     },
+    onOneClickUpdate: () => {
+      void a.appUpdate.oneClickUpdate();
+    },
+    updateDownloading: a.appUpdate.updateDownloading,
+    updateDownloadProgress: a.appUpdate.updateDownloadProgress,
     onOpenDownloadPage: () => {
       void a.appUpdate.openDownloadPage();
     },

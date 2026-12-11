@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { UpdateCheckResult } from '../../appBridge';
+import type { UpdateCheckResult, UpdateDownloadProgress } from '../../appBridge';
 import { WEBSITE_LABEL } from '../../productLinks';
 import type {
   ActiveModalId,
@@ -41,6 +41,9 @@ export interface HelpManualModalProps {
   engineLabel?: string;
   onCheckForUpdates: () => void;
   onOpenWebsite: () => void;
+  onOneClickUpdate?: () => void;
+  updateDownloading?: boolean;
+  updateDownloadProgress?: UpdateDownloadProgress | null;
   onOpenDownloadPage: () => void;
   onOpenSettingsFromHelp: () => void;
   onSwitchWorkspace?: (ws: WorkspaceMode) => void;
@@ -333,6 +336,9 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
   engineLabel,
   onCheckForUpdates,
   onOpenWebsite,
+  onOneClickUpdate,
+  updateDownloading = false,
+  updateDownloadProgress = null,
   onOpenDownloadPage,
   onOpenSettingsFromHelp,
   onSwitchWorkspace,
@@ -1170,14 +1176,32 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                     />
                     <span>{updateChecking ? '检查中…' : '检查更新'}</span>
                   </button>
+                  {hasUpdate && onOneClickUpdate && (
+                    <button
+                      type="button"
+                      disabled={updateDownloading}
+                      onClick={onOneClickUpdate}
+                      className="px-3 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {updateDownloading
+                          ? updateDownloadProgress?.total
+                            ? `下载中 ${Math.min(100, Math.round((updateDownloadProgress.downloaded / updateDownloadProgress.total) * 100))}%`
+                            : '下载中…'
+                          : '一键下载并安装'}
+                      </span>
+                    </button>
+                  )}
                   {hasUpdate && (
                     <button
                       type="button"
+                      disabled={updateDownloading}
                       onClick={onOpenDownloadPage}
-                      className="px-3 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1.5 cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>前往下载新版本</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>手动下载</span>
                     </button>
                   )}
                 </div>

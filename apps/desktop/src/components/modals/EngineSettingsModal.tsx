@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { UpdateCheckResult } from '../../appBridge';
+import type { UpdateCheckResult, UpdateDownloadProgress } from '../../appBridge';
 import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
 import { WEBSITE_LABEL } from '../../productLinks';
 import { computeDualQuotaPreview } from '../../state/workspaceSessions';
@@ -71,6 +71,9 @@ export interface EngineSettingsModalProps {
   hasManualCheckResult?: boolean;
   onCheckForUpdates?: () => void;
   onOpenWebsite?: () => void;
+  onOneClickUpdate?: () => void;
+  updateDownloading?: boolean;
+  updateDownloadProgress?: UpdateDownloadProgress | null;
   onOpenDownloadPage?: () => void;
   onClose: () => void;
   onChangeFontScale: (scale: FontScale) => void;
@@ -149,6 +152,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   hasManualCheckResult = false,
   onCheckForUpdates,
   onOpenWebsite,
+  onOneClickUpdate,
+  updateDownloading = false,
+  updateDownloadProgress = null,
   onOpenDownloadPage,
   onClose,
   onChangeFontScale,
@@ -1016,14 +1022,32 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 <span className="text-[var(--xq-accent-gold)] font-semibold font-mono-tabular">
                   发现新版本 {latestLabel}
                 </span>
+                {onOneClickUpdate && (
+                  <button
+                    type="button"
+                    disabled={updateDownloading}
+                    onClick={onOneClickUpdate}
+                    className="px-2 py-0.5 rounded xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>
+                      {updateDownloading
+                        ? updateDownloadProgress?.total
+                          ? `下载中 ${Math.min(100, Math.round((updateDownloadProgress.downloaded / updateDownloadProgress.total) * 100))}%`
+                          : '下载中…'
+                        : '一键更新'}
+                    </span>
+                  </button>
+                )}
                 {onOpenDownloadPage && (
                   <button
                     type="button"
+                    disabled={updateDownloading}
                     onClick={onOpenDownloadPage}
-                    className="px-2 py-0.5 rounded xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer"
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                   >
-                    <Download className="w-3 h-3" />
-                    <span>前往下载</span>
+                    <ExternalLink className="w-3 h-3" />
+                    <span>手动下载</span>
                   </button>
                 )}
               </>

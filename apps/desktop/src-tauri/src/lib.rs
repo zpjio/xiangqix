@@ -8,7 +8,10 @@ mod games_cmd;
 mod link;
 mod model_install;
 
-use app_update::{app_check_update, app_get_version, app_open_url, app_product_links};
+use app_update::{
+    app_check_update, app_download_update, app_get_version, app_install_update, app_open_url,
+    app_product_links,
+};
 use cloud_sync::{
     cloud_billing_create_order, cloud_billing_fetch_qrcode, cloud_billing_get_order,
     cloud_billing_list_skus, cloud_billing_mark_paid, cloud_cancel_pending_auth,
@@ -124,6 +127,8 @@ pub fn run() {
             app_product_links,
             app_open_url,
             app_check_update,
+            app_download_update,
+            app_install_update,
             engine_status,
             engine_start,
             engine_use_builtin,
