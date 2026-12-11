@@ -133,7 +133,10 @@ export function parseUpdateManifest(
   }
 
   const notes =
-    typeof obj.notes === "string" && obj.notes.trim() ? obj.notes.trim() : null;
+    typeof obj.notes === "string" && obj.notes.trim()
+      ? obj.notes.trim().slice(0, 300) +
+        (obj.notes.trim().length > 300 ? "…" : "")
+      : null;
 
   let platformDownload: string | null = null;
   if (platform && obj.platforms && typeof obj.platforms === "object" && !Array.isArray(obj.platforms)) {

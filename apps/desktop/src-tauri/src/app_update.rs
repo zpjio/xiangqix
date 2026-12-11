@@ -205,12 +205,23 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
         };
     }
 
+    // Release notes are shown inline in the update banner; keep them short and
+    // strip surrounding whitespace so a long auto-generated changelog cannot
+    // blow up the UI. The publisher should send a concise Chinese summary.
+    const MAX_NOTES_CHARS: usize = 300;
     let notes = manifest
         .notes
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(|s| {
+            if s.chars().count() > MAX_NOTES_CHARS {
+                let cut: String = s.chars().take(MAX_NOTES_CHARS).collect();
+                format!("{cut}…")
+            } else {
+                s.to_string()
+            }
+        });
 
     let platform_url = manifest.platforms.as_ref().and_then(|p| match platform {
         "macos" => p.macos.as_deref(),
@@ -671,6 +682,20 @@ mod tests {
         assert_eq!(evaluate_manifest("1.0.0", &body, "windows").sha256, None);
         assert_eq!(normalize_sha256_hex(Some("abc")), None);
         assert_eq!(normalize_sha256_hex(None), None);
+    }
+
+    #[test]
+    fn release_notes_are_trimmed_and_truncated() {
+        let short = r#"{"version":"1.1.0","notes":"  修复引擎调度  "}"#;
+        let res = evaluate_manifest("1.0.0", short, "macos");
+        assert_eq!(res.notes.as_deref(), Some("修复引擎调度"));
+
+        let long: String = "长".repeat(400);
+        let body = format!(r#"{{"version":"1.1.0","notes":"{long}"}}"#);
+        let res = evaluate_manifest("1.0.0", &body, "macos");
+        let n = res.notes.unwrap();
+        assert!(n.ends_with('…'));
+        assert_eq!(n.chars().count(), 301); // 300 chars + ellipsis
     }
 
     #[test]

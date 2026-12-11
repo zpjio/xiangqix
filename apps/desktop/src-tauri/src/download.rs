@@ -48,6 +48,9 @@ where
     let mut file = File::create(dest).map_err(|e| format!("无法写入临时文件：{e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut loaded = 0u64;
+    let mut last_emit = 0u64;
+    // Throttle progress callbacks to roughly one per 256 KiB so the UI event
+    // stream stays cheap; always emit the first and final updates.
     loop {
         let n = resp.read(&mut buf).map_err(|e| format!("下载中断：{e}"))?;
         if n == 0 {
@@ -56,7 +59,8 @@ where
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入失败：{e}"))?;
         loaded += n as u64;
-        if loaded == n as u64 || loaded % (256 * 1024) < n as u64 {
+        if loaded == 0 || loaded - last_emit >= 256 * 1024 {
+            last_emit = loaded;
             on_progress(loaded, total);
         }
     }

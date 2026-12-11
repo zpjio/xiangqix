@@ -19,6 +19,7 @@
 #   WORKBENCH_PROFILE   optional Workbench profile name (default: active profile)
 #   OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET   override Workbench credentials
 #   RELEASE_TAG         e.g. v1.0.1 (default: latest release)
+#   RELEASE_NOTES       中文发布说明（写入 version.json 的 notes，供客户端展示；留空则不显示）
 #   CDN_PURGE_URL       optional: CDN refresh URL after upload
 #   DRY_RUN=1           only print actions, do not upload
 #
@@ -200,7 +201,13 @@ else
     echo "警告：$VERSION_JSON_URL 当前返回的不是 JSON（官网桶尚未放置 version.json），按空清单处理" >&2
     echo '{}' > "$OLD"
   fi
-  RELEASE_NOTES="$(gh release view "$RELEASE_TAG" --json body -q .body)"
+  # 发布说明面向中文用户，展示在客户端的更新横幅/弹窗里。
+  # 优先用 RELEASE_NOTES 环境变量（人工撰写中文说明）；未提供时留空，
+  # 绝不回退为 GitHub 自动生成的英文 Markdown changelog（会含 PR 标题等技术噪音）。
+  RELEASE_NOTES="${RELEASE_NOTES:-}"
+  if [[ -z "$RELEASE_NOTES" ]]; then
+    echo "提示：未设置 RELEASE_NOTES，version.json 的 notes 将留空（客户端不显示说明）。" >&2
+  fi
   VERSION="$VERSION" MACOS_URL="$MACOS_URL" WINDOWS_URL="$WINDOWS_URL" LINUX_URL="$LINUX_URL" \
   MACOS_SHA="$MACOS_SHA" WINDOWS_SHA="$WINDOWS_SHA" LINUX_SHA="$LINUX_SHA" \
   NOTES="$RELEASE_NOTES" OLD="$OLD" NEW="$NEW" python3 - <<'PY'
