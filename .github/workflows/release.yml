@@ -245,6 +245,7 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           if [ -z "${APPLE_CERTIFICATE:-}" ]; then
@@ -283,6 +284,7 @@ jobs:
           elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ]; then
             echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
             echo "APPLE_PASSWORD=$APPLE_PASSWORD" >> "$GITHUB_ENV"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
             echo "notarization via Apple ID app-specific password configured"
           else
             echo "::error::Release 需要公证凭据（APPLE_API_* 或 APPLE_ID/APPLE_PASSWORD 未配置），拒绝产出未公证 DMG" >&2
@@ -291,15 +293,25 @@ jobs:
       - name: "tauri build (universal dmg: Intel + Apple Silicon)"
         working-directory: xiangqix/apps/desktop
         run: npm run tauri build -- --target universal-apple-darwin -b dmg
-      - name: verify notarization staple
+      - name: notarize and verify dmg
         working-directory: xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg
         run: |
           set -euo pipefail
           DMG=$(find . -maxdepth 1 -name '*.dmg' | head -1)
           test -n "$DMG" || { echo "::error::未找到 DMG 产物" >&2; exit 1; }
           echo "DMG: $DMG"
-          # 对 DMG 用 spctl -t install / codesign --verify 会误报（DMG 不是 bundle/installer 包），
-          # 只需验证公证票证已 staple；Tauri 构建阶段已完成签名与公证提交。
+          # Tauri 只公证并 staple 内部 .app；DMG 是在公证之后才签名封装的，
+          # 必须单独提交 DMG 公证并 staple，Gatekeeper 才会放行下载安装。
+          if [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+            NOTARY_ARGS=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+          elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          else
+            echo "::error::DMG 公证缺少凭据（APPLE_API_* 或 APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID）" >&2
+            exit 1
+          fi
+          xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
+          xcrun stapler staple "$DMG"
           xcrun stapler validate "$DMG"
       - name: checksums
         working-directory: xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
