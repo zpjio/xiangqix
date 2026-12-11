@@ -108,6 +108,14 @@ mkdir -p "$DIST"
 echo "==> 下载 Release 产物到临时目录"
 gh release download "$RELEASE_TAG" --dir "$DIST" --clobber
 
+sha_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
 # 校验 SHA-256（Release 内含 SHA256SUMS-*.txt，逐项核对实际文件）
 echo "==> 校验产物 SHA-256"
 for SUMS in "$DIST"/SHA256SUMS-*.txt; do
@@ -117,11 +125,7 @@ for SUMS in "$DIST"/SHA256SUMS-*.txt; do
     base="$(basename "$name")"
     file="$DIST/$base"
     [[ -f "$file" ]] || { echo "校验失败：缺少 $base" >&2; exit 1; }
-    if command -v shasum >/dev/null 2>&1; then
-      actual="$(shasum -a 256 "$file" | awk '{print $1}')"
-    else
-      actual="$(sha256sum "$file" | awk '{print $1}')"
-    fi
+    actual="$(sha_of "$file")"
     if [[ "$actual" != "$expected" ]]; then
       echo "校验失败：$base 期望 $expected，实际 $actual" >&2
       exit 1
@@ -132,15 +136,17 @@ done
 
 # 远端目标路径：版本化、不可变。切勿覆盖旧版本目录。
 REMOTE_DIR="$OSS_BUCKET/dl/$VERSION"
-echo "==> 上传安装传到 $REMOTE_DIR（版本化路径，不覆盖旧版）"
+echo "==> 上传安装包到 $REMOTE_DIR（版本化路径，不覆盖旧版）"
 
-declare -A TARGET   # 本地文件 -> 远端目标文件名（统一命名，便于 version.json 引用）
-mapfile -t DMG   < <(find "$DIST" -maxdepth 1 -name '*.dmg'   -print)
-mapfile -t EXE   < <(find "$DIST" -maxdepth 1 -name '*.exe'   -print)
-mapfile -t APPIM < <(find "$DIST" -maxdepth 1 -name '*.AppImage' -print)
-mapfile -t DEB   < <(find "$DIST" -maxdepth 1 -name '*.deb'   -print)
+# macOS 自带 bash 3.2，无 mapfile / declare -A，用兼容写法收集文件。
+DMG=(); EXE=(); APPIM=(); DEB=()
+while IFS= read -r f; do DMG+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.dmg' -print)
+while IFS= read -r f; do EXE+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.exe' -print)
+while IFS= read -r f; do APPIM+=("$f"); done < <(find "$DIST" -maxdepth 1 -name '*.AppImage' -print)
+while IFS= read -r f; do DEB+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.deb' -print)
 
 MACOS_URL="" WINDOWS_URL="" LINUX_URL=""
+MACOS_SHA="" WINDOWS_SHA="" LINUX_SHA=""
 upload_one() {
   local src="$1" dst="$2"
   [[ -f "$src" ]] || return 0
@@ -151,16 +157,19 @@ if [[ ${#DMG[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-universal.dmg"
   upload_one "${DMG[0]}" "$DST"
   MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  MACOS_SHA="$(sha_of "${DMG[0]}")"
 fi
 if [[ ${#EXE[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-setup.exe"
   upload_one "${EXE[0]}" "$DST"
   WINDOWS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  WINDOWS_SHA="$(sha_of "${EXE[0]}")"
 fi
 if [[ ${#APPIM[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION.AppImage"
   upload_one "${APPIM[0]}" "$DST"
   LINUX_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  LINUX_SHA="$(sha_of "${APPIM[0]}")"
 fi
 for deb in "${DEB[@]}"; do
   upload_one "$deb" "$(basename "$deb")"
@@ -183,7 +192,7 @@ OLD="$WORK/version.old.json"
 NEW="$WORK/version.new.json"
 if [[ "$DRY_RUN" = "1" ]]; then
   echo "[dry-run] curl -o $OLD $VERSION_JSON_URL"
-  printf '{"version":"%s","platforms":{},"notes":""}\n' "$VERSION" > "$NEW"
+  printf '{"version":"%s","platforms":{},"sha256":{},"notes":""}\n' "$VERSION" > "$NEW"
 else
   if ! curl -fsSL "$VERSION_JSON_URL" -o "$OLD"; then
     echo '{}' > "$OLD"
@@ -193,19 +202,25 @@ else
   fi
   RELEASE_NOTES="$(gh release view "$RELEASE_TAG" --json body -q .body)"
   VERSION="$VERSION" MACOS_URL="$MACOS_URL" WINDOWS_URL="$WINDOWS_URL" LINUX_URL="$LINUX_URL" \
+  MACOS_SHA="$MACOS_SHA" WINDOWS_SHA="$WINDOWS_SHA" LINUX_SHA="$LINUX_SHA" \
   NOTES="$RELEASE_NOTES" OLD="$OLD" NEW="$NEW" python3 - <<'PY'
 import json, os
 old = json.load(open(os.environ["OLD"]))
 platforms = old.get("platforms") or {}
-def seturl(k, v):
+sha256 = old.get("sha256") or {}
+def setfield(target, k, v):
     if v:
-        platforms[k] = v
-seturl("macos", os.environ["MACOS_URL"])
-seturl("windows", os.environ["WINDOWS_URL"])
-seturl("linux", os.environ["LINUX_URL"])
+        target[k] = v
+setfield(platforms, "macos", os.environ["MACOS_URL"])
+setfield(platforms, "windows", os.environ["WINDOWS_URL"])
+setfield(platforms, "linux", os.environ["LINUX_URL"])
+setfield(sha256, "macos", os.environ["MACOS_SHA"])
+setfield(sha256, "windows", os.environ["WINDOWS_SHA"])
+setfield(sha256, "linux", os.environ["LINUX_SHA"])
 out = dict(old)
 out["version"] = os.environ["VERSION"]
 out["platforms"] = platforms
+out["sha256"] = sha256
 out["notes"] = os.environ.get("NOTES", "")[:500]
 json.dump(out, open(os.environ["NEW"], "w"), ensure_ascii=False, indent=2)
 print("新清单:", json.dumps(out, ensure_ascii=False))
