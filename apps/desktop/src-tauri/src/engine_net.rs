@@ -95,6 +95,10 @@ mod tests {
         let m = manifest().unwrap();
         assert_eq!(m.file, "xiangqix_v7_0.xqnn");
         assert_eq!(m.bytes, 7_930_060);
+        assert_eq!(
+            m.sha256,
+            "668065445f8c3ec21bc7c40cfc349a5717a114a4e8840d6e3fb168a6039b94c6"
+        );
         let dev = dev_resource_path(&m);
         if dev.is_file() {
             verify_net_file(&dev, &m).expect("local nets dir should match manifest when present");

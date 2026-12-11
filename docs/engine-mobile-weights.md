@@ -1,6 +1,6 @@
 # 移动端 / 小程序如何使用引擎权重
 
-桌面端已随包分发 **xiangqix-engine v6.0.0** + **`xiangqix_v6_l384_l2_16_118m.xqnn`**（约 5.7 MiB，`.xqnn` v4 Dual-Net 架构，清单见 [`xiangqix-engine` `docs/nets.md`](https://github.com/zpjio/xiangqix-engine/blob/v6.0.0/docs/nets.md)）。
+桌面端已随包分发 **xiangqix-engine v7.0.0** + **`xiangqix_v7_0.xqnn`**（约 7.6 MiB，`.xqnn` v4 Dual-Net 架构，L1=512，清单见 [`xiangqix-engine` `docs/nets.md`](https://github.com/zpjio/xiangqix-engine/blob/v7.0.0/docs/nets.md)）。
 
 ## 现状（xiangqix-mobile，已接入）
 
