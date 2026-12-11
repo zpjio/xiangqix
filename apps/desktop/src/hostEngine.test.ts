@@ -69,17 +69,8 @@ describe('resolveInitialEngineStatus', () => {
     expect(bridgeMocks.getEngineInstallStatus).not.toHaveBeenCalled();
   });
 
-  it('falls back to installed engine discovery if saved external path fails to load', async () => {
-    bridgeMocks.setEngineConfig
-      .mockRejectedValueOnce(new Error('path missing'))
-      .mockResolvedValueOnce({ available: true });
-    bridgeMocks.getEngineInstallStatus.mockResolvedValueOnce({
-      tag: 'imported',
-      installed: true,
-      path: '/app/engines/imported/uci-engine',
-      evalFile: '/app/engines/imported/engine.nnue',
-      installDir: '/app/engines/imported',
-    });
+  it('falls back to the built-in engine if a saved external path fails to load', async () => {
+    bridgeMocks.setEngineConfig.mockRejectedValueOnce(new Error('path missing'));
 
     const status = await resolveInitialEngineStatus({
       enginePath: '/deleted/uci-engine',
@@ -87,30 +78,39 @@ describe('resolveInitialEngineStatus', () => {
     });
 
     expect(status).toBe('ready');
-    expect(bridgeMocks.getEngineInstallStatus).toHaveBeenCalledTimes(1);
-    expect(bridgeMocks.setEngineConfig).toHaveBeenNthCalledWith(2, {
-      path: '/app/engines/imported/uci-engine',
-      evalFile: '/app/engines/imported/engine.nnue',
-      protocol: 'auto',
-    });
+    expect(bridgeMocks.setEngineConfig).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.useBuiltinEngine).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.getEngineInstallStatus).not.toHaveBeenCalled();
+    expect(bridgeMocks.probeEngine).not.toHaveBeenCalled();
   });
 
-  it('checks installed engine first and falls back to probeEngine when enginePath is empty', async () => {
+  it('uses the built-in engine when enginePath is empty and never auto-loads imported binaries', async () => {
     bridgeMocks.getEngineInstallStatus.mockResolvedValueOnce({
       tag: 'imported',
-      installed: false,
-      path: null,
-      evalFile: null,
+      installed: true,
+      path: '/app/engines/imported/legacy-engine',
+      evalFile: '/app/engines/imported/legacy.nnue',
       installDir: '/app/engines/imported',
     });
-    bridgeMocks.probeEngine.mockResolvedValueOnce('engine=builtin://xiangqix-engine');
+    bridgeMocks.probeEngine.mockResolvedValueOnce('engine=/app/engines/imported/legacy-engine');
 
     const status = await resolveInitialEngineStatus({ enginePath: '' });
 
     expect(status).toBe('ready');
-    expect(bridgeMocks.getEngineInstallStatus).toHaveBeenCalledTimes(1);
-    expect(bridgeMocks.probeEngine).toHaveBeenCalledTimes(1);
-    expect(bridgeMocks.useBuiltinEngine).not.toHaveBeenCalled();
+    expect(bridgeMocks.useBuiltinEngine).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.getEngineInstallStatus).not.toHaveBeenCalled();
+    expect(bridgeMocks.probeEngine).not.toHaveBeenCalled();
+    expect(bridgeMocks.setEngineConfig).not.toHaveBeenCalled();
+  });
+
+  it('ignores a legacy third-party engine path left by an older install', async () => {
+    const status = await resolveInitialEngineStatus({
+      enginePath: '/Users/me/Library/Application Support/com.xiangqix.desktop/engines/imported/Pikafish-MacOS-universal',
+      engineProtocol: 'auto',
+    });
+
+    expect(status).toBe('ready');
+    expect(bridgeMocks.useBuiltinEngine).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.setEngineConfig).not.toHaveBeenCalled();
   });
 });

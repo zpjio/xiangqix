@@ -80,6 +80,12 @@ fn parse_import_slot(raw: Option<&str>) -> Result<SlotId, String> {
     }
 }
 
+/// 历史版本允许用户导入的第三方引擎；升级后不再把它们当作可自动发现的引擎。
+/// 这里只跳过探测，不删除用户磁盘上的文件。
+fn is_legacy_external_name(lower: &str) -> bool {
+    lower.contains("pikafish")
+}
+
 fn is_non_executable_name(lower: &str) -> bool {
     if lower.starts_with('.') {
         return true;
@@ -233,6 +239,13 @@ fn find_binary(root: &Path) -> Option<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let lower_name = name.to_ascii_lowercase();
+            if is_legacy_external_name(&lower_name) {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
                 continue;
@@ -240,9 +253,6 @@ fn find_binary(root: &Path) -> Option<PathBuf> {
             if !is_executable_candidate(&path) {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
             let Some(platform) = binary_platform_rank(name) else {
                 continue;
             };
@@ -659,6 +669,11 @@ mod tests {
             "uci-engine"
         };
         fs::write(root.join(universal_name), "eng").unwrap();
+        assert_eq!(find_binary(&root), Some(root.join(universal_name)));
+
+        // 历史导入的第三方二进制即使名称里带 universal 也不再参与自动发现。
+        let legacy_name = universal_name.replace("uci-engine", "Pikafish");
+        fs::write(root.join(&legacy_name), "legacy").unwrap();
         assert_eq!(find_binary(&root), Some(root.join(universal_name)));
 
         let _ = fs::remove_dir_all(&root);

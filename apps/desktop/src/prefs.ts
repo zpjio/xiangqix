@@ -19,6 +19,20 @@ import type {
 
 const KEY = "xiangqix.desktop.prefs.v1";
 
+/** 内置引擎的规范别名；engineBridge 从此文件重导出，保持单一来源。 */
+export const BUILTIN_ENGINE_PATH = "builtin://xiangqix-engine";
+
+/**
+ * 旧版曾被用户导入过的第三方引擎。历史安装可能把它的路径留在偏好里，
+ * 升级后会被误当作主引擎自动加载；这里只做配置迁移，不删除用户磁盘文件。
+ */
+export function isLegacyExternalEnginePath(path: string): boolean {
+  const s = path.trim();
+  if (!s || s === BUILTIN_ENGINE_PATH) return false;
+  const name = s.split(/[/\\]/).pop() || s;
+  return /pikafish/i.test(name);
+}
+
 export type UiScale = FontScale;
 export type UiTheme = AppTheme;
 export type ThinkMode = "infinite" | "movetime" | "depth";
@@ -198,6 +212,19 @@ export function loadPrefs(): DesktopPrefs {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw) as Partial<DesktopPrefs>;
+
+    // 历史版本会把导入的第三方引擎写进偏好；升级后不再自动加载这些旧引擎，
+    // 统一回落到内置引擎，避免用户看到外部引擎名或触发不兼容的二进制。
+    const storedEnginePath = String(parsed.enginePath ?? "");
+    const legacyPrimary = isLegacyExternalEnginePath(storedEnginePath);
+    const storedSecondaryPath = String(parsed.secondaryEnginePath ?? "");
+    const legacySecondary = isLegacyExternalEnginePath(storedSecondaryPath);
+    const enginePath = legacyPrimary ? BUILTIN_ENGINE_PATH : storedEnginePath;
+    const secondaryEnginePath = legacySecondary ? "" : storedSecondaryPath;
+    const engineProfiles = parseEngineProfiles(parsed.engineProfiles).filter(
+      (p) => !isLegacyExternalEnginePath(p.path) && !/pikafish/i.test(p.name),
+    );
+
     return {
       ...DEFAULT_PREFS,
       ...parsed,
@@ -212,9 +239,9 @@ export function loadPrefs(): DesktopPrefs {
           : DEFAULT_PREFS.thinkMode,
       ponder: Boolean(parsed.ponder),
       flipped: Boolean(parsed.flipped),
-      enginePath: String(parsed.enginePath ?? ""),
-      engineWorkDir: String(parsed.engineWorkDir ?? ""),
-      evalFile: String(parsed.evalFile ?? ""),
+      enginePath,
+      engineWorkDir: legacyPrimary ? "" : String(parsed.engineWorkDir ?? ""),
+      evalFile: legacyPrimary ? "" : String(parsed.evalFile ?? ""),
       threads: String(parsed.threads ?? ""),
       hashMb: String(parsed.hashMb ?? ""),
       rememberFen: Boolean(parsed.rememberFen),
@@ -255,18 +282,15 @@ export function loadPrefs(): DesktopPrefs {
           ? parsed.engineSearchMode
           : DEFAULT_PREFS.engineSearchMode,
       engineMoveTimeMs: parsed.engineMoveTimeMs === 5000 ? 5000 : 3000,
-      secondaryEnginePath:
-        typeof parsed.secondaryEnginePath === "string"
-          ? parsed.secondaryEnginePath
-          : "",
-      compareMode: Boolean(parsed.compareMode && parsed.secondaryEnginePath),
+      secondaryEnginePath,
+      compareMode: Boolean(parsed.compareMode && secondaryEnginePath),
       engineProtocol: parseProtocolPref(parsed.engineProtocol),
       secondaryEngineProtocol: parseProtocolPref(parsed.secondaryEngineProtocol),
       splitDualResources:
         typeof parsed.splitDualResources === "boolean"
           ? parsed.splitDualResources
           : DEFAULT_PREFS.splitDualResources,
-      engineProfiles: parseEngineProfiles(parsed.engineProfiles),
+      engineProfiles,
       clockPresetId: parseClockPresetId(parsed.clockPresetId),
       showBoardCoordinates:
         typeof parsed.showBoardCoordinates === "boolean"

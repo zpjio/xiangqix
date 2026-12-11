@@ -6,12 +6,10 @@ import {
   analyzeFenChannel,
   analyzeSecondaryFenChannel,
   BUILTIN_ENGINE_PATH,
-  getEngineInstallStatus,
   importEngineArchive,
   isTauriRuntime,
   onEngineInstallProgress,
   openExternalEnginesGuidePage,
-  probeEngine,
   setEngineConfig,
   stopEngine,
   stopSecondaryEngine,
@@ -21,6 +19,7 @@ import {
   type EngineImportSlot,
 } from "./engineBridge";
 import { analysisLinesToMultiPv, boardFen } from "./fenAdapter";
+import { isLegacyExternalEnginePath } from "./prefs";
 import type { Camp, EngineInstallStatus, MultiPVArrow, MultiPVLine, Piece } from "./types/xiangqi";
 
 export type InitialEnginePrefs = {
@@ -36,43 +35,31 @@ export async function resolveInitialEngineStatus(
   if (!isTauriRuntime()) {
     return "missing";
   }
+  const useBuiltin = async (): Promise<EngineInstallStatus> => {
+    await useBuiltinEngine();
+    return "ready";
+  };
+
   try {
     const savedPath = saved?.enginePath?.trim() || "";
-    if (savedPath === BUILTIN_ENGINE_PATH) {
-      await useBuiltinEngine();
-      return "ready";
-    }
-    if (savedPath) {
-      try {
-        await setEngineConfig({
-          path: savedPath,
-          workingDir: saved?.engineWorkDir?.trim() || undefined,
-          evalFile: saved?.evalFile?.trim() || undefined,
-          protocol: saved?.engineProtocol || undefined,
-        });
-        return "ready";
-      } catch {
-        /* saved external binary may have been moved/deleted; fall back to discovery */
-      }
+    // 没有显式选择外部引擎、选择的就是内置引擎、或命中历史遗留的第三方引擎时，
+    // 一律使用内置引擎。旧版本留在应用数据里的导入包不再被自动探测并加载。
+    if (!savedPath || savedPath === BUILTIN_ENGINE_PATH || isLegacyExternalEnginePath(savedPath)) {
+      return await useBuiltin();
     }
 
-    const st = await getEngineInstallStatus();
-    if (st?.installed && st.path) {
-      // Apply the installed binary + NNUE so the host spawns this exact
-      // engine regardless of process CWD (CWD-relative fallback is dev-only).
-      try {
-        await setEngineConfig({
-          path: st.path,
-          evalFile: st.evalFile ?? undefined,
-          protocol: saved?.engineProtocol || undefined,
-        });
-      } catch {
-        /* fall through to probe */
-      }
+    try {
+      await setEngineConfig({
+        path: savedPath,
+        workingDir: saved?.engineWorkDir?.trim() || undefined,
+        evalFile: saved?.evalFile?.trim() || undefined,
+        protocol: saved?.engineProtocol || undefined,
+      });
       return "ready";
+    } catch {
+      // 用户显式选择的外部引擎失效时回落到内置引擎，而不是扫描历史导入目录。
+      return await useBuiltin();
     }
-    const path = await probeEngine();
-    if (path) return "ready";
   } catch {
     /* missing */
   }

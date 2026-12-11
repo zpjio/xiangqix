@@ -170,7 +170,7 @@ export async function startEngine(): Promise<string> {
   return invoke<string>("engine_start");
 }
 
-export const BUILTIN_ENGINE_PATH = "builtin://xiangqix-engine";
+export { BUILTIN_ENGINE_PATH } from "./prefs";
 
 export type EngineConfigDto = {
   path?: string | null;
