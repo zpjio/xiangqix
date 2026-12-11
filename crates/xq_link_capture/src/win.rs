@@ -233,7 +233,7 @@ pub struct WinEnumerator;
 
 impl WindowEnumerator for WinEnumerator {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, CaptureError> {
-        let mut out = Vec::new();
+        let mut out: Vec<WindowInfo> = Vec::new();
         let ptr = (&mut out as *mut Vec<WindowInfo>) as isize;
         unsafe {
             EnumWindows(enum_windows_cb, ptr);

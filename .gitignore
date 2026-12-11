@@ -1,6 +1,8 @@
 # Rust
 target/
 Cargo.lock
+# Tauri 应用需提交 lock 固定 tauri 版本，避免与 npm @tauri-apps/api 发生 minor 漂移
+!apps/desktop/src-tauri/Cargo.lock
 
 # Node / Tauri
 node_modules/
