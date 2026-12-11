@@ -35,6 +35,7 @@ export interface WasmLegalMovesResult {
 
 interface XqWasmExports {
   memory: WebAssembly.Memory;
+  xq_wasm_abi_version: () => number;
   xq_wasm_alloc: (len: number) => number;
   xq_wasm_dealloc: (ptr: number, len: number) => void;
   xq_wasm_call: (
@@ -43,6 +44,31 @@ interface XqWasmExports {
     reqPtr: number,
     reqLen: number,
   ) => bigint;
+}
+
+/**
+ * Bridge ABI this host speaks. Must equal `xq_wasm_abi_version()` in the module.
+ *
+ * ABI 4 embeds xiangqix-engine wasm ABI 4, which polls a host clock inside its search
+ * loop; that is why the module now demands the `env.xiangqix_now_ms` import.
+ */
+export const SUPPORTED_XQ_WASM_ABI = 4;
+
+/**
+ * Imports required by `xq_wasm.wasm`.
+ *
+ * `env.xiangqix_now_ms` must return a **monotonic** millisecond clock; the engine polls it
+ * while searching. A constant stub is accepted but degrades to depth/node limits only.
+ */
+export function xqWasmImports(
+  now?: () => number,
+): { env: { xiangqix_now_ms: () => number } } {
+  const perf = (globalThis as { performance?: { now(): number } }).performance;
+  return {
+    env: {
+      xiangqix_now_ms: now ?? (() => (perf ? perf.now() : Date.now())),
+    },
+  };
 }
 
 export interface XqWasmStatus {
@@ -97,11 +123,18 @@ function bindInstance(inst: WebAssembly.Instance): boolean {
   const exp = inst.exports as unknown as Partial<XqWasmExports>;
   if (
     !(exp.memory instanceof WebAssembly.Memory) ||
+    typeof exp.xq_wasm_abi_version !== 'function' ||
     typeof exp.xq_wasm_alloc !== 'function' ||
     typeof exp.xq_wasm_dealloc !== 'function' ||
     typeof exp.xq_wasm_call !== 'function'
   ) {
     return recordInitFailure('Missing required xq_wasm exports');
+  }
+  const abi = exp.xq_wasm_abi_version();
+  if (abi !== SUPPORTED_XQ_WASM_ABI) {
+    return recordInitFailure(
+      `xq_wasm ABI ${abi} != supported ${SUPPORTED_XQ_WASM_ABI} (rebuild via ./scripts/build-wasm.sh)`,
+    );
   }
   instanceExports = exp as XqWasmExports;
   lastInitError = null;
@@ -150,7 +183,7 @@ export async function ensureWasmSmallNetLoaded(
 export async function initXqWasmFromBytes(bytes: BufferSource): Promise<boolean> {
   if (instanceExports) return true;
   try {
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(bytes, xqWasmImports());
     return bindInstance(instance);
   } catch (err) {
     return recordInitFailure(err);
@@ -173,7 +206,7 @@ export async function initXqWasm(url = '/xq_wasm.wasm'): Promise<boolean> {
           }
           const ct = resp.headers.get('content-type') || '';
           if (ct.includes('application/wasm')) {
-            const { instance } = await WebAssembly.instantiateStreaming(resp, {});
+            const { instance } = await WebAssembly.instantiateStreaming(resp, xqWasmImports());
             return bindInstance(instance);
           }
           const buf = await resp.arrayBuffer();

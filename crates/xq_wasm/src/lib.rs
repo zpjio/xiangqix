@@ -1,5 +1,11 @@
 //! Zero-external-CLI WebAssembly bridge exposing `xq_rules` and `xq_pgn`
 //! as the authoritative single source of truth for web & desktop frontends.
+//!
+//! The bridge embeds [`xiangqix_engine`] for search/explain/review. As of ABI 4 the engine
+//! polls a host-provided clock inside its search loop, so the module now **requires** the
+//! import `env.xiangqix_now_ms() -> f64`. Hosts must supply it at instantiation time
+//! (`() => performance.now()`); omitting it makes `WebAssembly.instantiate` fail outright.
+//! Hosts should assert [`XQ_WASM_ABI_VERSION`] through `xq_wasm_abi_version` after binding.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -799,6 +805,20 @@ pub fn dispatch_op(op: &str, req_json: &str) -> String {
         "engine_adjudicate_2020" => handle_engine_adjudicate_2020(req_json),
         other => err_json(format!("unknown operation: {other}")),
     }
+}
+
+/// ABI version of this bridge, asserted by every host after instantiation.
+///
+/// * `1..=3` — implicit versions of the module built before the engine moved to wasm ABI 4:
+///   no imports, no `xq_wasm_abi_version` export.
+/// * `4` — embeds `xiangqix-engine` wasm ABI 4. The module now requires the
+///   `env.xiangqix_now_ms` import (the engine polls it for `movetime`), and the engine's
+///   own `xiangqix_wasm_*` exports it re-exports are ABI 4 as well.
+pub const XQ_WASM_ABI_VERSION: u32 = 4;
+
+#[no_mangle]
+pub extern "C" fn xq_wasm_abi_version() -> u32 {
+    XQ_WASM_ABI_VERSION
 }
 
 #[no_mangle]

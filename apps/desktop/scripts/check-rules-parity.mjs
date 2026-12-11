@@ -16,8 +16,23 @@ if (!fs.existsSync(wasmPath)) {
 }
 
 const bytes = fs.readFileSync(wasmPath);
-const { instance } = await WebAssembly.instantiate(bytes, {});
+
+// ABI 4 embeds xiangqix-engine wasm ABI 4, which polls a host clock inside its search
+// loop. The import is mandatory: without it instantiation fails before any op runs.
+const EXPECTED_ABI = 4;
+const { instance } = await WebAssembly.instantiate(bytes, {
+  env: { xiangqix_now_ms: () => performance.now() },
+});
 const exp = instance.exports;
+
+// Fail the gate on a stale artifact instead of silently exercising the wrong surface.
+const abi = exp.xq_wasm_abi_version();
+if (abi !== EXPECTED_ABI) {
+  console.error(
+    `xq_wasm ABI ${abi} != expected ${EXPECTED_ABI}. Rebuild with ./scripts/build-wasm.sh.`,
+  );
+  process.exit(1);
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
