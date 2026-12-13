@@ -255,10 +255,29 @@ fn read_fallback_tokens_file(path: &Path) -> Option<StoredTokens> {
 struct TokenVault;
 
 impl TokenVault {
+    /// macOS: dev builds are ad-hoc signed, so keychain ACLs can't pin them —
+    /// every rebuild invalidates the "始终允许" grant and re-prompts for the
+    /// login keychain password in an endless loop. Skip the keychain entirely
+    /// in debug builds and use the local fallback file instead. Release builds
+    /// (Developer ID signed) keep using the keychain.
+    #[cfg(target_os = "macos")]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        if cfg!(debug_assertions) {
+            None
+        } else {
+            keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()
+    }
+
     fn save(app: &AppHandle, tokens: &StoredTokens) -> Result<(), String> {
         let json_str = serde_json::to_string(tokens).map_err(|e| e.to_string())?;
         let fallback_path = fallback_tokens_path(app)?;
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
+        if let Some(entry) = Self::keyring_entry() {
             if entry.set_password(&json_str).is_ok() {
                 let _ = fs::remove_file(&fallback_path);
                 return Ok(());
@@ -268,7 +287,7 @@ impl TokenVault {
     }
 
     fn load(app: &AppHandle) -> Option<StoredTokens> {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
+        if let Some(entry) = Self::keyring_entry() {
             if let Ok(raw) = entry.get_password() {
                 if let Ok(parsed) = serde_json::from_str::<StoredTokens>(&raw) {
                     return Some(parsed);
@@ -281,7 +300,7 @@ impl TokenVault {
     }
 
     fn clear(app: &AppHandle) {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
+        if let Some(entry) = Self::keyring_entry() {
             let _ = entry.delete_credential();
         }
         if let Ok(path) = fallback_tokens_path(app) {
