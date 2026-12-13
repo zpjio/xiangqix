@@ -95,16 +95,16 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin nets
-        env:
-          GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
       - name: install linux tauri deps
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf
+            librsvg2-dev patchelf zstd
+      - name: fetch builtin assets
+        env:
+          GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
+        run: ./scripts/fetch-engine-net.sh
       - name: build wasm core
         run: ./scripts/build-wasm.sh
       - name: npm install
@@ -159,7 +159,13 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin nets
+      - name: ensure zstd
+        shell: bash
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            choco install zstd -y --no-progress
+          fi
+      - name: fetch builtin assets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
@@ -224,7 +230,9 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: xiangqix/apps/desktop/package-lock.json
-      - name: fetch builtin nets
+      - name: ensure zstd
+        run: command -v zstd >/dev/null 2>&1 || brew install zstd
+      - name: fetch builtin assets
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
         run: ./scripts/fetch-engine-net.sh

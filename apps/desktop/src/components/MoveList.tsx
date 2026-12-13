@@ -77,7 +77,6 @@ interface MoveListProps {
   onOpenImportModal: () => void;
   onOpenExportModal?: () => void;
   onOpenLibraryModal: () => void;
-  onSyncNextExternalMove?: () => void;
   onPauseLink?: () => void;
   onResumeLink?: () => void;
   onOpenLinkModal?: () => void;
@@ -586,7 +585,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onOpenImportModal,
     onOpenExportModal,
     onOpenLibraryModal,
-    onSyncNextExternalMove,
     onPauseLink,
     onResumeLink,
     onOpenLinkModal,
@@ -978,7 +976,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
         {linkUiState?.active && (
           <LinkPanel
             uiState={linkUiState}
-            onSyncNext={() => onSyncNextExternalMove?.()}
             onPause={() => onPauseLink?.()}
             onResume={() => onResumeLink?.()}
             onOpenModal={() => onOpenLinkModal?.()}

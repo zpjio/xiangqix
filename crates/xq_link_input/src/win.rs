@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::{InputAction, InputCaps, InputError, InputPlan, MouseButton, PointerDriver, ScreenPx};
 
-const DRIFT_THRESHOLD_PX: f64 = 24.0;
+const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
 const INPUT_MOUSE: u32 = 0;
 const MOUSEEVENTF_MOVE: u32 = 0x0001;
 const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
@@ -111,7 +111,7 @@ impl PointerDriver for WinPointerDriver {
         abort_flag: &AtomicBool,
     ) -> Result<(), InputError> {
         check_foreground_window(expected_window_id)?;
-        let mut expected_cursor = self.cursor();
+        let mut expected_cursor: Option<ScreenPx> = None;
         let mut pressed: Option<MouseButton> = None;
 
         let res = (|| -> Result<(), InputError> {
@@ -120,12 +120,6 @@ impl PointerDriver for WinPointerDriver {
                     return Err(InputError::Aborted);
                 }
                 check_foreground_window(expected_window_id)?;
-                if let (Some(exp), Some(actual)) = (expected_cursor, self.cursor()) {
-                    let d = ((exp.x - actual.x).powi(2) + (exp.y - actual.y).powi(2)).sqrt();
-                    if d > DRIFT_THRESHOLD_PX {
-                        return Err(InputError::UserIntervened);
-                    }
-                }
                 match *action {
                     InputAction::MoveTo {
                         pos,
@@ -137,6 +131,19 @@ impl PointerDriver for WinPointerDriver {
                         thread::sleep(Duration::from_millis(step_delay_ms as u64));
                     }
                     InputAction::MouseDown(btn) => {
+                        if let Some(target) = expected_cursor {
+                            if self.cursor().is_some_and(|c| {
+                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
+                                    > POINTER_RECLAIM_TOLERANCE_PX
+                            }) {
+                                send_move(target)?;
+                                thread::sleep(Duration::from_millis(10));
+                                if abort_flag.load(Ordering::Relaxed) {
+                                    return Err(InputError::Aborted);
+                                }
+                                check_foreground_window(expected_window_id)?;
+                            }
+                        }
                         let flag = match btn {
                             MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
                             MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
@@ -145,6 +152,19 @@ impl PointerDriver for WinPointerDriver {
                         pressed = Some(btn);
                     }
                     InputAction::MouseUp(btn) => {
+                        if let Some(target) = expected_cursor {
+                            if self.cursor().is_some_and(|c| {
+                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
+                                    > POINTER_RECLAIM_TOLERANCE_PX
+                            }) {
+                                send_move(target)?;
+                                thread::sleep(Duration::from_millis(10));
+                                if abort_flag.load(Ordering::Relaxed) {
+                                    return Err(InputError::Aborted);
+                                }
+                                check_foreground_window(expected_window_id)?;
+                            }
+                        }
                         let flag = match btn {
                             MouseButton::Left => MOUSEEVENTF_LEFTUP,
                             MouseButton::Right => MOUSEEVENTF_RIGHTUP,
@@ -155,7 +175,15 @@ impl PointerDriver for WinPointerDriver {
                         }
                     }
                     InputAction::WaitMs(ms) => {
-                        thread::sleep(Duration::from_millis(ms as u64));
+                        let deadline = std::time::Instant::now() + Duration::from_millis(ms as u64);
+                        while let Some(rem) =
+                            deadline.checked_duration_since(std::time::Instant::now())
+                        {
+                            if abort_flag.load(Ordering::Relaxed) {
+                                return Err(InputError::Aborted);
+                            }
+                            thread::sleep(rem.min(Duration::from_millis(25)));
+                        }
                     }
                 }
             }

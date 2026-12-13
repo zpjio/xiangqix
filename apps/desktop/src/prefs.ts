@@ -68,6 +68,7 @@ export type DesktopPrefs = {
   playHumanSide: PlayHumanSideChoice;
   playDifficulty: PlayDifficultyId;
   playPeekAnalysis: boolean;
+  playUseOpeningBook: boolean;
   reviewSpeed: ReviewSpeed;
   gameReviewProfile: GameReviewProfile;
   boardTheme: BoardTheme;
@@ -113,6 +114,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   playHumanSide: DEFAULT_PLAY_SIDE,
   playDifficulty: DEFAULT_PLAY_DIFFICULTY,
   playPeekAnalysis: false,
+  playUseOpeningBook: true,
   reviewSpeed: "normal",
   gameReviewProfile: "standard",
   boardTheme: "xuan-rosewood",
@@ -266,6 +268,10 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.playPeekAnalysis === "boolean"
           ? parsed.playPeekAnalysis
           : DEFAULT_PREFS.playPeekAnalysis,
+      playUseOpeningBook:
+        typeof parsed.playUseOpeningBook === "boolean"
+          ? parsed.playUseOpeningBook
+          : DEFAULT_PREFS.playUseOpeningBook,
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
       gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
       boardTheme: parseBoardTheme(parsed.boardTheme),

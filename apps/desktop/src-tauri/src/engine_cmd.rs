@@ -162,6 +162,12 @@ pub struct EngineState {
     /// Verified path to bundled builtin `.xqnn` (not user `EvalFile` for external engines).
     pub builtin_eval_file: Mutex<Option<PathBuf>>,
     pub builtin_eval_error: Mutex<Option<String>>,
+    /// Verified path and loaded handle to bundled official `.xqbook` opening book.
+    pub builtin_book_file: Mutex<Option<PathBuf>>,
+    pub builtin_book: Mutex<Option<Arc<xiangqix_engine::OpeningBook>>>,
+    /// Verified directory containing bundled `.xqtb` endgame tablebase shards.
+    pub builtin_tb_dir: Mutex<Option<PathBuf>>,
+    pub builtin_tb_shards: Mutex<usize>,
     /// Zero-IPC in-process `EmbeddedEngineHost` for instant tactical explain & move review.
     pub builtin_inprocess: Mutex<Option<Arc<xiangqix_engine::EmbeddedEngineHost>>>,
 }
@@ -177,13 +183,31 @@ impl Default for EngineState {
             review_gen: AtomicU64::new(0),
             builtin_eval_file: Mutex::new(None),
             builtin_eval_error: Mutex::new(None),
+            builtin_book_file: Mutex::new(None),
+            builtin_book: Mutex::new(None),
+            builtin_tb_dir: Mutex::new(None),
+            builtin_tb_shards: Mutex::new(0),
             builtin_inprocess: Mutex::new(None),
         }
     }
 }
 
 impl EngineState {
-    /// Lazily initializes and returns the in-process `EmbeddedEngineHost` (with bundled `.xqnn` if available).
+    pub(crate) fn resolved_tablebase_path(&self) -> Option<PathBuf> {
+        if let Ok(tb_dir) = std::env::var("XIANGQIX_TB_PATH") {
+            let trimmed = tb_dir.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        self.builtin_tb_dir.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn is_primary_builtin(&self) -> bool {
+        matches!(self.primary.resolve_target(), Ok(ResolvedEngine::Builtin))
+    }
+
+    /// Lazily initializes and returns the in-process `EmbeddedEngineHost` (with bundled `.xqnn`, `.xqbook`, and `.xqtb` if available).
     pub fn ensure_inprocess_host(
         &self,
     ) -> Result<Arc<xiangqix_engine::EmbeddedEngineHost>, String> {
@@ -201,17 +225,27 @@ impl EngineState {
                 ..xiangqix_engine::SearchConfig::default()
             },
         ));
-        if let Ok(eval_guard) = self.builtin_eval_file.lock() {
-            if let Some(path) = eval_guard.as_ref() {
-                let _ = apply_eval_asset_to_host(&host, path);
+        let eval_path = self.builtin_eval_file.lock().ok().and_then(|g| g.clone());
+        if let Some(path) = eval_path {
+            let _ = apply_eval_asset_to_host(&host, &path);
+        }
+        let book_path = self.builtin_book_file.lock().ok().and_then(|g| g.clone());
+        if let Some(path) = book_path {
+            if let Some(s) = path.to_str() {
+                if let Err(e) =
+                    host.apply_option(xiangqix_engine::EngineOptionUpdate::BookFile(s.to_string()))
+                {
+                    eprintln!("xiangqix builtin book warning: {e}");
+                }
             }
         }
-        if let Ok(tb_dir) = std::env::var("XIANGQIX_TB_PATH") {
-            let trimmed = tb_dir.trim();
-            if !trimmed.is_empty() {
-                let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::TablebasePath(
-                    trimmed.to_string(),
-                ));
+        if let Some(tb_dir) = self.resolved_tablebase_path() {
+            if let Some(s) = tb_dir.to_str() {
+                if let Err(e) = host.apply_option(
+                    xiangqix_engine::EngineOptionUpdate::TablebasePath(s.to_string()),
+                ) {
+                    eprintln!("xiangqix builtin tablebase warning: {e}");
+                }
             }
         }
         *guard = Some(Arc::clone(&host));
@@ -897,6 +931,27 @@ fn read_slot_config_dto(state: &EngineState, slot: &EngineSlot) -> Result<Engine
             None
         })
         .map(|p| protocol_to_str(p).to_string());
+    let builtin_book_entries = state
+        .builtin_book
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|b| b.len_entries())
+        .unwrap_or(0);
+    let builtin_book_name = if builtin_book_entries > 0 {
+        state
+            .builtin_book_file
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+    let builtin_tb_ready = state.resolved_tablebase_path().is_some();
+    let builtin_tb_shards = *state.builtin_tb_shards.lock().map_err(|e| e.to_string())?;
     Ok(EngineConfigDto {
         path,
         working_dir,
@@ -907,6 +962,10 @@ fn read_slot_config_dto(state: &EngineState, slot: &EngineSlot) -> Result<Engine
         engine_name,
         protocol: protocol_pref_str(proto_pref),
         detected_protocol,
+        builtin_book_name,
+        builtin_book_entries,
+        builtin_tb_ready,
+        builtin_tb_shards,
     })
 }
 
@@ -1183,6 +1242,10 @@ pub struct EngineConfigDto {
     pub engine_name: Option<String>,
     pub protocol: String,
     pub detected_protocol: Option<String>,
+    pub builtin_book_name: Option<String>,
+    pub builtin_book_entries: usize,
+    pub builtin_tb_ready: bool,
+    pub builtin_tb_shards: usize,
 }
 
 fn score_to_cp(score: Option<Score>) -> i32 {
@@ -2555,6 +2618,56 @@ pub async fn engine_load_xqpack(
     .map_err(|e| format!("加载加密资源包失败：{e}"))?
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookProbeMoveDto {
+    pub uci: String,
+    pub weight: u16,
+    pub win_permille: Option<u16>,
+    pub frequency_pct: u8,
+}
+
+pub(crate) fn probe_builtin_book_entries(
+    state: &EngineState,
+    fen: &str,
+) -> Result<Vec<BookProbeMoveDto>, String> {
+    let book = state
+        .builtin_book
+        .lock()
+        .map_err(|_| "builtin book lock poisoned".to_string())?
+        .clone();
+    let Some(book) = book else {
+        return Ok(Vec::new());
+    };
+    let pos = xiangqix_engine::Position::from_fen(fen.trim())?;
+    let entries = book.probe_all(&pos);
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let total_weight: u64 = entries.iter().map(|e| e.weight as u64).sum::<u64>().max(1);
+    Ok(entries
+        .into_iter()
+        .map(|e| BookProbeMoveDto {
+            uci: e.mv.to_uci(),
+            weight: e.weight,
+            win_permille: (e.win_permille != xiangqix_engine::book::WIN_PERMILLE_UNKNOWN
+                && e.win_permille <= 1000)
+                .then_some(e.win_permille),
+            frequency_pct: (((e.weight as u64) * 100 + total_weight / 2) / total_weight)
+                .clamp(1, 100) as u8,
+        })
+        .collect())
+}
+
+/// Probes the bundled official `.xqbook` opening book for `fen`.
+#[tauri::command]
+pub fn engine_probe_book(
+    state: State<'_, Arc<EngineState>>,
+    fen: String,
+) -> Result<Vec<BookProbeMoveDto>, String> {
+    probe_builtin_book_entries(&state, &fen)
+}
+
 /// Identifies the deepest classical Chinese Xiangqi opening name (`openingNameZh`) along a move list.
 #[tauri::command]
 pub fn engine_identify_opening(
@@ -2997,5 +3110,90 @@ mod tests {
             Some("中炮过河车对屏风马左马盘河")
         );
         assert_eq!(id_res.matched_ply, Some(10));
+    }
+
+    #[test]
+    fn bundled_xqbook_and_tablebase_probe_when_staged() {
+        let manifest = crate::engine_net::manifest().expect("manifest");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let book_path = root.join("books").join(
+            manifest
+                .book_file
+                .as_deref()
+                .unwrap_or("xiangqix_book_v7.xqbook"),
+        );
+        let tb_dir = root.join("tablebase");
+        if !book_path.is_file() || !tb_dir.is_dir() {
+            return;
+        }
+
+        let book = xiangqix_engine::OpeningBook::load_from_file(&book_path).expect("load xqbook");
+        assert!(book.len_entries() >= 10_000);
+
+        let state = EngineState::default();
+        *state.builtin_book_file.lock().unwrap() = Some(book_path.clone());
+        *state.builtin_book.lock().unwrap() = Some(Arc::new(book));
+        *state.builtin_tb_dir.lock().unwrap() = Some(tb_dir);
+        *state.builtin_tb_shards.lock().unwrap() = 25;
+
+        let dto = read_slot_config_dto(&state, &state.primary).expect("read dto");
+        assert_eq!(
+            dto.builtin_book_name.as_deref(),
+            Some("xiangqix_book_v7.xqbook")
+        );
+        assert!(dto.builtin_book_entries >= 10_000);
+        assert!(dto.builtin_tb_ready);
+        assert_eq!(dto.builtin_tb_shards, 25);
+
+        let probed = probe_builtin_book_entries(&state, START_FEN).expect("probe builtin book");
+        assert!(
+            probed.len() >= 10,
+            "expected >= 10 ply-0 book moves, got {}",
+            probed.len()
+        );
+        let sum_pct: u32 = probed.iter().map(|m| m.frequency_pct as u32).sum();
+        assert!(sum_pct >= 80, "expected valid frequency sum, got {sum_pct}");
+
+        let host = state.ensure_inprocess_host().expect("inprocess host");
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::OwnBook(true))
+            .expect("enable own book");
+        let start_pos = xiangqix_engine::Position::from_fen(START_FEN).unwrap();
+        let outcome = host
+            .search_blocking(
+                start_pos,
+                xiangqix_engine::SearchLimits {
+                    depth: Some(1),
+                    ..xiangqix_engine::SearchLimits::default()
+                },
+                |_| {},
+            )
+            .expect("book search");
+        assert_eq!(outcome.bestmove.to_uci().len(), 4);
+
+        // KRvK exact endgame tablebase hit (legal off-file KRvK position).
+        let krvk_fen = "3k5/9/9/9/9/9/9/9/2R6/4K4 w - - 0 1";
+        let krvk_opts = AnalyzeOpts {
+            fen: krvk_fen.to_string(),
+            movetime_ms: None,
+            multipv: Some(1),
+            ponder: None,
+            thinktype: Some(1),
+            thinktime_sec: Some(2),
+            thinkdepth: Some(1),
+            skill_level: None,
+            limit_strength: None,
+            uci_elo: None,
+            own_book: Some(false),
+            book_variety: None,
+            new_game: true,
+        };
+        let krvk_res = analyze_fen_blocking(&state, &krvk_opts).expect("krvk tb analyze");
+        assert!(
+            !krvk_res.lines.is_empty() && krvk_res.lines[0].score_cp >= 20_000,
+            "expected winning TB score >= 20000 cp for KRvK, got {:?} bestmove={}",
+            krvk_res.lines.first().map(|l| l.score_cp),
+            krvk_res.bestmove
+        );
+        state.shutdown_all();
     }
 }

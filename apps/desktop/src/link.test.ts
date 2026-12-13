@@ -1,19 +1,67 @@
 import { describe, expect, it } from 'vitest';
-import { initialLinkUiState, linkReducer } from './hooks/useLinkController';
-import { defaultLinkConfig, normalizeLinkConfig, normalizeLinkMode } from './linkBridge';
+import {
+  applyLinkMoveToStudyTree,
+  initialLinkUiState,
+  isLinkRecognitionReady,
+  linkReducer,
+  mapLinkGameOverToTerminalOutcome,
+  resolveEffectiveStudyAnalysis,
+  shouldAutoCloseLinkModal,
+  shouldReturnAfterAccountLogin,
+} from './hooks/useLinkController';
+import {
+  defaultLinkConfig,
+  formatHotkeyLabel,
+  normalizeLinkConfig,
+  normalizeLinkMode,
+} from './linkBridge';
+import { buildMoveTreeFromLinearMoves, getMainlineMoves } from './utils/moveTree';
+import {
+  INITIAL_FEN,
+  computeDrawRuleStatus,
+  getPieceAt,
+  parseFenToPieces,
+  resolveAutoPlayRuleOutcome,
+} from './utils/xiangqiRules';
+import type { MoveRecord } from './types/xiangqi';
 
 describe('linkReducer', () => {
   it('defaults to observe mode and non-active autoplay', () => {
     expect(initialLinkUiState.mode).toBe('observe');
     expect(initialLinkUiState.autoplayActive).toBe(false);
-    expect(defaultLinkConfig().mode).toBe('observe');
+    const def = defaultLinkConfig();
+    expect(def.mode).toBe('observe');
+    expect(def.syncBoard).toBe(true);
+    expect(def.syncStudyAnalysis).toBeNull();
+    expect(def.advanced.autoContinueNewGame).toBe(false);
   });
 
-  it('normalizes deprecated assist mode to observe', () => {
+  it('normalizes deprecated assist mode and missing sync fields', () => {
     expect(normalizeLinkMode('assist')).toBe('observe');
     expect(normalizeLinkMode('observe')).toBe('observe');
     expect(normalizeLinkMode('auto_play')).toBe('auto_play');
     expect(normalizeLinkConfig({ ...defaultLinkConfig(), mode: 'assist' }).mode).toBe('observe');
+
+    const legacy = {
+      ...defaultLinkConfig(),
+      advanced: { ...defaultLinkConfig().advanced },
+    } as Record<string, unknown>;
+    delete legacy.syncBoard;
+    delete legacy.syncStudyAnalysis;
+    delete (legacy.advanced as Record<string, unknown>).autoContinueNewGame;
+    const normalized = normalizeLinkConfig(legacy as unknown as ReturnType<typeof defaultLinkConfig>);
+    expect(normalized.syncBoard).toBe(true);
+    expect(normalized.syncStudyAnalysis).toBeNull();
+    expect(normalized.advanced.autoContinueNewGame).toBe(false);
+  });
+
+  it('resolves effective study analysis cleanly across syncBoard and modes', () => {
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: true, syncStudyAnalysis: null }, 'observe')).toBe(true);
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: true, syncStudyAnalysis: null }, 'auto_play')).toBe(false);
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: true, syncStudyAnalysis: true }, 'auto_play')).toBe(true);
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: true, syncStudyAnalysis: false }, 'observe')).toBe(false);
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: false, syncStudyAnalysis: true }, 'observe')).toBe(false);
+    expect(resolveEffectiveStudyAnalysis({ syncBoard: false, syncStudyAnalysis: null }, 'observe')).toBe(false);
   });
 
   it('tracks session start, state_changed, position_confirmed, decision, and stop', () => {
@@ -127,5 +175,357 @@ describe('linkReducer', () => {
       },
     });
     expect(s.resyncPrompt?.message).toBe('局面跳跃，请确认');
+  });
+});
+
+describe('link modal close and post-login return helpers', () => {
+  it('detects recognition ready when tracking or piecesReady', () => {
+    expect(isLinkRecognitionReady(initialLinkUiState)).toBe(false);
+    expect(
+      isLinkRecognitionReady({
+        sessionState: 'tracking',
+        diagnostics: null,
+      }),
+    ).toBe(true);
+    expect(
+      isLinkRecognitionReady({
+        sessionState: 'syncing',
+        diagnostics: {
+          fps: 2,
+          latencyP95Ms: 800,
+          recognizer: 'template',
+          hasTemplates: true,
+          piecesReady: true,
+          isAnimating: false,
+          followStatus: 'unchanged',
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it('auto-closes LinkModal on transition to tracking and on AutoPlay readiness, without closing reopened tracking modal', () => {
+    // Connecting -> tracking auto-closes
+    expect(
+      shouldAutoCloseLinkModal({
+        prevSessionState: 'syncing',
+        sessionState: 'tracking',
+        active: true,
+        mode: 'observe',
+        piecesReady: true,
+        closeOnAutoplayReady: false,
+      }),
+    ).toBe(true);
+
+    // Already tracking on reopen does NOT auto-close
+    expect(
+      shouldAutoCloseLinkModal({
+        prevSessionState: 'tracking',
+        sessionState: 'tracking',
+        active: true,
+        mode: 'auto_play',
+        piecesReady: true,
+        closeOnAutoplayReady: false,
+      }),
+    ).toBe(false);
+
+    // Selecting AutoPlay while warming up auto-closes once piecesReady becomes true
+    expect(
+      shouldAutoCloseLinkModal({
+        prevSessionState: 'syncing',
+        sessionState: 'syncing',
+        active: true,
+        mode: 'auto_play',
+        piecesReady: false,
+        closeOnAutoplayReady: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoCloseLinkModal({
+        prevSessionState: 'syncing',
+        sessionState: 'syncing',
+        active: true,
+        mode: 'auto_play',
+        piecesReady: true,
+        closeOnAutoplayReady: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns to LinkModal after account login or Pro upgrade only when pendingAccountChoice is clear', () => {
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'link',
+        pendingAccountChoice: true,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'link',
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+      }),
+    ).toBe('signed_in');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'link',
+        pendingAccountChoice: false,
+        wasSignedIn: true,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: true,
+      }),
+    ).toBe('upgraded');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: null,
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+      }),
+    ).toBeNull();
+  });
+
+  it('revises last mid-slide move via truncateToPly without losing earlier moves', () => {
+    const start = parseFenToPieces(INITIAL_FEN)!;
+    let tree = buildMoveTreeFromLinearMoves([], undefined, 0);
+
+    // Play 3 plies: h2e2, a9a8, b0c2, then a mid-slide wrong move on ply 4 (a8d8)
+    for (const uci of ['h2e2', 'a9a8', 'b0c2', 'a8d8']) {
+      const res = applyLinkMoveToStudyTree(tree, start.pieces, start.turn, { uci });
+      expect(res).not.toBeNull();
+      tree = res!.nextTree;
+    }
+    expect(getMainlineMoves(tree).map((m) => m.notation)).toHaveLength(4);
+
+    // Revise ply 4 (truncateToPly = 3) to real rook slide a8g8 without losing plies 1..3
+    const revised = applyLinkMoveToStudyTree(tree, start.pieces, start.turn, {
+      uci: 'a8g8',
+      truncateToPly: 3,
+      isNewGame: false,
+    });
+    expect(revised?.kind).toBe('applied');
+    const finalMoves = getMainlineMoves(revised!.nextTree);
+    expect(finalMoves).toHaveLength(4);
+    expect(finalMoves[0]!.from).toEqual({ row: 7, col: 7 }); // h2e2 preserved
+    expect(finalMoves[3]!.from).toEqual({ row: 1, col: 0 }); // a8g8
+    expect(finalMoves[3]!.to).toEqual({ row: 1, col: 6 });
+  });
+
+  it('formats emergency hotkey labels cleanly for macOS and Windows/Linux', () => {
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
+    expect(formatHotkeyLabel('CmdOrCtrl+Shift+s', true)).toBe('⌘ + ⇧ + S');
+  });
+
+  it('maps Link game_over verdicts and auto-adjudicates Play draw rules', () => {
+    const rep = mapLinkGameOverToTerminalOutcome('1/2-1/2', '三次重复局面判和');
+    expect(rep.resultLabel).toBe('和棋');
+    expect(rep.outcome?.kind).toBe('draw-repetition');
+
+    const limit60 = mapLinkGameOverToTerminalOutcome('1/2-1/2', '自然限着 60 回合判和');
+    expect(limit60.outcome?.kind).toBe('draw-60moves');
+
+    const insufficient = mapLinkGameOverToTerminalOutcome('1/2-1/2', '双方无进攻子力死和');
+    expect(insufficient.outcome?.kind).toBe('draw-insufficient');
+
+    const mate = mapLinkGameOverToTerminalOutcome('1-0', '无合法着法（绝杀或困毙）');
+    expect(mate.resultLabel).toBe('红胜');
+    expect(mate.outcome).toBeNull();
+
+    const perpWin = mapLinkGameOverToTerminalOutcome('0-1', '红方单方长将违例判负');
+    expect(perpWin.resultLabel).toBe('黑胜');
+    expect(perpWin.outcome).toEqual({
+      kind: 'perpetual-check',
+      winner: 'black',
+      loser: 'red',
+      reasonText: '红方单方长将违例判负',
+    });
+
+    // Play auto-adjudication priority: perpetual check > repetition > 60-move > insufficient
+    expect(
+      resolveAutoPlayRuleOutcome({
+        halfmoveNoCapture: 120,
+        noCaptureRounds: 60,
+        repetitionCount: 3,
+        canClaim60MoveDraw: true,
+        canClaimRepetitionDraw: false,
+        perpetualCheckCamp: 'red',
+        canClaimInsufficientDraw: true,
+      }),
+    ).toMatchObject({ kind: 'perpetual-check', winner: 'black', loser: 'red' });
+
+    expect(
+      resolveAutoPlayRuleOutcome({
+        halfmoveNoCapture: 44,
+        noCaptureRounds: 22,
+        repetitionCount: 3,
+        canClaim60MoveDraw: false,
+        canClaimRepetitionDraw: true,
+        perpetualCheckCamp: null,
+        canClaimInsufficientDraw: false,
+      }),
+    ).toMatchObject({ kind: 'draw-repetition' });
+
+    expect(
+      resolveAutoPlayRuleOutcome({
+        halfmoveNoCapture: 120,
+        noCaptureRounds: 60,
+        repetitionCount: 1,
+        canClaim60MoveDraw: true,
+        canClaimRepetitionDraw: false,
+        perpetualCheckCamp: null,
+        canClaimInsufficientDraw: false,
+      }),
+    ).toMatchObject({ kind: 'draw-60moves' });
+
+    expect(
+      resolveAutoPlayRuleOutcome({
+        halfmoveNoCapture: 4,
+        noCaptureRounds: 2,
+        repetitionCount: 1,
+        canClaim60MoveDraw: false,
+        canClaimRepetitionDraw: false,
+        perpetualCheckCamp: null,
+        canClaimInsufficientDraw: true,
+      }),
+    ).toMatchObject({ kind: 'draw-insufficient' });
+
+    expect(
+      resolveAutoPlayRuleOutcome({
+        halfmoveNoCapture: 4,
+        noCaptureRounds: 2,
+        repetitionCount: 2,
+        canClaim60MoveDraw: false,
+        canClaimRepetitionDraw: false,
+        perpetualCheckCamp: null,
+        canClaimInsufficientDraw: false,
+      }),
+    ).toBeNull();
+  });
+
+  it('end-to-end computeDrawRuleStatus + resolveAutoPlayRuleOutcome adjudicates quiet 3x repetition, perpetual check, and mutual perpetual check', () => {
+    const playSequence = (
+      fen: string,
+      steps: Array<[number, number, number, number, boolean]>,
+    ) => {
+      const parsed = parseFenToPieces(fen)!;
+      let board = parsed.pieces.map((p) => ({ ...p }));
+      const records: MoveRecord[] = [];
+      steps.forEach(([fr, fc, tr, tc, inCheck], idx) => {
+        const piece = getPieceAt(board, fr, fc)!;
+        board = board
+          .filter((p) => !(p.row === tr && p.col === tc))
+          .map((p) => (p.id === piece.id ? { ...p, row: tr, col: tc } : p));
+        records.push({
+          ply: idx + 1,
+          piece: { ...piece },
+          from: { row: fr, col: fc },
+          to: { row: tr, col: tc },
+          notation: '',
+          inCheck,
+          piecesSnapshot: board.map((p) => ({ ...p })),
+        });
+      });
+      return { basePieces: parsed.pieces, baseTurn: parsed.turn, records };
+    };
+
+    // 1) Quiet 3x repetition (idle rook shuttle, no checks) -> draw-repetition
+    const quiet = playSequence(
+      '4k4/9/9/9/9/9/9/9/4R4/3K5 w - - 0 1',
+      [
+        [8, 4, 8, 5, false],
+        [0, 4, 0, 5, false],
+        [8, 5, 8, 4, false],
+        [0, 5, 0, 4, false],
+        [8, 4, 8, 5, false],
+        [0, 4, 0, 5, false],
+        [8, 5, 8, 4, false],
+        [0, 5, 0, 4, false],
+      ],
+    );
+    const quietStatus = computeDrawRuleStatus(
+      quiet.basePieces,
+      quiet.baseTurn,
+      quiet.records,
+      quiet.records.length,
+    );
+    expect(quietStatus.repetitionCount).toBe(3);
+    expect(quietStatus.perpetualCheckCamp).toBeNull();
+    expect(resolveAutoPlayRuleOutcome(quietStatus)).toMatchObject({
+      kind: 'draw-repetition',
+    });
+
+    // 2) Single-side perpetual check (Red checks on every move, Black never checks) -> Black wins
+    const perp = playSequence(
+      '4k4/9/9/9/9/9/9/9/5R3/4K4 w - - 0 1',
+      [
+        [8, 5, 8, 4, true],
+        [0, 4, 0, 5, false],
+        [8, 4, 8, 5, true],
+        [0, 5, 0, 4, false],
+        [8, 5, 8, 4, true],
+        [0, 4, 0, 5, false],
+        [8, 4, 8, 5, true],
+        [0, 5, 0, 4, false],
+      ],
+    );
+    const perpStatus = computeDrawRuleStatus(
+      perp.basePieces,
+      perp.baseTurn,
+      perp.records,
+      perp.records.length,
+    );
+    expect(perpStatus.perpetualCheckCamp).toBe('red');
+    expect(resolveAutoPlayRuleOutcome(perpStatus)).toMatchObject({
+      kind: 'perpetual-check',
+      winner: 'black',
+    });
+
+    // 3) Mutual perpetual check -> draw-repetition (both sides check every move)
+    const mutual = playSequence(
+      '3k5/9/9/9/9/9/9/9/4R4/4K4 w - - 0 1',
+      [
+        [8, 4, 8, 3, true],
+        [0, 3, 0, 4, true],
+        [8, 3, 8, 4, true],
+        [0, 4, 0, 3, true],
+        [8, 4, 8, 3, true],
+        [0, 3, 0, 4, true],
+        [8, 3, 8, 4, true],
+        [0, 4, 0, 3, true],
+      ],
+    );
+    const mutualStatus = computeDrawRuleStatus(
+      mutual.basePieces,
+      mutual.baseTurn,
+      mutual.records,
+      mutual.records.length,
+    );
+    expect(mutualStatus.perpetualCheckCamp).toBeNull();
+    expect(resolveAutoPlayRuleOutcome(mutualStatus)).toMatchObject({
+      kind: 'draw-repetition',
+    });
+  });
+
+  it('formats emergency hotkeys cleanly on macOS and Windows/Linux', () => {
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
+    expect(formatHotkeyLabel('Control+Alt+P', false)).toBe('Ctrl + Alt + P');
   });
 });

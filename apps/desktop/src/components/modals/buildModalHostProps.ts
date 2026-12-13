@@ -74,6 +74,7 @@ export interface BuildModalHostArgs {
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
       helpTab?: HelpManualTab;
+      returnTo?: ActiveModalId;
     },
   ) => void;
   onSaveMetadata: React.Dispatch<React.SetStateAction<GameMetadata>>;
@@ -121,6 +122,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     engineLabel: a.eng.engineLabel,
     engineFullName: a.eng.engineFullName,
     engineIsBuiltin: a.eng.engineIsBuiltin,
+    builtinBookName: a.eng.builtinBookName,
+    builtinTbReady: a.eng.builtinTbReady,
     engineProtocol: a.eng.engineProtocol,
     secondaryEngineProtocol: a.eng.secondaryEngineProtocol,
     engineDetectedProtocol: a.eng.engineDetectedProtocol,
@@ -261,7 +264,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onUnreadCountChange: a.onUnreadInboxCountChange,
     showCloudNudge: a.cloud.shouldShowLibraryNudge,
     localLibraryGameCount: a.cloud.status?.localLibraryCount ?? a.lib.libraryGames.length,
-    onOpenCloudAccountModal: () => a.onOpenModal('account'),
+    onOpenCloudAccountModal: () =>
+      a.onOpenModal('account', a.activeModal === 'link' ? { returnTo: 'link' } : undefined),
     onDismissCloudNudge: a.cloud.dismissNudge,
     initialHelpTab: a.helpTab,
     appVersion: a.appUpdate.appVersion,

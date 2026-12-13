@@ -104,6 +104,7 @@ pub struct TargetsListDto {
     pub input_ready: bool,
     pub input_note: String,
     pub recommended_window_id: Option<u64>,
+    pub hidden_window_count: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -111,6 +112,8 @@ pub struct TargetsListDto {
 pub struct LinkStartArgs {
     pub spec: SourceSpec,
     pub profile_id: Option<String>,
+    #[serde(default)]
+    pub auto_play: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -156,6 +159,122 @@ fn is_self_xiangqix_window(title: &str, app_name: &str) -> bool {
         || app_name.contains("象棋X")
 }
 
+/// Conservative denylist of OS shell, system utility, and developer IDE/terminal apps.
+/// Browsers, WeChat/QQ, emulators, and unknown third-party apps are never excluded.
+fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height: f64) -> bool {
+    if width < 240.0 || height < 240.0 {
+        return true;
+    }
+    let normalized = app_name.trim().to_lowercase();
+    let base = normalized.strip_suffix(".exe").unwrap_or(&normalized);
+    matches!(
+        base,
+        // macOS / system utilities
+        "finder"
+            | "dock"
+            | "windowserver"
+            | "controlcenter"
+            | "control center"
+            | "notificationcenter"
+            | "notification center"
+            | "spotlight"
+            | "systemuiserver"
+            | "system settings"
+            | "system preferences"
+            | "activity monitor"
+            | "console"
+            | "disk utility"
+            | "keychain access"
+            | "notes"
+            | "mail"
+            | "calendar"
+            | "reminders"
+            | "calculator"
+            | "music"
+            | "podcasts"
+            | "photos"
+            | "preview"
+            | "textedit"
+            | "contacts"
+            | "facetime"
+            | "messages"
+            | "home"
+            | "weather"
+            | "stocks"
+            | "voice memos"
+            | "books"
+            | "app store"
+            | "font book"
+            | "screenshot"
+            | "访达"
+            | "系统设置"
+            | "系统偏好设置"
+            | "活动监视器"
+            | "备忘录"
+            | "邮件"
+            | "日历"
+            | "提醒事项"
+            | "计算器"
+            | "音乐"
+            | "照片"
+            | "预览"
+            | "文本编辑"
+            | "信息"
+            | "终端"
+            // Developer IDEs / terminals / tools
+            | "terminal"
+            | "iterm"
+            | "iterm2"
+            | "warp"
+            | "ghostty"
+            | "alacritty"
+            | "kitty"
+            | "wezterm"
+            | "xcode"
+            | "cursor"
+            | "code"
+            | "visual studio code"
+            | "vscodium"
+            | "antigravity"
+            | "intellij idea"
+            | "webstorm"
+            | "pycharm"
+            | "goland"
+            | "clion"
+            | "rustrover"
+            | "android studio"
+            | "datagrip"
+            | "sublime text"
+            | "zed"
+            | "docker"
+            | "docker desktop"
+            | "postman"
+            | "tableplus"
+            | "fork"
+            | "sourcetree"
+            | "github desktop"
+            // Windows system/dev shells
+            | "explorer"
+            | "taskmgr"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "windowsterminal"
+            | "systemsettings"
+            | "applicationframehost"
+            | "shellexperiencehost"
+            | "searchhost"
+            | "textinputhost"
+            | "devenv"
+            | "notepad"
+            | "notepad++"
+            | "calc"
+            | "calculatorapp"
+            | "mspaint"
+            | "snippingtool"
+    )
+}
+
 /// Prefer a single clear board hit; if several look similar, leave recommendation empty
 /// so the UI asks the user to confirm.
 fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
@@ -181,8 +300,12 @@ fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
 }
 
 #[tauri::command]
-pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsListDto, String> {
+pub async fn link_list_targets(
+    detect_boards: Option<bool>,
+    include_all: Option<bool>,
+) -> Result<TargetsListDto, String> {
     let do_probe = detect_boards.unwrap_or(false);
+    let show_all = include_all.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let enumerator = default_enumerator();
         let windows = enumerator.list_windows().unwrap_or_default();
@@ -192,8 +315,20 @@ pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsLis
 
         let mut candidates = Vec::with_capacity(windows.len());
         let mut scored_hits: Vec<(u64, f32)> = Vec::new();
+        let mut hidden_window_count = 0usize;
         for w in windows {
             if is_self_xiangqix_window(&w.title, &w.app_name) {
+                continue;
+            }
+            if !show_all
+                && is_excluded_non_board_window(
+                    &w.title,
+                    &w.app_name,
+                    w.bounds.width,
+                    w.bounds.height,
+                )
+            {
+                hidden_window_count = hidden_window_count.saturating_add(1);
                 continue;
             }
             let score = if do_probe {
@@ -231,6 +366,7 @@ pub async fn link_list_targets(detect_boards: Option<bool>) -> Result<TargetsLis
             input_ready: caps.foreground && caps.permission_granted,
             input_note: caps.note,
             recommended_window_id,
+            hidden_window_count,
         })
     })
     .await
@@ -265,21 +401,43 @@ pub async fn link_start(
             return Err(access::deny_observe_msg().to_string());
         }
         // Persist clamped mode before start (AutoPlay without membership → Observe).
+        let is_window_source = matches!(args.spec, SourceSpec::Window(_));
+        let want_autoplay = args.auto_play && access.can_autoplay && is_window_source;
         if let Ok(mut cfg) = link_state.get_config(&app) {
             let before = cfg.mode;
+            let before_ack = cfg.autoplay_risk_ack.is_current();
+            if want_autoplay {
+                cfg.mode = LinkMode::AutoPlay;
+                if !before_ack {
+                    cfg.autoplay_risk_ack = AutoPlayRiskAck::Accepted {
+                        version: CURRENT_RISK_NOTICE_VERSION,
+                        accepted_at_unix_ms: now_ms(),
+                    };
+                }
+            } else {
+                cfg.mode = LinkMode::Observe;
+            }
             access::clamp_config_mode(&mut cfg, access);
-            if cfg.mode != before {
+            if cfg.mode != before || cfg.autoplay_risk_ack.is_current() != before_ack {
                 let _ = link_state.save_config(&app, &cfg);
             }
         }
-        link_state.start(
+        let mut snap = link_state.start(
             app,
             engine_state,
             games_state,
             args.spec,
             args.profile_id,
             on_event,
-        )
+        )?;
+        if want_autoplay
+            && link_state
+                .send_command(Command::ConfirmAutoPlaySession { confirmed: true })
+                .is_ok()
+        {
+            snap.autoplay_active = true;
+        }
+        Ok(snap)
     })
     .await
     .map_err(|e| format!("启动连线任务失败：{e}"))?
@@ -874,31 +1032,59 @@ pub async fn link_export_dataset(
 }
 
 #[tauri::command]
-pub async fn link_list_books(app: AppHandle) -> Result<Vec<BookSummaryDto>, String> {
+pub async fn link_list_books(
+    app: AppHandle,
+    engine_state: State<'_, Arc<EngineState>>,
+) -> Result<Vec<BookSummaryDto>, String> {
+    let engine_state = Arc::clone(engine_state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = LinkState::books_dir(&app)?;
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
         let mut out = Vec::new();
-        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-            let p = entry.path();
-            if p.is_file()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
-            {
-                if let Ok(book) = xq_book::LocalBook::open(&p) {
-                    let entries = book.entry_count().unwrap_or(0);
-                    out.push(BookSummaryDto {
-                        name: book.name().to_string(),
-                        path: p.display().to_string(),
-                        entries,
-                    });
+        if let (Some(book), Some(path)) = (
+            engine_state
+                .builtin_book
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+            engine_state
+                .builtin_book_file
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+        ) {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("builtin");
+            out.push(BookSummaryDto {
+                name: format!("官方内置开局库 ({stem})"),
+                path: path.display().to_string(),
+                entries: book.len_entries() as u64,
+            });
+        }
+        let dir = LinkState::books_dir(&app)?;
+        if dir.exists() {
+            let mut user_books = Vec::new();
+            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.ends_with(".xqbook.sqlite"))
+                {
+                    if let Ok(book) = xq_book::LocalBook::open(&p) {
+                        let entries = book.entry_count().unwrap_or(0);
+                        user_books.push(BookSummaryDto {
+                            name: book.name().to_string(),
+                            path: p.display().to_string(),
+                            entries,
+                        });
+                    }
                 }
             }
+            user_books.sort_by(|a, b| a.name.cmp(&b.name));
+            out.extend(user_books);
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     })
     .await
@@ -934,4 +1120,56 @@ pub async fn link_build_book_from_pgn(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_excluded_non_board_window;
+
+    #[test]
+    fn excludes_os_and_dev_windows_while_keeping_browsers_and_chess_clients() {
+        assert!(is_excluded_non_board_window("桌面", "Finder", 800.0, 600.0));
+        assert!(is_excluded_non_board_window(
+            "zsh", "Terminal", 900.0, 600.0
+        ));
+        assert!(is_excluded_non_board_window(
+            "xiangqix", "Cursor", 1200.0, 800.0
+        ));
+        assert!(is_excluded_non_board_window(
+            "Main", "Code.exe", 1200.0, 800.0
+        ));
+        assert!(is_excluded_non_board_window("Tiny", "Chrome", 200.0, 300.0));
+
+        assert!(!is_excluded_non_board_window(
+            "天天象棋 - Chrome",
+            "Google Chrome",
+            1024.0,
+            768.0
+        ));
+        assert!(!is_excluded_non_board_window(
+            "Safari", "Safari", 1024.0, 768.0
+        ));
+        assert!(!is_excluded_non_board_window(
+            "微信", "WeChat", 900.0, 700.0
+        ));
+        assert!(!is_excluded_non_board_window(
+            "微信小程序",
+            "微信",
+            500.0,
+            800.0
+        ));
+        assert!(!is_excluded_non_board_window("QQ象棋", "QQ", 900.0, 700.0));
+        assert!(!is_excluded_non_board_window(
+            "iPhone Mirroring",
+            "iPhone Mirroring",
+            420.0,
+            820.0
+        ));
+        assert!(!is_excluded_non_board_window(
+            "UnknownChessApp",
+            "CustomChessClient",
+            800.0,
+            600.0
+        ));
+    }
 }

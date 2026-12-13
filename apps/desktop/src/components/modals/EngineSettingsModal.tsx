@@ -44,6 +44,8 @@ export interface EngineSettingsModalProps {
   engineLabel?: string;
   engineFullName?: string;
   engineIsBuiltin?: boolean;
+  builtinBookName?: string | null;
+  builtinTbReady?: boolean;
   installProgressMessage?: string;
   threads?: string;
   hashMb?: string;
@@ -127,6 +129,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   engineLabel = '象棋X 引擎',
   engineFullName = '',
   engineIsBuiltin = false,
+  builtinBookName = null,
+  builtinTbReady = false,
   installProgressMessage,
   threads = '',
   hashMb = '',
@@ -599,13 +603,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </div>
       </div>
 
-      {/* 外挂本地开局库 (.bin / .obk) 与可选云库开关 */}
+      {/* 开局库与云库 */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">
-              外挂开局库 (.bin / .obk) 与可选云库
+              开局库与云库
             </span>
             <span className="px-1.5 py-0.5 rounded text-[11px] border xq-border xq-text-muted">
               离线优先
@@ -640,6 +644,21 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         {extBookUploadNotice && (
           <div className="text-xs text-[var(--xq-accent-gold)]">{extBookUploadNotice}</div>
         )}
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs xq-text-muted">
+          <span>
+            内置开局库：
+            <span className={builtinBookName ? 'text-[var(--xq-accent-jade)]' : ''}>
+              {builtinBookName ? '已启用' : '未就绪'}
+            </span>
+          </span>
+          <span>
+            内置残局库：
+            <span className={builtinTbReady ? 'text-[var(--xq-accent-jade)]' : ''}>
+              {builtinTbReady ? (engineIsBuiltin ? '已启用' : '已启用（仅内置引擎）') : '未就绪'}
+            </span>
+          </span>
+        </div>
 
         {externalBooks.length > 0 ? (
           <div className="space-y-1.5">

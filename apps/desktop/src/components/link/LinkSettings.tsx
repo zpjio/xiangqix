@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -6,7 +6,6 @@ import {
   Download,
   FileArchive,
   FolderPlus,
-  HardDrive,
   Lock,
   RefreshCw,
   Trash2,
@@ -74,8 +73,6 @@ const FieldLabel: React.FC<{
 
 export interface LinkModePickerProps {
   mode: LinkMode;
-  isActiveSession: boolean;
-  autoplaySessionConfirmed: boolean;
   canLinkObserve: boolean;
   canLinkAutoPlay: boolean;
   onSelectMode: (mode: LinkMode) => Promise<void>;
@@ -84,8 +81,6 @@ export interface LinkModePickerProps {
 
 export const LinkModePicker: React.FC<LinkModePickerProps> = ({
   mode,
-  isActiveSession,
-  autoplaySessionConfirmed,
   canLinkObserve,
   canLinkAutoPlay,
   onSelectMode,
@@ -101,33 +96,22 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
     {
       id: 'observe',
       label: '观棋',
-      desc: '同步到拆棋复盘，双方引擎建议箭头，不指定我方',
+      desc: '同步棋谱与实时分析',
       locked: !canLinkObserve,
-      lockHint: '登录后可用（免费账号即可）',
+      lockHint: '登录后可用',
     },
     {
       id: 'auto_play',
       label: '自动走棋',
-      desc: '需指定我方、风险确认并前台走子',
+      desc: '识别局面并自动落子',
       locked: !canLinkAutoPlay,
-      lockHint: canLinkObserve ? 'Pro 年卡 / 终身版可用' : '登录并升级 Pro 年卡后可用',
+      lockHint: canLinkObserve ? '付费会员可用' : '登录升级后可用',
     },
   ];
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-xs">
-        <span className="font-medium xq-text-primary">连线模式</span>
-        <span className="text-[0.7rem] xq-text-muted">
-          {mode === 'auto_play'
-            ? isActiveSession && !autoplaySessionConfirmed
-              ? '需会话确认'
-              : '自动走棋已启用'
-            : canLinkObserve
-              ? '默认观棋（双边分析）'
-              : '需登录后使用连线'}
-        </span>
-      </div>
+      <div className="text-xs font-medium xq-text-primary">连线模式</div>
       <div className="grid grid-cols-2 gap-1.5">
         {modeOptions.map((opt) => (
           <button
@@ -187,108 +171,165 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [bookMaxPlyDraft, setBookMaxPlyDraft] = useState(String(config.advanced.bookMaxPly));
+  const [baseSecDraft, setBaseSecDraft] = useState(
+    String(Math.round(config.advanced.timeControl.baseMs / 1000)),
+  );
+  const [incSecDraft, setIncSecDraft] = useState(
+    String(Math.round(config.advanced.timeControl.incrementMs / 1000)),
+  );
+  const [mirrorUrlDraft, setMirrorUrlDraft] = useState(config.advanced.modelMirrorUrl ?? '');
+
+  useEffect(() => {
+    setBookMaxPlyDraft(String(config.advanced.bookMaxPly));
+  }, [config.advanced.bookMaxPly]);
+  useEffect(() => {
+    setBaseSecDraft(String(Math.round(config.advanced.timeControl.baseMs / 1000)));
+  }, [config.advanced.timeControl.baseMs]);
+  useEffect(() => {
+    setIncSecDraft(String(Math.round(config.advanced.timeControl.incrementMs / 1000)));
+  }, [config.advanced.timeControl.incrementMs]);
+  useEffect(() => {
+    setMirrorUrlDraft(config.advanced.modelMirrorUrl ?? '');
+  }, [config.advanced.modelMirrorUrl]);
+
   const showAutoPlayStyle = config.mode === 'auto_play';
+  const effectiveStudyAnalysis =
+    config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play');
 
   const patchConfig = (patch: Partial<LinkConfig>) => {
-    void onChangeConfig({ ...config, ...patch });
+    void onChangeConfig({ ...config, ...patch }).catch((e) => {
+      onStatus(`保存设置失败：${String(e)}`);
+    });
   };
 
   const patchAdvanced = (patch: Partial<LinkConfig['advanced']>) => {
     void onChangeConfig({
       ...config,
       advanced: { ...config.advanced, ...patch },
+    }).catch((e) => {
+      onStatus(`保存高级设置失败：${String(e)}`);
     });
   };
 
-  const styleOptions: { id: StylePreset; label: string; desc: string }[] = [
-    { id: 'fast', label: '偏快', desc: '思考短、落子快' },
-    { id: 'balanced', label: '适中', desc: '默认推荐' },
-    { id: 'calm', label: '偏慢', desc: '多想一会再走' },
+  const commitBookMaxPly = () => {
+    const parsed = Number(bookMaxPlyDraft.trim());
+    const next = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(60, Math.round(parsed)))
+      : config.advanced.bookMaxPly;
+    setBookMaxPlyDraft(String(next));
+    if (next !== config.advanced.bookMaxPly) {
+      patchAdvanced({ bookMaxPly: next });
+    }
+  };
+
+  const commitBaseSec = () => {
+    const parsed = Number(baseSecDraft.trim());
+    const nextMs = (Number.isFinite(parsed) && parsed >= 10 ? Math.round(parsed) : 600) * 1000;
+    setBaseSecDraft(String(Math.round(nextMs / 1000)));
+    if (nextMs !== config.advanced.timeControl.baseMs) {
+      patchAdvanced({
+        timeControl: { ...config.advanced.timeControl, baseMs: nextMs },
+      });
+    }
+  };
+
+  const commitIncSec = () => {
+    const parsed = Number(incSecDraft.trim());
+    const nextMs = (Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0) * 1000;
+    setIncSecDraft(String(Math.round(nextMs / 1000)));
+    if (nextMs !== config.advanced.timeControl.incrementMs) {
+      patchAdvanced({
+        timeControl: { ...config.advanced.timeControl, incrementMs: nextMs },
+      });
+    }
+  };
+
+  const commitMirrorUrl = () => {
+    const trimmed = mirrorUrlDraft.trim();
+    const next = trimmed ? trimmed : null;
+    if (next !== config.advanced.modelMirrorUrl) {
+      void onChangeConfig({
+        ...config,
+        advanced: { ...config.advanced, modelMirrorUrl: next },
+      }).catch((e) => {
+        onStatus(`模型备用地址无效：${String(e)}`);
+        setMirrorUrlDraft(config.advanced.modelMirrorUrl ?? '');
+      });
+    }
+  };
+
+  const styleOptions: { id: StylePreset; label: string }[] = [
+    { id: 'fast', label: '偏快' },
+    { id: 'balanced', label: '适中' },
+    { id: 'calm', label: '偏慢' },
   ];
 
-  const recOptions: { id: RecognitionMode; label: string; desc: string }[] = [
-    { id: 'auto', label: '自动', desc: '推荐' },
-    { id: 'template_only', label: '模板', desc: '轻量' },
-    { id: 'ai_enhanced', label: 'AI', desc: '需模型' },
+  const recOptions: { id: RecognitionMode; label: string }[] = [
+    { id: 'auto', label: '自动' },
+    { id: 'template_only', label: '模板' },
+    { id: 'ai_enhanced', label: 'AI' },
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-3">
-        {showAutoPlayStyle && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium xq-text-primary flex items-center gap-1">
-                走子快慢
-                <FieldHint text="只影响自动走棋：引擎想多久、鼠标挪多快。观棋无需设置。" />
-              </span>
-              <span className="text-[0.7rem] xq-text-muted">想多久、落子多快</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {styleOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => patchConfig({ style: opt.id })}
-                  className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer ${
-                    config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  <div className="text-xs font-medium">{opt.label}</div>
-                  <div className="text-[0.6875rem] xq-text-muted truncate">{opt.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium xq-text-primary flex items-center gap-1">
-              优先查开局库
-              <FieldHint text="开局阶段先查本地库和网络库，没有合适着法再让引擎算，通常更快、更像人类开局。" />
-            </span>
-            <button
-              type="button"
-              onClick={() => patchConfig({ useOpeningBook: !config.useOpeningBook })}
-              className={`w-full px-3 py-1.5 rounded-lg border text-xs flex items-center justify-between cursor-pointer ${
-                config.useOpeningBook ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              <span>
-                {config.useOpeningBook ? '开：先查库，再引擎' : '关：每步都用引擎'}
-              </span>
-              <span className="font-mono-tabular text-[0.7rem]">
-                {config.useOpeningBook ? '开' : '关'}
-              </span>
-            </button>
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium xq-text-primary flex items-center gap-1">
-              棋盘怎么认
-              <FieldHint text="「自动」适合大多数软件；认不准深色皮肤时可改「AI」并在高级设置下载识别模型。「模板」最轻，不依赖外置模型。" />
-            </span>
-            <div className="grid grid-cols-3 gap-1">
-              {recOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => patchConfig({ recognition: opt.id })}
-                  className={`px-2 py-1.5 rounded-lg border text-left cursor-pointer ${
-                    config.recognition === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  <div className="text-[0.75rem] font-medium">{opt.label}</div>
-                  <div className="text-[0.65rem] xq-text-muted">{opt.desc}</div>
-                </button>
-              ))}
-            </div>
+    <div className="space-y-3">
+      {showAutoPlayStyle && (
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium xq-text-primary shrink-0">走子速度</span>
+          <div className="grid grid-cols-3 gap-1.5 w-48">
+            {styleOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => patchConfig({ style: opt.id })}
+                className={`px-2 py-1 rounded-md border text-xs text-center cursor-pointer ${
+                  config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={config.useOpeningBook}
+            onChange={(e) => patchConfig({ useOpeningBook: e.target.checked })}
+          />
+          <span>使用开局库</span>
+        </label>
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={config.syncBoard}
+            onChange={(e) => patchConfig({ syncBoard: e.target.checked })}
+          />
+          <span>同步主棋盘</span>
+        </label>
+        <label
+          className={`flex items-center gap-1.5 ${
+            config.syncBoard ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+          }`}
+        >
+          <input
+            type="checkbox"
+            disabled={!config.syncBoard}
+            checked={effectiveStudyAnalysis}
+            onChange={(e) => {
+              const autoDefault = config.mode !== 'auto_play';
+              const next = e.target.checked === autoDefault ? null : e.target.checked;
+              patchConfig({ syncStudyAnalysis: next });
+            }}
+          />
+          <span>同步拆棋分析</span>
+        </label>
       </div>
 
-      <div className="border-t xq-border pt-3">
+      <div className="border-t xq-border pt-2.5">
         <button
           type="button"
           onClick={() => setAdvancedOpen((v) => !v)}
@@ -300,122 +341,44 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
             <ChevronRight className="w-3.5 h-3.5" />
           )}
           <span>高级设置</span>
-          <span className="font-normal xq-text-muted">一般不用改 · 模型 / 自建库 / 热键</span>
         </button>
 
         {advancedOpen && (
-          <div className="mt-3 space-y-4 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-3 text-xs">
-            <p className="text-[0.7rem] xq-text-muted leading-snug">
-              默认即可用。悬停
-              <CircleHelp className="inline w-3 h-3 mx-0.5 align-text-bottom xq-text-muted" aria-hidden />
-              可看简短说明；更细的说明见帮助手册「连线高级设置」。
-            </p>
-
+          <div className="mt-2.5 space-y-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-3 text-xs">
             <div className="space-y-2">
-              <div className="text-[0.7rem] font-medium xq-text-secondary">自动走棋细项</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <label className="space-y-1">
-                  <FieldLabel hint="整盘可用的思考时间预算（秒）。自动走棋会按剩余时间分配每步想多久。">
-                    对局总时间（秒）
-                  </FieldLabel>
-                  <input
-                    type="number"
-                    min={10}
-                    value={Math.round(config.advanced.timeControl.baseMs / 1000)}
-                    onChange={(e) =>
-                      patchAdvanced({
-                        timeControl: {
-                          ...config.advanced.timeControl,
-                          baseMs: Math.max(10, Number(e.target.value) || 600) * 1000,
-                        },
-                      })
-                    }
-                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <FieldLabel hint="每走完一步额外加上的秒数（类似网络对局的「加秒」）。">
-                    每步加时（秒）
-                  </FieldLabel>
-                  <input
-                    type="number"
-                    min={0}
-                    value={Math.round(config.advanced.timeControl.incrementMs / 1000)}
-                    onChange={(e) =>
-                      patchAdvanced({
-                        timeControl: {
-                          ...config.advanced.timeControl,
-                          incrementMs: Math.max(0, Number(e.target.value) || 0) * 1000,
-                        },
-                      })
-                    }
-                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <FieldLabel hint="前多少手优先查开局库；超过后主要靠引擎。常见 16～24。">
-                    开局库查到第几手
-                  </FieldLabel>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={config.advanced.bookMaxPly}
-                    onChange={(e) =>
-                      patchAdvanced({ bookMaxPly: Math.max(0, Number(e.target.value) || 0) })
-                    }
-                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                  />
-                </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <FieldLabel hint="模拟你在外部软件里怎么点棋：先点起点再点终点，或按住拖过去。">
-                    鼠标怎么走子
-                  </FieldLabel>
+                  <FieldLabel>鼠标方式</FieldLabel>
                   <ThemeSelect<MoveGesture>
                     value={config.advanced.moveGesture}
                     options={[
-                      { value: 'click', label: '点一下、再点一下' },
-                      { value: 'drag', label: '按住拖过去' },
+                      { value: 'click', label: '点击' },
+                      { value: 'drag', label: '拖动' },
                     ]}
                     onChange={(v) => patchAdvanced({ moveGesture: v })}
-                    ariaLabel="鼠标怎么走子"
+                    ariaLabel="鼠标方式"
                     containerClassName="w-full"
                     triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <label className="space-y-1">
-                  <FieldLabel hint="一键暂停自动走棋。写法与系统快捷键类似，如 CommandOrControl+Alt+P。">
-                    急停快捷键
-                  </FieldLabel>
+                  <FieldLabel hint="前多少手优先查开局库，常见 16～24">开局库手数</FieldLabel>
                   <input
-                    type="text"
-                    value={config.advanced.emergencyHotkey}
-                    onChange={(e) => patchAdvanced({ emergencyHotkey: e.target.value })}
-                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular xq-text-primary"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <FieldLabel hint="一般留空。官方下载慢或不可达时，可填备用清单地址；需懂技术再改。">
-                    模型下载备用地址（可选）
-                  </FieldLabel>
-                  <input
-                    type="text"
-                    value={config.advanced.modelMirrorUrl ?? ''}
-                    placeholder="通常留空即可"
-                    onChange={(e) =>
-                      patchAdvanced({
-                        modelMirrorUrl: e.target.value.trim() ? e.target.value.trim() : null,
-                      })
-                    }
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={bookMaxPlyDraft}
+                    onChange={(e) => setBookMaxPlyDraft(e.target.value)}
+                    onBlur={commitBookMaxPly}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
                     className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
                   />
                 </label>
               </div>
 
-              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-x-5 sm:gap-y-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -423,8 +386,8 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                     onChange={(e) => patchAdvanced({ useCloudBook: e.target.checked })}
                   />
                   <span className="flex items-center gap-1">
-                    本地库没有时查网络开局库
-                    <FieldHint text="本地没有合适着法时，最多等约 0.8 秒向云端开局库再问一次；需要联网。" />
+                    云端开局库
+                    <FieldHint text="本地库未命中时，最多等约 1.8 秒查网络开局库" />
                   </span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
@@ -433,10 +396,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                     checked={config.advanced.enablePonder}
                     onChange={(e) => patchAdvanced({ enablePonder: e.target.checked })}
                   />
-                  <span className="flex items-center gap-1">
-                    对方思考时预先算棋
-                    <FieldHint text="对手走子期间后台先想下一步，轮到我时往往更快出着。会多占一点 CPU。" />
-                  </span>
+                  <span>预先算棋</span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -444,35 +404,41 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                     checked={config.advanced.restoreCursor}
                     onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
                   />
-                  <span className="flex items-center gap-1">
-                    走完后鼠标回原位
-                    <FieldHint text="自动走棋点完后，把鼠标移回动手前的位置，减少挡你视线。" />
-                  </span>
+                  <span>落子后归位</span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={config.advanced.exportDatasetOptIn}
-                    onChange={(e) => patchAdvanced({ exportDatasetOptIn: e.target.checked })}
+                    checked={config.advanced.autoContinueNewGame}
+                    onChange={(e) =>
+                      patchAdvanced({ autoContinueNewGame: e.target.checked })
+                    }
                   />
                   <span className="flex items-center gap-1">
-                    保存识别样本到本机
-                    <FieldHint text="把识别到的棋盘图样保存在本机，方便以后改进识别；不会自动上传。" />
+                    新局自动续走
+                    <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
                   </span>
                 </label>
               </div>
             </div>
 
-            <div className="border-t xq-border pt-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-medium xq-text-primary flex items-center gap-1.5">
-                    <HardDrive className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                    <span>棋盘识别模型</span>
-                    <FieldHint text="大多数浅色标准棋盘不用下载。深色皮肤、特殊界面认不准时，再下模型并在上方选「AI」。下载有签名校验，体积较小。" />
-                  </div>
-                  <div className="text-[0.65rem] xq-text-muted mt-0.5 pl-5">
-                    默认不用 · 认不准再下载
+            <div className="border-t xq-border pt-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium xq-text-primary">识别方式</span>
+                  <div className="inline-flex gap-1">
+                    {recOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => patchConfig({ recognition: opt.id })}
+                        className={`px-2 py-0.5 rounded border text-[0.7rem] cursor-pointer ${
+                          config.recognition === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
                 <button
@@ -481,35 +447,31 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                   className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>刷新列表</span>
+                  <span>刷新模型</span>
                 </button>
               </div>
               {modelProgressMsg && (
-                <div className="text-[0.75rem] text-[var(--xq-accent-gold)]">{modelProgressMsg}</div>
+                <div className="text-[0.7rem] text-[var(--xq-accent-gold)]">{modelProgressMsg}</div>
               )}
-              <div className="space-y-1.5">
-                {models.length === 0 ? (
-                  <div className="text-[0.7rem] xq-text-muted">
-                    暂无列表，可点「刷新列表」拉取官方模型。
-                  </div>
-                ) : (
-                  models.map((m) => (
+              {models.length === 0 ? (
+                <div className="text-[0.7rem] xq-text-muted">默认内置识别；深色或特殊棋盘可刷新下载 AI 模型</div>
+              ) : (
+                <div className="space-y-1">
+                  {models.map((m) => (
                     <div
                       key={m.id}
-                      className="p-2 rounded border xq-border bg-[var(--xq-bg-surface)] flex flex-wrap items-center justify-between gap-2"
+                      className="px-2 py-1.5 rounded border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div
-                          className="font-medium xq-text-primary truncate"
+                        <span
+                          className="font-medium xq-text-primary truncate block"
                           title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
                         >
                           {friendlyModelName(m.name)}
-                        </div>
-                        <div className="text-[0.6875rem] xq-text-muted">
-                          约 {(m.size / (1024 * 1024)).toFixed(0)} MB
-                          {m.installed ? ' · 已安装' : ' · 未安装'}
-                          {m.sourceNote ? ` · ${m.sourceNote}` : ''}
-                        </div>
+                        </span>
+                        <span className="text-[0.65rem] xq-text-muted">
+                          {(m.size / (1024 * 1024)).toFixed(0)} MB · {m.installed ? '已安装' : '未安装'}
+                        </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {m.installed ? (
@@ -517,11 +479,11 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                void modelSetActive(m.active ? null : m.id).then(() =>
-                                  onRefreshModels(false),
-                                );
+                                void modelSetActive(m.active ? null : m.id)
+                                  .then(() => onRefreshModels(false))
+                                  .catch((e) => onStatus(`切换模型失败：${String(e)}`));
                               }}
-                              className={`px-2 py-1 rounded text-[0.7rem] cursor-pointer ${
+                              className={`px-2 py-0.5 rounded text-[0.7rem] cursor-pointer ${
                                 m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
                               }`}
                             >
@@ -530,7 +492,9 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                void modelUninstall(m.id).then(() => onRefreshModels(false));
+                                void modelUninstall(m.id)
+                                  .then(() => onRefreshModels(false))
+                                  .catch((e) => onStatus(`卸载模型失败：${String(e)}`));
                               }}
                               className="p-1 rounded xq-btn-danger cursor-pointer"
                               title="卸载模型"
@@ -552,7 +516,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                                 .catch((e) => onStatus(`安装失败：${String(e)}`))
                                 .finally(() => setBusyAction(null));
                             }}
-                            className="px-2.5 py-1 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-2 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <Download className="w-3 h-3" />
                             <span>{busyAction === m.id ? '安装中…' : '下载'}</span>
@@ -560,18 +524,15 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                         )}
                       </div>
                     </div>
-                  ))
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t xq-border pt-3">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t xq-border pt-2.5">
+              <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium xq-text-primary flex items-center gap-1 min-w-0">
-                    自建开局库
-                    <FieldHint text="从本机 PGN 棋谱生成私有开局库，连线时优先命中你的习惯着法。文件保存在本机。" />
-                  </span>
+                  <span className="font-medium xq-text-primary">自建开局库</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -593,9 +554,9 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                   </button>
                 </div>
                 {books.length === 0 ? (
-                  <div className="text-[0.7rem] xq-text-muted">还没有自建库，将使用网络库与引擎</div>
+                  <div className="text-[0.68rem] xq-text-muted">暂无</div>
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     {books.map((b) => (
                       <div key={b.path} className="text-[0.7rem] xq-text-secondary">
                         {b.name}（{b.entries} 条）
@@ -605,12 +566,9 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                 )}
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium xq-text-primary flex items-center gap-1 min-w-0">
-                    识别方案备份
-                    <FieldHint text="在「校准与预览」里针对某软件采样的棋盘模板。可导出 ZIP 备份或换机导入。" />
-                  </span>
+                  <span className="font-medium xq-text-primary">识别方案</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -630,11 +588,9 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                   </button>
                 </div>
                 {profiles.length === 0 ? (
-                  <div className="text-[0.7rem] xq-text-muted">
-                    暂无方案，可在「校准与预览」采样保存
-                  </div>
+                  <div className="text-[0.68rem] xq-text-muted">暂无</div>
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     {profiles.map((p) => (
                       <div key={p.id} className="flex items-center justify-between gap-2 text-[0.7rem]">
                         <span className="truncate xq-text-secondary">
@@ -659,6 +615,66 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                 )}
               </div>
             </div>
+
+            <details className="border-t xq-border pt-2">
+              <summary className="text-[0.7rem] xq-text-muted cursor-pointer hover:text-[var(--xq-text-secondary)]">
+                更多参数
+              </summary>
+              <div className="mt-2 space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <label className="space-y-1">
+                    <FieldLabel>对局总时间（秒）</FieldLabel>
+                    <input
+                      type="number"
+                      min={10}
+                      value={baseSecDraft}
+                      onChange={(e) => setBaseSecDraft(e.target.value)}
+                      onBlur={commitBaseSec}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <FieldLabel>每步加时（秒）</FieldLabel>
+                    <input
+                      type="number"
+                      min={0}
+                      value={incSecDraft}
+                      onChange={(e) => setIncSecDraft(e.target.value)}
+                      onBlur={commitIncSec}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <FieldLabel>模型备用地址</FieldLabel>
+                    <input
+                      type="text"
+                      value={mirrorUrlDraft}
+                      placeholder="留空"
+                      onChange={(e) => setMirrorUrlDraft(e.target.value)}
+                      onBlur={commitMirrorUrl}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
+                </div>
+                <label className="flex items-center gap-1.5 cursor-pointer text-[0.7rem] xq-text-muted">
+                  <input
+                    type="checkbox"
+                    checked={config.advanced.exportDatasetOptIn}
+                    onChange={(e) => patchAdvanced({ exportDatasetOptIn: e.target.checked })}
+                  />
+                  <span>保存识别样本到本机</span>
+                </label>
+              </div>
+            </details>
           </div>
         )}
       </div>

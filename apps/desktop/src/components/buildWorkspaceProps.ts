@@ -42,6 +42,7 @@ export interface BuildWorkspacePropsArgs {
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   cloudBookEnabled: boolean;
+  playUseOpeningBook: boolean;
   selectedPieceId: string | null;
   legalTargets: Position[];
   lastMove: MoveRecord | null;
@@ -77,6 +78,7 @@ export interface BuildWorkspacePropsArgs {
   setIsReplaying: React.Dispatch<React.SetStateAction<boolean>>;
   setHoveredArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
   setCloudBookEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangePlayUseOpeningBook: (enabled: boolean) => void;
   setInitialLibrarySearch: React.Dispatch<React.SetStateAction<string | null>>;
   setLibraryPositionSearchActive: React.Dispatch<React.SetStateAction<boolean>>;
   handleOpenModal: (
@@ -219,6 +221,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     playHumanCamp: a.gameplay.playHumanCamp,
     handicap: a.gameplay.handicap,
     skillTier: a.gameplay.skillTier,
+    playUseOpeningBook: a.playUseOpeningBook,
     playCustomPosition: a.gameplay.playCustomPosition,
     clockPresetId: a.sess.clockPresetId,
     clockPaused: a.sess.clockPaused,
@@ -245,6 +248,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     retryFeedback: a.review.retryFeedback,
     unmasteredMistakesCount: a.opening.unmasteredMistakesCount,
     matchedOpeningNode: a.opening.matchedOpeningNode,
+    identifiedOpeningName: a.opening.identifiedOpeningName,
     lastMatchedOpeningInfo: a.opening.lastMatchedOpeningInfo,
     matchedLibraryCount: a.opening.matchedLibraryCount,
     activeMatchKeyword: a.opening.activeMatchKeyword,
@@ -283,6 +287,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onHoverArrow: a.setHoveredArrow,
     onStartPlayGame: a.gameplay.handleStartPlayGame,
     onChangeSkillTier: a.gameplay.setSkillTier,
+    onChangePlayUseOpeningBook: a.onChangePlayUseOpeningBook,
     onChangeClockPreset: a.gameplay.handleChangeClockPreset,
     onToggleClockPaused: a.gameplay.handleToggleClockPaused,
     onOfferDraw: a.gameplay.handlePlayOfferDraw,
@@ -329,7 +334,6 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onToggleCurrentFavorite: a.lib.handleToggleCurrentFavorite,
     onSaveCurrentGame: a.lib.handleSaveCurrentGame,
     onLoadSampleGame: a.handleLoadSample,
-    onSyncNextExternalMove: a.link.syncNextQueuedMove,
     onPauseLink: () => {
       void a.link.pauseSession();
     },

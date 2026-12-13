@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, ShieldAlert, Upload, X } from 'lucide-react';
 import type { UpdateDownloadProgress } from '../appBridge';
+import { formatHotkeyLabel } from '../linkBridge';
 import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
@@ -139,23 +140,38 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         </div>
       </div>
     )}
-    {isAutoPlayActive && (
-      <div className="px-6 py-1.5 border-b border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/15 flex items-center justify-between gap-2 text-xs shrink-0">
-        <span className="flex items-center gap-1.5 text-[var(--xq-accent-crimson)] font-semibold truncate">
-          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-          <span>自动走棋运行中 · 移动鼠标或按 {emergencyHotkey} 立即暂停（无反作弊规避，风险自担）</span>
-        </span>
-        {onEmergencyPauseAutoPlay && (
-          <button
-            type="button"
-            onClick={onEmergencyPauseAutoPlay}
-            className="px-2.5 py-0.5 rounded xq-btn-danger text-xs cursor-pointer shrink-0"
-          >
-            紧急暂停
-          </button>
-        )}
-      </div>
-    )}
+    {isAutoPlayActive && (() => {
+      const hotkeyLabel = formatHotkeyLabel(emergencyHotkey);
+      return (
+        <div className="px-6 py-1.5 border-b border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/15 flex items-center justify-between gap-2 text-xs shrink-0">
+          <span className="flex items-center gap-1.5 text-[var(--xq-accent-crimson)] font-semibold min-w-0">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span className="shrink-0">自动走棋运行中</span>
+            <span aria-hidden="true" className="opacity-60">·</span>
+            <span className="flex items-center gap-1 min-w-0 truncate">
+              <span>按</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-[0.7rem] xq-text-primary shrink-0">
+                {hotkeyLabel}
+              </kbd>
+              <span>或手动暂停</span>
+            </span>
+            <span className="xq-text-secondary font-normal hidden md:inline shrink-0">
+              （请遵守平台规则，风险自担）
+            </span>
+          </span>
+          {onEmergencyPauseAutoPlay && (
+            <button
+              type="button"
+              onClick={onEmergencyPauseAutoPlay}
+              title={`按 ${hotkeyLabel} 或点击此处立即暂停自动走棋`}
+              className="px-2.5 py-0.5 rounded xq-btn-danger text-xs cursor-pointer shrink-0"
+            >
+              立即暂停
+            </button>
+          )}
+        </div>
+      );
+    })()}
     {isRootFileDragging && (
       <div className="fixed inset-0 z-50 bg-[var(--xq-bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4 pointer-events-none">
         <div className="max-w-md w-full rounded-xl border-2 border-dashed border-[var(--xq-accent-gold)] bg-[var(--xq-bg-surface)] p-6 text-center shadow-2xl space-y-2">

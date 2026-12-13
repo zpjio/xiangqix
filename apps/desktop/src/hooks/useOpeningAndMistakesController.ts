@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_STUDY_METADATA } from '../constants/xiangqiConstants';
 import { countMatchingLibraryGames, lookupOpeningBookMatch } from '../data/openingBook';
 import {
+  type BookProbeMoveDto,
+  engineProbeBook,
   gamesOpeningStats,
   gamesSearchPosition,
   isTauriRuntime,
   libraryListMistakeCards,
   libraryReplaceMistakeCards,
 } from '../engineBridge';
+import { parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
 import type { StudySnapshot } from '../studySession';
 import type {
@@ -21,6 +24,7 @@ import type {
   MoveRecord,
   MultiPVArrow,
   OpeningBookCategory,
+  OpeningBookNode,
   OpeningMoveStat,
   OpeningPresetLine,
   OpeningSourceMode,
@@ -51,7 +55,9 @@ import { searchLibraryByPosition } from '../utils/positionSearch';
 import { readStoredMistakeCards, writeStoredMistakeCards } from '../utils/storage';
 import {
   createInitialPieces,
+  formatChineseMoveNotation,
   getPieceAt,
+  getPositionKeyFromPieces,
   getSafeLegalMovesForPiece,
   piecesToFen,
   playInvalidWarningSound,
@@ -247,13 +253,110 @@ export function useOpeningAndMistakesController({
     return clampedPly >= 0 ? openingMatchTimeline[clampedPly] : null;
   }, [isOpeningContext, matchedOpeningNode, currentPly, openingMatchTimeline]);
 
+  const tauriMode = isTauriRuntime();
+  const [engineBookProbe, setEngineBookProbe] = useState<{
+    fen: string;
+    rows: BookProbeMoveDto[];
+  } | null>(null);
+  const currentFen = useMemo(() => piecesToFen(pieces, turn), [pieces, turn]);
+
+  useEffect(() => {
+    if (
+      !tauriMode ||
+      !isOpeningContext ||
+      openingSourceMode !== 'builtin' ||
+      matchedOpeningNode
+    ) {
+      setEngineBookProbe(null);
+      return;
+    }
+    let cancelled = false;
+    setEngineBookProbe(null);
+    const fen = currentFen;
+    void (async () => {
+      const rows = await engineProbeBook(fen);
+      if (!cancelled) {
+        setEngineBookProbe({ fen, rows });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tauriMode, isOpeningContext, openingSourceMode, matchedOpeningNode, currentFen]);
+
+  const engineBookFallbackNode = useMemo<OpeningBookNode | null>(() => {
+    if (
+      !isOpeningContext ||
+      openingSourceMode !== 'builtin' ||
+      matchedOpeningNode ||
+      !engineBookProbe ||
+      engineBookProbe.fen !== currentFen ||
+      engineBookProbe.rows.length === 0
+    ) {
+      return null;
+    }
+    const rows = engineBookProbe.rows;
+    const nextMoves: OpeningMoveStat[] = [];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const parsed = parseUciMove(row.uci);
+      if (!parsed) continue;
+      const movingPiece = getPieceAt(pieces, parsed.from.row, parsed.from.col);
+      if (!movingPiece || movingPiece.camp !== turn) continue;
+      const legal = getSafeLegalMovesForPiece(movingPiece, pieces);
+      if (!legal.some((m) => m.row === parsed.to.row && m.col === parsed.to.col)) {
+        continue;
+      }
+      const winPct =
+        typeof row.winPermille === 'number'
+          ? Math.max(0, Math.min(100, Math.round(row.winPermille / 10)))
+          : 50;
+      nextMoves.push({
+        from: parsed.from,
+        to: parsed.to,
+        notation: formatChineseMoveNotation(movingPiece, parsed.from, parsed.to, pieces),
+        frequencyPct: row.frequencyPct,
+        redWinPct: turn === 'red' ? winPct : 100 - winPct,
+        drawPct: 0,
+        blackWinPct: turn === 'black' ? winPct : 100 - winPct,
+        targetOpeningName: `官方开局库 · 占比 ${row.frequencyPct}%`,
+        badge: nextMoves.length === 0 ? '主流' : '稳健',
+        hasRealWinrate: typeof row.winPermille === 'number',
+      });
+    }
+    if (nextMoves.length === 0) return null;
+    return {
+      positionKey: getPositionKeyFromPieces(pieces, turn),
+      openingName: lastMatchedOpeningInfo?.openingName ?? '官方内置开局库',
+      category: lastMatchedOpeningInfo?.category ?? '初始布局',
+      matchKeyword: lastMatchedOpeningInfo?.matchKeyword ?? '',
+      plyDepth: currentPly,
+      totalGames: rows.reduce((acc, row) => acc + row.weight, 0),
+      comment: '象棋X 官方内置开局库深层后续变化。',
+      nextMoves,
+    };
+  }, [
+    isOpeningContext,
+    openingSourceMode,
+    matchedOpeningNode,
+    engineBookProbe,
+    currentFen,
+    pieces,
+    turn,
+    lastMatchedOpeningInfo,
+    currentPly,
+  ]);
+
+  const effectiveMatchedOpeningNode = matchedOpeningNode ?? engineBookFallbackNode;
+  const identifiedOpeningName =
+    matchedOpeningNode?.openingName ?? lastMatchedOpeningInfo?.openingName ?? null;
+
   const activeMatchKeyword =
     matchedOpeningNode?.matchKeyword ?? lastMatchedOpeningInfo?.matchKeyword ?? '';
   const matchedLibraryCount = useMemo(
     () => countMatchingLibraryGames(libraryGames, activeMatchKeyword),
     [libraryGames, activeMatchKeyword],
   );
-  const tauriMode = isTauriRuntime();
   const builtinLibraryGames = useMemo(
     () => (tauriMode ? libraryGames.filter((g) => isBuiltinGameId(g.id)) : libraryGames),
     [tauriMode, libraryGames],
@@ -913,7 +1016,8 @@ export function useOpeningAndMistakesController({
     cloudBookMoves,
     cloudBookMessage,
     triggerCloudRefresh: () => setCloudRefreshTick((t) => t + 1),
-    matchedOpeningNode,
+    matchedOpeningNode: effectiveMatchedOpeningNode,
+    identifiedOpeningName,
     isMirroredOpeningMatch,
     lastMatchedOpeningInfo,
     activeMatchKeyword,

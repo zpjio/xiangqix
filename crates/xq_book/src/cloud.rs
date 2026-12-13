@@ -15,7 +15,7 @@ impl Default for CloudBookSource {
     fn default() -> Self {
         Self {
             endpoint: xq_cloudbook::DEFAULT_CLOUD_ADDR.to_string(),
-            timeout_ms: 800,
+            timeout_ms: 1800,
         }
     }
 }

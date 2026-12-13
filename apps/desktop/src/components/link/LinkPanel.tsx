@@ -1,10 +1,9 @@
 import React from 'react';
-import { Pause, Play, RefreshCw, SlidersHorizontal, Unplug } from 'lucide-react';
+import { Pause, Play, SlidersHorizontal, Unplug } from 'lucide-react';
 import type { LinkUiState } from '../../types/link';
 
 export interface LinkPanelProps {
   uiState: LinkUiState;
-  onSyncNext: () => void;
   onPause: () => void;
   onResume: () => void;
   onOpenModal: () => void;
@@ -30,7 +29,6 @@ const MODE_LABEL = {
 
 export const LinkPanel: React.FC<LinkPanelProps> = ({
   uiState,
-  onSyncNext,
   onPause,
   onResume,
   onOpenModal,
@@ -38,81 +36,91 @@ export const LinkPanel: React.FC<LinkPanelProps> = ({
 }) => {
   if (!uiState.active) return null;
 
+  const isPaused = uiState.sessionState === 'paused';
+  const isAutoPlay = uiState.mode === 'auto_play';
+
+  const panelToneClass = isPaused
+    ? 'border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10'
+    : uiState.autoplayActive
+      ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10'
+      : 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10';
+
+  const statusDotClass = isPaused
+    ? 'bg-[var(--xq-accent-amber)]'
+    : uiState.autoplayActive
+      ? 'bg-[var(--xq-accent-crimson)] animate-pulse'
+      : 'bg-[var(--xq-accent-jade)] animate-pulse';
+
+  const targetTitle = uiState.targetLabel || '外部连线';
+
   return (
-    <div className="px-3.5 py-2 border-b border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 space-y-1.5 text-[0.8125rem] shrink-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div
+      className={`px-3.5 py-2 border-b space-y-2 text-[0.8125rem] shrink-0 transition-colors ${panelToneClass}`}
+    >
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              uiState.autoplayActive
-                ? 'bg-[var(--xq-accent-crimson)] animate-pulse'
-                : 'bg-[var(--xq-accent-jade)] animate-pulse'
-            }`}
-          />
-          <span className="font-medium xq-text-primary truncate">
-            {uiState.targetLabel || '外部连线'}
+          <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
+          <span className="font-medium xq-text-primary truncate" title={targetTitle}>
+            {targetTitle}
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] text-[0.7rem] xq-text-secondary">
+          <span className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] text-[0.7rem] xq-text-secondary shrink-0">
             {MODE_LABEL[uiState.mode]} · {STATE_LABEL[uiState.sessionState]}
           </span>
-          {uiState.confidencePct !== null && (
-            <span className="text-[0.7rem] font-mono-tabular xq-text-muted">
-              {uiState.confidencePct}%
-            </span>
-          )}
-          {uiState.diagnostics && (
-            <span className="text-[0.68rem] font-mono-tabular xq-text-muted hidden sm:inline">
-              · {uiState.diagnostics.fps}fps · {uiState.diagnostics.latencyP95Ms}ms
-            </span>
-          )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onSyncNext}
-            title="拉取队列下一手或立即刷新轮次"
-            className="px-2 py-0.5 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>同步</span>
-          </button>
-          {uiState.sessionState === 'paused' ? (
-            <button
-              type="button"
-              onClick={onResume}
-              className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
-            >
-              <Play className="w-3 h-3" />
-              <span>继续</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onPause}
-              className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
-            >
-              <Pause className="w-3 h-3" />
-              <span>暂停</span>
-            </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(uiState.confidencePct !== null || uiState.diagnostics) && (
+            <span className="text-[0.68rem] font-mono-tabular xq-text-muted hidden sm:inline">
+              {uiState.confidencePct !== null ? `${uiState.confidencePct}%` : ''}
+              {uiState.diagnostics
+                ? `${uiState.confidencePct !== null ? ' · ' : ''}${uiState.diagnostics.fps}fps · ${uiState.diagnostics.latencyP95Ms}ms`
+                : ''}
+            </span>
           )}
           <button
             type="button"
             onClick={onOpenModal}
-            title="打开连线设置与预览"
-            className="p-1 rounded-md xq-btn-secondary cursor-pointer"
+            aria-label="打开连线设置与校准"
+            title="打开连线设置与校准"
+            className="w-6 h-6 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
           >
-            <SlidersHorizontal className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onDisconnect}
-            className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <Unplug className="w-3 h-3" />
-            <span>断开</span>
+            <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {isPaused ? (
+          <button
+            type="button"
+            onClick={onResume}
+            title={isAutoPlay ? '恢复自动走棋与外部跟谱' : '恢复外部棋盘跟踪'}
+            className="flex-1 min-w-0 h-7 px-2.5 rounded-md xq-btn-engine-on text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span>{isAutoPlay ? '继续走棋' : '继续跟踪'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onPause}
+            title={isAutoPlay ? '暂停自动走棋（保留连线，可随时继续）' : '暂停外部棋盘跟踪（保留连线）'}
+            className="flex-1 min-w-0 h-7 px-2.5 rounded-md xq-btn-option-active text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Pause className="w-3.5 h-3.5 shrink-0" />
+            <span>{isAutoPlay ? '暂停走棋' : '暂停跟踪'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onDisconnect}
+          title="断开外部连线并结束本次会话"
+          className="h-7 px-3 rounded-md xq-btn-danger text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Unplug className="w-3.5 h-3.5 shrink-0" />
+          <span>断开</span>
+        </button>
       </div>
 
       {uiState.resyncPrompt && (

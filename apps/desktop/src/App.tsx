@@ -16,7 +16,11 @@ import { SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
 import { stopLiveAnalysis } from './hostEngine';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
 import { useBoardGameplayController } from './hooks/useBoardGameplayController';
-import { useLinkController } from './hooks/useLinkController';
+import {
+  resolveEffectiveStudyAnalysis,
+  shouldReturnAfterAccountLogin,
+  useLinkController,
+} from './hooks/useLinkController';
 import { useEngineController } from './hooks/useEngineController';
 import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
@@ -78,6 +82,9 @@ export default function App() {
   const [cloudBookEndpoint, setCloudBookEndpoint] = useState<string>(
     initialPrefs.cloudBookEndpoint || DEFAULT_CLOUD_BOOK_ENDPOINT,
   );
+  const [playUseOpeningBook, setPlayUseOpeningBook] = useState<boolean>(
+    initialPrefs.playUseOpeningBook ?? true,
+  );
 
   // 2. 工作区与棋盘主状态
   const [workspace, setWorkspace] = useState<WorkspaceMode>('study');
@@ -99,6 +106,11 @@ export default function App() {
   });
 
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
+  const [accountReturnModal, setAccountReturnModal] = useState<ActiveModalId>(null);
+  const accountOpenedSnapshotRef = useRef<{ signedIn: boolean; canLinkAutoPlay: boolean }>({
+    signedIn: false,
+    canLinkAutoPlay: false,
+  });
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
@@ -368,8 +380,7 @@ export default function App() {
     setCards: opening.setMistakeCards,
     refresh: opening.refreshMistakeCards,
   };
-  matchedOpeningNameRef.current =
-    opening.matchedOpeningNode?.openingName || opening.lastMatchedOpeningInfo?.openingName;
+  matchedOpeningNameRef.current = opening.identifiedOpeningName ?? undefined;
 
   const gameplay = useBoardGameplayController({
     workspace,
@@ -460,6 +471,7 @@ export default function App() {
     refreshLibrary: lib.refreshLibrary,
     hasBoardAnnotations,
     setBoardAnnotations,
+    playUseOpeningBook,
   });
 
   const link = useLinkController({
@@ -479,6 +491,24 @@ export default function App() {
     setStatusMessage,
     setWorkspace,
     setIsAnalyzing: eng.setIsAnalyzing,
+    onLinkGameOver: (outcome, resultLabel) => {
+      if (workspaceRef.current !== 'study') return;
+      if (outcome) {
+        setTerminalDismissed(false);
+        setManualTerminalOutcome(outcome);
+      }
+      if (resultLabel) {
+        sess.setMetadata((prev) => ({ ...prev, result: resultLabel }));
+      }
+    },
+    onClearLinkTerminal: () => {
+      if (workspaceRef.current !== 'study') return;
+      setManualTerminalOutcome(null);
+      setTerminalDismissed(false);
+      sess.setMetadata((prev) =>
+        prev.result === '进行中' ? prev : { ...prev, result: '进行中' },
+      );
+    },
   });
 
   useEffect(() => {
@@ -493,7 +523,7 @@ export default function App() {
   useEffect(() => {
     if (
       link.uiState.active &&
-      link.uiState.mode !== 'auto_play' &&
+      resolveEffectiveStudyAnalysis(link.config, link.uiState.mode) &&
       workspace === 'study' &&
       eng.engineStatus === 'ready'
     ) {
@@ -502,6 +532,8 @@ export default function App() {
   }, [
     link.uiState.active,
     link.uiState.mode,
+    link.config.syncBoard,
+    link.config.syncStudyAnalysis,
     workspace,
     eng.engineStatus,
     eng.setIsAnalyzing,
@@ -536,6 +568,7 @@ export default function App() {
     clockPresetId: sess.clockPresetId,
     cloudBookEnabled,
     cloudBookEndpoint,
+    playUseOpeningBook,
     impactEffect,
     setImpactEffect,
     importBannerMessage,
@@ -555,6 +588,11 @@ export default function App() {
     setExportedPgn,
   });
 
+  const cloudSignedIn = Boolean(cloud.status?.signedIn);
+  const cloudCanLinkAutoPlay = Boolean(
+    cloud.status?.signedIn && cloud.status?.entitlements?.features?.linkAutoPlay === true,
+  );
+
   // 5. 组合动作与衍生视图值
   const handleOpenModal = useCallback(
     (
@@ -564,6 +602,7 @@ export default function App() {
         ioTab?: 'import' | 'export';
         libraryCategory?: string;
         helpTab?: HelpManualTab;
+        returnTo?: ActiveModalId;
       },
     ) => {
       if (id === 'library') {
@@ -575,10 +614,50 @@ export default function App() {
       } else if (id === 'help') {
         setHelpTab(opts?.helpTab ?? 'quickstart');
       }
+      if (id === 'account') {
+        setAccountReturnModal(opts?.returnTo ?? null);
+        accountOpenedSnapshotRef.current = {
+          signedIn: cloudSignedIn,
+          canLinkAutoPlay: cloudCanLinkAutoPlay,
+        };
+      } else {
+        setAccountReturnModal(null);
+      }
       setActiveModal(id);
     },
-    [],
+    [cloudSignedIn, cloudCanLinkAutoPlay],
   );
+
+  useEffect(() => {
+    if (activeModal !== 'account' && accountReturnModal) {
+      setAccountReturnModal(null);
+    }
+  }, [activeModal, accountReturnModal]);
+
+  useEffect(() => {
+    const outcome = shouldReturnAfterAccountLogin({
+      activeModal,
+      returnModal: accountReturnModal,
+      pendingAccountChoice: Boolean(cloud.pendingAccountChoice),
+      wasSignedIn: accountOpenedSnapshotRef.current.signedIn,
+      isSignedIn: cloudSignedIn,
+      wasCanAutoPlay: accountOpenedSnapshotRef.current.canLinkAutoPlay,
+      isCanAutoPlay: cloudCanLinkAutoPlay,
+    });
+    if (!outcome || !accountReturnModal) return;
+    const target = accountReturnModal;
+    setAccountReturnModal(null);
+    setActiveModal(target);
+    setStatusMessage(
+      outcome === 'upgraded' ? '会员已生效，已返回连线窗口' : '登录成功，已返回连线窗口',
+    );
+  }, [
+    activeModal,
+    accountReturnModal,
+    cloud.pendingAccountChoice,
+    cloudSignedIn,
+    cloudCanLinkAutoPlay,
+  ]);
 
   const handleToggleCompareMode = useCallback(() => {
     if (eng.compareMode) {
@@ -777,7 +856,10 @@ export default function App() {
     review,
     cloud,
     appUpdate,
-    onClose: () => setActiveModal(null),
+    onClose: () => {
+      setAccountReturnModal(null);
+      setActiveModal(null);
+    },
     onOpenModal: handleOpenModal,
     onSaveMetadata: sess.setMetadata,
     onTogglePositionSearchMode: setLibraryPositionSearchActive,
@@ -811,6 +893,8 @@ export default function App() {
     useTraditionalChar,
     showBoardCoordinates,
     cloudBookEnabled,
+    playUseOpeningBook,
+    onChangePlayUseOpeningBook: setPlayUseOpeningBook,
     selectedPieceId,
     legalTargets,
     lastMove,

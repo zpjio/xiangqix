@@ -112,6 +112,22 @@ export async function identifyOpening(opts: {
   });
 }
 
+export type BookProbeMoveDto = {
+  uci: string;
+  weight: number;
+  winPermille: number | null;
+  frequencyPct: number;
+};
+
+export async function engineProbeBook(fen: string): Promise<BookProbeMoveDto[]> {
+  if (!inTauri()) return [];
+  try {
+    return await invoke<BookProbeMoveDto[]>("engine_probe_book", { fen });
+  } catch {
+    return [];
+  }
+}
+
 export async function loadXqpackAsset(opts: {
   path: string;
   keyHex: string;
@@ -183,6 +199,10 @@ export type EngineConfigDto = {
   engineName?: string | null;
   protocol?: string;
   detectedProtocol?: string | null;
+  builtinBookName?: string | null;
+  builtinBookEntries?: number;
+  builtinTbReady?: boolean;
+  builtinTbShards?: number;
 };
 
 /** 内置引擎的规范别名（外部引擎优先显示其 UCI/UCCI `id name` 或可执行文件名）。 */

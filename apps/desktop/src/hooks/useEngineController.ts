@@ -90,6 +90,8 @@ export function useEngineController({
   const [engineLabel, setEngineLabel] = useState<string>('象棋X 引擎');
   const [engineFullName, setEngineFullName] = useState<string>('');
   const [engineIsBuiltin, setEngineIsBuiltin] = useState<boolean>(true);
+  const [builtinBookName, setBuiltinBookName] = useState<string | null>(null);
+  const [builtinTbReady, setBuiltinTbReady] = useState<boolean>(false);
   const [enginePath, setEnginePath] = useState<string>(initialPrefs.enginePath);
   const [engineWorkDir, setEngineWorkDir] = useState<string>(initialPrefs.engineWorkDir);
   const [evalFile, setEvalFile] = useState<string>(initialPrefs.evalFile);
@@ -175,6 +177,10 @@ export function useEngineController({
   const refreshEngineLabel = useCallback(async () => {
     try {
       const cfg = await getEngineConfig();
+      if (cfg) {
+        setBuiltinBookName(cfg.builtinBookName ?? null);
+        setBuiltinTbReady(Boolean(cfg.builtinTbReady));
+      }
       if (cfg?.detectedProtocol !== undefined) {
         setEngineDetectedProtocol(cfg.detectedProtocol ?? null);
       }
@@ -222,6 +228,9 @@ export function useEngineController({
         setStatusMessage('引擎可用');
         void refreshEngineLabel();
       } else {
+        if (isTauriRuntime()) {
+          void refreshEngineLabel();
+        }
         setStatusMessage(
           isTauriRuntime()
             ? '未检测到本地引擎 · 请前往设置导入或选择'
@@ -1144,6 +1153,8 @@ export function useEngineController({
     engineLabel,
     engineFullName,
     engineIsBuiltin,
+    builtinBookName,
+    builtinTbReady,
     enginePath,
     engineWorkDir,
     evalFile,

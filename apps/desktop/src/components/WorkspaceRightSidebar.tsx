@@ -98,6 +98,7 @@ export interface WorkspaceRightSidebarProps {
   playHumanCamp: Camp;
   handicap: HandicapType;
   skillTier: EngineSkillTier;
+  playUseOpeningBook: boolean;
   playCustomPosition: { pieces: Piece[]; turn: Camp } | null;
   clockPresetId: ChessClockPresetId;
   clockPaused: boolean;
@@ -127,6 +128,7 @@ export interface WorkspaceRightSidebarProps {
   onClearRetryFeedback?: () => void;
   unmasteredMistakesCount: number;
   matchedOpeningNode: OpeningBookNode | null;
+  identifiedOpeningName?: string | null;
   lastMatchedOpeningInfo: {
     ply: number;
     openingName: string;
@@ -186,6 +188,7 @@ export interface WorkspaceRightSidebarProps {
     clearCustom?: boolean,
   ) => void;
   onChangeSkillTier: (tier: EngineSkillTier) => void;
+  onChangePlayUseOpeningBook: (enabled: boolean) => void;
   onChangeClockPreset: (preset: ChessClockPresetId) => void;
   onToggleClockPaused: () => void;
   onOfferDraw: () => void;
@@ -222,7 +225,6 @@ export interface WorkspaceRightSidebarProps {
   onToggleCurrentFavorite: () => void;
   onSaveCurrentGame: () => void;
   onLoadSampleGame: () => void;
-  onSyncNextExternalMove: () => void;
   onPauseLink: () => void;
   onResumeLink: () => void;
   onDisconnectExternal: () => void;
@@ -333,6 +335,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             playHumanCamp={props.playHumanCamp}
             handicap={props.handicap}
             skillTier={props.skillTier}
+            playUseOpeningBook={props.playUseOpeningBook}
             playCustomPosition={props.playCustomPosition}
             clockPresetId={props.clockPresetId}
             clockPaused={props.clockPaused}
@@ -343,6 +346,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             playActionNotice={props.playActionNotice}
             onStartPlayGame={props.onStartPlayGame}
             onChangeSkillTier={props.onChangeSkillTier}
+            onChangePlayUseOpeningBook={props.onChangePlayUseOpeningBook}
             onChangeClockPreset={props.onChangeClockPreset}
             onToggleClockPaused={props.onToggleClockPaused}
             onOfferDraw={props.onOfferDraw}
@@ -564,7 +568,6 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
               onOpenExportModal={() => props.onOpenModal('fen-pgn', { ioTab: 'export' })}
               onOpenLibraryModal={() => props.onOpenModal('library')}
-              onSyncNextExternalMove={props.onSyncNextExternalMove}
               onPauseLink={props.onPauseLink}
               onResumeLink={props.onResumeLink}
               onOpenLinkModal={() => props.onOpenModal('link')}
@@ -581,7 +584,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 accuracyBlack={props.reviewAccuracy.black}
                 openingNameZh={
                   props.reviewOpeningNameZh ??
-                  props.matchedOpeningNode?.openingName ??
+                  props.identifiedOpeningName ??
                   props.lastMatchedOpeningInfo?.openingName ??
                   null
                 }

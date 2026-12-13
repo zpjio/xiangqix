@@ -91,6 +91,8 @@ pub struct AdvancedConfig {
     pub model_mirror_url: Option<String>,
     pub active_model_id: Option<String>,
     pub export_dataset_opt_in: bool,
+    #[serde(default)]
+    pub auto_continue_new_game: bool,
 }
 
 impl Default for AdvancedConfig {
@@ -99,7 +101,7 @@ impl Default for AdvancedConfig {
             time_control: TimeControl::default(),
             use_cloud_book: true,
             cloud_book_endpoint: None,
-            cloud_timeout_ms: 800,
+            cloud_timeout_ms: 1800,
             book_max_ply: 20,
             book_policy: SelectionPolicy::default(),
             book_score_drop_limit_cp: 40,
@@ -113,8 +115,13 @@ impl Default for AdvancedConfig {
             model_mirror_url: None,
             active_model_id: None,
             export_dataset_opt_in: false,
+            auto_continue_new_game: false,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,6 +133,11 @@ pub struct LinkConfig {
     pub style: StylePreset,
     pub use_opening_book: bool,
     pub recognition: RecognitionMode,
+    #[serde(default = "default_true")]
+    pub sync_board: bool,
+    /// `None` = auto (Observe enables study MultiPV analysis; AutoPlay disables it to avoid dual-engine contention).
+    #[serde(default)]
+    pub sync_study_analysis: Option<bool>,
     pub autoplay_risk_ack: AutoPlayRiskAck,
     pub advanced: AdvancedConfig,
 }
@@ -139,6 +151,8 @@ impl Default for LinkConfig {
             style: StylePreset::Balanced,
             use_opening_book: true,
             recognition: RecognitionMode::Auto,
+            sync_board: true,
+            sync_study_analysis: None,
             autoplay_risk_ack: AutoPlayRiskAck::None,
             advanced: AdvancedConfig::default(),
         }
@@ -228,6 +242,20 @@ impl LinkConfig {
             self.brand = BRAND_ID.to_string();
         }
         self.advanced.cloud_timeout_ms = self.advanced.cloud_timeout_ms.clamp(200, 5000);
+        // Migrate the legacy 800ms timeout (shorter than chessdb.cn's ~950ms TTFB)
+        // and top_k=3 default so existing installs pick up reliable cloud & varied openings.
+        if self.advanced.cloud_timeout_ms == 800 {
+            self.advanced.cloud_timeout_ms = 1800;
+        }
+        if matches!(
+            self.advanced.book_policy,
+            SelectionPolicy::WeightedRandom {
+                top_k: 3,
+                temperature,
+            } if (temperature - 1.0).abs() < 1e-6
+        ) {
+            self.advanced.book_policy = SelectionPolicy::default();
+        }
         self.advanced.book_max_ply = self.advanced.book_max_ply.clamp(0, 60);
         self.advanced.book_score_drop_limit_cp =
             self.advanced.book_score_drop_limit_cp.clamp(0, 300);
@@ -244,9 +272,7 @@ impl LinkConfig {
         self.advanced.debounce_frames = self.advanced.debounce_frames.clamp(1, 10);
         self.advanced.mintime_ms = self.advanced.mintime_ms.clamp(0, 5000);
         self.advanced.animation_wait_ms = self.advanced.animation_wait_ms.clamp(0, 2000);
-        if self.advanced.emergency_hotkey.trim().is_empty() {
-            self.advanced.emergency_hotkey = "CommandOrControl+Alt+P".to_string();
-        }
+        self.advanced.emergency_hotkey = "CommandOrControl+Alt+P".to_string();
     }
 }
 
@@ -308,6 +334,8 @@ mod tests {
         assert_eq!(cfg.advanced.debounce_frames, 1);
         assert_eq!(cfg.advanced.mintime_ms, 80);
         assert_eq!(cfg.advanced.animation_wait_ms, 120);
+        assert!(cfg.sync_board);
+        assert_eq!(cfg.sync_study_analysis, None);
     }
 
     #[test]
@@ -320,6 +348,8 @@ mod tests {
         assert_eq!(cfg.advanced.debounce_frames, 1);
         assert_eq!(cfg.advanced.mintime_ms, 80);
         assert_eq!(cfg.advanced.animation_wait_ms, 120);
+        assert!(cfg.sync_board);
+        assert_eq!(cfg.sync_study_analysis, None);
     }
 
     #[test]
@@ -332,5 +362,31 @@ mod tests {
         assert_eq!(cfg.advanced.debounce_frames, 3);
         assert_eq!(cfg.advanced.mintime_ms, 180);
         assert_eq!(cfg.advanced.animation_wait_ms, 240);
+    }
+
+    #[test]
+    fn validate_migrates_legacy_book_timeout_and_top_k_while_preserving_custom() {
+        let mut legacy = LinkConfig::default();
+        legacy.advanced.cloud_timeout_ms = 800;
+        legacy.advanced.book_policy = SelectionPolicy::WeightedRandom {
+            top_k: 3,
+            temperature: 1.0,
+        };
+        legacy.validate();
+        assert_eq!(legacy.advanced.cloud_timeout_ms, 1800);
+        assert_eq!(
+            legacy.advanced.book_policy,
+            SelectionPolicy::WeightedRandom {
+                top_k: 6,
+                temperature: 1.0,
+            }
+        );
+
+        let mut custom = LinkConfig::default();
+        custom.advanced.cloud_timeout_ms = 1200;
+        custom.advanced.book_policy = SelectionPolicy::Best;
+        custom.validate();
+        assert_eq!(custom.advanced.cloud_timeout_ms, 1200);
+        assert_eq!(custom.advanced.book_policy, SelectionPolicy::Best);
     }
 }

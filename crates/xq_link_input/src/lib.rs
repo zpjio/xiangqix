@@ -196,6 +196,27 @@ pub fn open_input_permission_settings() -> Result<(), InputError> {
     }
 }
 
+/// Keeps the host process responsive in the background (prevents OS timer
+/// coalescing / App Nap while a live link session is tracking an external board).
+pub struct ActivityGuard {
+    #[cfg(target_os = "macos")]
+    _inner: mac::MacActivityGuard,
+}
+
+pub fn acquire_background_activity(reason: &str) -> ActivityGuard {
+    #[cfg(target_os = "macos")]
+    {
+        ActivityGuard {
+            _inner: mac::MacActivityGuard::new(reason),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = reason;
+        ActivityGuard {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

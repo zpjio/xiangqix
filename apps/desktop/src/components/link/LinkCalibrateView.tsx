@@ -16,6 +16,7 @@ export interface LinkCalibrateViewProps {
   selectedProfileId: string | null;
   currentBoardFen: string;
   onRefreshProfiles?: () => Promise<void>;
+  onSynced?: () => void;
   onStatus: (msg: string) => void;
 }
 
@@ -57,13 +58,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   selectedProfileId,
   currentBoardFen,
   onRefreshProfiles,
+  onSynced,
   onStatus,
 }) => {
   const isAutoPlay = uiState.mode === 'auto_play';
-  const needsGuide =
-    Boolean(uiState.resyncPrompt) ||
-    uiState.sessionState === 'syncing' ||
-    uiState.sessionState === 'acquiring';
 
   const [fenInput, setFenInput] = useState(
     uiState.resyncPrompt?.fen ?? uiState.lastFen ?? INITIAL_FEN,
@@ -80,42 +78,55 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     }
   }, [uiState.resyncPrompt?.fen]);
 
+  useEffect(() => {
+    if (uiState.lastOrientation) {
+      setOrient(uiState.lastOrientation);
+    }
+  }, [uiState.lastOrientation]);
+
+  useEffect(() => {
+    if (uiState.ourSide) {
+      setOurSide(uiState.ourSide);
+    }
+  }, [uiState.ourSide]);
+
+  useEffect(() => {
+    setProfileName(selectedProfileId ?? 'default');
+  }, [selectedProfileId]);
+
   const preview = uiState.preview;
   const gridLocked = Boolean(preview?.geometry);
   const piecesReady = Boolean(uiState.diagnostics?.piecesReady);
-  const hasTemplates = Boolean(uiState.diagnostics?.hasTemplates);
   const isAnimating = Boolean(uiState.diagnostics?.isAnimating);
   const followStatus = uiState.diagnostics?.followStatus ?? '';
   const confPct = uiState.confidencePct;
-  const followLabel = (() => {
+  const statusShort = (() => {
+    if (isAnimating || followStatus === 'settling' || followStatus === 'animating') {
+      return '画面变动中';
+    }
     switch (followStatus) {
-      case 'animating':
-      case 'settling':
-        return '走子动画/画面变动中，等待静止后再确认';
       case 'pending':
-        return '已看到候选着法，防抖确认中';
+        return '确认中';
       case 'confirmed':
       case 'verified':
-        return '已确认着法并跟进';
+        return '已跟进';
       case 'unchanged':
-        return piecesReady ? '盘面相对同步点无变化（外部走子后应改变）' : '等待识别';
-      case 'ambiguous':
-        return '着法歧义，暂未确认';
-      case 'unreachable':
-        return '识别局面与当前棋步暂无法衔接，确认稳定后将自动同步';
-      case 'board_jump':
-        return '已自动同步到外部切换后的局面';
-      case 'new_game':
-      case 'new_game_pending':
-        return followStatus === 'new_game'
-          ? '已检测到新开一局并同步'
-          : '疑似新开一局，确认中';
-      case 'resync':
-        return '识别局面与棋步无法衔接，可再点「同步当前画面」';
       case 'synced':
-        return '已同步，等待外部走子';
+        return '监视中';
+      case 'ambiguous':
+        return '着法歧义';
+      case 'unreachable':
+        return '等待同步';
+      case 'board_jump':
+        return '已重同步';
+      case 'new_game':
+        return '新局已同步';
+      case 'new_game_pending':
+        return '确认新局中';
+      case 'resync':
+        return '待同步';
       default:
-        return followStatus ? `跟谱状态：${followStatus}` : '跟谱状态采集中';
+        return '采集中';
     }
   })();
   const gridLines = useMemo(
@@ -129,6 +140,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       const fen = await linkResyncVision(isAutoPlay ? ourSide : undefined, orient);
       setFenInput(fen);
       onStatus('已按外部画面同步；象棋X拆棋会拉齐该局面，之后实时跟谱');
+      onSynced?.();
     } catch (e) {
       onStatus(
         `同步失败：${String(e)}。请等棋子识别就绪且画面静止后再试（无需在象棋X摆盘）`,
@@ -144,6 +156,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       setFenInput(fen);
       await linkResyncFen(fen, isAutoPlay ? ourSide : undefined, orient);
       onStatus(`${label}：已对齐跟踪局面`);
+      onSynced?.();
     } catch (e) {
       onStatus(`同步失败：${String(e)}`);
     } finally {
@@ -182,23 +195,9 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {needsGuide && (
-        <div className="rounded-lg border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 px-3 py-2.5 space-y-1.5">
-          <div className="text-xs font-medium text-[var(--xq-accent-gold)]">
-            {uiState.resyncPrompt ? '局面不同步 — 同步外部画面即可' : '尚未完成同步 — 同步外部画面即可'}
-          </div>
-          {uiState.resyncPrompt?.message && (
-            <p className="text-[0.7rem] xq-text-secondary leading-relaxed">
-              {uiState.resyncPrompt.message}
-            </p>
-          )}
-          <ol className="text-[0.72rem] xq-text-secondary space-y-0.5 list-decimal list-inside leading-relaxed">
-            <li>对照上方预览，确认是外部象棋窗口，朝向选对</li>
-            <li>
-              等「棋子识别」就绪且画面相对静止，点「同步当前画面」（开局或中局均可）
-            </li>
-            <li>象棋X拆棋会自动拉齐；之后实时跟谱，无需在象棋X里追着摆子</li>
-          </ol>
+      {uiState.resyncPrompt && (
+        <div className="rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 px-2.5 py-1.5 text-xs text-[var(--xq-accent-gold)]">
+          局面不同步，等待识别稳定后点下方「同步当前画面」即可
         </div>
       )}
 
@@ -222,7 +221,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                     y1={ln.y1}
                     x2={ln.x2}
                     y2={ln.y2}
-                    stroke="#2dd4bf"
+                    stroke="var(--xq-accent-jade)"
                     strokeWidth={Math.max(1.5, preview.width / 280)}
                     strokeOpacity={0.85}
                   />
@@ -233,74 +232,35 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         ) : (
           <div className="text-xs xq-text-muted text-center space-y-1">
             <Camera className="w-6 h-6 mx-auto opacity-60" />
-            <div>启动连线后，此处将每 2 秒刷新采集画面与定位网格叠加</div>
+            <div>启动连线后显示实时画面预览</div>
           </div>
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[0.72rem]">
-        <div
-          className={`rounded-md border px-2.5 py-1.5 ${
-            gridLocked
-              ? 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10'
-              : 'xq-border bg-[var(--xq-bg-surface)]'
-          }`}
-        >
-          <div className="font-medium xq-text-primary">
-            棋盘网格：{gridLocked ? '已锁定' : '未找到'}
-          </div>
-          <div className="xq-text-muted mt-0.5">只说明位置对了，不等于棋子已识别</div>
-        </div>
-        <div
-          className={`rounded-md border px-2.5 py-1.5 ${
-            piecesReady
-              ? 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10'
-              : 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10'
-          }`}
-        >
-          <div className="font-medium xq-text-primary">
-            棋子识别：
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs xq-text-muted">
+        <span>
+          网格：
+          <span className={gridLocked ? 'text-[var(--xq-accent-jade)]' : ''}>
+            {gridLocked ? '已锁定' : '未找到'}
+          </span>
+        </span>
+        <span>
+          棋子：
+          <span className={piecesReady ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-gold)]'}>
             {piecesReady
-              ? `已就绪${confPct != null ? `（约 ${confPct}%）` : ''}`
-              : hasTemplates
-                ? `模板在，但置信度偏低${confPct != null ? `（${confPct}%）` : ''}`
-                : '未就绪（还不能跟谱）'}
-          </div>
-          <div className="xq-text-muted mt-0.5">
-            {piecesReady
-              ? '可点下方同步；之后外部走子会跟进拆棋'
-              : '等待识别就绪，或外部仍是开局时点同步以建立模板'}
-          </div>
-        </div>
-        <div
-          className={`rounded-md border px-2.5 py-1.5 sm:col-span-2 ${
-            isAnimating || followStatus === 'settling'
-              ? 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10'
-              : followStatus === 'confirmed' || followStatus === 'pending'
-                ? 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10'
-                : 'xq-border bg-[var(--xq-bg-surface)]'
-          }`}
-        >
-          <div className="font-medium xq-text-primary">
-            跟谱：
-            {isAnimating || followStatus === 'settling'
-              ? '等待画面静止'
-              : followStatus === 'pending'
-                ? '确认着法中'
-                : followStatus === 'confirmed'
-                  ? '已跟进'
-                  : followStatus === 'unchanged'
-                    ? '监视中'
-                    : '—'}
-          </div>
-          <div className="xq-text-muted mt-0.5">{followLabel}</div>
-        </div>
+              ? `已就绪${confPct != null ? ` ${confPct}%` : ''}`
+              : '未就绪'}
+          </span>
+        </span>
+        <span>
+          状态：<span className="xq-text-secondary">{statusShort}</span>
+        </span>
       </div>
 
       <div className="space-y-2.5 rounded-lg border xq-border p-3 bg-[var(--xq-bg-surface)]">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="space-y-1 min-w-[8.5rem] flex-1">
-            <span className="text-[0.7rem] xq-text-muted block">棋盘朝向</span>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="space-y-1 min-w-[7.5rem] flex-1">
+            <span className="text-[0.7rem] xq-text-muted block">朝向</span>
             <ThemeSelect<Orientation>
               value={orient}
               options={[
@@ -314,8 +274,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
             />
           </div>
           {isAutoPlay && (
-            <div className="space-y-1 min-w-[7rem] flex-1">
-              <span className="text-[0.7rem] xq-text-muted block">我方执色</span>
+            <div className="space-y-1 min-w-[6rem] flex-1">
+              <span className="text-[0.7rem] xq-text-muted block">我方</span>
               <ThemeSelect<'red' | 'black'>
                 value={ourSide}
                 options={[
@@ -329,38 +289,30 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               />
             </div>
           )}
+          <button
+            type="button"
+            disabled={!uiState.active || busy}
+            onClick={() => void syncFromVision()}
+            className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>同步当前画面</span>
+          </button>
         </div>
 
         <button
           type="button"
-          disabled={!uiState.active || busy}
-          onClick={() => void syncFromVision()}
-          className="w-full px-3 py-2 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>同步当前画面</span>
-        </button>
-
-        <p className="text-[0.68rem] xq-text-muted leading-relaxed">
-          开局或中局均可：按外部窗口识别结果对齐，象棋X拆棋自动跟上，并持续实时跟谱。
-        </p>
-
-        <button
-          type="button"
           onClick={() => setShowAdvanced((v) => !v)}
-          className="flex items-center gap-1 text-[0.7rem] xq-text-muted hover:xq-text-secondary cursor-pointer"
+          className="flex items-center gap-1 text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-secondary)] cursor-pointer"
         >
           <ChevronDown
             className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
           />
-          <span>高级：手动局面码 / 采样模板 / 导出样本</span>
+          <span>高级纠错</span>
         </button>
 
         {showAdvanced && (
-          <div className="space-y-2 pt-1 border-t xq-border">
-            <p className="text-[0.68rem] xq-text-muted leading-relaxed">
-              一般不用；连线请用上方「同步当前画面」。以下仅供专家纠错或首次建模板。
-            </p>
+          <div className="space-y-2 pt-2 border-t xq-border">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[0.7rem] xq-text-muted">局面码（FEN）</span>
               <div className="flex items-center gap-1.5">
@@ -376,7 +328,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                   onClick={() => setFenInput(currentBoardFen)}
                   className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
                 >
-                  象棋X盘面
+                  当前盘面
                 </button>
               </div>
             </div>
@@ -384,11 +336,11 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               type="text"
               value={fenInput}
               onChange={(e) => setFenInput(e.target.value)}
-              placeholder="局面码 FEN"
+              placeholder="FEN"
               className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs font-mono-tabular xq-text-primary focus:outline-none"
             />
             <label className="space-y-1 block">
-              <span className="text-[0.7rem] xq-text-muted block">模板方案名</span>
+              <span className="text-[0.7rem] xq-text-muted block">方案名</span>
               <input
                 type="text"
                 list="xq-link-profiles"
@@ -407,28 +359,28 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                 type="button"
                 disabled={!uiState.active || busy}
                 onClick={() => void syncWithFen(fenInput.trim(), '已按手动局面码同步')}
-                className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>同步此局面码</span>
+                <span>按 FEN 同步</span>
               </button>
               <button
                 type="button"
                 disabled={!uiState.active || busy}
                 onClick={() => void sampleTemplates(fenInput)}
-                className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 <Crosshair className="w-3.5 h-3.5" />
-                <span>用此局面采样模板</span>
+                <span>采样模板</span>
               </button>
               <button
                 type="button"
                 disabled={!uiState.active || busy}
                 onClick={() => void doExportDataset()}
-                className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 <Database className="w-3.5 h-3.5" />
-                <span>导出标注样本</span>
+                <span>导出样本</span>
               </button>
             </div>
           </div>

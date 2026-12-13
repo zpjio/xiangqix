@@ -5,7 +5,7 @@ use xq_link_vision::detector::{Detection, DetectorOutput, MockDetector};
 use xq_link_vision::fusion::{HybridRecognizer, RecognitionStrategy, RecognizerUsed};
 use xq_link_vision::geometry::{BoardGeometry, Orientation};
 use xq_link_vision::image::RgbaFrame;
-use xq_link_vision::locate::BoardLocator;
+use xq_link_vision::locate::{BoardLocator, RoiTracker};
 use xq_link_vision::template::{CellClass, TemplateBank, TemplateClassifier};
 use xq_rules::{Color, Move, PieceKind, Position, Square, FILES, RANKS};
 
@@ -537,5 +537,258 @@ fn python_generated_synthetic_fixtures_locate_and_decode_3ply() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn roi_tracker_fast_verify_and_relocate_on_shift() {
+    let pos = Position::start();
+    let f1 = render_board(
+        &pos,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        960,
+        820,
+        140.0,
+        80.0,
+        62.0,
+        62.0,
+        0,
+    );
+    let mut tracker = RoiTracker::default();
+    let res1 = tracker.update(&f1).expect("initial locate");
+    let res2 = tracker.update(&f1).expect("fast verify locate");
+    assert!(
+        (res1.geometry.h_img_from_board.0[0][2] - res2.geometry.h_img_from_board.0[0][2]).abs()
+            < 1e-6,
+        "fast verify should keep geometry steady"
+    );
+
+    // Shift board by 28px horizontally/vertically (still inside padded ROI).
+    let f_shifted = render_board(
+        &pos,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        960,
+        820,
+        168.0,
+        108.0,
+        62.0,
+        62.0,
+        0,
+    );
+    let res3 = tracker.update(&f_shifted).expect("relocate after shift");
+    let c = res3.geometry.grid_corners();
+    let err = ((c[0].0 - 168.0).powi(2) + (c[0].1 - 108.0).powi(2)).sqrt();
+    assert!(
+        err <= 3.0,
+        "expected shifted corner near (168,108), got {:?}, err={err:.2}",
+        c[0]
+    );
+}
+
+#[test]
+fn warm_wood_origin_marker_and_selection_glow_do_not_spawn_phantom_pieces() {
+    use xq_link_vision::template::ChromaStats;
+
+    // Backwards-compatibility: legacy v1 ChromaStats JSON without outer_* fields must deserialize.
+    let legacy_json =
+        r#"{"red_ratio":0.1,"ink_ratio":0.2,"mean_sat":0.3,"mean_val":0.6,"contrast_std":0.1}"#;
+    let legacy_stats: ChromaStats =
+        serde_json::from_str(legacy_json).expect("deserialize v1 ChromaStats");
+    assert_eq!(legacy_stats.outer_mean_val, None);
+
+    // Warm wood board (H ≈ 32°) with crimson Red discs and charcoal Black discs (white glyphs),
+    // matching web clients where warm wood overlaps naive red-hue cutoffs.
+    const WARM_WOOD_THEME: Theme = Theme {
+        bg: [242, 240, 236],
+        board: [218, 176, 130], // H ≈ 32°, S ≈ 0.40
+        line: [120, 86, 52],
+        disc: [158, 36, 32], // overridden below per color in helper
+        disc_rim: [232, 200, 170],
+        red_ink: [246, 226, 214],
+        black_ink: [236, 236, 238],
+    };
+
+    let render_two_tone =
+        |pos: &Position, origin_markers: &[(u8, u8)], glow_sq: Option<(u8, u8)>| -> RgbaFrame {
+            let (w, h, x0, y0, dx, dy) = (720u32, 700u32, 120.0, 80.0, 60.0, 60.0);
+            let mut frame = render_board(
+                pos,
+                Orientation::RedBottom,
+                WARM_WOOD_THEME,
+                w,
+                h,
+                x0,
+                y0,
+                dx,
+                dy,
+                0,
+            );
+            let geom = BoardGeometry::from_affine(x0, y0, dx, dy);
+            let r_disc = (dx * 0.42).round() as i32;
+
+            // Re-paint pieces with distinct Red crimson vs Black charcoal discs + white glyphs
+            for rank in 0..RANKS {
+                for file in 0..FILES {
+                    let sq = Square::new(file, rank).unwrap();
+                    let Some(piece) = pos.get(sq) else {
+                        continue;
+                    };
+                    let (cx, cy) = geom.square_to_image(sq, Orientation::RedBottom).unwrap();
+                    let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+                    let disc_col = match piece.color {
+                        Color::Red => [158, 34, 30],
+                        Color::Black => [46, 46, 50],
+                    };
+                    if glow_sq == Some((file, rank)) {
+                        stroke_circle(&mut frame.data, w, h, icx, icy, r_disc + 2, [252, 252, 252]);
+                    }
+                    fill_circle(&mut frame.data, w, h, icx, icy, r_disc, disc_col);
+                    stroke_circle(&mut frame.data, w, h, icx, icy, r_disc - 1, [226, 216, 206]);
+                    draw_piece_glyph(
+                        &mut frame.data,
+                        w,
+                        h,
+                        icx,
+                        icy,
+                        r_disc,
+                        piece.kind,
+                        [244, 240, 236],
+                    );
+                }
+            }
+
+            // Paint hollow white circle + center dot on empty origin squares
+            for &(mf, mr) in origin_markers {
+                let sq = Square::new(mf, mr).unwrap();
+                let (cx, cy) = geom.square_to_image(sq, Orientation::RedBottom).unwrap();
+                let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+                let r_marker = (dx * 0.16).round() as i32;
+                stroke_circle(&mut frame.data, w, h, icx, icy, r_marker, [248, 248, 248]);
+                fill_circle(&mut frame.data, w, h, icx, icy, 2, [248, 248, 248]);
+            }
+            frame
+        };
+
+    let start = Position::start();
+    let start_frame = render_two_tone(&start, &[], None);
+    let loc = BoardLocator::locate(&start_frame).expect("locate warm wood start board");
+    let bank = TemplateBank::sample_from_start_position(&start_frame, &loc.geometry)
+        .expect("bootstrap warm wood template bank");
+    assert_eq!(bank.orientation, Orientation::RedBottom);
+
+    // Move b0->c2 (leaving b0 empty with white origin marker) and c6->c5 (leaving c6 empty with
+    // marker, plus selection glow on a Black piece b9->b7 or c6->c5). Also check c4 vacated.
+    let mut mid = Position::start();
+    for uci in ["b0c2", "c6c5", "b2b4", "c5c4"] {
+        mid.apply(Move::from_uci(uci).unwrap()).unwrap();
+    }
+    let test_frame = render_two_tone(&mid, &[(1, 0), (2, 4)], Some((1, 9)));
+    let (cells, _) =
+        TemplateClassifier::classify(&test_frame, &loc.geometry, Orientation::RedBottom, &bank);
+
+    let mut wrong = Vec::new();
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).unwrap();
+            let expected = CellClass::from_piece(mid.get(sq));
+            let (got, conf) = cells[rank as usize][file as usize].argmax();
+            if got != expected {
+                wrong.push((file, rank, expected, got, conf));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "expected 90/90 accuracy with origin markers & glow on warm wood, mismatches: {wrong:?}"
+    );
+}
+
+#[test]
+fn roi_tracker_periodic_refine_does_not_jump_grid() {
+    let endgame = Position::from_fen(
+        "2b1kar2/4a4/2n1b4/p1C1p1N1C/6r1P/2P1P4/PR7/4B3B/4Ar3/c1NAK4 w - - 13 37",
+    )
+    .unwrap();
+    let (w, h, x0, y0, dx, dy) = (1100u32, 960u32, 260.0, 180.0, 64.0, 64.0);
+    let mut frame = render_board(
+        &endgame,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        w,
+        h,
+        x0,
+        y0,
+        dx,
+        dy,
+        0,
+    );
+
+    // Paint strong outer double-border lines 1 cell outside the playable grid plus
+    // UI sidebar panel lines so an unanchored comb search could be tempted to shift.
+    let bx0 = (x0 - dx).round() as i32;
+    let by0 = (y0 - dy).round() as i32;
+    let bx1 = (x0 + 9.0 * dx).round() as i32;
+    let by1 = (y0 + 10.0 * dy).round() as i32;
+    draw_thick_line(
+        &mut frame.data,
+        w,
+        h,
+        bx0,
+        by0,
+        bx1,
+        by0,
+        1,
+        LIGHT_THEME.line,
+    );
+    draw_thick_line(
+        &mut frame.data,
+        w,
+        h,
+        bx0,
+        by1,
+        bx1,
+        by1,
+        1,
+        LIGHT_THEME.line,
+    );
+    draw_thick_line(
+        &mut frame.data,
+        w,
+        h,
+        bx0,
+        by0,
+        bx0,
+        by1,
+        1,
+        LIGHT_THEME.line,
+    );
+    draw_thick_line(
+        &mut frame.data,
+        w,
+        h,
+        bx1,
+        by0,
+        bx1,
+        by1,
+        1,
+        LIGHT_THEME.line,
+    );
+
+    let mut tracker = RoiTracker::default();
+    for frame_idx in 1..=35 {
+        let loc = tracker.update(&frame).expect("roi tracker locked");
+        let got_x0 = loc.geometry.h_img_from_board.0[0][2];
+        let got_y0 = loc.geometry.h_img_from_board.0[1][2];
+        let got_dx = loc.geometry.cell_pitch_x;
+        let got_dy = loc.geometry.cell_pitch_y;
+        assert!(
+            (got_x0 - x0).abs() <= 3.0
+                && (got_y0 - y0).abs() <= 3.0
+                && (got_dx - dx).abs() <= 3.0
+                && (got_dy - dy).abs() <= 3.0,
+            "frame {frame_idx} drifted: got ({got_x0:.2}, {got_y0:.2}, {got_dx:.2}, {got_dy:.2}) expected ({x0:.2}, {y0:.2}, {dx:.2}, {dy:.2})"
+        );
     }
 }

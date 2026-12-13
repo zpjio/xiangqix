@@ -2,9 +2,9 @@ use xq_link_vision::{Observation, Orientation};
 use xq_rules::{adjudicate_history, Color, Move, Position};
 
 use crate::decode::{
-    best_fit_one_ply, count_matching_cells, decode_observation, infer_our_side,
-    is_likely_start_position, is_start_board_fen, matches_position_argmax, DecodeConfig,
-    DecodeOutcome,
+    best_fit_occluded_mate, best_fit_one_ply, count_matching_cells, decode_observation,
+    infer_our_side, is_likely_start_position, is_start_board_fen, matches_occluded_mate_move,
+    matches_position_argmax, DecodeConfig, DecodeOutcome,
 };
 use crate::event::GameRecordDraft;
 
@@ -23,8 +23,17 @@ pub struct VerifyState {
     pub expected_mv: Move,
     pub expected_pos: Position,
     pub started_ms: u64,
-    pub retried: bool,
+    pub expected_act_delay_ms: u64,
+    pub click_done_ms: Option<u64>,
+    pub retry_count: u8,
+    /// After the verify timer expires we allow a short "grace frame" window so
+    /// a slow recognition pipeline (observed ~2s/frame, 1-3 fps) can still
+    /// deliver the landing board before we declare a false "回验超时" pause.
+    /// Unlike retry clicks, this does NOT click again and does NOT reset the timer.
+    pub grace_until_ms: Option<u64>,
 }
+
+const MAX_VERIFY_RETRIES: u8 = 2;
 
 #[derive(Clone, Debug)]
 struct PendingCandidate {
@@ -66,6 +75,15 @@ pub enum TrackerAction {
         by_us: bool,
         confidence: f32,
     },
+    /// The previous confirmed move caught a piece mid-slide (e.g. a long rook/cannon
+    /// move with `debounce_frames = 1`), and the very next frame shows the same piece
+    /// landed further along a legal move from the pre-move position.
+    LastMoveRevised {
+        to_ply: usize,
+        step: ConfirmedStep,
+        pos: Position,
+        confidence: f32,
+    },
     UndoDetected {
         to_ply: usize,
         pos: Position,
@@ -78,6 +96,14 @@ pub enum TrackerAction {
     /// External window jumped to another live position (other match / seek board)
     /// that cannot be reached by legal play from `confirmed`.
     ForeignBoardDetected {
+        pos: Position,
+        our_side: Color,
+        prev_game: GameRecordDraft,
+    },
+    /// The board stayed unreachable from `confirmed` for too long (dropped frames,
+    /// a manual move on the client, or a mis-click). Resync to the observed board
+    /// so the session stops replaying a stale decision forever.
+    UnreachableResync {
         pos: Position,
         our_side: Color,
         prev_game: GameRecordDraft,
@@ -99,6 +125,7 @@ pub enum TrackerAction {
         reason: String,
     },
     GameEnded {
+        steps: Vec<ConfirmedStep>,
         result: String,
         reason: String,
         game: GameRecordDraft,
@@ -111,6 +138,10 @@ pub struct GameTracker {
     pub mintime_ms: u64,
     pub animation_wait_ms: u64,
     pub verify_timeout_ms: u64,
+    /// Extra one-frame window after `verify_timeout_ms` before declaring a
+    /// verify failure. Sized to cover the observed ~2000ms p95 recognition
+    /// latency (1-3 fps on weak machines).
+    pub verify_grace_ms: u64,
     pub synced: bool,
     pub start_pos: Position,
     pub confirmed: Position,
@@ -123,8 +154,18 @@ pub struct GameTracker {
     sustained_start: Option<SustainedCandidate>,
     sustained_unreachable: Option<SustainedCandidate>,
     settle_until_ms: Option<u64>,
+    /// First time the normal follow path saw a board that cannot be reached from
+    /// `confirmed`. Sustained for `UNREACHABLE_RESYNC_MS` → force a resync.
+    unreachable_since_ms: Option<u64>,
+    /// Consecutive-frame stability guard for `note_sustained_unreachable` so a
+    /// single mid-animation frame right at the timeout boundary cannot wipe history.
+    unreachable_candidate: Option<(String, u32)>,
     pub verifying: Option<VerifyState>,
 }
+
+/// Bounded window for a stuck board before forcing a resync. Must be shorter
+/// than the session's verify-catchup deadline so the resync wins over a pause.
+pub(crate) const UNREACHABLE_RESYNC_MS: u64 = 8_000;
 
 impl GameTracker {
     pub fn new(debounce_frames: u32, mintime_ms: u64) -> Self {
@@ -133,7 +174,12 @@ impl GameTracker {
             debounce_frames: debounce_frames.max(1),
             mintime_ms,
             animation_wait_ms: 240,
-            verify_timeout_ms: 1500,
+            // Recognition can be slow on weak machines (observed latency_p95
+            // ~2000ms at 1fps). A 1500ms window expired before the first
+            // post-move frame even arrived, turning real moves into false
+            // "回验超时" pauses. Leave room for at least two frames.
+            verify_timeout_ms: 4000,
+            verify_grace_ms: 2500,
             synced: false,
             start_pos: Position::start(),
             confirmed: Position::start(),
@@ -145,6 +191,8 @@ impl GameTracker {
             sustained_start: None,
             sustained_unreachable: None,
             settle_until_ms: None,
+            unreachable_since_ms: None,
+            unreachable_candidate: None,
             verifying: None,
         }
     }
@@ -158,6 +206,7 @@ impl GameTracker {
         self.sustained_start = None;
         self.sustained_unreachable = None;
         self.settle_until_ms = None;
+        self.clear_unreachable_tracking();
         self.verifying = None;
         self.last_follow_status = "idle";
     }
@@ -173,20 +222,79 @@ impl GameTracker {
         self.sustained_start = None;
         self.sustained_unreachable = None;
         self.settle_until_ms = None;
+        self.clear_unreachable_tracking();
         self.verifying = None;
         self.last_follow_status = "synced";
     }
 
-    pub fn start_verify(&mut self, mv: Move, now_ms: u64) -> Result<(), String> {
+    /// Keep `start_pos` and `confirmed` side-to-move aligned when a resynced
+    /// board's STM is adjusted immediately after `force_resync`.
+    pub fn set_resynced_side_to_move(&mut self, stm: Color) {
+        self.confirmed.side_to_move = stm;
+        if self.history.is_empty() {
+            self.start_pos.side_to_move = stm;
+        }
+    }
+
+    fn clear_unreachable_tracking(&mut self) {
+        self.unreachable_since_ms = None;
+        self.unreachable_candidate = None;
+    }
+
+    /// True while the observe path has been stuck on an unreachable board long
+    /// enough that a forced resync is imminent.
+    pub fn unreachable_resync_pending(&self, now_ms: u64) -> bool {
+        self.unreachable_since_ms
+            .is_some_and(|since| now_ms.saturating_sub(since) >= UNREACHABLE_RESYNC_MS / 2)
+    }
+
+    pub fn start_verify(
+        &mut self,
+        mv: Move,
+        now_ms: u64,
+        expected_act_delay_ms: u64,
+    ) -> Result<(), String> {
         let mut expected = self.confirmed.clone();
         expected.apply(mv)?;
+        self.pending = None;
+        self.sustained_start = None;
+        self.sustained_unreachable = None;
+        self.clear_unreachable_tracking();
         self.verifying = Some(VerifyState {
             expected_mv: mv,
             expected_pos: expected,
             started_ms: now_ms,
-            retried: false,
+            expected_act_delay_ms,
+            click_done_ms: None,
+            retry_count: 0,
+            grace_until_ms: None,
         });
         Ok(())
+    }
+
+    pub fn on_action_completed(&mut self, now_ms: u64) {
+        if let Some(ver) = &mut self.verifying {
+            ver.click_done_ms = Some(now_ms);
+            // Any grace window that fired before `ActuatorEvent::Completed` (e.g. due to
+            // slow macOS Space activation or pointer motion) must not strip the initial
+            // post-click verify window of its own grace frame. After a retry click
+            // (`retry_count > 0`), keep `grace_until_ms = Some(now_ms)` so a still-stuck
+            // retry fails directly without a fresh grace window.
+            if ver.retry_count == 0 {
+                ver.grace_until_ms = None;
+            }
+            self.settle_until_ms = None;
+        }
+    }
+
+    pub fn on_action_retried(&mut self, now_ms: u64) {
+        if let Some(ver) = &mut self.verifying {
+            if ver.click_done_ms.is_none() {
+                let min_end = now_ms.saturating_add(500);
+                let needed_delay = min_end.saturating_sub(ver.started_ms);
+                ver.expected_act_delay_ms = ver.expected_act_delay_ms.max(needed_delay);
+            }
+        }
     }
 
     pub fn draft_record(&self, result: &str) -> GameRecordDraft {
@@ -205,23 +313,6 @@ impl GameTracker {
         if obs.quality.is_exposed_bad {
             self.last_follow_status = "exposed_bad";
             return TrackerAction::None;
-        }
-        // Observe follow: ignore pixel-motion / highlight fade entirely. External
-        // clients keep animating for seconds; gating on is_animating made every ply
-        // wait for chrome to finish (or until a 2-ply catch-up). Mid-flight boards
-        // still fail decode as Ambiguous/Unreachable; landed pieces confirm via
-        // soft 1-ply. AutoPlay verify alone still requires a calm frame.
-        if obs.quality.is_animating && self.verifying.is_some() {
-            self.settle_until_ms = Some(now_ms.saturating_add(self.animation_wait_ms.max(80)));
-            self.last_follow_status = "animating";
-            return TrackerAction::None;
-        }
-        if let Some(until) = self.settle_until_ms {
-            if now_ms < until && self.verifying.is_some() && obs.mean_confidence < 0.70 {
-                self.last_follow_status = "settling";
-                return TrackerAction::None;
-            }
-            self.settle_until_ms = None;
         }
 
         // Initial sync path
@@ -251,15 +342,54 @@ impl GameTracker {
             return TrackerAction::None;
         }
 
-        // Post-action verification path
+        // Post-action verification path: check if the landed board already matches
+        // *before* gating on `is_animating` so capture/check highlights don't
+        // block an already-landed move.
         if let Some(mut ver) = self.verifying.clone() {
-            if matches_position_argmax(&ver.expected_pos, obs)
+            // If we haven't clicked yet (`click_done_ms.is_none()`) and the opponent's
+            // last confirmed move actually caught a piece mid-slide, revise that move
+            // before our stale decision clicks on the board.
+            if ver.click_done_ms.is_none() && self.history.last().is_some_and(|m| !m.by_us) {
+                if let Some(revised) = self.try_revise_last_move(obs, now_ms) {
+                    return revised;
+                }
+            }
+
+            // Many web clients answer instantly after our move. By the time a
+            // (slow, ~2s) recognition frame arrives the board already shows TWO
+            // plies — our move AND the opponent's reply. Accept that as a
+            // successful verify: the first decoded move must still be exactly
+            // the one we played, and any follow-up must be a legal opponent
+            // reply. Otherwise `expected_pos` (our move only) never matches and
+            // every real move is misreported as "回验超时".
+            let decoded = decode_observation(&self.confirmed, obs, &self.decode_cfg);
+            let two_ply_ok = match &decoded {
+                DecodeOutcome::Moves { moves, .. }
+                    if moves.len() == 2 && moves[0] == ver.expected_mv =>
+                {
+                    // Guard: the reply must actually be legal from expected_pos.
+                    let mut p = ver.expected_pos.clone();
+                    p.apply(moves[1]).is_ok()
+                }
+                _ => false,
+            };
+            let one_ply_ok = matches_position_argmax(&ver.expected_pos, obs)
                 || matches!(
-                    decode_observation(&self.confirmed, obs, &self.decode_cfg),
-                    DecodeOutcome::Moves { ref moves, .. } if moves == &[ver.expected_mv]
-                )
-            {
+                    &decoded,
+                    DecodeOutcome::Moves { moves, .. } if moves.as_slice() == [ver.expected_mv]
+                );
+            let occluded_mate_ok = matches_occluded_mate_move(
+                &self.confirmed,
+                ver.expected_mv,
+                &ver.expected_pos,
+                obs,
+                0.45,
+            );
+
+            if one_ply_ok || two_ply_ok || occluded_mate_ok {
                 self.verifying = None;
+                self.settle_until_ms = None;
+                self.clear_unreachable_tracking();
                 let wxf = self
                     .confirmed
                     .format_wxf(ver.expected_mv)
@@ -273,6 +403,17 @@ impl GameTracker {
                     by_us: true,
                     confidence: obs.mean_confidence,
                 });
+                let step = ConfirmedStep {
+                    mv: ver.expected_mv,
+                    wxf: wxf.clone(),
+                    fen: self.confirmed.to_fen(),
+                    by_us: true,
+                    ply: self.history.len() as u32,
+                };
+                if let Some(ended) = self.check_game_ended(&[step]) {
+                    self.last_follow_status = "confirmed";
+                    return ended;
+                }
                 self.last_follow_status = "verified";
                 return TrackerAction::VerifySucceeded {
                     mv: ver.expected_mv,
@@ -282,14 +423,75 @@ impl GameTracker {
                 };
             }
 
-            if now_ms.saturating_sub(ver.started_ms) >= self.verify_timeout_ms {
-                let piece_still_at_origin = obs.cells[ver.expected_mv.from.rank as usize]
+            let verify_origin_ms = ver
+                .click_done_ms
+                .unwrap_or_else(|| ver.started_ms.saturating_add(ver.expected_act_delay_ms));
+            let verify_timed_out =
+                now_ms.saturating_sub(verify_origin_ms) >= self.verify_timeout_ms;
+
+            // Defer briefly on board animation/settle while within the verify timeout,
+            // but never let continuous ambient animation stall verification indefinitely.
+            if !verify_timed_out {
+                if obs.quality.is_animating {
+                    self.settle_until_ms =
+                        Some(now_ms.saturating_add(self.animation_wait_ms.max(80)));
+                    self.last_follow_status = "animating";
+                    return TrackerAction::None;
+                }
+                if let Some(until) = self.settle_until_ms {
+                    if now_ms < until && obs.mean_confidence < 0.70 {
+                        self.last_follow_status = "settling";
+                        return TrackerAction::None;
+                    }
+                    self.settle_until_ms = None;
+                }
+            }
+
+            if verify_timed_out {
+                // Explicit grace frame: when the timer first expires, don't
+                // fail immediately. Give the slow capture pipeline one more
+                // frame window to deliver the landed board. This absorbs the
+                // common "frame arrives just after the deadline" case without
+                // clicking again or resetting the timer (which previously
+                // stretched failures to ~6s).
+                match ver.grace_until_ms {
+                    None => {
+                        ver.grace_until_ms = Some(now_ms.saturating_add(self.verify_grace_ms));
+                        self.verifying = Some(ver.clone());
+                        self.last_follow_status = "verify_grace";
+                        return TrackerAction::None;
+                    }
+                    Some(until) if now_ms < until => {
+                        self.last_follow_status = "verify_grace";
+                        return TrackerAction::None;
+                    }
+                    Some(_) => {}
+                }
+
+                // Genuine failure (grace exhausted). Allow up to MAX_VERIFY_RETRIES
+                // re-clicks when the piece has not moved to its destination (including
+                // when selection glow partially depressed the origin probability).
+                let origin_piece = self.confirmed.get(ver.expected_mv.from);
+                let origin_prob = obs.cells[ver.expected_mv.from.rank as usize]
                     [ver.expected_mv.from.file as usize]
-                    .prob(self.confirmed.get(ver.expected_mv.from))
-                    > 0.45;
-                if !ver.retried && piece_still_at_origin {
-                    ver.retried = true;
+                    .prob(origin_piece);
+                let origin_empty_prob = obs.cells[ver.expected_mv.from.rank as usize]
+                    [ver.expected_mv.from.file as usize]
+                    .prob(None);
+                let dest_has_mover = obs.cells[ver.expected_mv.to.rank as usize]
+                    [ver.expected_mv.to.file as usize]
+                    .prob(origin_piece)
+                    > 0.30;
+                let piece_still_at_origin =
+                    origin_prob > 0.45 || (!dest_has_mover && origin_empty_prob < 0.70);
+                if ver.retry_count < MAX_VERIFY_RETRIES && piece_still_at_origin {
+                    ver.retry_count = ver.retry_count.saturating_add(1);
                     ver.started_ms = now_ms;
+                    ver.expected_act_delay_ms = 1_500;
+                    ver.click_done_ms = None;
+                    // Last resort: no fresh grace window after a retry click,
+                    // so a still-stuck retry times out directly.
+                    ver.grace_until_ms = Some(now_ms);
                     self.verifying = Some(ver.clone());
                     self.last_follow_status = "verify_retry";
                     return TrackerAction::VerifyRetryClick {
@@ -305,6 +507,7 @@ impl GameTracker {
             self.last_follow_status = "verifying";
             return TrackerAction::None;
         }
+        self.settle_until_ms = None;
 
         // External "新开一局" must beat cell-fit: mid→start often has a legal 1-ply
         // that improves fit (e.g. retracting a cannon) and must not confirm as a move.
@@ -319,11 +522,18 @@ impl GameTracker {
             return self.note_sustained_new_game(obs, now_ms);
         }
 
-        // Primary Observe follow: confirm 1-ply by cell fit before NLL decode.
-        // NLL Ambiguous was the dominant real-world failure (sessions logged as
-        // exclusive 2-ply batches ≈ multi-second lag until the opponent moved).
-        if self.verifying.is_none() && obs.mean_confidence >= 0.62 {
-            if let Some((mv, resulting, _fit)) = best_fit_one_ply(&self.confirmed, obs) {
+        let unchanged_argmax = matches_position_argmax(&self.confirmed, obs);
+
+        // Primary Observe follow: confirm 1-ply by cell fit before NLL decode,
+        // with an occluded-mate fallback when an endgame popup covers unrelated squares.
+        if !unchanged_argmax && self.verifying.is_none() && obs.mean_confidence >= 0.45 {
+            let one_ply = if obs.mean_confidence >= 0.62 && obs.drifted_cells < 8 {
+                best_fit_one_ply(&self.confirmed, obs).map(|(mv, resulting, _)| (mv, resulting))
+            } else {
+                None
+            };
+            let matched = one_ply.or_else(|| best_fit_occluded_mate(&self.confirmed, obs));
+            if let Some((mv, resulting)) = matched {
                 let same = self
                     .pending
                     .as_ref()
@@ -354,10 +564,22 @@ impl GameTracker {
                 self.last_follow_status = "fit_pending";
                 return TrackerAction::None;
             }
+            if obs.drifted_cells < 8 {
+                if let Some(revised) = self.try_revise_last_move(obs, now_ms) {
+                    return revised;
+                }
+            }
         }
 
         // Normal legal-transition decode
-        match decode_observation(&self.confirmed, obs, &self.decode_cfg) {
+        let decoded = decode_observation(&self.confirmed, obs, &self.decode_cfg);
+        if matches!(
+            decoded,
+            DecodeOutcome::Unchanged | DecodeOutcome::Moves { .. }
+        ) {
+            self.clear_unreachable_tracking();
+        }
+        match decoded {
             DecodeOutcome::Unchanged => {
                 // Keep a fitting 1-ply pending across brief "looks like old board" flicker.
                 if let Some(p) = &self.pending {
@@ -403,8 +625,16 @@ impl GameTracker {
                         }
                     }
                 }
+                if let Some(action) = self.note_sustained_unreachable(obs, now_ms) {
+                    return action;
+                }
                 self.sustained_start = None;
-                self.last_follow_status = "ambiguous";
+                self.last_follow_status = if obs.low_conf_cells(0.60) >= 6 || obs.drifted_cells >= 8
+                {
+                    "occluded"
+                } else {
+                    "ambiguous"
+                };
                 TrackerAction::None
             }
             DecodeOutcome::Moves {
@@ -441,11 +671,7 @@ impl GameTracker {
                             if is_start_board_fen(&ax.to_fen()) {
                                 return self.note_sustained_new_game(obs, now_ms);
                             }
-                            if !is_start_board_fen(&ax.to_fen()) {
-                                return self.note_sustained_foreign(obs, now_ms, ax);
-                            }
-                            self.last_follow_status = "weak_multiply";
-                            return TrackerAction::None;
+                            return self.note_sustained_foreign(obs, now_ms, ax);
                         }
                     } else if mv_fit < 88 {
                         self.pending = None;
@@ -511,26 +737,27 @@ impl GameTracker {
                         return TrackerAction::None;
                     }
                 }
-                if mean_conf >= 0.62 {
-                    if let Some((mv, resulting, fit)) = best_fit_one_ply(&self.confirmed, obs) {
-                        if fit >= 82 {
-                            return self.confirm_pending_moves(
-                                PendingCandidate {
-                                    moves: vec![mv],
-                                    resulting,
-                                    first_seen_ms: now_ms,
-                                    streak: 1,
-                                    worst_prob: 1.0,
-                                },
-                                obs,
-                                now_ms,
-                            );
-                        }
-                    }
-                }
                 self.pending = None;
 
-                // 1) External client reset to a new game (start array) — before undo.
+                // 1) Exact partial takeback against history (`undo_idx > 0`, not the start array)
+                //    must beat `is_likely_start_position`, because ply 1–3 boards still match
+                //    >= 84/90 cells of the starting array.
+                if let Some((undo_idx, pos)) = self.match_history_undo(obs) {
+                    if undo_idx > 0 && !is_start_board_fen(&pos.to_fen()) {
+                        self.history.truncate(undo_idx);
+                        self.confirmed = pos.clone();
+                        self.sustained_start = None;
+                        self.sustained_unreachable = None;
+                        self.clear_unreachable_tracking();
+                        self.last_follow_status = "undo";
+                        return TrackerAction::UndoDetected {
+                            to_ply: undo_idx,
+                            pos,
+                        };
+                    }
+                }
+
+                // 2) External client reset to a new game (start array) — before ply-0 undo.
                 // Full rewind to the start array looks like undo-to-ply-0, but after a
                 // finished game the client "新开一局" must auto-switch (and mid-game
                 // vision resync clears history, so undo would not fire anyway).
@@ -543,12 +770,13 @@ impl GameTracker {
                     return self.note_sustained_new_game(obs, now_ms);
                 }
 
-                // 2) Check takeback / undo against history (partial rewind, not full reset)
+                // 3) Check takeback / undo against history (fallback when already on start)
                 if let Some((undo_idx, pos)) = self.match_history_undo(obs) {
                     self.history.truncate(undo_idx);
                     self.confirmed = pos.clone();
                     self.sustained_start = None;
                     self.sustained_unreachable = None;
+                    self.clear_unreachable_tracking();
                     self.last_follow_status = "undo";
                     return TrackerAction::UndoDetected {
                         to_ply: undo_idx,
@@ -556,7 +784,7 @@ impl GameTracker {
                     };
                 }
 
-                // 3) Sustained foreign board (other match / seek) → auto jump.
+                // 4) Sustained foreign board (other match / seek) → auto jump.
                 // Require a longer sustain so fast multi-ply catch-up gaps do not wipe
                 // the local tree; true table switches still resolve within ~1–1.5s.
                 if let Some(pos) = argmax_pos {
@@ -564,10 +792,69 @@ impl GameTracker {
                         return self.note_sustained_foreign(obs, now_ms, pos);
                     }
                 }
-                self.last_follow_status = "unreachable";
+                if let Some(action) = self.note_sustained_unreachable(obs, now_ms) {
+                    return action;
+                }
+                self.last_follow_status = if obs.low_conf_cells(0.60) >= 6 || obs.drifted_cells >= 8
+                {
+                    "occluded"
+                } else {
+                    "unreachable"
+                };
                 TrackerAction::None
             }
         }
+    }
+
+    /// Last-resort recovery for a board that stays unreachable from `confirmed`.
+    /// Uses the observed argmax board directly (no legal-transition requirement),
+    /// so dropped frames / a manual client move can be caught up. Bounded by
+    /// `UNREACHABLE_RESYNC_MS` to avoid wiping the game tree on a transient blip.
+    fn note_sustained_unreachable(
+        &mut self,
+        obs: &Observation,
+        now_ms: u64,
+    ) -> Option<TrackerAction> {
+        if obs.low_conf_cells(0.60) >= 6 || obs.drifted_cells >= 8 {
+            self.unreachable_since_ms = None;
+            self.unreachable_candidate = None;
+            return None;
+        }
+        let since = *self.unreachable_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) < UNREACHABLE_RESYNC_MS {
+            self.unreachable_candidate = None;
+            return None;
+        }
+        let Some(pos) = obs.argmax_position(self.confirmed.side_to_move) else {
+            self.unreachable_candidate = None;
+            return None;
+        };
+        if pos == self.confirmed || obs.mean_confidence < 0.70 {
+            self.unreachable_candidate = None;
+            return None;
+        }
+        let fen = pos.to_fen();
+        let streak = match &self.unreachable_candidate {
+            Some((prev_fen, count)) if prev_fen == &fen => count.saturating_add(1),
+            _ => 1,
+        };
+        if streak < 2 {
+            self.unreachable_candidate = Some((fen, streak));
+            return None;
+        }
+        let prev_game = self.draft_record("*");
+        let our_side = if self.synced {
+            self.our_side
+        } else {
+            infer_our_side(obs)
+        };
+        self.force_resync(pos.clone(), our_side, obs.orientation);
+        self.last_follow_status = "unreachable_resync";
+        Some(TrackerAction::UnreachableResync {
+            pos,
+            our_side,
+            prev_game,
+        })
     }
 
     fn note_sustained_foreign(
@@ -576,6 +863,13 @@ impl GameTracker {
         now_ms: u64,
         pos: Position,
     ) -> TrackerAction {
+        if obs.low_conf_cells(0.60) >= 6 || obs.drifted_cells >= 8 {
+            self.sustained_unreachable = None;
+            self.unreachable_since_ms = None;
+            self.unreachable_candidate = None;
+            self.last_follow_status = "occluded";
+            return TrackerAction::None;
+        }
         let fen = pos.to_fen();
         let same = self
             .sustained_unreachable
@@ -661,6 +955,7 @@ impl GameTracker {
         obs: &Observation,
         now_ms: u64,
     ) -> TrackerAction {
+        self.clear_unreachable_tracking();
         self.last_follow_status = "confirmed";
         let mut steps = Vec::with_capacity(accepted.moves.len());
         let mut cur = self.confirmed.clone();
@@ -694,31 +989,8 @@ impl GameTracker {
         }
         self.confirmed = cur;
 
-        if self.confirmed.legal_moves().is_empty() {
-            let result = if self.confirmed.side_to_move == Color::Red {
-                "0-1"
-            } else {
-                "1-0"
-            };
-            return TrackerAction::GameEnded {
-                result: result.to_string(),
-                reason: "无合法着法（绝杀或困毙）".to_string(),
-                game: self.draft_record(result),
-            };
-        }
-        let mv_list: Vec<Move> = self.history.iter().map(|m| m.mv).collect();
-        if let Ok(draw_status) = adjudicate_history(&self.start_pos, &mv_list) {
-            if draw_status.is_draw_by_60_moves || draw_status.is_threefold_repetition {
-                return TrackerAction::GameEnded {
-                    result: "1/2-1/2".to_string(),
-                    reason: if draw_status.is_draw_by_60_moves {
-                        "自然限着 60 回合判和".to_string()
-                    } else {
-                        "三次重复局面判和".to_string()
-                    },
-                    game: self.draft_record("1/2-1/2"),
-                };
-            }
+        if let Some(ended) = self.check_game_ended(&steps) {
+            return ended;
         }
 
         TrackerAction::MovesConfirmed {
@@ -727,6 +999,38 @@ impl GameTracker {
             by_us: all_by_us,
             confidence: obs.mean_confidence,
         }
+    }
+
+    fn check_game_ended(&self, steps: &[ConfirmedStep]) -> Option<TrackerAction> {
+        if self.confirmed.legal_moves().is_empty() {
+            let result = if self.confirmed.side_to_move == Color::Red {
+                "0-1"
+            } else {
+                "1-0"
+            };
+            return Some(TrackerAction::GameEnded {
+                steps: steps.to_vec(),
+                result: result.to_string(),
+                reason: "无合法着法（绝杀或困毙）".to_string(),
+                game: self.draft_record(result),
+            });
+        }
+        let mv_list: Vec<Move> = self.history.iter().map(|m| m.mv).collect();
+        if let Ok(draw_status) = adjudicate_history(&self.start_pos, &mv_list) {
+            if draw_status.is_draw_by_60_moves || draw_status.is_threefold_repetition {
+                return Some(TrackerAction::GameEnded {
+                    steps: steps.to_vec(),
+                    result: "1/2-1/2".to_string(),
+                    reason: if draw_status.is_draw_by_60_moves {
+                        "自然限着 60 回合判和".to_string()
+                    } else {
+                        "三次重复局面判和".to_string()
+                    },
+                    game: self.draft_record("1/2-1/2"),
+                });
+            }
+        }
+        None
     }
 
     fn match_history_undo(&self, obs: &Observation) -> Option<(usize, Position)> {
@@ -744,5 +1048,88 @@ impl GameTracker {
             }
         }
         None
+    }
+
+    fn try_revise_last_move(&mut self, obs: &Observation, now_ms: u64) -> Option<TrackerAction> {
+        if self.history.is_empty() || obs.mean_confidence < 0.70 {
+            return None;
+        }
+        let base_fit = count_matching_cells(&self.confirmed, obs);
+        if base_fit > 88 {
+            return None;
+        }
+        let last_idx = self.history.len() - 1;
+        let last_mv = self.history[last_idx].mv;
+        let last_by_us = self.history[last_idx].by_us;
+        let prev_pos = if last_idx == 0 {
+            self.start_pos.clone()
+        } else {
+            self.history[last_idx - 1].resulting.clone()
+        };
+
+        let mut best: Option<(Move, Position, usize)> = None;
+        let mut tied = false;
+        for mv in prev_pos.legal_moves() {
+            if mv.from != last_mv.from || mv.to == last_mv.to {
+                continue;
+            }
+            let mut next = prev_pos.clone();
+            if next.apply(mv).is_err() {
+                continue;
+            }
+            let fit = count_matching_cells(&next, obs);
+            if fit < 89 || fit < base_fit + 2 {
+                continue;
+            }
+            match &best {
+                None => {
+                    best = Some((mv, next, fit));
+                    tied = false;
+                }
+                Some((_, _, best_fit)) if fit > *best_fit => {
+                    best = Some((mv, next, fit));
+                    tied = false;
+                }
+                Some((_, _, best_fit)) if fit == *best_fit => {
+                    tied = true;
+                }
+                _ => {}
+            }
+        }
+        if tied {
+            return None;
+        }
+        let (real_mv, real_pos, _) = best?;
+        let wxf = prev_pos
+            .format_wxf(real_mv)
+            .unwrap_or_else(|_| real_mv.to_uci());
+        let fen = real_pos.to_fen();
+        let ply = (last_idx + 1) as u32;
+        self.history[last_idx] = TrackedMove {
+            mv: real_mv,
+            resulting: real_pos.clone(),
+            wxf: wxf.clone(),
+            ts_ms: now_ms,
+            by_us: last_by_us,
+            confidence: obs.mean_confidence,
+        };
+        self.confirmed = real_pos.clone();
+        self.verifying = None;
+        self.pending = None;
+        self.settle_until_ms = None;
+        self.clear_unreachable_tracking();
+        self.last_follow_status = "revised";
+        Some(TrackerAction::LastMoveRevised {
+            to_ply: last_idx,
+            step: ConfirmedStep {
+                mv: real_mv,
+                wxf,
+                fen,
+                by_us: last_by_us,
+                ply,
+            },
+            pos: real_pos,
+            confidence: obs.mean_confidence,
+        })
     }
 }

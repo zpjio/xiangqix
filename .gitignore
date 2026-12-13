@@ -23,7 +23,13 @@ apps/desktop/src-tauri/WixTools/
 engines/
 **/*.nnue
 **/*.xqnn
+**/*.xqbook
+**/*.xqtb
 apps/desktop/src-tauri/resources/nets/*.xqnn
+apps/desktop/src-tauri/resources/books/*.xqbook
+apps/desktop/src-tauri/resources/tablebase/*.xqtb
+apps/desktop/src-tauri/resources/tablebase/.tb-manifest.sha256
+apps/desktop/src-tauri/resources/tablebase/*.tar.zst
 **/Pikafish*
 **/pikafish*
 

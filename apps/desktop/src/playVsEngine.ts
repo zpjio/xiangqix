@@ -119,8 +119,8 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
     skillLevel: 20,
     limitStrength: false,
     uciElo: 2800,
-    ownBook: false,
-    bookVariety: 0,
+    ownBook: true,
+    bookVariety: 35,
   },
 ] as const;
 
@@ -157,7 +157,10 @@ export function resolveHumanSide(choice: PlayHumanSideChoice): Side {
 }
 
 /** AnalyzeOpts fields for a one-shot engine reply. */
-export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
+export function analyzeOptsForDifficulty(
+  id: PlayDifficultyId,
+  opts?: { useOpeningBook?: boolean },
+): {
   multipv: number;
   ponder: boolean;
   thinktype: number;
@@ -171,6 +174,7 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
   bookVariety: number;
 } {
   const d = difficultyById(id);
+  const ownBook = opts?.useOpeningBook ?? d.ownBook;
   return {
     multipv: 1,
     ponder: false,
@@ -181,8 +185,8 @@ export function analyzeOptsForDifficulty(id: PlayDifficultyId): {
     skillLevel: d.skillLevel,
     limitStrength: d.limitStrength,
     uciElo: d.uciElo,
-    ownBook: d.ownBook,
-    bookVariety: d.bookVariety,
+    ownBook,
+    bookVariety: ownBook ? d.bookVariety : 0,
   };
 }
 
@@ -240,6 +244,8 @@ export function validatePlayDifficultyTable(): string[] {
     }
     if (typeof d.ownBook !== "boolean") {
       errors.push(`${d.id}: ownBook must be boolean`);
+    } else if (!d.ownBook) {
+      errors.push(`${d.id}: ownBook should default to true`);
     }
     if (d.skillLevel < prevSkill) {
       errors.push(`${d.id}: skillLevel must be non-decreasing down the table`);
@@ -264,9 +270,12 @@ export function validatePlayDifficultyTable(): string[] {
     master.limitStrength ||
     master.thinktype !== 1 ||
     master.thinkdepth < 22 ||
-    master.ownBook
+    !master.ownBook ||
+    master.bookVariety > 40
   ) {
-    errors.push("master must be full strength (limitStrength=false, Skill Level 20), depth >= 22, and OwnBook off");
+    errors.push(
+      "master must be full strength (limitStrength=false, Skill Level 20), depth >= 22, and OwnBook on with tight variety (<= 40)",
+    );
   }
   if (!ids.has(DEFAULT_PLAY_DIFFICULTY)) {
     errors.push("DEFAULT_PLAY_DIFFICULTY missing from table");

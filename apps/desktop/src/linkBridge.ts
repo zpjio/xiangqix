@@ -10,7 +10,6 @@ import type {
   ModelCatalogItemDto,
   Orientation,
   ProfileSummaryDto,
-  RiskNoticeDto,
   SourceSpecDto,
   StaticRecognitionResultDto,
   TargetProfileDto,
@@ -34,7 +33,27 @@ export function normalizeLinkMode(mode: LinkMode): Exclude<LinkMode, 'assist'> {
 
 export function normalizeLinkConfig(config: LinkConfig): LinkConfig {
   const mode = normalizeLinkMode(config.mode);
-  return mode === config.mode ? config : { ...config, mode };
+  const syncBoard = config.syncBoard ?? true;
+  const syncStudyAnalysis = config.syncStudyAnalysis ?? null;
+  const autoContinueNewGame = config.advanced.autoContinueNewGame ?? false;
+  if (
+    mode === config.mode &&
+    syncBoard === config.syncBoard &&
+    syncStudyAnalysis === config.syncStudyAnalysis &&
+    autoContinueNewGame === config.advanced.autoContinueNewGame
+  ) {
+    return config;
+  }
+  return {
+    ...config,
+    mode,
+    syncBoard,
+    syncStudyAnalysis,
+    advanced:
+      autoContinueNewGame === config.advanced.autoContinueNewGame
+        ? config.advanced
+        : { ...config.advanced, autoContinueNewGame },
+  };
 }
 
 export function defaultLinkConfig(): LinkConfig {
@@ -45,6 +64,8 @@ export function defaultLinkConfig(): LinkConfig {
     style: 'balanced',
     useOpeningBook: true,
     recognition: 'auto',
+    syncBoard: true,
+    syncStudyAnalysis: null,
     autoplayRiskAck: { status: 'none' },
     advanced: {
       timeControl: {
@@ -55,9 +76,9 @@ export function defaultLinkConfig(): LinkConfig {
       },
       useCloudBook: true,
       cloudBookEndpoint: null,
-      cloudTimeoutMs: 800,
+      cloudTimeoutMs: 1800,
       bookMaxPly: 20,
-      bookPolicy: { weighted_random: { top_k: 3, temperature: 1.0 } },
+      bookPolicy: { weighted_random: { top_k: 6, temperature: 1.0 } },
       bookScoreDropLimitCp: 40,
       enablePonder: true,
       emergencyHotkey: 'CommandOrControl+Alt+P',
@@ -69,11 +90,15 @@ export function defaultLinkConfig(): LinkConfig {
       modelMirrorUrl: null,
       activeModelId: null,
       exportDatasetOptIn: false,
+      autoContinueNewGame: false,
     },
   };
 }
 
-export async function linkListTargets(detectBoards = false): Promise<TargetsListDto> {
+export async function linkListTargets(
+  detectBoards = true,
+  includeAll = false,
+): Promise<TargetsListDto> {
   if (!inTauri()) {
     return {
       windows: [],
@@ -86,21 +111,23 @@ export async function linkListTargets(detectBoards = false): Promise<TargetsList
       inputReady: false,
       inputNote: '仅桌面客户端支持连线与自动走棋',
       recommendedWindowId: null,
+      hiddenWindowCount: 0,
     };
   }
-  return invoke<TargetsListDto>('link_list_targets', { detectBoards });
+  return invoke<TargetsListDto>('link_list_targets', { detectBoards, includeAll });
 }
 
 export async function linkStart(
   spec: SourceSpecDto,
   profileId: string | null,
   onEvent: (ev: LinkEventDto) => void,
+  autoPlay = false,
 ): Promise<LinkStatusSnapshotDto> {
   requireTauri('启动连线');
   const ch = new Channel<LinkEventDto>();
   ch.onmessage = onEvent;
   return invoke<LinkStatusSnapshotDto>('link_start', {
-    args: { spec, profileId },
+    args: { spec, profileId, autoPlay },
     onEvent: ch,
   });
 }
@@ -118,17 +145,6 @@ export async function linkPause(): Promise<void> {
 export async function linkResume(): Promise<void> {
   requireTauri('恢复连线');
   await invoke('link_resume');
-}
-
-export async function linkGetRiskNotice(): Promise<RiskNoticeDto> {
-  if (!inTauri()) {
-    return {
-      version: 1,
-      text: '自动走棋存在平台违约与封号风险，仅限人机/个人复盘研究，后果由用户自行承担。',
-      accepted: false,
-    };
-  }
-  return invoke<RiskNoticeDto>('link_get_risk_notice');
 }
 
 export async function linkAcceptAutoplayRisk(): Promise<LinkConfig> {
@@ -164,11 +180,6 @@ export async function linkResyncVision(
     ourSide: ourSide ?? null,
     orientation: orientation ?? null,
   });
-}
-
-export async function linkSyncOurTurn(): Promise<void> {
-  requireTauri('触发同步分析');
-  await invoke('link_sync_our_turn');
 }
 
 export async function linkGetConfig(): Promise<LinkConfig> {
@@ -333,4 +344,51 @@ export function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+/**
+ * Formats an emergency hotkey string (e.g. `CommandOrControl+Alt+P`) for the host OS.
+ */
+export function formatHotkeyLabel(raw: string, isMac?: boolean): string {
+  const mac =
+    isMac ??
+    (typeof navigator !== 'undefined' &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || ''));
+  const parts = raw
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return raw;
+  const mapped = parts.map((tok) => {
+    const low = tok.toLowerCase();
+    if (mac) {
+      if (
+        low === 'commandorcontrol' ||
+        low === 'cmdorctrl' ||
+        low === 'command' ||
+        low === 'cmd' ||
+        low === 'super' ||
+        low === 'meta'
+      ) {
+        return '⌘';
+      }
+      if (low === 'alt' || low === 'option') return '⌥';
+      if (low === 'shift') return '⇧';
+      if (low === 'control' || low === 'ctrl') return '⌃';
+    } else {
+      if (
+        low === 'commandorcontrol' ||
+        low === 'cmdorctrl' ||
+        low === 'control' ||
+        low === 'ctrl'
+      ) {
+        return 'Ctrl';
+      }
+      if (low === 'alt' || low === 'option') return 'Alt';
+      if (low === 'shift') return 'Shift';
+      if (low === 'super' || low === 'meta') return 'Win';
+    }
+    return tok.length === 1 ? tok.toUpperCase() : tok;
+  });
+  return mapped.join(' + ');
 }

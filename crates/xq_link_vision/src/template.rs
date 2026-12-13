@@ -213,6 +213,8 @@ impl CellDist {
     }
 }
 
+pub const TEMPLATE_BANK_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChromaStats {
     pub red_ratio: f32,
@@ -220,6 +222,16 @@ pub struct ChromaStats {
     pub mean_sat: f32,
     pub mean_val: f32,
     pub contrast_std: f32,
+    /// Annulus (`0.6..=1.0` of patch radius = `0.24..=0.40 * cell_pitch`) stats
+    /// to separate full piece discs/selection glows from empty backgrounds & thin lines.
+    #[serde(default)]
+    pub outer_red_ratio: Option<f32>,
+    #[serde(default)]
+    pub outer_ink_ratio: Option<f32>,
+    #[serde(default)]
+    pub outer_mean_sat: Option<f32>,
+    #[serde(default)]
+    pub outer_mean_val: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,7 +260,7 @@ pub struct TemplateStats {
 impl Default for TemplateBank {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: TEMPLATE_BANK_SCHEMA_VERSION,
             brand: BRAND_ID.to_string(),
             asset_license: ASSET_LICENSE.to_string(),
             orientation: Orientation::RedBottom,
@@ -353,7 +365,7 @@ impl TemplateBank {
         Ok(bank)
     }
 
-    /// Sample templates for all pieces present in `pos` plus up to 8 varied empty intersections.
+    /// Sample templates for all pieces present in `pos` plus varied empty intersections across board regions.
     pub fn sample_from_fen(
         frame: &RgbaFrame,
         geom: &BoardGeometry,
@@ -365,6 +377,9 @@ impl TemplateBank {
             ..Self::default()
         };
         let mut empty_count = 0usize;
+        // Partition empty samples across border, edge, river, palace, and south/north interiors
+        // so lighting gradients & border aesthetics are covered on both halves of the board.
+        let mut empty_buckets = [0usize; 8];
         let mut count_per_class = [0usize; 15];
 
         for rank in 0..RANKS {
@@ -376,11 +391,28 @@ impl TemplateBank {
                 };
                 let (patch, chroma) = extract_cell_patch(frame, geom, ix, iy);
                 if cls == CellClass::Empty {
-                    // Sample diverse empty locations (interior, edge, river, palace)
-                    let keep_empty = empty_count < 10
-                        && ((file == 0 || file == 4 || file == 8 || rank == 4 || rank == 5)
-                            || empty_count < 4);
-                    if keep_empty {
+                    let bucket = if rank == 0 || rank == 9 {
+                        if rank == 0 {
+                            0
+                        } else {
+                            1
+                        }
+                    } else if rank == 4 {
+                        2
+                    } else if rank == 5 {
+                        3
+                    } else if (3..=5).contains(&file) && (rank <= 2 || rank >= 7) {
+                        if rank <= 2 {
+                            4
+                        } else {
+                            5
+                        }
+                    } else if file == 0 || file == 8 || rank < 5 {
+                        6
+                    } else {
+                        7
+                    };
+                    if empty_count < 14 && empty_buckets[bucket] < 2 {
                         let rot = rotate_patch_180(&patch);
                         bank.entries.push(TemplateEntry {
                             class: cls,
@@ -388,6 +420,7 @@ impl TemplateBank {
                             patch_rot180: rot,
                             chroma,
                         });
+                        empty_buckets[bucket] += 1;
                         empty_count += 1;
                     }
                 } else if count_per_class[cls.index()] < 2 {
@@ -537,6 +570,9 @@ fn score_against_bank(
     bank: &TemplateBank,
     best_scores: &mut [f32; 15],
 ) {
+    // Legacy v1 banks computed `red_ratio` with a wider hue cutoff (35°..=325°) that
+    // treated warm wooden boards as red; soften red_ratio checks for them.
+    let use_strict_red = bank.schema_version >= TEMPLATE_BANK_SCHEMA_VERSION;
     for entry in &bank.entries {
         let z0 = zncc(patch, &entry.patch);
         let z180 = if entry.class == CellClass::Empty {
@@ -546,26 +582,74 @@ fn score_against_bank(
         };
         let mut s = z0.max(z180);
 
-        // Penalize chroma/camp mismatches and flat-empty vs stroke-rich-piece mismatches
+        let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
+        let ink_diff = (chroma.ink_ratio - entry.chroma.ink_ratio).abs();
+        let val_diff = (chroma.mean_val - entry.chroma.mean_val).abs();
+        let sat_diff = (chroma.mean_sat - entry.chroma.mean_sat).abs();
+        let std_diff = (chroma.contrast_std - entry.chroma.contrast_std).abs();
+
+        let outer_pen = match (
+            chroma.outer_mean_val,
+            entry.chroma.outer_mean_val,
+            chroma.outer_mean_sat,
+            entry.chroma.outer_mean_sat,
+            chroma.outer_ink_ratio,
+            entry.chroma.outer_ink_ratio,
+            chroma.outer_red_ratio,
+            entry.chroma.outer_red_ratio,
+        ) {
+            (
+                Some(ov),
+                Some(e_ov),
+                Some(os),
+                Some(e_os),
+                Some(oi),
+                Some(e_oi),
+                Some(or_),
+                Some(e_or),
+            ) => {
+                let red_pen = if use_strict_red {
+                    (or_ - e_or).abs() * 0.8
+                } else {
+                    0.0
+                };
+                (ov - e_ov).abs() * 0.9
+                    + (os - e_os).abs() * 0.5
+                    + (oi - e_oi).abs() * 0.9
+                    + red_pen
+            }
+            _ => 0.0,
+        };
+
+        // Penalize chroma/camp/annulus mismatches and bright-empty vs full-disc pieces
         match entry.class.color() {
             Some(Color::Red) => {
-                let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
-                s -= red_diff * 1.1;
-                if chroma.red_ratio < 0.03 && entry.chroma.red_ratio > 0.08 {
-                    s -= 0.45;
+                s -= ink_diff * 1.0 + val_diff * 0.6 + sat_diff * 0.6 + std_diff * 0.4 + outer_pen;
+                if use_strict_red {
+                    s -= red_diff * 1.1;
+                    if chroma.red_ratio < 0.03 && entry.chroma.red_ratio > 0.08 {
+                        s -= 0.45;
+                    }
+                } else {
+                    s -= red_diff * 0.3;
                 }
             }
             Some(Color::Black) => {
-                let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
-                s -= red_diff * 1.1;
-                if chroma.red_ratio > entry.chroma.red_ratio + 0.09 {
-                    s -= 0.45;
+                s -= ink_diff * 1.0 + val_diff * 0.6 + sat_diff * 0.6 + std_diff * 0.4 + outer_pen;
+                if use_strict_red {
+                    s -= red_diff * 1.1;
+                    if chroma.red_ratio > entry.chroma.red_ratio + 0.09 {
+                        s -= 0.45;
+                    }
+                } else {
+                    s -= red_diff * 0.3;
                 }
             }
             None => {
-                let contrast_diff = (chroma.contrast_std - entry.chroma.contrast_std).abs();
-                let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
-                s -= contrast_diff * 0.5 + red_diff * 0.8;
+                s -= std_diff * 0.5 + ink_diff * 0.9 + val_diff * 0.4 + sat_diff * 0.4 + outer_pen;
+                if use_strict_red {
+                    s -= red_diff * 0.8;
+                }
             }
         }
 
@@ -586,12 +670,17 @@ pub fn extract_cell_patch(
     let radius_x = (geom.cell_pitch_x * 0.40).max(4.0);
     let radius_y = (geom.cell_pitch_y * 0.40).max(4.0);
     let mut luma = vec![0.0f32; PATCH_LEN];
-    let mut mask = vec![false; PATCH_LEN];
+    let mut mask = [false; PATCH_LEN];
     let mut red_hits = 0u32;
     let mut ink_hits = 0u32;
     let mut sat_sum = 0.0f32;
     let mut val_sum = 0.0f32;
     let mut n_inside = 0u32;
+    let mut outer_red_hits = 0u32;
+    let mut outer_ink_hits = 0u32;
+    let mut outer_sat_sum = 0.0f32;
+    let mut outer_val_sum = 0.0f32;
+    let mut outer_n = 0u32;
 
     for py in 0..PATCH_DIM {
         let ny = (py as f64 + 0.5) / PATCH_DIM as f64 * 2.0 - 1.0;
@@ -599,7 +688,8 @@ pub fn extract_cell_patch(
         for px in 0..PATCH_DIM {
             let nx = (px as f64 + 0.5) / PATCH_DIM as f64 * 2.0 - 1.0;
             let idx = py * PATCH_DIM + px;
-            if nx * nx + ny * ny <= 1.0 {
+            let r2 = nx * nx + ny * ny;
+            if r2 <= 1.0 {
                 mask[idx] = true;
                 let sx = cx + nx * radius_x;
                 let rgba = frame.bilinear_sample_rgba(sx, sy);
@@ -612,18 +702,34 @@ pub fn extract_cell_patch(
                 let (h, s, v) = rgb_to_hsv(r, g, b);
                 sat_sum += s;
                 val_sum += v;
-                if s > 0.28 && v > 0.18 && (!(35.0..=325.0).contains(&h)) {
+                // Exclude warm wood/tan board hues (~25°–42°) from red ink hits.
+                let is_red = s > 0.30 && v > 0.18 && (!(22.0..=338.0).contains(&h));
+                let is_ink = v < 0.28;
+                if is_red {
                     red_hits += 1;
                 }
-                if v < 0.28 {
+                if is_ink {
                     ink_hits += 1;
                 }
                 n_inside += 1;
+
+                if r2 >= 0.36 {
+                    outer_sat_sum += s;
+                    outer_val_sum += v;
+                    if is_red {
+                        outer_red_hits += 1;
+                    }
+                    if is_ink {
+                        outer_ink_hits += 1;
+                    }
+                    outer_n += 1;
+                }
             }
         }
     }
 
     let n_f = n_inside.max(1) as f32;
+    let outer_n_f = outer_n.max(1) as f32;
     let mut mean = 0.0f32;
     for i in 0..PATCH_LEN {
         if mask[i] {
@@ -657,6 +763,10 @@ pub fn extract_cell_patch(
             mean_sat: sat_sum / n_f,
             mean_val: val_sum / n_f,
             contrast_std: std,
+            outer_red_ratio: Some(outer_red_hits as f32 / outer_n_f),
+            outer_ink_ratio: Some(outer_ink_hits as f32 / outer_n_f),
+            outer_mean_sat: Some(outer_sat_sum / outer_n_f),
+            outer_mean_val: Some(outer_val_sum / outer_n_f),
         },
     )
 }

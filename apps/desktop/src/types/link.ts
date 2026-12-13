@@ -55,6 +55,7 @@ export interface AdvancedLinkConfig {
   modelMirrorUrl: string | null;
   activeModelId: string | null;
   exportDatasetOptIn: boolean;
+  autoContinueNewGame: boolean;
 }
 
 export interface LinkConfig {
@@ -64,6 +65,8 @@ export interface LinkConfig {
   style: StylePreset;
   useOpeningBook: boolean;
   recognition: RecognitionMode;
+  syncBoard: boolean;
+  syncStudyAnalysis: boolean | null;
   autoplayRiskAck: AutoPlayRiskAck;
   advanced: AdvancedLinkConfig;
 }
@@ -115,12 +118,12 @@ export interface TargetsListDto {
   inputReady: boolean;
   inputNote: string;
   recommendedWindowId: number | null;
+  hiddenWindowCount?: number;
 }
 
 export type SourceSpecDto =
   | { kind: 'window'; value: number }
-  | { kind: 'monitor'; value: number }
-  | { kind: 'replay'; value: string };
+  | { kind: 'monitor'; value: number };
 
 export interface LinkStatusSnapshotDto {
   active: boolean;
@@ -128,12 +131,6 @@ export interface LinkStatusSnapshotDto {
   autoplayActive: boolean;
   sessionDir: string | null;
   registeredHotkey: string | null;
-}
-
-export interface RiskNoticeDto {
-  version: number;
-  text: string;
-  accepted: boolean;
 }
 
 export interface ProfileSummaryDto {
@@ -206,6 +203,7 @@ export type LinkEventDto =
       uci: string | null;
       wxf: string | null;
       ply: number;
+      truncate_to_ply?: number | null;
       orientation: Orientation;
       geometry: BoardGeometryDto;
       is_new_game: boolean;

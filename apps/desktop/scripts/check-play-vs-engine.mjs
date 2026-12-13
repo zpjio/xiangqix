@@ -15,7 +15,7 @@ const PLAY_DIFFICULTIES = [
   { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 6, movetimeMs: 900, skillLevel: 9, ownBook: true, bookVariety: 60 },
   { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 9, movetimeMs: 1800, skillLevel: 13, ownBook: true, bookVariety: 55 },
   { id: "expert", label: "专业", thinktype: 0, thinkdepth: 13, movetimeMs: 3500, skillLevel: 17, ownBook: true, bookVariety: 50 },
-  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: false, bookVariety: 0 },
+  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: true, bookVariety: 35 },
 ];
 
 function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
@@ -43,8 +43,7 @@ for (const d of PLAY_DIFFICULTIES) {
     errors.push(`${d.id} bookVariety`);
   }
   if (d.skillLevel < prevSkill) errors.push(`${d.id} skillLevel not non-decreasing`);
-  if (d.id !== "master" && !d.ownBook) errors.push(`${d.id} play tiers below master should enable OwnBook`);
-  if (d.id === "master" && d.ownBook) errors.push("master must search without OwnBook");
+  if (!d.ownBook) errors.push(`${d.id} should enable OwnBook by default`);
   if (d.thinktype === 1) {
     if (d.thinkdepth < prevDepth) errors.push(`${d.id} depth not non-decreasing`);
     prevDepth = d.thinkdepth;
@@ -56,8 +55,8 @@ for (const d of PLAY_DIFFICULTIES) {
   prevSkill = d.skillLevel;
 }
 const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
-if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22 || master.ownBook) {
-  errors.push("master must be Skill Level 20, depth >= 22, and OwnBook off");
+if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22 || !master.ownBook || master.bookVariety > 40) {
+  errors.push("master must be Skill Level 20, depth >= 22, and OwnBook on with tight variety (<= 40)");
 }
 
 function parseSourceDifficulties(text) {

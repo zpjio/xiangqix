@@ -57,7 +57,7 @@ fn engine_loop(
                     }
                     // Keep active_search open briefly so poll_line reads and forwards bestmove
                     active_search =
-                        Some((epoch, Instant::now() + Duration::from_millis(600), true));
+                        Some((epoch, Instant::now() + Duration::from_millis(1200), true));
                 }
             }
             Ok(EngineWorkerMsg::Restart) => {
@@ -118,9 +118,18 @@ fn engine_loop(
                 if !stop_sent {
                     let _ = h.stop();
                     active_search =
-                        Some((epoch, Instant::now() + Duration::from_millis(600), true));
+                        Some((epoch, Instant::now() + Duration::from_millis(1200), true));
                 } else {
                     active_search = None;
+                    let _ = input_tx.send(Input::Engine {
+                        epoch,
+                        ev: EngineEvent::Error {
+                            message: "引擎停止超时，将自动重启".into(),
+                        },
+                    });
+                    if let Some(old) = host.take() {
+                        let _ = old.quit();
+                    }
                     continue;
                 }
             }
@@ -193,12 +202,44 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .eval_file
         .lock()
         .ok()
-        .and_then(|g| g.clone());
+        .and_then(|g| g.clone())
+        .filter(|s| !s.trim().is_empty());
     let budget = engine_state.budget.lock().ok().map(|b| b.clone());
 
     let mut started = EngineHost::start(cfg).map_err(|e| format!("启动连线专用引擎失败：{e}"))?;
     if let Some(ef) = eval_file {
         let _ = started.set_option("EvalFile", &ef);
+        let _ = started.set_option("Use NNUE", "true");
+    } else if engine_state.is_primary_builtin() {
+        if let Some(eval_path) = engine_state
+            .builtin_eval_file
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            if let Some(s) = eval_path.to_str() {
+                let _ = started.set_option("EvalFile", s);
+                let _ = started.set_option("Use NNUE", "true");
+            }
+        }
+    }
+    if engine_state.is_primary_builtin() {
+        if let Some(book_path) = engine_state
+            .builtin_book_file
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            if let Some(s) = book_path.to_str() {
+                let _ = started.set_option("BookFile", s);
+                let _ = started.set_option("OwnBook", "false");
+            }
+        }
+        if let Some(tb_dir) = engine_state.resolved_tablebase_path() {
+            if let Some(s) = tb_dir.to_str() {
+                let _ = started.set_option("TablebasePath", s);
+            }
+        }
     }
     let default_threads = std::thread::available_parallelism()
         .map(|n| n.get() as u32)

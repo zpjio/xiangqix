@@ -12,7 +12,6 @@ import {
   linkSetMode,
   linkStart,
   linkStop,
-  linkSyncOurTurn,
 } from '../linkBridge';
 import type { PendingLinkMove } from '../sessionLoad';
 import type {
@@ -20,10 +19,13 @@ import type {
   LinkEventDto,
   LinkMode,
   LinkUiState,
+  SessionState,
   SourceSpecDto,
 } from '../types/link';
 import type {
   Camp,
+  GameMetadata,
+  GameTerminalState,
   MoveRecord,
   MoveTreeState,
   MultiPVArrow,
@@ -34,6 +36,7 @@ import {
   appendOrPromoteMainlineMove,
   buildMoveTreeFromLinearMoves,
   getActiveBranchTimeline,
+  getMainlineMoves,
   getMainlineNodes,
 } from '../utils/moveTree';
 import {
@@ -45,6 +48,75 @@ import {
 } from '../utils/xiangqiRules';
 
 const LINK_DRAIN_BATCH_LIMIT = 8;
+
+const LINK_CONNECTING_STATES: ReadonlySet<SessionState> = new Set([
+  'idle',
+  'acquiring',
+  'calibrating',
+  'syncing',
+  'reacquiring',
+]);
+
+export function isLinkRecognitionReady(
+  uiState: Pick<LinkUiState, 'sessionState' | 'diagnostics'>,
+): boolean {
+  return uiState.sessionState === 'tracking' || Boolean(uiState.diagnostics?.piecesReady);
+}
+
+export function shouldAutoCloseLinkModal(params: {
+  prevSessionState: SessionState;
+  sessionState: SessionState;
+  active: boolean;
+  mode: LinkMode;
+  piecesReady: boolean;
+  closeOnAutoplayReady: boolean;
+}): boolean {
+  if (
+    LINK_CONNECTING_STATES.has(params.prevSessionState) &&
+    params.sessionState === 'tracking'
+  ) {
+    return true;
+  }
+  if (
+    params.closeOnAutoplayReady &&
+    params.active &&
+    params.mode === 'auto_play' &&
+    (params.sessionState === 'tracking' || params.piecesReady)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldReturnAfterAccountLogin(params: {
+  activeModal: string | null;
+  returnModal: string | null;
+  pendingAccountChoice: boolean;
+  wasSignedIn: boolean;
+  isSignedIn: boolean;
+  wasCanAutoPlay: boolean;
+  isCanAutoPlay: boolean;
+}): 'signed_in' | 'upgraded' | null {
+  if (params.activeModal !== 'account' || !params.returnModal || params.pendingAccountChoice) {
+    return null;
+  }
+  if (!params.wasSignedIn && params.isSignedIn) {
+    return 'signed_in';
+  }
+  if (params.returnModal === 'link' && !params.wasCanAutoPlay && params.isCanAutoPlay) {
+    return 'upgraded';
+  }
+  return null;
+}
+
+export function resolveEffectiveStudyAnalysis(
+  config: Pick<LinkConfig, 'syncBoard' | 'syncStudyAnalysis'>,
+  mode: LinkMode,
+): boolean {
+  if (!config.syncBoard) return false;
+  if (config.syncStudyAnalysis !== null) return config.syncStudyAnalysis;
+  return mode !== 'auto_play';
+}
 
 export const initialLinkUiState: LinkUiState = {
   active: false,
@@ -77,8 +149,7 @@ export type LinkUiAction =
   | { type: 'event'; event: LinkEventDto }
   | { type: 'set_unread'; count: number }
   | { type: 'set_autoplay_confirmed'; confirmed: boolean }
-  | { type: 'clear_resync_prompt' }
-  | { type: 'clear_warning' };
+  | { type: 'clear_resync_prompt' };
 
 export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiState {
   switch (action.type) {
@@ -99,8 +170,6 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
       return { ...state, autoplaySessionConfirmed: action.confirmed };
     case 'clear_resync_prompt':
       return { ...state, resyncPrompt: null };
-    case 'clear_warning':
-      return { ...state, lastWarning: null };
     case 'event': {
       const ev = action.event;
       switch (ev.type) {
@@ -243,6 +312,124 @@ function mainlineTipBoard(
   };
 }
 
+export function applyLinkMoveToStudyTree(
+  tree: MoveTreeState,
+  sessionStartPieces: Piece[],
+  sessionStartTurn: Camp,
+  ev: PendingLinkMove,
+):
+  | {
+      kind: 'reset';
+      nextTree: MoveTreeState;
+      nextPieces: Piece[];
+      nextTurn: Camp;
+    }
+  | {
+      kind: 'trimmed' | 'applied';
+      nextTree: MoveTreeState;
+      nextPieces: Piece[];
+      nextTurn: Camp;
+      onVariation: boolean;
+    }
+  | null {
+  if (ev.truncateToPly !== undefined) {
+    const trimmedMoves = getMainlineMoves(tree).slice(0, ev.truncateToPly);
+    const baseTree = buildMoveTreeFromLinearMoves(trimmedMoves, undefined, trimmedMoves.length);
+    const tipBoard = mainlineTipBoard(baseTree, sessionStartPieces, sessionStartTurn);
+    if (!ev.uci) {
+      return {
+        kind: 'trimmed',
+        nextTree: baseTree,
+        nextPieces: tipBoard.pieces,
+        nextTurn: tipBoard.turn,
+        onVariation: false,
+      };
+    }
+    const applied = applyUciLocally(tipBoard.pieces, tipBoard.turn, ev.uci);
+    if (!applied) return null;
+    const nextTree = appendOrPromoteMainlineMove(baseTree, applied.record, {
+      preserveActive: false,
+    });
+    return {
+      kind: 'applied',
+      nextTree,
+      nextPieces: applied.nextPieces,
+      nextTurn: applied.nextTurn,
+      onVariation: false,
+    };
+  }
+
+  if (ev.isNewGame || !ev.uci) {
+    if (!ev.fen) return null;
+    const parsed = parseFenToPieces(ev.fen);
+    if (!parsed) return null;
+    return {
+      kind: 'reset',
+      nextTree: buildMoveTreeFromLinearMoves([], undefined, 0),
+      nextPieces: parsed.pieces,
+      nextTurn: parsed.turn,
+    };
+  }
+
+  const onVariation = getActiveBranchTimeline(tree).isVariationActive;
+  const tipBoard = mainlineTipBoard(tree, sessionStartPieces, sessionStartTurn);
+  // Always append against the mainline tip so exploration doesn't block sync.
+  const applied = applyUciLocally(tipBoard.pieces, tipBoard.turn, ev.uci);
+  if (!applied) return null;
+  const nextTree = appendOrPromoteMainlineMove(tree, applied.record, {
+    preserveActive: onVariation,
+  });
+  return {
+    kind: 'applied',
+    nextTree,
+    nextPieces: applied.nextPieces,
+    nextTurn: applied.nextTurn,
+    onVariation,
+  };
+}
+
+/**
+ * Maps a Link backend `game_over` event to an optional frontend `manualTerminalOutcome`
+ * (used for draw / perpetual-check verdicts while leaving checkmate/stalemate to `detectTerminal`)
+ * and normalized study metadata result.
+ */
+export function mapLinkGameOverToTerminalOutcome(
+  result: string,
+  reason: string,
+): { outcome: GameTerminalState | null; resultLabel: GameMetadata['result'] | null } {
+  if (result === '1/2-1/2') {
+    const kind: GameTerminalState['kind'] =
+      reason.includes('60') || reason.includes('自然限着')
+        ? 'draw-60moves'
+        : reason.includes('重复')
+          ? 'draw-repetition'
+          : reason.includes('死和') || reason.includes('无进攻')
+            ? 'draw-insufficient'
+            : 'draw-agreement';
+    return {
+      outcome: { kind, reasonText: reason || '按象棋规例自动判和' },
+      resultLabel: '和棋',
+    };
+  }
+  if (result === '1-0') {
+    return {
+      outcome: reason.includes('长将')
+        ? { kind: 'perpetual-check', winner: 'red', loser: 'black', reasonText: reason }
+        : null,
+      resultLabel: '红胜',
+    };
+  }
+  if (result === '0-1') {
+    return {
+      outcome: reason.includes('长将')
+        ? { kind: 'perpetual-check', winner: 'black', loser: 'red', reasonText: reason }
+        : null,
+      resultLabel: '黑胜',
+    };
+  }
+  return { outcome: null, resultLabel: null };
+}
+
 export interface UseLinkControllerParams {
   workspace: WorkspaceMode;
   workspaceRef: React.MutableRefObject<WorkspaceMode>;
@@ -260,6 +447,11 @@ export interface UseLinkControllerParams {
   setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
   setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceMode>>;
   setIsAnalyzing?: React.Dispatch<React.SetStateAction<boolean>>;
+  onLinkGameOver?: (
+    outcome: GameTerminalState | null,
+    resultLabel: GameMetadata['result'] | null,
+  ) => void;
+  onClearLinkTerminal?: () => void;
 }
 
 export function useLinkController({
@@ -279,9 +471,15 @@ export function useLinkController({
   setStatusMessage,
   setWorkspace,
   setIsAnalyzing,
+  onLinkGameOver,
+  onClearLinkTerminal,
 }: UseLinkControllerParams) {
   const [uiState, dispatch] = useReducer(linkReducer, initialLinkUiState);
   const [config, setConfig] = useState<LinkConfig>(defaultLinkConfig);
+  const configRef = useRef<LinkConfig>(config);
+  configRef.current = config;
+  const activeRef = useRef<boolean>(uiState.active);
+  activeRef.current = uiState.active;
   const uiModeRef = useRef<LinkMode>(initialLinkUiState.mode);
   uiModeRef.current = uiState.mode;
   const pendingMovesRef = useRef<PendingLinkMove[]>([]);
@@ -293,6 +491,10 @@ export function useLinkController({
   sessionStartRef.current = { pieces: sessionStartPieces, turn: sessionStartTurn };
   const studyMoveTreeRef = useRef(studyMoveTree);
   studyMoveTreeRef.current = studyMoveTree;
+  const onLinkGameOverRef = useRef(onLinkGameOver);
+  onLinkGameOverRef.current = onLinkGameOver;
+  const onClearLinkTerminalRef = useRef(onClearLinkTerminal);
+  onClearLinkTerminalRef.current = onClearLinkTerminal;
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -306,15 +508,29 @@ export function useLinkController({
       if (workspaceRef.current !== 'study') {
         return false;
       }
-      if (ev.isNewGame || !ev.uci) {
-        if (!ev.fen) return false;
-        const parsed = parseFenToPieces(ev.fen);
-        if (!parsed) return false;
-        const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
-        rememberSessionStart(parsed.pieces, parsed.turn);
+      const tree = studyMoveTreeRef.current;
+      const onVariationBefore = getActiveBranchTimeline(tree).isVariationActive;
+      const result = applyLinkMoveToStudyTree(
+        tree,
+        sessionStartRef.current.pieces,
+        sessionStartRef.current.turn,
+        ev,
+      );
+      if (!result) {
+        if (onVariationBefore && !ev.isNewGame && ev.uci && ev.truncateToPly === undefined) {
+          setStatusMessage('主谱无法续着外部着法，请点「回主谱」后再同步');
+        }
+        return false;
+      }
+
+      if (result.kind === 'reset') {
+        onClearLinkTerminalRef.current?.();
+        sessionStartRef.current = { pieces: result.nextPieces, turn: result.nextTurn };
+        rememberSessionStart(result.nextPieces, result.nextTurn);
         setStudyResetNonce((n) => n + 1);
-        boardStateRef.current = { pieces: parsed.pieces, turn: parsed.turn };
-        applyStudyMoveTree(freshTree, parsed.pieces, parsed.turn);
+        boardStateRef.current = { pieces: result.nextPieces, turn: result.nextTurn };
+        studyMoveTreeRef.current = result.nextTree;
+        applyStudyMoveTree(result.nextTree, result.nextPieces, result.nextTurn);
         setSelectedPieceId(null);
         if (ev.orientation) {
           setFlipped(ev.orientation === 'black_bottom');
@@ -322,35 +538,16 @@ export function useLinkController({
         return true;
       }
 
-      const tree = studyMoveTreeRef.current;
-      const onVariation = getActiveBranchTimeline(tree).isVariationActive;
-      const tipBoard = mainlineTipBoard(
-        tree,
-        sessionStartRef.current.pieces,
-        sessionStartRef.current.turn,
-      );
-      // Always append against the mainline tip so exploration doesn't block sync.
-      const applied = applyUciLocally(tipBoard.pieces, tipBoard.turn, ev.uci);
-      if (!applied) {
-        if (onVariation) {
-          setStatusMessage('主谱无法续着外部着法，请点「回主谱」后再同步');
-        }
-        return false;
-      }
-
-      const nextTree = appendOrPromoteMainlineMove(tree, applied.record, {
-        preserveActive: onVariation,
-      });
-      studyMoveTreeRef.current = nextTree;
-      if (onVariation) {
+      studyMoveTreeRef.current = result.nextTree;
+      if (result.onVariation) {
         // Keep the exploration board; only grow the mainline in the tree.
-        applyStudyMoveTree(nextTree);
+        applyStudyMoveTree(result.nextTree);
       } else {
         boardStateRef.current = {
-          pieces: applied.nextPieces,
-          turn: applied.nextTurn,
+          pieces: result.nextPieces,
+          turn: result.nextTurn,
         };
-        applyStudyMoveTree(nextTree, undefined, undefined);
+        applyStudyMoveTree(result.nextTree, undefined, undefined);
         setSelectedPieceId(null);
       }
       return true;
@@ -403,9 +600,13 @@ export function useLinkController({
       dispatch({ type: 'event', event: ev });
       if (ev.type === 'position_confirmed') {
         setHintArrow?.(null);
+        if (!configRef.current.syncBoard) {
+          return;
+        }
         pendingMovesRef.current.push({
           uci: ev.uci ?? undefined,
           fen: ev.fen,
+          truncateToPly: ev.truncate_to_ply ?? undefined,
           isNewGame: ev.is_new_game,
           orientation: ev.orientation,
         });
@@ -416,7 +617,7 @@ export function useLinkController({
         }
       } else if (ev.type === 'decision') {
         // AutoPlay only: Observe uses study MultiPV arrows instead.
-        if (uiModeRef.current !== 'auto_play') return;
+        if (uiModeRef.current !== 'auto_play' || !configRef.current.syncBoard) return;
         const parsed = parseUciMove(ev.uci);
         if (parsed) {
           const cur = boardStateRef.current;
@@ -439,6 +640,10 @@ export function useLinkController({
         setStatusMessage(ev.message);
       } else if (ev.type === 'game_over') {
         setStatusMessage(`对局结束（${ev.result}）：已入最近对局，也可保存当前棋谱`);
+        if (configRef.current.syncBoard) {
+          const mapped = mapLinkGameOverToTerminalOutcome(ev.result, ev.reason);
+          onLinkGameOverRef.current?.(mapped.outcome, mapped.resultLabel);
+        }
       } else if (ev.type === 'state_changed') {
         const mode = ev.mode === 'assist' ? 'observe' : ev.mode;
         uiModeRef.current = mode;
@@ -452,44 +657,55 @@ export function useLinkController({
   );
 
   const startSession = useCallback(
-    async (spec: SourceSpecDto, label: string, profileId: string | null = null) => {
-      const preConfirmedAutoplay =
-        uiState.autoplaySessionConfirmed && config.mode === 'auto_play';
+    async (
+      spec: SourceSpecDto,
+      label: string,
+      profileId: string | null = null,
+      wantAutoPlay?: boolean,
+    ) => {
+      const startWithAutoPlay = wantAutoPlay ?? configRef.current.mode === 'auto_play';
+      const curConfig = configRef.current;
+      if (curConfig.syncBoard) {
+        onClearLinkTerminalRef.current?.();
+      }
       pendingMovesRef.current = [];
       setDrainPaused(false);
       setHintArrow?.(null);
       dispatch({ type: 'session_started', targetLabel: label });
-      await linkStart(spec, profileId, handleLinkEvent);
-      if (preConfirmedAutoplay) {
-        await linkConfirmAutoplaySession(true);
-        dispatch({ type: 'set_autoplay_confirmed', confirmed: true });
+      let snap;
+      try {
+        snap = await linkStart(spec, profileId, handleLinkEvent, startWithAutoPlay);
+      } catch (e) {
+        dispatch({ type: 'session_stopped' });
+        throw e;
       }
-      setWorkspace('study');
-      if (!preConfirmedAutoplay && config.mode !== 'auto_play') {
-        setIsAnalyzing?.(true);
+      const autoplayOn = Boolean(snap.autoplayActive);
+      dispatch({ type: 'set_autoplay_confirmed', confirmed: autoplayOn });
+      const latestConfig = configRef.current;
+      if (latestConfig.syncBoard) {
+        setWorkspace('study');
       }
-      setStatusMessage(
-        preConfirmedAutoplay
-          ? `已开启连线（自动走棋已确认）：${label}`
-          : `已开启连线（默认观棋）：${label}`,
-      );
+      const effectiveMode: LinkMode = autoplayOn ? 'auto_play' : 'observe';
+      uiModeRef.current = effectiveMode;
+      setIsAnalyzing?.(resolveEffectiveStudyAnalysis(latestConfig, effectiveMode));
+      if (autoplayOn && !snap.registeredHotkey) {
+        setStatusMessage(`已开启自动走棋：${label}（提示：全局急停快捷键注册失败，请使用界面暂停按钮）`);
+      } else if (autoplayOn) {
+        setStatusMessage(`已开启连线并启动自动走棋：${label}`);
+      } else if (startWithAutoPlay && spec.kind !== 'window') {
+        setStatusMessage(`已开启连线（全屏仅支持观棋模式）：${label}`);
+      } else {
+        setStatusMessage(`已开启连线（观棋）：${label}`);
+      }
     },
-    [
-      uiState.autoplaySessionConfirmed,
-      config.mode,
-      handleLinkEvent,
-      setWorkspace,
-      setStatusMessage,
-      setHintArrow,
-      setIsAnalyzing,
-    ],
+    [handleLinkEvent, setWorkspace, setStatusMessage, setHintArrow, setIsAnalyzing],
   );
 
   const stopSession = useCallback(async () => {
     try {
       await linkStop();
-    } catch {
-      /* ignore */
+    } catch (e) {
+      setStatusMessage(`断开连线异常：${String(e)}`);
     }
     pendingMovesRef.current = [];
     setDrainPaused(false);
@@ -499,63 +715,76 @@ export function useLinkController({
   }, [setStatusMessage, setHintArrow]);
 
   const pauseSession = useCallback(async () => {
-    await linkPause();
-  }, []);
+    try {
+      await linkPause();
+    } catch (e) {
+      setStatusMessage(`暂停连线失败：${String(e)}`);
+    }
+  }, [setStatusMessage]);
 
   const resumeSession = useCallback(async () => {
-    await linkResume();
-  }, []);
-
-  const updateConfig = useCallback(async (next: LinkConfig) => {
-    const saved = await linkSetConfig(next);
-    setConfig(saved);
-    return saved;
-  }, []);
-
-  const changeMode = useCallback(async (mode: LinkMode) => {
-    const updated = await linkSetMode(mode);
-    setConfig(updated);
-    if (mode !== 'auto_play') {
-      setIsAnalyzing?.(true);
+    try {
+      await linkResume();
+    } catch (e) {
+      setStatusMessage(`继续连线失败：${String(e)}`);
     }
-    return updated;
-  }, [setIsAnalyzing]);
+  }, [setStatusMessage]);
+
+  const updateConfig = useCallback(
+    async (next: LinkConfig) => {
+      const saved = await linkSetConfig(next);
+      setConfig(saved);
+      configRef.current = saved;
+      if (!saved.syncBoard) {
+        pendingMovesRef.current = [];
+        setDrainPaused(false);
+        dispatch({ type: 'set_unread', count: 0 });
+      }
+      if (activeRef.current) {
+        setIsAnalyzing?.(resolveEffectiveStudyAnalysis(saved, uiModeRef.current));
+      }
+      return saved;
+    },
+    [setIsAnalyzing],
+  );
+
+  const changeMode = useCallback(
+    async (mode: LinkMode) => {
+      const updated = await linkSetMode(mode);
+      setConfig(updated);
+      configRef.current = updated;
+      const effectiveMode: LinkMode = updated.mode === 'assist' ? 'observe' : updated.mode;
+      if (activeRef.current) {
+        setIsAnalyzing?.(resolveEffectiveStudyAnalysis(updated, effectiveMode));
+      }
+      return updated;
+    },
+    [setIsAnalyzing],
+  );
 
   const acceptAutoplayRisk = useCallback(async () => {
     const updated = await linkAcceptAutoplayRisk();
     setConfig(updated);
+    configRef.current = updated;
     return updated;
   }, []);
 
-  const confirmAutoplaySession = useCallback(async (confirmed: boolean) => {
-    await linkConfirmAutoplaySession(confirmed);
-    dispatch({ type: 'set_autoplay_confirmed', confirmed });
-  }, []);
+  const confirmAutoplaySession = useCallback(
+    async (confirmed: boolean) => {
+      await linkConfirmAutoplaySession(confirmed);
+      dispatch({ type: 'set_autoplay_confirmed', confirmed });
+      if (activeRef.current) {
+        setIsAnalyzing?.(
+          resolveEffectiveStudyAnalysis(configRef.current, confirmed ? 'auto_play' : 'observe'),
+        );
+      }
+    },
+    [setIsAnalyzing],
+  );
 
   const resumeDrain = useCallback(() => {
     setDrainPaused(false);
   }, []);
-
-  const syncNextQueuedMove = useCallback(() => {
-    const queued = pendingMovesRef.current.shift();
-    dispatch({ type: 'set_unread', count: pendingMovesRef.current.length });
-    if (!queued) {
-      void linkSyncOurTurn().catch(() => {});
-      setStatusMessage(
-        '已请求同步：若仍在寻窗/同步中，请打开「校准与预览」点「同步当前画面」',
-      );
-      return;
-    }
-    const ok = applyLinkMove(queued);
-    if (ok) {
-      setDrainPaused(false);
-      setStatusMessage('已同步连线下一手');
-    } else {
-      pendingMovesRef.current.unshift(queued);
-      dispatch({ type: 'set_unread', count: pendingMovesRef.current.length });
-      setStatusMessage('暂存着法与当前主谱不匹配，可先「回主谱」再同步');
-    }
-  }, [applyLinkMove, setStatusMessage]);
 
   return {
     uiState,
@@ -570,7 +799,5 @@ export function useLinkController({
     changeMode,
     acceptAutoplayRisk,
     confirmAutoplaySession,
-    syncNextQueuedMove,
-    clearResyncPrompt: () => dispatch({ type: 'clear_resync_prompt' }),
   };
 }

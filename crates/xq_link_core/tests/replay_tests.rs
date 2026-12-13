@@ -1,8 +1,10 @@
-use xq_link_core::config::{AutoPlayRiskAck, LinkConfig, LinkMode, CURRENT_RISK_NOTICE_VERSION};
-use xq_link_core::decode::{decode_observation, DecodeConfig, DecodeOutcome};
+use xq_link_core::config::{
+    AutoPlayRiskAck, LinkConfig, LinkMode, StylePreset, CURRENT_RISK_NOTICE_VERSION,
+};
+use xq_link_core::decode::{best_fit_one_ply, decode_observation, DecodeConfig, DecodeOutcome};
 use xq_link_core::event::{
     ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
-    SessionState, SourceKind,
+    SessionState, SourceKind, TurnPhase,
 };
 use xq_link_core::session::Session;
 use xq_link_core::time::{ComplexityInputs, TimeControl, TimeManager};
@@ -49,7 +51,19 @@ fn obs_from_pos(
         source: RecognizerUsed::Template,
         mean_confidence: 0.92,
         min_confidence: 0.85,
+        drifted_cells: 0,
     }
+}
+
+fn obs_with_drift(
+    pos: &Position,
+    orient: Orientation,
+    ts_ms: u64,
+    drifted_cells: u8,
+) -> Observation {
+    let mut obs = obs_from_pos(pos, orient, ts_ms, &[], false);
+    obs.drifted_cells = drifted_cells;
+    obs
 }
 
 #[test]
@@ -392,10 +406,10 @@ fn session_handles_epochs_book_fallback_autoplay_verify_undo_and_new_game() {
         1500,
     );
 
-    // Animation frame during verify is rejected cleanly
+    // Mid-flight animation frame during verify (piece still not landed) is rejected cleanly
     let mut after_h2e2 = Position::start();
     after_h2e2.apply(Move::from_uci("h2e2").unwrap()).unwrap();
-    let anim_obs = obs_from_pos(&after_h2e2, Orientation::RedBottom, 1600, &[], true);
+    let anim_obs = obs_from_pos(&Position::start(), Orientation::RedBottom, 1600, &[], true);
     let anim_eff = sess.handle(
         Input::Observation {
             obs: Box::new(anim_obs),
@@ -964,5 +978,4024 @@ fn external_switch_to_other_match_auto_syncs() {
     assert_eq!(
         sess.tracker.confirmed.to_fen().split_whitespace().next(),
         match_b.to_fen().split_whitespace().next()
+    );
+}
+
+/// Transient execution guards (target window momentarily not topmost / cursor
+/// drift) must NOT hard-pause the session. The same click is retried on Tick,
+/// and only repeated failures fall back to a pause.
+#[test]
+fn blocked_click_retries_instead_of_pausing() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 7);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // Opening-book decision -> Act
+    let book_epoch = sess.epoch;
+    let eff = sess.handle(
+        Input::Book {
+            epoch: book_epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(5),
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("autoplay emits Act on book hit");
+
+    // Guard blocks the click: must warn, stay Tracking/Acting, not pause.
+    let blocked = sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::TargetNotForeground,
+        },
+        1200,
+    );
+    assert!(blocked
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))));
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(!blocked.iter().any(|e| matches!(e, Effect::StopSearch)));
+
+    // Before the retry interval: no Act yet.
+    let early = sess.handle(Input::Tick, 1300);
+    assert!(!early.iter().any(|e| matches!(e, Effect::Act { .. })));
+
+    // At the retry interval: the exact same click is re-issued, epoch unchanged.
+    let retry = sess.handle(Input::Tick, 1600);
+    let retry_epoch = retry
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, uci, .. } => {
+                assert_eq!(uci, "h2e2");
+                Some(*epoch)
+            }
+            _ => None,
+        })
+        .expect("blocked click is retried");
+    assert_eq!(retry_epoch, act_epoch);
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // A successful click clears the retry and moves to Verifying.
+    sess.handle(
+        Input::Actuator {
+            epoch: retry_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1700,
+    );
+    assert_eq!(sess.phase, Some(xq_link_core::event::TurnPhase::Verifying));
+    let after = sess.handle(Input::Tick, 9000);
+    assert!(!after.iter().any(|e| matches!(e, Effect::Act { .. })));
+}
+
+/// Repeated guards eventually fall back to a hard pause, so we can't spin forever
+/// clicking into a window that never comes to the front.
+#[test]
+fn exhausted_click_retries_pause() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 9);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+
+    let mut now = 1200;
+    let mut retries = 0u32;
+    for _ in 0..5 {
+        sess.handle(
+            Input::Actuator {
+                epoch: act_epoch,
+                ev: ActuatorEvent::TargetNotForeground,
+            },
+            now,
+        );
+        now += 300;
+        if sess.state == SessionState::Paused {
+            break;
+        }
+        let tick = sess.handle(Input::Tick, now);
+        if tick.iter().any(|e| matches!(e, Effect::Act { .. })) {
+            retries += 1;
+        }
+        now += 100;
+    }
+    assert!(retries >= 1, "must retry at least once before pausing");
+    assert_eq!(
+        sess.state,
+        SessionState::Paused,
+        "repeated blocked clicks must eventually pause"
+    );
+}
+
+/// Intentional human mouse movement must pause AutoPlay immediately (per
+/// `docs/link.md`) rather than fighting the user for the cursor.
+#[test]
+fn user_intervened_pauses_immediately() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 10);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::UserIntervened,
+        },
+        1200,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    let later = sess.handle(Input::Tick, 1600);
+    assert!(!later.iter().any(|e| matches!(e, Effect::Act { .. })));
+}
+
+/// A long `think_delay_ms` (>= 1200ms) must not exhaust the retry window before
+/// the first click even executes, and retries must not re-wait `think_delay_ms`.
+#[test]
+fn blocked_click_retries_after_long_think_delay() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 12);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+
+    // First attempt finishes its think delay at t=2600 (1500ms after decision)
+    // and finds target not foreground -> must still schedule a retry.
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::TargetNotForeground,
+        },
+        2600,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    let retry = sess.handle(Input::Tick, 2900);
+    let retry_delay = retry.iter().find_map(|e| match e {
+        Effect::Act { think_delay_ms, .. } => Some(*think_delay_ms),
+        _ => None,
+    });
+    assert_eq!(
+        retry_delay,
+        Some(0),
+        "retry after long think_delay_ms must fire immediately with 0 think delay: effects={retry:?}"
+    );
+}
+
+/// In AutoPlay/Acting the capture thread delivers observations at 6 fps while
+/// bare `Tick` inputs are rare, so the retry must be driven by observations too.
+#[test]
+fn blocked_click_retries_on_observation_input() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 11);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::TargetNotForeground,
+        },
+        1200,
+    );
+
+    // Only Observation inputs from here on (no Tick): still must retry.
+    let retry = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1600,
+    );
+    assert!(
+        retry.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "observation input must drive the act retry"
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+}
+
+/// Many web clients answer instantly after our move. When the first (slow)
+/// recognition frame finally arrives it shows BOTH our move and the opponent's
+/// reply (2-ply). Verification must accept that instead of timing out every
+/// single real move and pausing the session.
+#[test]
+fn autoplay_verify_accepts_opponent_auto_reply() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 21);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("autoplay emits Act");
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    assert_eq!(sess.phase, Some(xq_link_core::event::TurnPhase::Verifying));
+
+    // Client already answered h9g7. First post-move frame shows both plies,
+    // arriving late (t=3400) — beyond the OLD 1500ms timeout but well inside
+    // the new one.
+    let mut two_ply = Position::start();
+    two_ply.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    two_ply.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    let obs_2ply = obs_from_pos(&two_ply, Orientation::RedBottom, 3400, &[], false);
+    let ver = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_2ply),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3400,
+    );
+
+    assert!(
+        ver.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                by_us: true,
+                uci: Some(u),
+                ..
+            }) if u == "h2e2"
+        )),
+        "2-ply frame must verify our move: effects={ver:?}"
+    );
+    assert_eq!(sess.state, SessionState::Tracking, "must not pause");
+    assert_eq!(sess.tracker.history.len(), 1, "our move is recorded");
+    // Verify confirms only OUR move; the opponent's instant reply is left to the
+    // normal follow path on the next frame, so timing/events stay correct.
+    let mut after_our_move = Position::start();
+    after_our_move
+        .apply(Move::from_uci("h2e2").unwrap())
+        .unwrap();
+    assert_eq!(sess.tracker.confirmed.to_fen(), after_our_move.to_fen());
+
+    // Next frame (same 2-ply board) is handled by the normal follow path: the
+    // opponent's h9g7 is confirmed, side-to-move returns to us, and autoplay
+    // starts deciding our next move — i.e. play continues instead of stalling.
+    let obs_again = obs_from_pos(&two_ply, Orientation::RedBottom, 3600, &[], false);
+    let next = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_again),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3600,
+    );
+    assert_eq!(sess.tracker.history.len(), 2, "opponent reply is followed");
+    assert!(
+        next.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { by_us: false, .. })
+        )),
+        "opponent reply must be confirmed: effects={next:?}"
+    );
+    assert!(
+        next.iter()
+            .any(|e| matches!(e, Effect::QueryBook { .. } | Effect::Search(_)))
+            || sess.phase == Some(xq_link_core::event::TurnPhase::Deciding),
+        "autoplay must begin deciding our next move: phase={:?} effects={next:?}",
+        sess.phase
+    );
+}
+
+/// A slow recognition pipeline can deliver the landing board just AFTER the
+/// verify timer expires. One "grace frame" window must absorb that instead of
+/// pausing immediately; only when grace also runs out do we report failure.
+#[test]
+fn verify_grace_frame_absorbs_late_landing_board() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 31);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("autoplay emits Act");
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    assert_eq!(sess.phase, Some(xq_link_core::event::TurnPhase::Verifying));
+    let timeout = sess.tracker.verify_timeout_ms;
+
+    // Timer expires with the board still unrecognisable (unchanged start frame).
+    // Must enter the grace window instead of pausing or clicking again.
+    let stale = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    assert!(
+        !stale.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "grace window must not click again"
+    );
+    assert_eq!(
+        sess.state,
+        SessionState::Tracking,
+        "must not pause at timeout"
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verify_grace");
+
+    // The landed board arrives late, but still inside the grace window.
+    let mut two_ply = Position::start();
+    two_ply.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    two_ply.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    let obs_late = obs_from_pos(
+        &two_ply,
+        Orientation::RedBottom,
+        1200 + timeout + 1500,
+        &[],
+        false,
+    );
+    let late = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_late),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout + 1500,
+    );
+    assert!(
+        late.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { by_us: true, .. })
+        )),
+        "late board must still verify successfully: effects={late:?}"
+    );
+    assert_eq!(
+        sess.state,
+        SessionState::Tracking,
+        "no pause after grace success"
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+}
+
+/// Grace must be bounded: if the board never lands, verification still fails
+/// (and the session pauses) rather than waiting forever.
+#[test]
+fn verify_grace_frame_is_bounded() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 33);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+
+    // Timer expiry enters grace (still start board).
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verify_grace");
+
+    // Grace expires with nothing landed. Since the piece is still at its origin
+    // square, the tracker allows bounded retry clicks (MAX_VERIFY_RETRIES = 2)
+    // before downgrading to catch-up / eventual pause.
+    let t_retry1 = 1200 + timeout + grace + 100;
+    let expired = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    assert!(
+        expired.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "grace exhaustion allows first retry click: effects={expired:?}"
+    );
+    assert_ne!(
+        sess.tracker.last_follow_status, "verify_grace",
+        "grace is bounded"
+    );
+
+    let t_retry2 = t_retry1 + 1_500 + timeout + 100;
+    let retry2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+    assert!(
+        retry2.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "second expiry allows second retry click: effects={retry2:?}"
+    );
+
+    let final_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2 + 1_500 + timeout + 100,
+    );
+    assert!(
+        final_eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message })
+                if message.contains("回验超时") && message.contains("追赶")
+        )),
+        "eventual exhaustion downgrades to catch-up: effects={final_eff:?}"
+    );
+    // Grace is bounded, but exhaustion now enters the catch-up window instead
+    // of an immediate pause (see `verify_catchup_is_bounded` for the deadline).
+    assert_eq!(sess.state, SessionState::Tracking);
+}
+
+/// Regression for the real "two interruptions per game" case: after the verify
+/// timer AND the grace frame expire, the click has usually landed but recognition
+/// is still lagging. We must NOT hard-pause; let the normal follow path confirm
+/// the board during a bounded catch-up window and continue playing.
+#[test]
+fn verify_failure_enters_catchup_instead_of_pausing() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 41);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+
+    // Timer expiry -> grace window (board still start).
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    // Grace exhausted, board still not recognised -> retry #1 fires.
+    let t_retry1 = 1200 + timeout + grace + 100;
+    let failed = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    assert!(
+        failed.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "first exhaustion issues retry #1"
+    );
+    let t_retry2 = t_retry1 + 1_500 + timeout + 100;
+    let retry2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+    assert!(
+        retry2.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "second exhaustion issues retry #2"
+    );
+    // Drive through retry #2's timeout so VerifyFailed finally fires.
+    let t_fail = t_retry2 + 1_500 + timeout + 100;
+    let vf = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_fail,
+    );
+    assert!(
+        vf.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message })
+                if message.contains("正在自动追赶盘面")
+        )),
+        "verify failure should downgrade to catch-up, not pause: effects={vf:?}"
+    );
+    assert_eq!(sess.state, SessionState::Tracking, "must NOT pause");
+
+    // Late recognition finally delivers the landed board (our h2e2 + opp h9g7)
+    // during the catch-up window; the normal follow path confirms it and we
+    // re-enter our turn to decide the next move.
+    let mut two_ply = Position::start();
+    two_ply.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    two_ply.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    let obs_late = obs_from_pos(&two_ply, Orientation::RedBottom, t_fail + 2000, &[], false);
+    let caught = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_late),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_fail + 2000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking, "still no pause");
+    assert!(
+        caught
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { .. })))
+            || sess.tracker.history.len() >= 2,
+        "follow path must confirm the landed moves: effects={caught:?}"
+    );
+}
+
+/// The catch-up window is bounded: if the board never advances we still pause
+/// instead of stalling forever with autoplay silently idle.
+#[test]
+fn verify_catchup_is_bounded() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 43);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    let t_retry1 = 1200 + timeout + grace + 100;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    let t_retry2 = t_retry1 + 1_500 + timeout + 100;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+    let t_fail = t_retry2 + 1_500 + timeout + 100;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_fail,
+    );
+    assert_eq!(
+        sess.state,
+        SessionState::Tracking,
+        "catch-up, not paused yet"
+    );
+
+    // Catch-up deadline passes with no board advancement -> bounded pause.
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_fail + 20_000,
+    );
+    assert!(
+        out.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message })
+                if message.contains("盘面追赶超时")
+        )),
+        "bounded catch-up must eventually pause: effects={out:?}"
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+}
+
+/// A board that stays >2 plies away from `confirmed` (dropped frames / a manual
+/// move on the client) must not leave the session replaying a stale bestmove
+/// forever. After a bounded window the tracker force-resyncs to the observed
+/// board and the session decides again from the real position.
+#[test]
+fn sustained_unreachable_board_force_resyncs() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 91);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(92),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert!(sess.tracker.synced);
+
+    // Far from the start array and >2 plies away from `confirmed`, with a
+    // confidence below the foreign-board auto-jump threshold (0.75) but above
+    // the resync floor (0.70) — exactly the deadlock observed in the field.
+    let drifted = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 w - - 0 1",
+    )
+    .expect("drifted midgame fen");
+    let drifted_obs = |ts| {
+        let mut obs = obs_from_pos(&drifted, Orientation::RedBottom, ts, &[], false);
+        obs.mean_confidence = 0.72;
+        obs
+    };
+
+    // Before the deadline: no resync, no false jump.
+    let early = sess.handle(
+        Input::Observation {
+            obs: Box::new(drifted_obs(2000)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    assert!(
+        !early
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. }))),
+        "transient unreachable must not wipe the game tree: effects={early:?}"
+    );
+
+    // Several calm frames past the bounded window -> force resync.
+    let mut resynced = false;
+    for ts in [11_000u64, 11_500, 12_000, 12_500, 13_000] {
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(drifted_obs(ts)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        if out.iter().any(|e| {
+            matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    ply: 0,
+                    is_new_game: false,
+                    ..
+                })
+            )
+        }) {
+            resynced = true;
+            break;
+        }
+    }
+    assert!(
+        resynced,
+        "stuck board must auto-resync: status={}",
+        sess.tracker.last_follow_status
+    );
+    assert_eq!(
+        sess.tracker.confirmed.to_fen().split_whitespace().next(),
+        drifted.to_fen().split_whitespace().next(),
+        "confirmed must now be the observed board"
+    );
+
+    // No repeated stale decision/act on the same epoch after resync.
+    let after = sess.handle(
+        Input::Observation {
+            obs: Box::new(drifted_obs(13_500)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        13_500,
+    );
+    assert!(
+        !after.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "resync must not replay a stale click: effects={after:?}"
+    );
+}
+
+/// The unreachable resync must be bounded: a single bad frame (or a short
+/// burst) must not trigger a jump.
+#[test]
+fn unreachable_resync_is_bounded() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 93);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(94),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    let drifted = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 w - - 0 1",
+    )
+    .expect("drifted midgame fen");
+    // One isolated unreachable frame, then back to normal: no resync.
+    let mut bad_obs = obs_from_pos(&drifted, Orientation::RedBottom, 2000, &[], false);
+    bad_obs.mean_confidence = 0.72;
+    let bad = sess.handle(
+        Input::Observation {
+            obs: Box::new(bad_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    assert!(!bad
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. }))));
+    let good = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert!(!good
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. }))));
+    assert!(!sess.tracker.unreachable_resync_pending(2500));
+}
+
+/// A forced resync (table switch / unreachable catch-up) stamps the observed
+/// board with the OLD `confirmed` side-to-move. In AutoPlay that must be
+/// corrected to our calibrated side, otherwise the session waits forever in
+/// OpponentTurn for a move the client has already made.
+#[test]
+fn autoplay_resync_corrects_side_to_move() {
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 95);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(96),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    // A mid-game position with BLACK to move; we are red.
+    let before =
+        Position::from_fen("2bak4/4a4/n3bcNn1/9/R4P3/2p5R/5r3/3CBC3/4A4/1NB1KA1rc b - - 1 26")
+            .expect("midgame fen");
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: before.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+    assert_eq!(sess.tracker.confirmed.side_to_move, Color::Black);
+
+    // Client lands on another live position (many pieces differ). `argmax_position`
+    // would stamp it with the old STM (black) again.
+    let landed = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 b - - 0 1",
+    )
+    .expect("landed fen");
+    let mut jumped = false;
+    for ts in [2000u64, 2450, 2900, 3350, 3800] {
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(
+                    &landed,
+                    Orientation::RedBottom,
+                    ts,
+                    &[],
+                    false,
+                )),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        if out.iter().any(|e| {
+            matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    ply: 0,
+                    is_new_game: false,
+                    ..
+                })
+            )
+        }) {
+            jumped = true;
+            break;
+        }
+    }
+    assert!(
+        jumped,
+        "table switch must auto-sync: status={}",
+        sess.tracker.last_follow_status
+    );
+    assert_eq!(
+        sess.tracker.confirmed.side_to_move,
+        Color::Red,
+        "resynced STM must be aligned with our side"
+    );
+    assert_eq!(
+        sess.tracker.start_pos.side_to_move,
+        Color::Red,
+        "start_pos STM must stay in sync with confirmed after resync"
+    );
+    assert!(
+        matches!(
+            sess.phase,
+            Some(xq_link_core::event::TurnPhase::OurTurn)
+                | Some(xq_link_core::event::TurnPhase::Deciding)
+        ),
+        "must be our turn after resync, got phase={:?}",
+        sess.phase
+    );
+}
+
+/// Normal 1-ply moves confirmed via `best_fit_one_ply` must clear any earlier
+/// `unreachable_since_ms`, so a single animation frame >8s later cannot wipe
+/// the game record.
+#[test]
+fn best_fit_move_clears_stale_unreachable_timer() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 97);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(98),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    let drifted = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 w - - 0 1",
+    )
+    .expect("drifted midgame fen");
+    // One transient unreachable frame at t=2000 arms `unreachable_since_ms`.
+    let mut blip = obs_from_pos(&drifted, Orientation::RedBottom, 2000, &[], false);
+    blip.mean_confidence = 0.72;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(blip),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+
+    // Normal 1-ply move confirmed via `best_fit_one_ply` at t=2500 must clear it.
+    let mut after_red = Position::start();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_red,
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert!(!sess.tracker.unreachable_resync_pending(11_000));
+
+    // A single unreachable frame at t=11_000 must NOT immediately resync.
+    let mut late_blip = obs_from_pos(&drifted, Orientation::RedBottom, 11_000, &[], false);
+    late_blip.mean_confidence = 0.72;
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(late_blip),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        11_000,
+    );
+    assert!(
+        !out.iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. }))),
+        "single late blip must not trigger UnreachableResync: effects={out:?}"
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+}
+
+/// On a forced resync in AutoPlay, if the opponent's king is currently in check,
+/// it CANNOT be our turn — `on_board_jump` must NOT flip STM to our side and
+/// produce an illegal FEN.
+#[test]
+fn autoplay_resync_keeps_opponent_stm_when_opponent_in_check() {
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 99);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(100),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    let before =
+        Position::from_fen("2bak4/4a4/n3bcNn1/9/R4P3/2p5R/5r3/3CBC3/4A4/1NB1KA1rc b - - 1 26")
+            .expect("midgame fen");
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: before.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+
+    // Red rook on e8 gives check to Black king on e9 -> MUST be Black to move.
+    let black_in_check =
+        Position::from_fen("4k4/4R4/9/9/9/9/9/9/9/3K5 b - - 0 1").expect("check fen");
+    assert!(black_in_check.validate_setup().is_ok());
+
+    for ts in [2000u64, 2450, 2900, 3350, 3800] {
+        sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(
+                    &black_in_check,
+                    Orientation::RedBottom,
+                    ts,
+                    &[],
+                    false,
+                )),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+    assert_eq!(
+        sess.tracker.confirmed.side_to_move,
+        Color::Black,
+        "must not flip STM to Red when Black king is in check"
+    );
+    assert!(
+        sess.tracker.confirmed.validate_setup().is_ok(),
+        "resynced position must remain legal"
+    );
+}
+
+#[test]
+fn verify_timer_waits_for_long_think_delay_and_action_completed() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        style: StylePreset::Calm,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 101);
+    let mut slow_params = sess.config.derived_pacing();
+    slow_params.min_ms = 5_000;
+    sess.pacer.set_params(slow_params);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let (act_epoch, think_delay_ms) = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act {
+                epoch,
+                think_delay_ms,
+                ..
+            } => Some((*epoch, *think_delay_ms)),
+            _ => None,
+        })
+        .expect("Calm emits Act");
+    assert!(
+        think_delay_ms >= 4500,
+        "expected long think_delay_ms >= 4500, got {think_delay_ms}"
+    );
+
+    // Even after verify_timeout_ms from decision (t=5200), click hasn't finished yet;
+    // verify must NOT enter grace or retry early!
+    let t_before_click = 1100 + sess.tracker.verify_timeout_ms + 100;
+    let early = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_before_click,
+    );
+    assert!(
+        !early.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "must not retry click while still waiting for think_delay_ms"
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verifying");
+
+    // Click completes at t=6200; verify_timeout_ms runs from click_done_ms (6200).
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        6200,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        6200 + sess.tracker.verify_timeout_ms - 500,
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verifying");
+}
+
+#[test]
+fn verifying_accepts_landed_board_even_when_is_animating() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 103);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+
+    let mut after = Position::start();
+    after.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs_landed_anim = obs_from_pos(&after, Orientation::RedBottom, 1400, &[], true);
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_landed_anim),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1400,
+    );
+    assert!(
+        out.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { by_us: true, .. })
+        )),
+        "already-landed board must verify immediately even when is_animating=true: effects={out:?}"
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert_eq!(sess.phase, Some(TurnPhase::OpponentTurn));
+}
+
+#[test]
+fn engine_watchdog_recovers_on_observation_without_tick() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    let mut sess = Session::new(cfg, 105);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    let sync_out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert!(sync_out.iter().any(|e| matches!(e, Effect::Search(_))));
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // Only Observation inputs arrive (no Input::Tick); after watchdog silence (>10s),
+    // session must emit RestartEngine + a new Search.
+    let rec = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        12_500,
+    );
+    assert!(
+        rec.iter().any(|e| matches!(e, Effect::RestartEngine)),
+        "expected RestartEngine on wedged observation: {rec:?}"
+    );
+    assert!(
+        rec.iter().any(|e| matches!(e, Effect::Search(_))),
+        "expected new Search after RestartEngine: {rec:?}"
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+}
+
+#[test]
+fn engine_error_retries_and_eventually_pauses_instead_of_freezing() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 107);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // First two errors retry with RestartEngine + Search.
+    for t in [1100u64, 1200] {
+        let out = sess.handle(
+            Input::Engine {
+                epoch: sess.epoch,
+                ev: EngineEvent::Error {
+                    message: "engine crashed".into(),
+                },
+            },
+            t,
+        );
+        assert!(out.iter().any(|e| matches!(e, Effect::RestartEngine)));
+        assert!(out.iter().any(|e| matches!(e, Effect::Search(_))));
+        assert_eq!(sess.state, SessionState::Tracking);
+    }
+
+    // Third consecutive error must pause cleanly instead of freezing in Deciding.
+    sess.handle(
+        Input::Engine {
+            epoch: sess.epoch,
+            ev: EngineEvent::Error {
+                message: "engine crashed again".into(),
+            },
+        },
+        1300,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+}
+
+#[test]
+fn book_query_timeout_falls_back_to_engine_search() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: true,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 109);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    let sync = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert!(sync.iter().any(|e| matches!(e, Effect::QueryBook { .. })));
+
+    // Book worker never replies; past cloud_timeout_ms + 1500ms, session must
+    // automatically fall back to engine Search.
+    let fallback = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        5000,
+    );
+    assert!(
+        fallback.iter().any(|e| matches!(e, Effect::Search(_))),
+        "stalled book query must fall back to Search: {fallback:?}"
+    );
+    assert!(fallback.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("开局库查询超时")
+    )));
+}
+
+#[test]
+fn board_lost_recovery_resumes_tracking_and_our_turn() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 111);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // Transient board loss puts session into Reacquiring.
+    sess.handle(Input::BoardLost, 1500);
+    assert_eq!(sess.state, SessionState::Reacquiring);
+
+    // When the same board comes back, session must recover to Tracking and restart our turn.
+    let recovered = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    assert!(
+        recovered
+            .iter()
+            .any(|e| matches!(e, Effect::QueryBook { .. } | Effect::Search(_))),
+        "recovered session must resume our turn decision: {recovered:?}"
+    );
+}
+
+#[test]
+fn best_fit_one_ply_rejects_ambiguous_equal_fit_tie() {
+    // Construct a position where two distinct 1-ply moves produce identical
+    // cell-fit counts AND nearly identical NLLs.
+    let pos = Position::from_fen("4k4/9/9/9/9/9/9/9/9/3K1R3 w - - 0 1").expect("valid fen");
+    // Observation where f0 is Empty (0.50) / RedRook (0.10), while e0 & f1 are
+    // both noisy with nearly identical probabilities for Empty vs RedRook.
+    let mut obs = obs_from_pos(&pos, Orientation::RedBottom, 1000, &[], false);
+    let f0 = Square::from_uci("f0").unwrap();
+    let e0 = Square::from_uci("e0").unwrap();
+    let f1 = Square::from_uci("f1").unwrap();
+
+    // f0 no longer looks like RedRook (Empty wins argmax).
+    let mut s_empty = [0.0f32; 15];
+    s_empty[CellClass::Empty.index()] = 4.0;
+    obs.cells[f0.rank as usize][f0.file as usize] = CellDist::from_scores(&s_empty, 1.0);
+
+    // Both e0 and f1 look like RedRook with identical distributions -> equal fit (89/90) and equal NLL!
+    let mut s_rook = [0.0f32; 15];
+    s_rook[CellClass::RedRook.index()] = 3.5;
+    s_rook[CellClass::Empty.index()] = 1.0;
+    let dist_rook = CellDist::from_scores(&s_rook, 1.0);
+    obs.cells[e0.rank as usize][e0.file as usize] = dist_rook;
+    obs.cells[f1.rank as usize][f1.file as usize] = dist_rook;
+
+    assert!(
+        best_fit_one_ply(&pos, &obs).is_none(),
+        "ambiguous equal-fit & near-equal-NLL tie must return None"
+    );
+}
+
+#[test]
+fn engine_watchdog_restart_bumps_epoch_and_discards_stale_bestmove() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    let mut sess = Session::new(cfg, 121);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let old_epoch = sess.epoch;
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // Watchdog timeout triggers RestartEngine and bumps epoch.
+    let rec = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        12_500,
+    );
+    assert!(rec.iter().any(|e| matches!(e, Effect::RestartEngine)));
+    let new_epoch = sess.epoch;
+    assert_ne!(new_epoch, old_epoch, "watchdog restart must bump epoch");
+
+    // Stale BestMove from old_epoch must be ignored cleanly.
+    let stale_bm = sess.handle(
+        Input::Engine {
+            epoch: old_epoch,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".to_string(),
+                ponder: None,
+            },
+        },
+        12_600,
+    );
+    assert!(
+        !stale_bm.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "stale BestMove from pre-restart epoch must be discarded: {stale_bm:?}"
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // Fresh BestMove on new_epoch proceeds normally.
+    let fresh_bm = sess.handle(
+        Input::Engine {
+            epoch: new_epoch,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".to_string(),
+                ponder: None,
+            },
+        },
+        12_700,
+    );
+    assert!(fresh_bm.iter().any(|e| matches!(e, Effect::Act { .. })));
+}
+
+#[test]
+fn soft_stop_sent_at_most_once_per_search() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    let mut sess = Session::new(cfg, 123);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let epoch = sess.epoch;
+
+    let info1 = sess.handle(
+        Input::Engine {
+            epoch,
+            ev: EngineEvent::Info {
+                depth: 12,
+                seldepth: 16,
+                score_cp: 30_000 - 3,
+                is_mate: true,
+                pv: vec!["h2e2".to_string()],
+                nps: Some(1_000_000),
+            },
+        },
+        1500,
+    );
+    assert_eq!(
+        info1
+            .iter()
+            .filter(|e| matches!(e, Effect::StopSearch))
+            .count(),
+        1,
+        "first mate Info should emit StopSearch once"
+    );
+
+    let info2 = sess.handle(
+        Input::Engine {
+            epoch,
+            ev: EngineEvent::Info {
+                depth: 13,
+                seldepth: 17,
+                score_cp: 30_000 - 3,
+                is_mate: true,
+                pv: vec!["h2e2".to_string()],
+                nps: Some(1_000_000),
+            },
+        },
+        1600,
+    );
+    assert_eq!(
+        info2
+            .iter()
+            .filter(|e| matches!(e, Effect::StopSearch))
+            .count(),
+        0,
+        "subsequent Info in the same search must not duplicate StopSearch"
+    );
+}
+
+#[test]
+fn checkmate_move_emits_position_confirmed_before_game_over_and_stays_game_over() {
+    // Exact final tracked position from s_1797132233794 before opponent delivered checkmate.
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("pre_mate has a legal checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 201);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(202),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                2000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+
+    let pos_idx = out
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    uci: Some(u),
+                    by_us: false,
+                    ..
+                }) if u == &mate_mv.to_uci()
+            )
+        })
+        .expect("final checkmating move must emit PositionConfirmed");
+    let over_idx = out
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Effect::Emit(LinkEvent::GameOver { result, .. }) if result == "0-1"
+            )
+        })
+        .expect("final checkmating move must emit GameOver");
+    assert!(
+        pos_idx < over_idx,
+        "PositionConfirmed must precede GameOver: {out:?}"
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+
+    // Subsequent observation of the same checkmate board must keep GameOver (no flicker to Syncing).
+    let steady = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                3000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3000,
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+    assert!(
+        !steady.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::StateChanged {
+                state: SessionState::Syncing,
+                ..
+            })
+        )),
+        "GameOver must not immediately bounce to Syncing: {steady:?}"
+    );
+
+    // Starting a new game on the external board must still auto-sync out of GameOver.
+    let start_obs = |ts| obs_from_pos(&Position::start(), Orientation::RedBottom, ts, &[], false);
+    let _ = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(4000)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        4000,
+    );
+    let new_game_out = sess.handle(
+        Input::Observation {
+            obs: Box::new(start_obs(4500)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        4500,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(new_game_out.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            ply: 0,
+            is_new_game: true,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn occluded_endgame_banner_still_syncs_unique_checkmating_move() {
+    // Simple position with a single checkmating rook drop (`a8e8` -> `4k4/4R4/9/9/9/9/9/9/4a4/4K4`).
+    // Actually use Red Rook at a8 + Red King e0 vs Black King e9 (with advisor blocking escape? No, a8e8 doesn't prevent e9f9).
+    // Use standard checkmate-in-1: Red Rook d7, Red King e0, Black King e9, Black Advisors d9 & f9 -> wait:
+    // Black King at e9, Black Pawns/Advisors at d9, f9, d8? Let's make Red Rook at a7 -> a9 (side-rank mate)!
+    // Black King e9, Black Advisors d8, f8 (blocking e8? No, advisors on d8/f8 can move), put Black Elephants/Pawns at d8, f8 or put King e9 with Red King e0 and Red Pawn?
+    // Even simpler: use the pre-mate FEN from s_1797132233794!
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("has checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
+    // Corrupt 20 unrelated center squares (ranks 3..=6, files 2..=6) that do not touch
+    // `mate_mv.from` or `mate_mv.to`, simulating an endgame "胜/负" popup covering the middle.
+    let mut noise = Vec::new();
+    for rank in 3u8..=6 {
+        for file in 2u8..=6 {
+            if (file, rank) == (mate_mv.from.file, mate_mv.from.rank)
+                || (file, rank) == (mate_mv.to.file, mate_mv.to.rank)
+            {
+                continue;
+            }
+            noise.push((file, rank, CellClass::RedAdvisor));
+        }
+    }
+    let mut obs = obs_from_pos(&mated, Orientation::RedBottom, 2000, &noise, false);
+    obs.mean_confidence = 0.56;
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 203);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(204),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+
+    assert!(
+        out.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { uci: Some(u), .. }) if u == &mate_mv.to_uci()
+        )),
+        "occluded banner must still confirm unique checkmating move: {out:?}"
+    );
+    assert!(out
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::GameOver { .. }))));
+}
+
+#[test]
+fn our_verified_checkmating_move_emits_position_confirmed_and_game_over() {
+    // Double-rook ladder mate in 1 (`c7c9`), with Red King on f0 so kings don't face.
+    let pre_mate =
+        Position::from_fen("4k4/3R5/2R6/9/9/9/9/9/9/5K3 w - - 0 1").expect("red mate-in-1 fen");
+    let mate_mv = Move::from_uci("c7c9").unwrap();
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+    assert!(mated.legal_moves().is_empty());
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    let mut sess = Session::new(cfg, 205);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(206),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &pre_mate,
+                Orientation::RedBottom,
+                1050,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1050,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+    let epoch = sess.epoch;
+    sess.handle(
+        Input::Engine {
+            epoch,
+            ev: EngineEvent::BestMove {
+                uci: "c7c9".to_string(),
+                ponder: None,
+            },
+        },
+        1200,
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1300,
+    );
+    assert!(sess.tracker.verifying.is_some());
+
+    // Simulate victory banner covering center squares during verify.
+    let mut noise = Vec::new();
+    for rank in 3u8..=6 {
+        for file in 2u8..=6 {
+            noise.push((file, rank, CellClass::RedAdvisor));
+        }
+    }
+    let out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                1600,
+                &noise,
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1600,
+    );
+
+    assert!(out.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            uci: Some(u),
+            by_us: true,
+            ..
+        }) if u == "c7c9"
+    )));
+    assert!(out.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::GameOver { result, .. }) if result == "1-0"
+    )));
+    assert_eq!(sess.state, SessionState::GameOver);
+}
+
+#[test]
+fn mid_slide_rook_move_is_revised_in_place_without_losing_history() {
+    // Exact Round-48 position from s_1797139342191 before Black plays `a3g3` (`车1平7`).
+    let pre_slide = Position::from_fen("2bak4/9/3ab4/5c2p/9/9/r5P1P/2p1B1N2/2n1AK3/6B2 b - - 3 48")
+        .expect("pre-slide fen");
+    let mut mid_slide = pre_slide.clone();
+    mid_slide.apply(Move::from_uci("a3d3").unwrap()).unwrap();
+    let mut real_landed = pre_slide.clone();
+    real_landed.apply(Move::from_uci("a3g3").unwrap()).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 210);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(211),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_slide.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+
+    // Frame 1 catches Rook mid-slide at d3 (`a3d3`), starting Red engine search.
+    let e1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mid_slide,
+                Orientation::RedBottom,
+                1500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert!(e1.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            uci: Some(u),
+            ply: 1,
+            truncate_to_ply: None,
+            ..
+        }) if u == "a3d3"
+    )));
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    let stale_epoch = sess.epoch;
+
+    // Frame 2 sees Rook finished sliding to g3 (`a3g3`) while Red is still Deciding.
+    let e2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &real_landed,
+                Orientation::RedBottom,
+                2300,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2300,
+    );
+    assert!(
+        e2.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                uci: Some(u),
+                ply: 1,
+                truncate_to_ply: Some(0),
+                is_new_game: false,
+                ..
+            }) if u == "a3g3"
+        )),
+        "expected mid-slide revision to a3g3 with truncate_to_ply=0: {e2:?}"
+    );
+    assert!(e2.iter().any(|e| matches!(e, Effect::StopSearch)));
+    assert!(e2.iter().any(|e| matches!(e, Effect::Search(_))));
+    assert_ne!(sess.epoch, stale_epoch);
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert_eq!(
+        sess.tracker.confirmed.to_fen().split_whitespace().next(),
+        real_landed.to_fen().split_whitespace().next()
+    );
+}
+
+#[test]
+fn mid_slide_revision_aborts_pending_unclicked_act() {
+    let pre_slide = Position::from_fen("2bak4/9/3ab4/5c2p/9/9/r5P1P/2p1B1N2/2n1AK3/6B2 b - - 3 48")
+        .expect("pre-slide fen");
+    let mut mid_slide = pre_slide.clone();
+    mid_slide.apply(Move::from_uci("a3d3").unwrap()).unwrap();
+    let mut real_landed = pre_slide.clone();
+    real_landed.apply(Move::from_uci("a3g3").unwrap()).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 212);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(213),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_slide.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        1100,
+    );
+
+    // Frame 1 confirms mid-slide `a3d3` -> enters Deciding.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mid_slide,
+                Orientation::RedBottom,
+                1500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    let ep = sess.epoch;
+    // Engine picks a legal move on the stale mid-slide position, entering Acting (click_done_ms=None).
+    let act_out = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "e2c0".to_string(),
+                ponder: None,
+            },
+        },
+        1600,
+    );
+    assert!(act_out.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert_eq!(sess.phase, Some(TurnPhase::Acting));
+    assert!(sess
+        .tracker
+        .verifying
+        .as_ref()
+        .is_some_and(|v| v.click_done_ms.is_none()));
+
+    // Before ActuatorEvent::Completed, Frame 2 sees Rook finished sliding to g3 (`a3g3`).
+    let rev_out = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &real_landed,
+                Orientation::RedBottom,
+                1800,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1800,
+    );
+    assert!(rev_out.iter().any(|e| matches!(e, Effect::AbortActuator)));
+    assert!(rev_out.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            uci: Some(u),
+            truncate_to_ply: Some(0),
+            ..
+        }) if u == "a3g3"
+    )));
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    assert_eq!(sess.tracker.history.len(), 1);
+}
+
+#[test]
+fn late_action_completed_clears_stale_preclick_grace() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut after_red = Position::start();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs_after_red = obs_from_pos(&after_red, Orientation::RedBottom, 12000, &[], false);
+
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        style: StylePreset::Fast,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 301);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let (act_epoch, think_delay_ms) = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act {
+                epoch,
+                think_delay_ms,
+                ..
+            } => Some((*epoch, *think_delay_ms)),
+            _ => None,
+        })
+        .expect("Act emitted");
+
+    // Simulate a very slow pre-click phase pushing past `expected_act_delay_ms + verify_timeout_ms`
+    // so pre-click verification enters `verify_grace`.
+    let t_preclick_grace = 1100 + think_delay_ms + 3_500 + sess.tracker.verify_timeout_ms + 50;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_preclick_grace,
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verify_grace");
+
+    // Click finally completes; stale pre-click `grace_until_ms` must be cleared so
+    // post-click verification gets a full `verify_timeout_ms + verify_grace_ms` window.
+    let t_click_done = t_preclick_grace + 400;
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        t_click_done,
+    );
+
+    // At `t_click_done + verify_timeout_ms`, observation still lags -> must enter fresh grace, NOT retry.
+    let at_post_timeout = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_click_done + sess.tracker.verify_timeout_ms,
+    );
+    assert!(
+        !at_post_timeout.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "late ActuatorEvent::Completed must clear stale pre-click grace instead of immediate retry: {at_post_timeout:?}"
+    );
+    assert_eq!(sess.tracker.last_follow_status, "verify_grace");
+
+    // Landing board arrives inside the fresh post-click grace window and succeeds cleanly.
+    let landed = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_after_red),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_click_done + sess.tracker.verify_timeout_ms + 800,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert!(landed
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { uci: Some(u), .. }) if u == "h2e2")));
+}
+
+#[test]
+fn verify_catchup_processes_observation_before_expiring() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut after_red = Position::start();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs_after_red = obs_from_pos(&after_red, Orientation::RedBottom, 25000, &[], false);
+
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 302);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    let t_retry1 = 1200 + timeout + grace + 100;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    let t_retry2 = t_retry1 + 1_500 + timeout + 100;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+    // Two retries each take expected_act_delay_ms (1500) + timeout.
+    let t_verify_fail = t_retry2 + 1_500 + timeout + 100;
+    let vf = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_verify_fail,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(vf.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("正在自动追赶盘面")
+    )));
+
+    // Observation with the landed move arrives slightly past the 9s catch-up deadline
+    // (simulating e.g. worker scheduling delay): decoding must run before expiration checks.
+    let t_catchup_obs = t_verify_fail + 9_500;
+    let caught = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_after_red),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_catchup_obs,
+    );
+    assert_eq!(
+        sess.state,
+        SessionState::Tracking,
+        "landed observation must rescue session before pause: {caught:?}"
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert!(caught.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed { uci: Some(u), .. }) if u == "h2e2"
+    )));
+}
+
+#[test]
+fn verify_retries_twice_and_recovers_with_selected_origin_glow() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    // Selected-origin glow reduces RedCannon prob at h2 (file=7, rank=2) below 0.45
+    // without moving the cannon to e2 (file=4, rank=2).
+    let mut obs_glow = obs_start.clone();
+    let mut glow_probs = [0.005f32; 15];
+    glow_probs[CellClass::RedCannon.index()] = 0.25;
+    glow_probs[CellClass::Empty.index()] = 0.50;
+    let sum: f32 = glow_probs.iter().sum();
+    for p in &mut glow_probs {
+        *p /= sum;
+    }
+    obs_glow.cells[2][7] = CellDist { probs: glow_probs };
+
+    let mut after_red = Position::start();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs_after_red = obs_from_pos(&after_red, Orientation::RedBottom, 20000, &[], false);
+
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 303);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_glow.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200 + timeout,
+    );
+    // Exhaust grace with selected-origin glow -> Retry #1 must still fire.
+    let t_retry1 = 1200 + timeout + grace + 100;
+    let r1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_glow),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    assert!(
+        r1.iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "h2e2")),
+        "selected-origin glow must still trigger retry #1: {r1:?}"
+    );
+
+    // Suppose retry #1 still failed cleanly -> Retry #2 fires.
+    let t_retry2 = t_retry1 + 1_500 + timeout + 100;
+    let r2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+    assert!(
+        r2.iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "h2e2")),
+        "second timeout must trigger retry #2: {r2:?}"
+    );
+
+    // Retry #2 succeeds and board lands cleanly.
+    let ok = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_after_red),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2 + 900,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert!(ok.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed { uci: Some(u), .. }) if u == "h2e2"
+    )));
+}
+
+fn setup_autoplay_session(auto_continue_new_game: bool) -> Session {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.auto_continue_new_game = auto_continue_new_game;
+    let mut sess = Session::new(cfg, 404);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        100,
+    );
+    sess
+}
+
+#[test]
+fn autoplay_new_game_after_gameover_pauses_by_default_and_resumes_on_command() {
+    let mut sess = setup_autoplay_session(false);
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("pre-mate has checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        200,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+
+    // External client starts a new game -> AutoPlay syncs board, pauses by default,
+    // and must NOT query book/engine or emit Act before user clicks Resume.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    let new_game_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(new_game_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            ply: 0,
+            is_new_game: true,
+            ..
+        })
+    )));
+    assert!(!new_game_eff.iter().any(|e| matches!(
+        e,
+        Effect::QueryBook { .. } | Effect::Search(_) | Effect::Act { .. }
+    )));
+
+    // Manual Resume enters Tracking and immediately starts Red's turn.
+    let resumed = sess.handle(Input::Command(Command::Resume), 3000);
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(resumed
+        .iter()
+        .any(|e| matches!(e, Effect::QueryBook { .. } | Effect::Search(_))));
+}
+
+#[test]
+fn autoplay_new_game_auto_continues_when_setting_enabled() {
+    let mut sess = setup_autoplay_session(true);
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("pre-mate has checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+        }),
+        200,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    let new_game_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &Position::start(),
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(new_game_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            ply: 0,
+            is_new_game: true,
+            ..
+        })
+    )));
+    assert!(new_game_eff
+        .iter()
+        .any(|e| matches!(e, Effect::QueryBook { .. } | Effect::Search(_))));
+}
+
+#[test]
+fn popup_occlusion_defers_act_and_auto_resumes_when_cleared() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // Popup appears over the board while deciding
+    let occ_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1100, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1100,
+    );
+    assert!(!occ_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
+
+    // Decision finishes while occluded -> must NOT emit Effect::Act, emits warning
+    let dec_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        1200,
+    );
+    assert!(!dec_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert!(dec_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+    )));
+
+    // 1st clean frame -> hold (need 2 consecutive clean frames)
+    let clean1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1400,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1400,
+    );
+    assert!(!clean1.iter().any(|e| matches!(e, Effect::Act { .. })));
+
+    // 2nd clean frame -> auto-dispatches deferred Act
+    let clean2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1600,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1600,
+    );
+    assert!(clean2.iter().any(|e| matches!(
+        e,
+        Effect::Act { uci, .. } if uci == "h2e2"
+    )));
+}
+
+#[test]
+fn popup_occlusion_aborts_pre_click_act_and_resumes_cleanly() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let dec_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        1050,
+    );
+    assert!(dec_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert_eq!(sess.phase, Some(TurnPhase::Acting));
+
+    // Before ActuatorEvent::Completed, an occluded frame arrives (modal popped up during think delay)
+    let abort_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1150, 12)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1150,
+    );
+    assert!(abort_eff.iter().any(|e| matches!(e, Effect::AbortActuator)));
+    assert!(abort_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+    )));
+    assert_ne!(sess.phase, Some(TurnPhase::Acting));
+
+    // Two clean frames restore the board and re-dispatch Act
+    let clean1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1300,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1300,
+    );
+    assert!(!clean1.iter().any(|e| matches!(e, Effect::Act { .. })));
+    let clean2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert!(clean2.iter().any(|e| matches!(
+        e,
+        Effect::Act { uci, .. } if uci == "h2e2"
+    )));
+}
+
+#[test]
+fn popup_occlusion_timeout_pauses_safely() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1100, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        1200,
+    );
+
+    // Stay occluded past 30s timeout -> must pause safely without clicking
+    let timeout_eff = sess.handle(Input::Tick, 31_300);
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(!timeout_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert!(timeout_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::StateChanged {
+            state: SessionState::Paused,
+            reason: Some(r),
+            ..
+        }) if r.contains("弹窗遮挡")
+    )));
+}
+
+#[test]
+fn popup_occlusion_cleared_by_undo_cancels_stale_deferred_move() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    // Play ply 1 (Red: h2e2) via Book + verify
+    let eff1 = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let ep1 = eff1
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: ep1,
+            ev: ActuatorEvent::Completed,
+        },
+        1200,
+    );
+    let mut after_red = start.clone();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_red,
+                Orientation::RedBottom,
+                1300,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1300,
+    );
+    // Opponent plays ply 2 (Black: h9g7)
+    let mut after_black = after_red.clone();
+    after_black.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_black,
+                Orientation::RedBottom,
+                1500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    // Play ply 3 (Red: c3c4 pawn advance) and ply 4 (Black: c6c5 pawn advance);
+    // pawns cannot retreat, so reverting to ply 2 is unambiguously an undo.
+    let eff3 = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("c3c4".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1600,
+    );
+    let ep3 = eff3
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: ep3,
+            ev: ActuatorEvent::Completed,
+        },
+        1700,
+    );
+    let mut after_ply3 = after_black.clone();
+    after_ply3.apply(Move::from_uci("c3c4").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_ply3,
+                Orientation::RedBottom,
+                1800,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1800,
+    );
+    let mut after_ply4 = after_ply3.clone();
+    after_ply4.apply(Move::from_uci("c6c5").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_ply4,
+                Orientation::RedBottom,
+                2000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2000,
+    );
+    assert_eq!(sess.tracker.history.len(), 4);
+
+    // Opponent pops up an Undo request -> occluded before our decision finishes
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_with_drift(
+                &after_ply4,
+                Orientation::RedBottom,
+                2100,
+                14,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("b0c2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        2200,
+    );
+
+    // User accepts undo in external client -> popup disappears, board reverts to ply 2 (`after_black`)
+    let undo_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_black,
+                Orientation::RedBottom,
+                2500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert!(undo_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            truncate_to_ply: Some(2),
+            ..
+        })
+    )));
+    // Next clean frame must NOT execute the stale deferred `b0c2` move!
+    let next_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_black,
+                Orientation::RedBottom,
+                2700,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2700,
+    );
+    assert!(
+        !next_eff
+            .iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "b0c2")),
+        "stale deferred move before undo must never fire after undo: {next_eff:?}"
+    );
+}
+
+#[test]
+fn sustained_drift_with_high_cell_conf_does_not_bypass_occlusion_guard() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                200,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+
+    let mut alt = start.clone();
+    alt.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    alt.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    alt.apply(Move::from_uci("b0c2").unwrap()).unwrap();
+    alt.apply(Move::from_uci("b9c7").unwrap()).unwrap();
+
+    // First occlude with shifted dimmed-overlay argmax (`drifted_cells = 12`, `low_conf = 0`,
+    // `mean_confidence = 0.78` — passes `note_sustained_foreign`'s 0.75 gate while still
+    // triggering `is_board_occluded`) and deliver our engine move while occluded.
+    let mut popup_obs = obs_with_drift(&alt, Orientation::RedBottom, 300, 12);
+    popup_obs.mean_confidence = 0.78;
+    assert_eq!(popup_obs.low_conf_cells(0.60), 0);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(popup_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        300,
+    );
+    let act_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".into()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        350,
+    );
+    assert!(
+        !act_eff.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "deferred act must not fire while popup drifts >= 8 cells"
+    );
+
+    // Keep feeding the same drifted foreign-argmax frame for >10s (past foreign/unreachable
+    // thresholds): must stay occluded and never fire ForeignBoardDetected/UnreachableResync + Act,
+    // then pause on BoardOccluded at 30s timeout.
+    let mut saw_act = false;
+    let mut ts = 1000u64;
+    while ts <= 11_000 {
+        popup_obs.frame_ts_ms = ts;
+        let eff = sess.handle(
+            Input::Observation {
+                obs: Box::new(popup_obs.clone()),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        if eff.iter().any(|e| matches!(e, Effect::Act { .. })) {
+            saw_act = true;
+        }
+        ts += 500;
+    }
+    assert!(
+        !saw_act,
+        "sustained popup drift must never clear occlusion and click onto popup"
+    );
+    sess.handle(Input::Tick, 31_300);
+    assert_eq!(sess.state, SessionState::Paused);
+}
+
+#[test]
+fn undo_detected_from_gameover_recovers_to_tracking_and_accepts_engine_move() {
+    let mut sess = setup_autoplay_session(false);
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("pre-mate has checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
+    // Resync with our side = Black (side to move in pre_mate), then deliver mated position
+    // as a 1-ply confirmation via observation to reach GameOver with 1 move in history.
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("black".into()),
+        }),
+        200,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::BlackBottom,
+                400,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        400,
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+
+    // Undo back to pre_mate: must exit GameOver -> Tracking and begin deciding for Black.
+    let undo_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &pre_mate,
+                Orientation::BlackBottom,
+                800,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        800,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    assert!(undo_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            truncate_to_ply: Some(0),
+            ..
+        })
+    )));
+
+    // Engine reply after undo from GameOver must actually emit Effect::Act (not drop in GameOver).
+    let act_eff = sess.handle(
+        Input::Engine {
+            epoch: sess.epoch,
+            ev: EngineEvent::BestMove {
+                uci: mate_mv.to_uci(),
+                ponder: None,
+            },
+        },
+        900,
+    );
+    assert!(
+        act_eff
+            .iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if *uci == mate_mv.to_uci())),
+        "engine reply after post-gameover undo must act: {act_eff:?}"
+    );
+}
+
+#[test]
+fn actuator_completed_after_verify_retry_preserves_no_fresh_grace_window() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                200,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".into()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        250,
+    );
+    let ep1 = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: ep1,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+    // Initial timeout at 4300ms opens 2500ms grace (until 6800ms).
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                4300,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        4300,
+    );
+    let retry1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                6800,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        6800,
+    );
+    let ep2 = retry1
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("retry #1 must emit Act");
+
+    // Completing retry #1 must NOT clear `grace_until_ms`.
+    sess.handle(
+        Input::Actuator {
+            epoch: ep2,
+            ev: ActuatorEvent::Completed,
+        },
+        7000,
+    );
+    assert!(
+        sess.tracker
+            .verifying
+            .as_ref()
+            .and_then(|v| v.grace_until_ms)
+            .is_some(),
+        "retry completion must not restore a fresh grace window"
+    );
+
+    // At exactly verify_timeout_ms after 7000ms (11_000ms), retry #2 must fire immediately
+    // without spending another 2500ms in grace.
+    let retry2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                11_000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        11_000,
+    );
+    assert!(
+        retry2.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "retry #2 should fire immediately at verify_timeout without a second grace window"
+    );
+}
+
+#[test]
+fn persistent_is_animating_does_not_stall_verifying_indefinitely() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                200,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".into()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        250,
+    );
+    let ep = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: ep,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    // Continuous `is_animating = true` frames well past verify_timeout + grace must still retry.
+    let mut saw_retry = false;
+    for ts in [1000u64, 2500, 4300, 6800] {
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(&start, Orientation::RedBottom, ts, &[], true)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        if out.iter().any(|e| matches!(e, Effect::Act { .. })) {
+            saw_retry = true;
+        }
+    }
+    assert!(
+        saw_retry,
+        "continuous animation must not stall Verifying past verify_timeout"
     );
 }

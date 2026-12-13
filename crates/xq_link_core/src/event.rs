@@ -34,6 +34,8 @@ pub enum PauseReason {
     VerificationFailed,
     PermissionLost,
     TargetLost,
+    NewGameReady,
+    BoardOccluded,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +223,8 @@ pub enum LinkEvent {
         uci: Option<String>,
         wxf: Option<String>,
         ply: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        truncate_to_ply: Option<u32>,
         orientation: Orientation,
         geometry: BoardGeometry,
         is_new_game: bool,

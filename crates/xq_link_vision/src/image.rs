@@ -66,10 +66,47 @@ impl RgbaFrame {
     }
 
     pub fn encode_jpeg_bytes(&self, max_dim: u32) -> Result<Vec<u8>, VisionError> {
-        let img = self.to_rgba_image()?;
-        let dyn_img = DynamicImage::ImageRgba8(img);
-        let resized = resize_to_max_dim(dyn_img, max_dim);
-        let rgb = resized.to_rgb8();
+        let expected_len = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| VisionError::InvalidImage("dimensions overflow".into()))?;
+        if self.width == 0 || self.height == 0 || self.data.len() < expected_len {
+            return Err(VisionError::InvalidImage(
+                "invalid frame dimensions or buffer length".into(),
+            ));
+        }
+
+        let max_dim = max_dim.max(32);
+        let (nw, nh) = if self.width <= max_dim && self.height <= max_dim {
+            (self.width, self.height)
+        } else {
+            let scale = max_dim as f64 / self.width.max(self.height) as f64;
+            (
+                ((self.width as f64 * scale).round() as u32).max(1),
+                ((self.height as f64 * scale).round() as u32).max(1),
+            )
+        };
+
+        let mut rgb = image::RgbImage::new(nw, nh);
+        let src_w = self.width as u64;
+        let src_h = self.height as u64;
+        let dst_w = nw as u64;
+        let dst_h = nh as u64;
+        let out_buf = rgb.as_mut();
+        for dy in 0..dst_h {
+            let sy = ((dy * src_h) / dst_h).min(src_h - 1) as usize;
+            let src_row = sy * self.width as usize;
+            let dst_row = dy as usize * nw as usize;
+            for dx in 0..dst_w {
+                let sx = ((dx * src_w) / dst_w).min(src_w - 1) as usize;
+                let si = (src_row + sx) * 4;
+                let di = (dst_row + dx as usize) * 3;
+                out_buf[di] = self.data[si];
+                out_buf[di + 1] = self.data[si + 1];
+                out_buf[di + 2] = self.data[si + 2];
+            }
+        }
+
         let mut out = Cursor::new(Vec::new());
         rgb.write_to(&mut out, ImageFormat::Jpeg)
             .map_err(|e| VisionError::ImageCodec(format!("encode jpeg: {e}")))?;
@@ -324,4 +361,30 @@ pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
         60.0 * (((r - g) / delta) + 4.0)
     };
     (hue, sat, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_jpeg_bytes_downsamples_large_frame_cleanly() {
+        let w = 1600u32;
+        let h = 1200u32;
+        let mut data = vec![0u8; w as usize * h as usize * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                data[idx] = (x % 256) as u8;
+                data[idx + 1] = (y % 256) as u8;
+                data[idx + 2] = 128;
+                data[idx + 3] = 255;
+            }
+        }
+        let frame = RgbaFrame::new(w, h, data).unwrap();
+        let jpeg = frame.encode_jpeg_bytes(420).expect("encode jpeg");
+        let decoded = image::load_from_memory(&jpeg).expect("decode jpeg");
+        assert_eq!(decoded.width(), 420);
+        assert_eq!(decoded.height(), 315);
+    }
 }

@@ -104,6 +104,7 @@ export function startFenFromSession(
 export type PendingLinkMove = {
   uci?: string;
   fen?: string;
+  truncateToPly?: number;
   isNewGame?: boolean;
   orientation?: 'red_bottom' | 'black_bottom';
 };

@@ -74,6 +74,7 @@ import {
   playCheckmateGongSound,
   playInvalidWarningSound,
   playWoodClackSound,
+  resolveAutoPlayRuleOutcome,
 } from '../utils/xiangqiRules';
 import { usePlayClockAndArchive } from './usePlayClockAndArchive';
 import { useSetupController } from './useSetupController';
@@ -188,6 +189,7 @@ export interface UseBoardGameplayParams {
   refreshLibrary: () => Promise<void>;
   hasBoardAnnotations: boolean;
   setBoardAnnotations: React.Dispatch<React.SetStateAction<BoardAnnotationSnapshot>>;
+  playUseOpeningBook?: boolean;
 }
 
 export function useBoardGameplayController(p: UseBoardGameplayParams) {
@@ -280,7 +282,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     refreshLibrary,
     hasBoardAnnotations,
     setBoardAnnotations,
+    playUseOpeningBook = true,
   } = p;
+
+  const playUseOpeningBookRef = useRef<boolean>(playUseOpeningBook);
+  playUseOpeningBookRef.current = playUseOpeningBook;
 
   const sessionsRef = useRef<WorkspaceSessionBag>({ play: null, setup: null });
 
@@ -766,20 +772,24 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   );
 
   const publishTone = useCallback(
-    (board: Piece[], sideToMove: Camp) => {
+    (board: Piece[], sideToMove: Camp, suppressCheckTone = false) => {
       const terminal = detectTerminal(board, sideToMove);
       setTerminalOutcome(terminal);
       setTerminalDismissed(false);
       const checked = isCampInCheck(board, sideToMove);
       if (checked) {
         setCheckAttackLines(getCheckingAttackers(board, sideToMove));
-        setCheckSealEffect({ id: Date.now(), camp: sideToMove });
+        if (!suppressCheckTone) {
+          setCheckSealEffect({ id: Date.now(), camp: sideToMove });
+        } else {
+          setCheckSealEffect(null);
+        }
       } else {
         setCheckAttackLines([]);
         setCheckSealEffect(null);
       }
       if (terminal) playCheckmateGongSound(soundEnabled);
-      else if (checked) playCheckChimeSound(soundEnabled);
+      else if (checked && !suppressCheckTone) playCheckChimeSound(soundEnabled);
       return terminal;
     },
     [soundEnabled, setTerminalOutcome, setTerminalDismissed],
@@ -797,7 +807,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       void (async () => {
         try {
           const diffId = skillTierToPlayDifficulty(skillTier);
-          const diffOpts = analyzeOptsForDifficulty(diffId);
+          const diffOpts = analyzeOptsForDifficulty(diffId, {
+            useOpeningBook: playUseOpeningBookRef.current,
+          });
           const fen = boardFenWithHistory(
             boardPieces,
             botCamp,
@@ -884,31 +896,27 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               }, PIECE_GLIDE_MS);
 
               const recordsAfterBot = [...(recordsBeforeBot || []).slice(0, afterPly), botRec];
-              const botTerminal = publishTone(afterBot, nextTurnAfterBot);
-              let botPerpetualCamp: Camp | null = null;
-              if (workspaceRef.current === 'play' && !botTerminal) {
+              let botAutoOutcome: GameTerminalState | null = null;
+              if (workspaceRef.current === 'play' && !detectTerminal(afterBot, nextTurnAfterBot)) {
                 const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
-                botPerpetualCamp = computeDrawRuleStatus(
-                  playCfg.createBasePieces(),
-                  playCfg.baseTurn,
-                  recordsAfterBot,
-                  recordsAfterBot.length,
-                ).perpetualCheckCamp;
+                botAutoOutcome = resolveAutoPlayRuleOutcome(
+                  computeDrawRuleStatus(
+                    playCfg.createBasePieces(),
+                    playCfg.baseTurn,
+                    recordsAfterBot,
+                    recordsAfterBot.length,
+                  ),
+                );
               }
+              const botTerminal = publishTone(afterBot, nextTurnAfterBot, Boolean(botAutoOutcome));
               setMainMoves(recordsAfterBot);
               setCurrentPly(afterPly + 1);
               setTurn(nextTurnAfterBot);
               applied = true;
-              if (botPerpetualCamp) {
-                const winner: Camp = botPerpetualCamp === 'red' ? 'black' : 'red';
+              if (botAutoOutcome) {
                 playCheckmateGongSound(soundEnabled);
                 setTerminalDismissed(false);
-                setManualTerminalOutcome({
-                  kind: 'perpetual-check',
-                  winner,
-                  loser: botPerpetualCamp,
-                  reasonText: `${botPerpetualCamp === 'red' ? '红方' : '黑方'}三次重复单方连续长将，按棋规违例判负`,
-                });
+                setManualTerminalOutcome(botAutoOutcome);
               } else if (
                 activeClockPreset.incrementMs > 0 &&
                 workspaceRef.current === 'play' &&
@@ -1099,7 +1107,24 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setHintArrow(null);
       setPlayActionNotice(null);
       setIllegalMoveWarning(null);
-      const terminal = publishTone(nextPieces, nextSide);
+      let playerAutoOutcome: GameTerminalState | null = null;
+      const playCfgPre =
+        workspace === 'play'
+          ? getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap)
+          : null;
+      const playRecordsPre =
+        workspace === 'play' ? [...mainMoves.slice(0, currentPly), newRecord] : null;
+      if (playCfgPre && playRecordsPre && !detectTerminal(nextPieces, nextSide)) {
+        playerAutoOutcome = resolveAutoPlayRuleOutcome(
+          computeDrawRuleStatus(
+            playCfgPre.createBasePieces(),
+            playCfgPre.baseTurn,
+            playRecordsPre,
+            playRecordsPre.length,
+          ),
+        );
+      }
+      const terminal = publishTone(nextPieces, nextSide, Boolean(playerAutoOutcome));
 
       if (retryMistakePly !== null && retryTargetMove) {
         if (
@@ -1140,31 +1165,18 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         setPieces(nextPieces);
         setTurn(nextSide);
         setCurrentPly(nextPly);
-        const nextMain = [...mainMoves.slice(0, currentPly), newRecord];
+        const nextMain = playRecordsPre ?? [...mainMoves.slice(0, currentPly), newRecord];
         setMainMoves(nextMain);
         recordsAfterPlayerMove = nextMain;
       }
 
       if (workspace === 'play') {
-        const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
+        const playCfg = playCfgPre!;
         if (!terminal) {
-          const playStatusAfterPlayer = computeDrawRuleStatus(
-            playCfg.createBasePieces(),
-            playCfg.baseTurn,
-            recordsAfterPlayerMove,
-            recordsAfterPlayerMove.length,
-          );
-          if (playStatusAfterPlayer.perpetualCheckCamp) {
-            const violator = playStatusAfterPlayer.perpetualCheckCamp;
-            const winner: Camp = violator === 'red' ? 'black' : 'red';
+          if (playerAutoOutcome) {
             playCheckmateGongSound(soundEnabled);
             setTerminalDismissed(false);
-            setManualTerminalOutcome({
-              kind: 'perpetual-check',
-              winner,
-              loser: violator,
-              reasonText: `${violator === 'red' ? '红方' : '黑方'}三次重复单方连续长将，按棋规违例判负`,
-            });
+            setManualTerminalOutcome(playerAutoOutcome);
             return;
           }
           if (activeClockPreset.incrementMs > 0) {
@@ -1230,7 +1242,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       cancelBotThinking();
       setSelectedPieceId(null);
       setHintArrow(null);
-      setManualTerminalOutcome(null);
+      if (workspace !== 'play') {
+        setManualTerminalOutcome(null);
+      }
       setDismissedDrawClaimKey(null);
 
       if (workspace === 'study') {

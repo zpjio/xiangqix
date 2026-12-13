@@ -240,27 +240,120 @@ pub fn best_fit_one_ply(
     obs: &Observation,
 ) -> Option<(Move, Position, usize)> {
     let base_fit = count_matching_cells(confirmed, obs);
-    let mut best: Option<(Move, Position, usize)> = None;
+    let mut cands: Vec<(Move, Position, usize, f32)> = Vec::new();
     for mv in confirmed.legal_moves() {
         let mut next = confirmed.clone();
         if next.apply(mv).is_err() {
             continue;
         }
         let fit = count_matching_cells(&next, obs);
-        // Must beat confirmed by a real from+to change and still look like a
-        // coherent board (rejects "slightly closer to a foreign table").
-        if fit < base_fit + 2 || fit < 85 {
+        // Normally a move changes 2 cells cleanly (`fit >= base_fit + 2`).
+        // Also allow +1 (`fit >= 88`) when an origin move-marker fools `mv.from`
+        // while `mv.to` cleanly matches the moved piece.
+        let from_obs = obs.cells[mv.from.rank as usize][mv.from.file as usize]
+            .argmax()
+            .0;
+        let to_obs = obs.cells[mv.to.rank as usize][mv.to.file as usize]
+            .argmax()
+            .0;
+        let origin_artifact_move = fit == base_fit + 1
+            && fit >= 88
+            && from_obs != CellClass::from_piece(confirmed.get(mv.from))
+            && to_obs == CellClass::from_piece(next.get(mv.to));
+        let clean_two_cell_move = fit >= base_fit + 2 && fit >= 85;
+        if !origin_artifact_move && !clean_two_cell_move {
             continue;
         }
-        let replace = match &best {
-            None => true,
-            Some((_, _, bf)) => fit > *bf,
-        };
-        if replace {
-            best = Some((mv, next, fit));
+        let nll = score_position_nll(&next, obs);
+        cands.push((mv, next, fit, nll));
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    cands.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.3.total_cmp(&b.3)));
+    let best = &cands[0];
+    if let Some(second) = cands.iter().skip(1).find(|c| c.1 != best.1) {
+        if best.2 == base_fit + 1 && second.2 >= best.2 {
+            return None;
+        }
+        if second.2 == best.2 && (second.3 - best.3) < 0.45 {
+            return None;
         }
     }
-    best
+    Some((best.0, best.1.clone(), best.2))
+}
+
+/// Checks whether an observation visually confirms a specific checkmating/stalemating
+/// move even when an endgame banner/animation partially occludes unrelated squares.
+pub fn matches_occluded_mate_move(
+    confirmed: &Position,
+    mv: Move,
+    next: &Position,
+    obs: &Observation,
+    min_cell_prob: f32,
+) -> bool {
+    matches_occluded_mate_move_with_base(confirmed, mv, next, obs, min_cell_prob, None)
+}
+
+fn matches_occluded_mate_move_with_base(
+    confirmed: &Position,
+    mv: Move,
+    next: &Position,
+    obs: &Observation,
+    min_cell_prob: f32,
+    base_fit_opt: Option<usize>,
+) -> bool {
+    let from_cell = &obs.cells[mv.from.rank as usize][mv.from.file as usize];
+    let to_cell = &obs.cells[mv.to.rank as usize][mv.to.file as usize];
+    let to_cls = CellClass::from_piece(next.get(mv.to));
+    if from_cell.argmax().0 != CellClass::Empty || from_cell.prob(None) < min_cell_prob {
+        return false;
+    }
+    if to_cell.argmax().0 != to_cls || to_cell.prob(next.get(mv.to)) < min_cell_prob {
+        return false;
+    }
+    if !next.legal_moves().is_empty() {
+        return false;
+    }
+    let base_fit = base_fit_opt.unwrap_or_else(|| count_matching_cells(confirmed, obs));
+    let fit = count_matching_cells(next, obs);
+    fit >= base_fit + 2 && fit >= 55
+}
+
+/// Fallback 1-ply matcher for final checkmating/stalemating moves when an external
+/// client pops up an end-of-game overlay covering unrelated center squares.
+/// Requires a strictly unique legal mating move whose `from` and `to` squares
+/// remain clearly visible.
+pub fn best_fit_occluded_mate(confirmed: &Position, obs: &Observation) -> Option<(Move, Position)> {
+    let base_fit = count_matching_cells(confirmed, obs);
+    let mut matches: Vec<(Move, Position)> = Vec::new();
+    for mv in confirmed.legal_moves() {
+        let from_cell = &obs.cells[mv.from.rank as usize][mv.from.file as usize];
+        let to_cell = &obs.cells[mv.to.rank as usize][mv.to.file as usize];
+        let moved_piece = confirmed.get(mv.from);
+        let to_cls = CellClass::from_piece(moved_piece);
+        if from_cell.argmax().0 != CellClass::Empty || from_cell.prob(None) < 0.50 {
+            continue;
+        }
+        if to_cell.argmax().0 != to_cls || to_cell.prob(moved_piece) < 0.50 {
+            continue;
+        }
+        let mut next = confirmed.clone();
+        if next.apply(mv).is_err() {
+            continue;
+        }
+        if matches_occluded_mate_move_with_base(confirmed, mv, &next, obs, 0.50, Some(base_fit)) {
+            matches.push((mv, next));
+            if matches.len() > 1 {
+                return None;
+            }
+        }
+    }
+    if matches.len() == 1 {
+        matches.into_iter().next()
+    } else {
+        None
+    }
 }
 
 pub fn count_matching_cells(pos: &Position, obs: &Observation) -> usize {

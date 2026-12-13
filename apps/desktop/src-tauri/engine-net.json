@@ -7,5 +7,14 @@
   "webSmallFile": "xiangqix_v6_0_small.xqnn",
   "webSmallBytes": 2074060,
   "webSmallSha256": "95cdd76f07c04d04777da08e558321f11e9da517e5e7648b59a79617d1e82172",
-  "webSmallUrl": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_v6_0_small.xqnn"
+  "webSmallUrl": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_v6_0_small.xqnn",
+  "bookFile": "xiangqix_book_v7.xqbook",
+  "bookBytes": 196544,
+  "bookSha256": "a41e2b15880c99ecba9b44cab15356811243e0a519235156a51bcbb4a36810ce",
+  "bookUrl": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_book_v7.xqbook",
+  "tablebaseArchive": "xiangqix_tb_v7.tar.zst",
+  "tablebaseBytes": 44967352,
+  "tablebaseSha256": "5e8f56a44189a783e44e346f18adedf927d3eeff020f29a293cc85a6ae1eff06",
+  "tablebaseUrl": "https://github.com/zpjio/xiangqix-engine/releases/download/v7.0.0/xiangqix_tb_v7.tar.zst",
+  "tablebaseUniqueShards": 25
 }

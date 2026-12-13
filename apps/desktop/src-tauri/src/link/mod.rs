@@ -2,10 +2,11 @@ pub mod access;
 pub mod commands;
 pub mod engine_worker;
 
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,7 +17,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use xq_book::{select_move, BookChain};
+use xq_book::{select_move_for_position, BookCandidate, BookCandidates, BookChain, MoveSourceId};
 use xq_link_capture::{
     check_screen_permission, open_source, CapturePermissions, FrameSource, PermissionState,
     SourceSpec,
@@ -35,7 +36,7 @@ use xq_link_vision::{
     BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStrategy,
     RecognizerUsed, RgbaFrame, ScreenMap, TemplateBank,
 };
-use xq_rules::Position;
+use xq_rules::{Move, Position};
 use xq_storage::GameUpsert;
 
 use crate::engine_cmd::EngineState;
@@ -58,6 +59,7 @@ pub struct LinkStatusSnapshot {
 
 #[derive(Clone)]
 pub struct LastVisionSnapshot {
+    pub seq: u64,
     pub frame: RgbaFrame,
     pub geometry: Option<BoardGeometry>,
     pub backend: String,
@@ -139,6 +141,7 @@ struct RunningSession {
     slot: Arc<LatestFrameSlot>,
     handles: Vec<JoinHandle<()>>,
     registered_hotkey: Option<String>,
+    _activity_guard: xq_link_input::ActivityGuard,
 }
 
 #[derive(Clone, Default)]
@@ -284,6 +287,10 @@ impl LinkState {
     ) -> Result<LinkStatusSnapshot, String> {
         self.stop_internal(Some(&app));
 
+        let activity_guard = xq_link_input::acquire_background_activity(
+            "XiangqiX Link live board sync and autoplay",
+        );
+
         let config = self.get_config(&app)?;
         let source = open_source(&spec).map_err(|e| e.to_string())?;
         let source_info = source.describe();
@@ -331,16 +338,25 @@ impl LinkState {
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded::<Input>();
         let (vision_tx, vision_rx) = crossbeam_channel::unbounded::<VisionControlMsg>();
+        let builtin_book = engine_state
+            .builtin_book
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
         let (engine_tx, engine_handle) = spawn_engine_worker(engine_state, input_tx.clone())?;
-        let (book_tx, book_handle) =
-            match spawn_book_worker(Self::books_dir(&app)?, config.clone(), input_tx.clone()) {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
-                    let _ = engine_handle.join();
-                    return Err(e);
-                }
-            };
+        let (book_tx, book_handle) = match spawn_book_worker(
+            Self::books_dir(&app)?,
+            builtin_book,
+            config.clone(),
+            input_tx.clone(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = engine_handle.join();
+                return Err(e);
+            }
+        };
         let (act_tx, act_handle) = match spawn_actuator_worker(
             abort_act_flag.clone(),
             act_gen.clone(),
@@ -398,6 +414,26 @@ impl LinkState {
             }
         };
 
+        let preview_handle = match spawn_preview_thread(
+            stop_flag.clone(),
+            self.last_snapshot.clone(),
+            channel.clone(),
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
+                let _ = book_tx.send(BookWorkerMsg::Shutdown);
+                let _ = act_tx.send(ActuatorMsg::Shutdown);
+                let _ = capture_handle.join();
+                let _ = vision_handle.join();
+                let _ = engine_handle.join();
+                let _ = book_handle.join();
+                let _ = act_handle.join();
+                return Err(e);
+            }
+        };
+
         if wants_ai {
             if let Some(msg) = detector_warn {
                 let _ = channel.send(LinkEvent::Warning { message: msg });
@@ -413,6 +449,7 @@ impl LinkState {
                 let _ = act_tx.send(ActuatorMsg::Shutdown);
                 let _ = capture_handle.join();
                 let _ = vision_handle.join();
+                let _ = preview_handle.join();
                 let _ = engine_handle.join();
                 let _ = book_handle.join();
                 let _ = act_handle.join();
@@ -448,6 +485,7 @@ impl LinkState {
                 let _ = act_tx.send(ActuatorMsg::Shutdown);
                 let _ = capture_handle.join();
                 let _ = vision_handle.join();
+                let _ = preview_handle.join();
                 let _ = engine_handle.join();
                 let _ = book_handle.join();
                 let _ = act_handle.join();
@@ -494,12 +532,14 @@ impl LinkState {
             handles: vec![
                 capture_handle,
                 vision_handle,
+                preview_handle,
                 actor_handle,
                 engine_handle,
                 book_handle,
                 act_handle,
             ],
             registered_hotkey: reg_hotkey,
+            _activity_guard: activity_guard,
         });
 
         Ok(status)
@@ -565,6 +605,9 @@ impl LinkState {
         }
         if let Ok(mut sg) = self.status.lock() {
             *sg = None;
+        }
+        if let Ok(mut snap) = self.last_snapshot.lock() {
+            *snap = None;
         }
     }
 }
@@ -663,6 +706,7 @@ fn spawn_vision_thread(
         .name("xq-link-vision".to_string())
         .spawn(move || {
             let mut board_misses = 0u32;
+            let mut snapshot_seq = 0u64;
             let driver = default_driver();
 
             while !stop_flag.load(Ordering::Relaxed) {
@@ -728,7 +772,9 @@ fn spawn_vision_thread(
                     };
 
                 if let Ok(mut sg) = last_snapshot.lock() {
+                    snapshot_seq = snapshot_seq.wrapping_add(1);
                     *sg = Some(LastVisionSnapshot {
+                        seq: snapshot_seq,
                         frame: cf.frame.clone(),
                         geometry: geom.clone(),
                         backend: "native".to_string(),
@@ -763,6 +809,48 @@ fn spawn_vision_thread(
         .map_err(|e| format!("无法启动识别线程：{e}"))
 }
 
+fn spawn_preview_thread(
+    stop_flag: Arc<AtomicBool>,
+    last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
+    channel: Channel<LinkEvent>,
+) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("xq-link-preview".to_string())
+        .spawn(move || {
+            let mut last_seq = 0u64;
+            while !stop_flag.load(Ordering::Relaxed) {
+                let pending = last_snapshot.lock().ok().and_then(|sg| {
+                    sg.as_ref().and_then(|snap| {
+                        if snap.seq != last_seq {
+                            Some((snap.seq, snap.frame.clone(), snap.geometry.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some((seq, frame, geometry)) = pending {
+                    last_seq = seq;
+                    if let Ok(jpeg) = frame.encode_jpeg_bytes(420) {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                        let _ = channel.send(LinkEvent::Preview {
+                            jpeg_base64: b64,
+                            width: frame.width,
+                            height: frame.height,
+                            geometry,
+                        });
+                    }
+                }
+                for _ in 0..10 {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+            }
+        })
+        .map_err(|e| format!("无法启动预览线程：{e}"))
+}
+
 struct ActorArgs {
     app: AppHandle,
     games_state: GamesState,
@@ -791,8 +879,8 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
         .spawn(move || {
             let mut sess = Session::new(args.config, now_ms());
             let mut diag_counter = 0u32;
+            let diag_save_in_flight = Arc::new(AtomicUsize::new(0));
             let mut dataset_counter = 0u32;
-            let mut last_preview = Instant::now() - Duration::from_secs(5);
             let mut last_diag = Instant::now();
             let mut obs_count = 0u8;
             let mut last_conf_pct: Option<u8> = None;
@@ -800,17 +888,67 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
             let mut last_has_templates = false;
             let mut last_pieces_ready = false;
             let mut last_is_animating = false;
+            let mut pending_control: VecDeque<Input> = VecDeque::new();
+            let mut latest_obs: Option<Input> = None;
+            let mut prev_emitted_state = SessionState::Idle;
 
             loop {
-                let input = match args.input_rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(inp) => inp,
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                        if args.stop_flag.load(Ordering::Relaxed) {
+                // Drain queued messages, coalescing stale Observations so Book/Engine/Actuator
+                // replies never starve behind an observation backlog.
+                let mut disconnected = false;
+                loop {
+                    match args.input_rx.try_recv() {
+                        Ok(inp @ Input::Observation { .. }) => {
+                            latest_obs = Some(inp);
+                        }
+                        Ok(ctrl) => {
+                            pending_control.push_back(ctrl);
+                        }
+                        Err(crossbeam_channel::TryRecvError::Empty) => break,
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                            disconnected = true;
                             break;
                         }
-                        Input::Tick
                     }
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
+                if disconnected && pending_control.is_empty() && latest_obs.is_none() {
+                    break;
+                }
+
+                let input = if let Some(ctrl) = pending_control.pop_front() {
+                    ctrl
+                } else if let Some(obs) = latest_obs.take() {
+                    obs
+                } else {
+                    match args.input_rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(inp @ Input::Observation { .. }) => {
+                            latest_obs = Some(inp);
+                            loop {
+                                match args.input_rx.try_recv() {
+                                    Ok(newer @ Input::Observation { .. }) => {
+                                        latest_obs = Some(newer);
+                                    }
+                                    Ok(ctrl) => {
+                                        pending_control.push_back(ctrl);
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            if let Some(ctrl) = pending_control.pop_front() {
+                                ctrl
+                            } else {
+                                latest_obs.take().expect("just set")
+                            }
+                        }
+                        Ok(ctrl) => ctrl,
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            if args.stop_flag.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            Input::Tick
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    }
                 };
 
                 let now = now_ms();
@@ -889,6 +1027,24 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 ..
                             } = ev
                             {
+                                if matches!(
+                                    state,
+                                    SessionState::Idle
+                                        | SessionState::Acquiring
+                                        | SessionState::Reacquiring
+                                        | SessionState::Paused
+                                ) {
+                                    let _ =
+                                        args.vision_tx.send(VisionControlMsg::ExpectedBoard(None));
+                                } else if prev_emitted_state == SessionState::Paused
+                                    && state == SessionState::Tracking
+                                    && sess.tracker.synced
+                                {
+                                    let _ = args.vision_tx.send(VisionControlMsg::ExpectedBoard(
+                                        Some(sess.tracker.confirmed.to_fen()),
+                                    ));
+                                }
+                                prev_emitted_state = state;
                                 if let Ok(mut sg) = args.status.lock() {
                                     if let Some(st) = sg.as_mut() {
                                         st.state = state;
@@ -939,15 +1095,36 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                         }
                         Effect::SaveDiagFrame { reason } => {
                             diag_counter += 1;
+                            let seq = diag_counter;
                             if let Some(snap) =
                                 args.last_snapshot.lock().ok().and_then(|g| g.clone())
                             {
-                                let _ = save_ring_frame(
-                                    &args.frames_dir,
-                                    diag_counter,
-                                    &reason,
-                                    &snap.frame,
-                                );
+                                // PNG encoding a Retina frame can take several seconds under CPU load
+                                // and must never stall `xq-link-actor` or starve `verify_catchup`.
+                                if diag_save_in_flight.fetch_add(1, Ordering::AcqRel) < 2 {
+                                    let frames_dir = args.frames_dir.clone();
+                                    let frame = snap.frame;
+                                    let in_flight = Arc::clone(&diag_save_in_flight);
+                                    if thread::Builder::new()
+                                        .name("xq-link-diag-save".to_string())
+                                        .spawn(move || {
+                                            struct DecrementOnDrop(Arc<AtomicUsize>);
+                                            impl Drop for DecrementOnDrop {
+                                                fn drop(&mut self) {
+                                                    self.0.fetch_sub(1, Ordering::AcqRel);
+                                                }
+                                            }
+                                            let _guard = DecrementOnDrop(in_flight);
+                                            let _ =
+                                                save_ring_frame(&frames_dir, seq, &reason, &frame);
+                                        })
+                                        .is_err()
+                                    {
+                                        diag_save_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                    }
+                                } else {
+                                    diag_save_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                }
                             }
                         }
                     }
@@ -982,22 +1159,6 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                     }
                 }
 
-                // Throttled live preview emission for frontend calibration view
-                if last_preview.elapsed() >= Duration::from_millis(2000) {
-                    last_preview = Instant::now();
-                    if let Some(snap) = args.last_snapshot.lock().ok().and_then(|g| g.clone()) {
-                        if let Ok(jpeg) = snap.frame.encode_jpeg_bytes(420) {
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                            let _ = args.channel.send(LinkEvent::Preview {
-                                jpeg_base64: b64,
-                                width: snap.frame.width,
-                                height: snap.frame.height,
-                                geometry: snap.geometry,
-                            });
-                        }
-                    }
-                }
-
                 if args.stop_flag.load(Ordering::Relaxed) && sess.state == SessionState::Idle {
                     break;
                 }
@@ -1006,8 +1167,60 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
         .map_err(|e| format!("无法启动连线会话线程：{e}"))
 }
 
+pub(crate) fn query_builtin_xqbook(
+    book: &xiangqix_engine::OpeningBook,
+    pos: &Position,
+    fen: &str,
+) -> Option<BookCandidates> {
+    let eng_pos = xiangqix_engine::Position::from_fen(fen.trim()).ok()?;
+    let raw = book.probe_all(&eng_pos);
+    if raw.is_empty() {
+        return None;
+    }
+    let legal = pos.legal_moves();
+    let mut entries = Vec::new();
+    for entry in raw {
+        let uci = entry.mv.to_uci();
+        let Some(mv) = Move::from_uci(&uci) else {
+            continue;
+        };
+        if !legal.contains(&mv) {
+            continue;
+        }
+        let score = if entry.win_permille != xiangqix_engine::book::WIN_PERMILLE_UNKNOWN
+            && entry.win_permille <= 1000
+        {
+            // Shrink low-weight win_permille toward 500 with prior weight 5 so
+            // single-sample sidelines cannot outrank heavy mainlines.
+            let w = (entry.weight as i32).max(1);
+            let prior = 5;
+            let eff_wp = (w * entry.win_permille as i32 + prior * 500) / (w + prior);
+            ((eff_wp - 500) / 5).clamp(-100, 100)
+        } else {
+            0
+        };
+        entries.push(BookCandidate {
+            uci,
+            score,
+            wins: 0,
+            draws: 0,
+            losses: 0,
+            count: entry.weight as u32,
+            weight: (entry.weight as f64).max(1.0),
+        });
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some(BookCandidates {
+        source: MoveSourceId::LocalBook,
+        entries,
+    })
+}
+
 fn spawn_book_worker(
     books_dir: PathBuf,
+    builtin_book: Option<Arc<xiangqix_engine::OpeningBook>>,
     initial_cfg: LinkConfig,
     input_tx: Sender<Input>,
 ) -> Result<(Sender<BookWorkerMsg>, JoinHandle<()>), String> {
@@ -1016,7 +1229,11 @@ fn spawn_book_worker(
         .name("xq-link-book".to_string())
         .spawn(move || {
             let mut cfg = initial_cfg;
-            let mut rng_state = now_ms() ^ 0x424F_4F4B;
+            let mut rng_state = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or_else(|_| now_ms())
+                ^ 0x424F_4F4B;
             let mut chain = build_chain(&books_dir, &cfg);
 
             while let Ok(msg) = rx.recv() {
@@ -1029,36 +1246,55 @@ fn spawn_book_worker(
                     BookWorkerMsg::Query { epoch, fen, ply } => {
                         rng_state = rng_state.wrapping_add(1);
                         let res = match Position::from_fen(&fen) {
-                            Ok(pos) => match chain.query(&pos, ply) {
-                                Some(cands) => {
-                                    let chosen = select_move(
-                                        &cands.entries,
-                                        cfg.advanced.book_policy,
-                                        cfg.advanced.book_score_drop_limit_cp,
-                                        rng_state,
-                                    );
-                                    let src = match cands.source {
-                                        xq_book::MoveSourceId::LocalBook => {
-                                            DecisionSource::LocalBook
+                            Ok(pos) => {
+                                // Priority: user local `.xqbook.sqlite` -> bundled official `.xqbook` -> cloud book -> minimal builtin lines.
+                                let cands = chain
+                                    .query_local(&pos, ply)
+                                    .or_else(|| {
+                                        builtin_book.as_deref().and_then(|b| {
+                                            (ply <= cfg.advanced.book_max_ply)
+                                                .then(|| query_builtin_xqbook(b, &pos, &fen))
+                                                .flatten()
+                                        })
+                                    })
+                                    .or_else(|| chain.query_cloud(&pos, ply))
+                                    .or_else(|| {
+                                        (ply <= cfg.advanced.book_max_ply)
+                                            .then(|| xq_book::builtin::query_position(&pos))
+                                            .filter(|e| !e.is_empty())
+                                            .map(|entries| BookCandidates {
+                                                source: MoveSourceId::LocalBook,
+                                                entries,
+                                            })
+                                    });
+                                match cands {
+                                    Some(cands) => {
+                                        let chosen = select_move_for_position(
+                                            &pos,
+                                            &cands.entries,
+                                            cfg.advanced.book_policy,
+                                            cfg.advanced.book_score_drop_limit_cp,
+                                            rng_state,
+                                        );
+                                        let src = match cands.source {
+                                            MoveSourceId::LocalBook => DecisionSource::LocalBook,
+                                            MoveSourceId::CloudBook => DecisionSource::CloudBook,
+                                        };
+                                        BookResult {
+                                            hit_uci: chosen.as_ref().map(|c| c.uci.clone()),
+                                            source: Some(src),
+                                            score_cp: chosen.as_ref().map(|c| c.score),
+                                            note: None,
                                         }
-                                        xq_book::MoveSourceId::CloudBook => {
-                                            DecisionSource::CloudBook
-                                        }
-                                    };
-                                    BookResult {
-                                        hit_uci: chosen.map(|c| c.uci.clone()),
-                                        source: Some(src),
-                                        score_cp: chosen.map(|c| c.score),
-                                        note: None,
                                     }
+                                    None => BookResult {
+                                        hit_uci: None,
+                                        source: None,
+                                        score_cp: None,
+                                        note: None,
+                                    },
                                 }
-                                None => BookResult {
-                                    hit_uci: None,
-                                    source: None,
-                                    score_cp: None,
-                                    note: None,
-                                },
-                            },
+                            }
                             Err(e) => BookResult {
                                 hit_uci: None,
                                 source: None,
@@ -1123,30 +1359,12 @@ fn spawn_actuator_worker(
                             abort_flag.load(Ordering::Relaxed)
                                 || act_gen.load(Ordering::SeqCst) != my_gen
                         };
-                        let start_cursor = driver.cursor();
-                        let mut waited = 0u64;
-                        let mut user_intervened = false;
-                        while waited < think_delay_ms {
+                        let think_deadline = Instant::now() + Duration::from_millis(think_delay_ms);
+                        while let Some(rem) = think_deadline.checked_duration_since(Instant::now()) {
                             if stale() {
                                 break;
                             }
-                            if let (Some(c0), Some(c1)) = (start_cursor, driver.cursor()) {
-                                let d = ((c0.x - c1.x).powi(2) + (c0.y - c1.y).powi(2)).sqrt();
-                                if d > 24.0 {
-                                    user_intervened = true;
-                                    break;
-                                }
-                            }
-                            let step = (think_delay_ms - waited).min(25);
-                            thread::sleep(Duration::from_millis(step));
-                            waited += step;
-                        }
-                        if user_intervened {
-                            let _ = input_tx.send(Input::Actuator {
-                                epoch,
-                                ev: ActuatorEvent::UserIntervened,
-                            });
-                            continue;
+                            thread::sleep(rem.min(Duration::from_millis(25)));
                         }
                         if stale() {
                             let _ = input_tx.send(Input::Actuator {
@@ -1155,7 +1373,10 @@ fn spawn_actuator_worker(
                             });
                             continue;
                         }
-                        let ev = match driver.execute(&plan, window_id, &abort_flag) {
+                        let exec_started = Instant::now();
+                        let exec_res = driver.execute(&plan, window_id, &abort_flag);
+                        let exec_elapsed_ms = exec_started.elapsed().as_millis();
+                        let ev = match exec_res {
                             Ok(()) => {
                                 if stale() {
                                     ActuatorEvent::Aborted
@@ -1175,6 +1396,11 @@ fn spawn_actuator_worker(
                                 message: e.to_string(),
                             },
                         };
+                        if exec_elapsed_ms >= 2_500 {
+                            eprintln!(
+                                "[xq-link-actuator] epoch={epoch} slow execute elapsed_ms={exec_elapsed_ms} ev={ev:?}"
+                            );
+                        }
                         let _ = input_tx.send(Input::Actuator { epoch, ev });
                     }
                 }
@@ -1284,7 +1510,7 @@ fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> 
 fn append_event_log(path: &Path, ev: &LinkEvent) {
     if matches!(
         ev,
-        LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. }
+        LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. } | LinkEvent::Analysis { .. }
     ) {
         return;
     }
@@ -1391,8 +1617,12 @@ fn _unused_orient_check(_: Orientation, _: ScreenPx) {}
 
 #[cfg(test)]
 mod tests {
-    use super::prune_old_sessions;
+    use super::{prune_old_sessions, query_builtin_xqbook};
+    use std::collections::BTreeSet;
     use std::fs;
+    use std::path::PathBuf;
+    use xq_book::{select_move_for_position, SelectionPolicy};
+    use xq_rules::Position;
 
     #[test]
     fn prune_old_sessions_keeps_newest_only() {
@@ -1414,5 +1644,36 @@ mod tests {
         assert!(base.join("s_500").is_dir());
         assert!(base.join("s_900").is_dir());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn link_builtin_xqbook_selection_produces_diverse_openings() {
+        let book_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/books/xiangqix_book_v7.xqbook");
+        if !book_path.is_file() {
+            return;
+        }
+        let book = xiangqix_engine::OpeningBook::load_from_file(&book_path).expect("load xqbook");
+        let start = Position::start();
+        let fen = start.to_fen();
+        let cands = query_builtin_xqbook(&book, &start, &fen).expect("startpos xqbook candidates");
+        assert!(cands.entries.len() >= 10);
+
+        let mut picked = BTreeSet::new();
+        for seed in 1u64..=64 {
+            let chosen = select_move_for_position(
+                &start,
+                &cands.entries,
+                SelectionPolicy::default(),
+                40,
+                seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            )
+            .expect("selected move");
+            picked.insert(chosen.uci);
+        }
+        assert!(
+            picked.len() >= 4,
+            "expected >= 4 distinct ply-0 moves from xiangqix_book_v7 across 64 seeds, got {picked:?}"
+        );
     }
 }

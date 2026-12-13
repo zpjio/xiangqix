@@ -9,7 +9,7 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::{InputAction, InputCaps, InputError, InputPlan, MouseButton, PointerDriver, ScreenPx};
 
-const DRIFT_THRESHOLD_PX: f64 = 24.0;
+const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
 
 pub struct X11PointerDriver {
     conn: Option<RustConnection>,
@@ -78,7 +78,7 @@ impl PointerDriver for X11PointerDriver {
             ));
         };
         check_x11_foreground(conn, self.root, expected_window_id)?;
-        let mut expected_cursor = self.cursor();
+        let mut expected_cursor: Option<ScreenPx> = None;
         let mut pressed: Option<MouseButton> = None;
 
         let res = (|| -> Result<(), InputError> {
@@ -87,12 +87,6 @@ impl PointerDriver for X11PointerDriver {
                     return Err(InputError::Aborted);
                 }
                 check_x11_foreground(conn, self.root, expected_window_id)?;
-                if let (Some(exp), Some(actual)) = (expected_cursor, self.cursor()) {
-                    let d = ((exp.x - actual.x).powi(2) + (exp.y - actual.y).powi(2)).sqrt();
-                    if d > DRIFT_THRESHOLD_PX {
-                        return Err(InputError::UserIntervened);
-                    }
-                }
                 match *action {
                     InputAction::MoveTo {
                         pos,
@@ -132,6 +126,30 @@ impl PointerDriver for X11PointerDriver {
                         thread::sleep(Duration::from_millis(step_delay_ms as u64));
                     }
                     InputAction::MouseDown(btn) => {
+                        if let Some(target) = expected_cursor {
+                            if self.cursor().is_some_and(|c| {
+                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
+                                    > POINTER_RECLAIM_TOLERANCE_PX
+                            }) {
+                                conn.xtest_fake_input(
+                                    x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
+                                    0,
+                                    0,
+                                    self.root,
+                                    target.x.round() as i16,
+                                    target.y.round() as i16,
+                                    0,
+                                )
+                                .map_err(|e| InputError::Platform(e.to_string()))?;
+                                conn.flush()
+                                    .map_err(|e| InputError::Platform(e.to_string()))?;
+                                thread::sleep(Duration::from_millis(10));
+                                if abort_flag.load(Ordering::Relaxed) {
+                                    return Err(InputError::Aborted);
+                                }
+                                check_x11_foreground(conn, self.root, expected_window_id)?;
+                            }
+                        }
                         let detail = match btn {
                             MouseButton::Left => 1,
                             MouseButton::Right => 3,
@@ -151,6 +169,30 @@ impl PointerDriver for X11PointerDriver {
                         pressed = Some(btn);
                     }
                     InputAction::MouseUp(btn) => {
+                        if let Some(target) = expected_cursor {
+                            if self.cursor().is_some_and(|c| {
+                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
+                                    > POINTER_RECLAIM_TOLERANCE_PX
+                            }) {
+                                conn.xtest_fake_input(
+                                    x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
+                                    0,
+                                    0,
+                                    self.root,
+                                    target.x.round() as i16,
+                                    target.y.round() as i16,
+                                    0,
+                                )
+                                .map_err(|e| InputError::Platform(e.to_string()))?;
+                                conn.flush()
+                                    .map_err(|e| InputError::Platform(e.to_string()))?;
+                                thread::sleep(Duration::from_millis(10));
+                                if abort_flag.load(Ordering::Relaxed) {
+                                    return Err(InputError::Aborted);
+                                }
+                                check_x11_foreground(conn, self.root, expected_window_id)?;
+                            }
+                        }
                         let detail = match btn {
                             MouseButton::Left => 1,
                             MouseButton::Right => 3,
@@ -172,7 +214,15 @@ impl PointerDriver for X11PointerDriver {
                         }
                     }
                     InputAction::WaitMs(ms) => {
-                        thread::sleep(Duration::from_millis(ms as u64));
+                        let deadline = std::time::Instant::now() + Duration::from_millis(ms as u64);
+                        while let Some(rem) =
+                            deadline.checked_duration_since(std::time::Instant::now())
+                        {
+                            if abort_flag.load(Ordering::Relaxed) {
+                                return Err(InputError::Aborted);
+                            }
+                            thread::sleep(rem.min(Duration::from_millis(25)));
+                        }
                     }
                 }
             }

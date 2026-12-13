@@ -1,4 +1,4 @@
-//! Pinned builtin `.xqnn` manifest + path resolution for the bundled evaluator.
+//! Pinned builtin engine assets (`.xqnn`, `.xqbook`, `.xqtb`) manifest + verification.
 
 use std::fs;
 use std::io::Read;
@@ -10,10 +10,15 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct EngineNetManifest {
     pub file: String,
     pub bytes: u64,
     pub sha256: String,
+    pub book_file: Option<String>,
+    pub book_bytes: Option<u64>,
+    pub book_sha256: Option<String>,
+    pub tablebase_unique_shards: Option<usize>,
 }
 
 pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
@@ -26,26 +31,57 @@ pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
             manifest.file
         ));
     }
+    if let Some(ref book) = manifest.book_file {
+        if !valid_book_filename(book) {
+            return Err(format!(
+                "engine-net.json 的 bookFile 必须是单个 *.xqbook 文件名，收到 {book}"
+            ));
+        }
+    }
     Ok(manifest)
 }
 
-fn valid_net_filename(file: &str) -> bool {
+fn safe_single_filename(file: &str) -> bool {
     !file.is_empty()
-        && (file.ends_with(".xqnn") || file.ends_with(".xqpack"))
         && !file.contains("..")
         && file
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
 }
 
-#[cfg(test)]
+fn valid_net_filename(file: &str) -> bool {
+    safe_single_filename(file) && (file.ends_with(".xqnn") || file.ends_with(".xqpack"))
+}
+
+fn valid_book_filename(file: &str) -> bool {
+    safe_single_filename(file) && file.ends_with(".xqbook")
+}
+
+#[cfg(any(test, debug_assertions))]
 fn dev_resource_path(manifest: &EngineNetManifest) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources/nets")
         .join(&manifest.file)
 }
 
-fn verify_net_file(path: &Path, manifest: &EngineNetManifest) -> Result<PathBuf, String> {
+#[cfg(any(test, debug_assertions))]
+fn dev_book_path(file: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources/books")
+        .join(file)
+}
+
+#[cfg(any(test, debug_assertions))]
+fn dev_tablebase_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/tablebase")
+}
+
+fn verify_file_digest(
+    path: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    label: &str,
+) -> Result<PathBuf, String> {
     if !path.is_file() {
         return Err(format!("未找到文件：{}", path.display()));
     }
@@ -61,14 +97,38 @@ fn verify_net_file(path: &Path, manifest: &EngineNetManifest) -> Result<PathBuf,
         hasher.update(&buf[..n]);
         size += n as u64;
     }
-    if size != manifest.bytes {
-        return Err(format!("权重大小 {size} 字节，期望 {}", manifest.bytes));
+    if size != expected_bytes {
+        return Err(format!("{label}大小 {size} 字节，期望 {expected_bytes}"));
     }
     let hash = format!("{:x}", hasher.finalize());
-    if !hash.eq_ignore_ascii_case(&manifest.sha256) {
-        return Err(format!("权重 SHA256 不匹配（got {hash}）"));
+    if !hash.eq_ignore_ascii_case(expected_sha256) {
+        return Err(format!("{label} SHA256 不匹配（got {hash}）"));
     }
     Ok(path.to_path_buf())
+}
+
+fn count_xqtb_shards(dir: &Path) -> Result<usize, String> {
+    if !dir.is_dir() {
+        return Err(format!("未找到残局库目录：{}", dir.display()));
+    }
+    let count = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(|entry| {
+            let p = entry.path();
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("xqtb"))
+        })
+        .count();
+    if count == 0 {
+        return Err(format!(
+            "残局库目录为空（无 *.xqtb 分片）：{}",
+            dir.display()
+        ));
+    }
+    Ok(count)
 }
 
 /// Resolves the single bundled builtin net. There is no second path and no HCE fallback.
@@ -78,7 +138,16 @@ pub(crate) fn resolve_builtin_eval_file(app: &AppHandle) -> Result<PathBuf, Stri
         .path()
         .resolve(format!("nets/{}", manifest.file), BaseDirectory::Resource)
         .map_err(|e| format!("无法定位内置权重资源：{e}"))?;
-    verify_net_file(&packed, &manifest).map_err(|e| {
+    #[cfg(debug_assertions)]
+    let candidate = if packed.is_file() {
+        packed
+    } else {
+        dev_resource_path(&manifest)
+    };
+    #[cfg(not(debug_assertions))]
+    let candidate = packed;
+
+    verify_file_digest(&candidate, manifest.bytes, &manifest.sha256, "权重").map_err(|e| {
         format!(
             "内置引擎权重 {} 不可用（{}）。请运行 ./scripts/fetch-engine-net.sh 后重新启动",
             manifest.file, e
@@ -86,12 +155,74 @@ pub(crate) fn resolve_builtin_eval_file(app: &AppHandle) -> Result<PathBuf, Stri
     })
 }
 
+/// Resolves the bundled official `.xqbook` opening book when present and verified.
+pub(crate) fn resolve_builtin_book_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let manifest = manifest()?;
+    let file = manifest
+        .book_file
+        .as_deref()
+        .ok_or_else(|| "engine-net.json 未配置 bookFile".to_string())?;
+    let expected_bytes = manifest
+        .book_bytes
+        .ok_or_else(|| "engine-net.json 未配置 bookBytes".to_string())?;
+    let expected_sha = manifest
+        .book_sha256
+        .as_deref()
+        .ok_or_else(|| "engine-net.json 未配置 bookSha256".to_string())?;
+
+    let packed = app
+        .path()
+        .resolve(format!("books/{file}"), BaseDirectory::Resource)
+        .map_err(|e| format!("无法定位内置开局库资源：{e}"))?;
+    #[cfg(debug_assertions)]
+    let candidate = if packed.is_file() {
+        packed
+    } else {
+        dev_book_path(file)
+    };
+    #[cfg(not(debug_assertions))]
+    let candidate = packed;
+
+    verify_file_digest(&candidate, expected_bytes, expected_sha, "开局库").map_err(|e| {
+        format!("内置开局库 {file} 不可用（{e}）。请运行 ./scripts/fetch-engine-net.sh 后重试")
+    })
+}
+
+/// Resolves the bundled `.xqtb` tablebase directory when at least one shard is present.
+pub(crate) fn resolve_builtin_tablebase_dir(app: &AppHandle) -> Result<(PathBuf, usize), String> {
+    let manifest = manifest()?;
+    let packed = app
+        .path()
+        .resolve("tablebase", BaseDirectory::Resource)
+        .map_err(|e| format!("无法定位内置残局库目录：{e}"))?;
+    #[cfg(debug_assertions)]
+    let candidate = if count_xqtb_shards(&packed).is_ok() {
+        packed
+    } else {
+        dev_tablebase_dir()
+    };
+    #[cfg(not(debug_assertions))]
+    let candidate = packed;
+
+    let count = count_xqtb_shards(&candidate).map_err(|e| {
+        format!("内置残局库不可用（{e}）。请运行 ./scripts/fetch-engine-net.sh 后重试")
+    })?;
+    if let Some(expected) = manifest.tablebase_unique_shards {
+        if count < expected {
+            eprintln!(
+                "xiangqix builtin tablebase warning: found {count} shards, expected {expected}"
+            );
+        }
+    }
+    Ok((candidate, count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn manifest_matches_shipped_v7_0_net() {
+    fn manifest_matches_shipped_v7_0_assets() {
         let m = manifest().unwrap();
         assert_eq!(m.file, "xiangqix_v7_0.xqnn");
         assert_eq!(m.bytes, 7_930_060);
@@ -101,7 +232,36 @@ mod tests {
         );
         let dev = dev_resource_path(&m);
         if dev.is_file() {
-            verify_net_file(&dev, &m).expect("local nets dir should match manifest when present");
+            verify_file_digest(&dev, m.bytes, &m.sha256, "权重")
+                .expect("local nets dir should match manifest when present");
+        }
+
+        assert_eq!(m.book_file.as_deref(), Some("xiangqix_book_v7.xqbook"));
+        assert_eq!(m.book_bytes, Some(196_544));
+        assert_eq!(
+            m.book_sha256.as_deref(),
+            Some("a41e2b15880c99ecba9b44cab15356811243e0a519235156a51bcbb4a36810ce")
+        );
+        let dev_book = dev_book_path(m.book_file.as_deref().unwrap());
+        if dev_book.is_file() {
+            verify_file_digest(
+                &dev_book,
+                m.book_bytes.unwrap(),
+                m.book_sha256.as_deref().unwrap(),
+                "开局库",
+            )
+            .expect("local books dir should match manifest when present");
+        }
+
+        assert_eq!(m.tablebase_unique_shards, Some(25));
+        let dev_tb = dev_tablebase_dir();
+        if count_xqtb_shards(&dev_tb).is_ok() {
+            let count = count_xqtb_shards(&dev_tb).unwrap();
+            assert_eq!(
+                count,
+                m.tablebase_unique_shards.unwrap(),
+                "local tablebase dir shard count should match deduplicated count"
+            );
         }
     }
 }

@@ -25,13 +25,13 @@ use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream,
     engine_explain_position, engine_get_config, engine_get_secondary_config,
     engine_identify_opening, engine_load_xqpack, engine_new_game, engine_options,
-    engine_pick_binary, engine_pick_eval_file, engine_review_game_channel, engine_review_move,
-    engine_secondary_analyze_channel, engine_secondary_analyze_stream, engine_secondary_set_option,
-    engine_secondary_start, engine_secondary_stop, engine_set_config, engine_set_option,
-    engine_set_resource_budget, engine_set_secondary_config, engine_set_secondary_program,
-    engine_start, engine_status, engine_stop, engine_use_builtin, parity_thinktype_help,
-    pgn_export, pgn_parse, rules_apply_move, rules_legal_moves, rules_replay, rules_replay_all,
-    rules_start_fen, rules_tactical_threats, EngineState,
+    engine_pick_binary, engine_pick_eval_file, engine_probe_book, engine_review_game_channel,
+    engine_review_move, engine_secondary_analyze_channel, engine_secondary_analyze_stream,
+    engine_secondary_set_option, engine_secondary_start, engine_secondary_stop, engine_set_config,
+    engine_set_option, engine_set_resource_budget, engine_set_secondary_config,
+    engine_set_secondary_program, engine_start, engine_status, engine_stop, engine_use_builtin,
+    parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move, rules_legal_moves,
+    rules_replay, rules_replay_all, rules_start_fen, rules_tactical_threats, EngineState,
 };
 use engine_install::{engine_import_archive, engine_install_status, engine_open_guide_page};
 use games_cmd::{
@@ -112,6 +112,48 @@ pub fn run() {
                         .map_err(|e| e.to_string())? = Some(err);
                 }
             }
+            match engine_net::resolve_builtin_book_file(app.handle()) {
+                Ok(path) => match xiangqix_engine::OpeningBook::load_from_file(&path) {
+                    Ok(book) => {
+                        let entries = book.len_entries();
+                        *engine_arc
+                            .builtin_book_file
+                            .lock()
+                            .map_err(|e| e.to_string())? = Some(path.clone());
+                        *engine_arc.builtin_book.lock().map_err(|e| e.to_string())? =
+                            Some(Arc::new(book));
+                        eprintln!(
+                            "xiangqix builtin book: {} ({entries} entries)",
+                            path.display()
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("xiangqix builtin book parse failed: {err}");
+                    }
+                },
+                Err(err) => {
+                    eprintln!("xiangqix builtin book: {err}");
+                }
+            }
+            match engine_net::resolve_builtin_tablebase_dir(app.handle()) {
+                Ok((dir, count)) => {
+                    eprintln!(
+                        "xiangqix builtin tablebase: {} ({count} shards)",
+                        dir.display()
+                    );
+                    *engine_arc
+                        .builtin_tb_dir
+                        .lock()
+                        .map_err(|e| e.to_string())? = Some(dir);
+                    *engine_arc
+                        .builtin_tb_shards
+                        .lock()
+                        .map_err(|e| e.to_string())? = count;
+                }
+                Err(err) => {
+                    eprintln!("xiangqix builtin tablebase: {err}");
+                }
+            }
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
             let prev_hook = std::panic::take_hook();
@@ -139,6 +181,7 @@ pub fn run() {
             engine_explain_position,
             engine_identify_opening,
             engine_load_xqpack,
+            engine_probe_book,
             engine_review_move,
             engine_options,
             engine_set_option,

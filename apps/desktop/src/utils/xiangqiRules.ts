@@ -9,6 +9,7 @@ import {
   Camp,
   CompactLibraryMove,
   DrawRuleStatus,
+  GameTerminalState,
   HandicapType,
   MaterialAdvantagePiece,
   MoveNag,
@@ -1157,6 +1158,43 @@ export function replayCompactMoves(
   }
 
   return { moves: records, finalPieces: current, finalTurn: currentTurn };
+}
+
+/**
+ * Resolves automatic terminal outcomes enforced in Play mode (perpetual check
+ * loss, threefold repetition draw, 60-move natural limit draw, and insufficient
+ * attacking material dead draw).
+ */
+export function resolveAutoPlayRuleOutcome(status: DrawRuleStatus): GameTerminalState | null {
+  if (status.perpetualCheckCamp) {
+    const loser = status.perpetualCheckCamp;
+    const winner: Camp = loser === 'red' ? 'black' : 'red';
+    return {
+      kind: 'perpetual-check',
+      winner,
+      loser,
+      reasonText: `${loser === 'red' ? '红方' : '黑方'}三次重复单方连续长将，按棋规违例判负`,
+    };
+  }
+  if (status.canClaimRepetitionDraw) {
+    return {
+      kind: 'draw-repetition',
+      reasonText: `当前相同局面已累计出现 ${status.repetitionCount} 次（非单方长将），按棋规自动判和`,
+    };
+  }
+  if (status.canClaim60MoveDraw) {
+    return {
+      kind: 'draw-60moves',
+      reasonText: `已连续 ${status.noCaptureRounds} 回合无吃子（已扣除将军手数），达到自然限着自动判和`,
+    };
+  }
+  if (status.canClaimInsufficientDraw) {
+    return {
+      kind: 'draw-insufficient',
+      reasonText: '双方均无有效进攻子力（无车马炮兵卒），按棋规自动判和',
+    };
+  }
+  return null;
 }
 
 export function parseFenToPieces(fen: string): { pieces: Piece[]; turn: Camp } | null {

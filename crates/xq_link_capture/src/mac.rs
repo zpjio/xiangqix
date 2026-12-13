@@ -467,12 +467,12 @@ fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
             continue;
         }
         let rect = unsafe { dict_rect(dict, "kCGWindowBounds") }.unwrap_or_default();
-        if rect.size.width < 160.0 || rect.size.height < 160.0 {
+        if rect.size.width < 240.0 || rect.size.height < 240.0 {
             continue;
         }
         let owner = unsafe { dict_str(dict, "kCGWindowOwnerName") }.unwrap_or_default();
         let title_raw = unsafe { dict_str(dict, "kCGWindowName") }.unwrap_or_default();
-        let mut title = if title_raw.is_empty() {
+        let title = if title_raw.is_empty() {
             owner.clone()
         } else {
             title_raw
@@ -481,37 +481,33 @@ fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
             continue;
         }
         let onscreen = unsafe { dict_bool(dict, "kCGWindowIsOnscreen") }.unwrap_or(true);
-        if !onscreen {
-            title = format!("{title}（其他桌面/被挡住也可选）");
-        }
-        out.push(WindowInfo {
-            id: wid,
-            title,
-            app_name: owner,
-            pid,
-            bounds: ScreenRect {
-                x: rect.origin.x,
-                y: rect.origin.y,
-                width: rect.size.width,
-                height: rect.size.height,
+        out.push((
+            WindowInfo {
+                id: wid,
+                title,
+                app_name: owner,
+                pid,
+                bounds: ScreenRect {
+                    x: rect.origin.x,
+                    y: rect.origin.y,
+                    width: rect.size.width,
+                    height: rect.size.height,
+                },
             },
-        });
+            onscreen,
+        ));
     }
     // Prefer currently visible windows at the top of the picker.
-    out.sort_by(|a, b| {
-        let a_bg = a.title.contains("其他桌面");
-        let b_bg = b.title.contains("其他桌面");
-        match (a_bg, b_bg) {
-            (false, true) => std::cmp::Ordering::Less,
-            (true, false) => std::cmp::Ordering::Greater,
-            _ => b
-                .bounds
-                .width
-                .partial_cmp(&a.bounds.width)
-                .unwrap_or(std::cmp::Ordering::Equal),
-        }
+    out.sort_by(|(a, a_on), (b, b_on)| match (*a_on, *b_on) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => b
+            .bounds
+            .width
+            .partial_cmp(&a.bounds.width)
+            .unwrap_or(std::cmp::Ordering::Equal),
     });
-    out
+    out.into_iter().map(|(w, _)| w).collect()
 }
 
 fn capture_window_cgimage(window_id: u64) -> Result<RgbaFrame, CaptureError> {

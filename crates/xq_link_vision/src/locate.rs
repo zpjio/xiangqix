@@ -470,6 +470,9 @@ pub struct RoiTracker {
     last_geometry: Option<BoardGeometry>,
     consecutive_misses: u32,
     max_misses: u32,
+    pub(crate) locked_score: f64,
+    frames_since_refine: u32,
+    last_frame_dims: Option<(u32, u32)>,
 }
 
 impl Default for RoiTracker {
@@ -484,6 +487,9 @@ impl RoiTracker {
             last_geometry: None,
             consecutive_misses: 0,
             max_misses: max_misses.max(1),
+            locked_score: 0.0,
+            frames_since_refine: 0,
+            last_frame_dims: None,
         }
     }
 
@@ -493,6 +499,16 @@ impl RoiTracker {
 
     pub fn reset(&mut self) {
         self.last_geometry = None;
+        self.consecutive_misses = 0;
+        self.locked_score = 0.0;
+        self.frames_since_refine = 0;
+        self.last_frame_dims = None;
+    }
+
+    pub fn restore_geometry(&mut self, geom: BoardGeometry) {
+        self.last_geometry = Some(geom);
+        self.locked_score = 0.0;
+        self.frames_since_refine = 0;
         self.consecutive_misses = 0;
     }
 
@@ -509,12 +525,134 @@ impl RoiTracker {
             let rh = ry1.saturating_sub(ry0);
             if rw >= 80 && rh >= 90 {
                 let roi_gray = frame.crop(rx0, ry0, rw, rh).to_gray();
-                if let Some(local) =
-                    locate_on_gray(&roi_gray, Some((prev.cell_pitch_x, prev.cell_pitch_y)))
-                {
-                    let geom = local.geometry.offset_by(rx0 as f64, ry0 as f64);
+                let max_dim = rw.max(rh);
+                let stride = if max_dim > 1200 {
+                    3
+                } else if max_dim > 640 {
+                    2
+                } else {
+                    1
+                };
+                let s = stride as f64;
+                let downsampled;
+                let work: &GrayImage = if stride > 1 {
+                    downsampled = roi_gray.downsample_stride(stride);
+                    &downsampled
+                } else {
+                    &roi_gray
+                };
+
+                let prev_x0_work = (prev.h_img_from_board.0[0][2] - rx0 as f64) / s;
+                let prev_y0_work = (prev.h_img_from_board.0[1][2] - ry0 as f64) / s;
+                let prev_dx_work = prev.cell_pitch_x / s;
+                let prev_dy_work = prev.cell_pitch_y / s;
+
+                let is_affine = prev.h_img_from_board.0[2][0].abs() < 1e-9
+                    && prev.h_img_from_board.0[2][1].abs() < 1e-9;
+                let prev_fast_score =
+                    if self.last_frame_dims == Some((frame.width, frame.height)) && is_affine {
+                        let (gx, gy) = line_ridge_xy(work);
+                        Some(score_2d_grid(
+                            work.width as usize,
+                            work.height as usize,
+                            &gx,
+                            &gy,
+                            prev_x0_work,
+                            prev_y0_work,
+                            prev_dx_work,
+                            prev_dy_work,
+                        ))
+                    } else {
+                        None
+                    };
+
+                let min_keep = (self.locked_score * 0.65).max(22.0);
+                if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= min_keep) {
+                    if self.frames_since_refine < 30 {
+                        self.frames_since_refine = self.frames_since_refine.saturating_add(1);
+                        self.consecutive_misses = 0;
+                        return Some(LocateResult {
+                            geometry: prev.clone(),
+                            score: fast_score as f32,
+                            bounds: prev.outer_bounds(frame.width, frame.height),
+                        });
+                    }
+                    // Periodic 30-frame check: run bounded sub-pixel refinement around
+                    // the locked grid rather than an unanchored comb search that can
+                    // jump 1 cell onto the outer decorative frame.
+                    let local_refined = refine_on_full(
+                        &roi_gray,
+                        prev.h_img_from_board.0[0][2] - rx0 as f64,
+                        prev.h_img_from_board.0[1][2] - ry0 as f64,
+                        prev.cell_pitch_x,
+                        prev.cell_pitch_y,
+                    )
+                    .map(|g| g.offset_by(rx0 as f64, ry0 as f64));
+                    let chosen = match local_refined {
+                        Some(geom)
+                            if (geom.h_img_from_board.0[0][2] - prev.h_img_from_board.0[0][2])
+                                .abs()
+                                <= prev.cell_pitch_x * 0.12
+                                && (geom.h_img_from_board.0[1][2]
+                                    - prev.h_img_from_board.0[1][2])
+                                    .abs()
+                                    <= prev.cell_pitch_y * 0.12
+                                && (0.96..=1.04)
+                                    .contains(&(geom.cell_pitch_x / prev.cell_pitch_x))
+                                && (0.96..=1.04)
+                                    .contains(&(geom.cell_pitch_y / prev.cell_pitch_y)) =>
+                        {
+                            geom
+                        }
+                        _ => prev.clone(),
+                    };
+                    self.last_geometry = Some(chosen.clone());
+                    self.locked_score = fast_score;
+                    self.frames_since_refine = 0;
+                    self.consecutive_misses = 0;
+                    return Some(LocateResult {
+                        geometry: chosen.clone(),
+                        score: fast_score as f32,
+                        bounds: chosen.outer_bounds(frame.width, frame.height),
+                    });
+                }
+
+                if let Some(local) = locate_on_gray(work, Some((prev_dx_work, prev_dy_work))) {
+                    let local_geom = if stride > 1 {
+                        let x0 = local.geometry.h_img_from_board.0[0][2] * s;
+                        let y0 = local.geometry.h_img_from_board.0[1][2] * s;
+                        let dx = local.geometry.cell_pitch_x * s;
+                        let dy = local.geometry.cell_pitch_y * s;
+                        refine_on_full(&roi_gray, x0, y0, dx, dy)
+                            .unwrap_or_else(|| BoardGeometry::from_affine(x0, y0, dx, dy))
+                    } else {
+                        local.geometry
+                    };
+                    let geom = local_geom.offset_by(rx0 as f64, ry0 as f64);
+                    let big_jump = (geom.h_img_from_board.0[0][2] - prev.h_img_from_board.0[0][2])
+                        .abs()
+                        > 0.35 * prev.cell_pitch_x
+                        || (geom.h_img_from_board.0[1][2] - prev.h_img_from_board.0[1][2]).abs()
+                            > 0.35 * prev.cell_pitch_y
+                        || !(0.90..=1.10).contains(&(geom.cell_pitch_x / prev.cell_pitch_x))
+                        || !(0.90..=1.10).contains(&(geom.cell_pitch_y / prev.cell_pitch_y));
+                    if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= 22.0) {
+                        if big_jump && (local.score as f64) <= fast_score * 1.35 {
+                            self.locked_score = fast_score;
+                            self.frames_since_refine = 0;
+                            self.consecutive_misses = 0;
+                            return Some(LocateResult {
+                                geometry: prev.clone(),
+                                score: fast_score as f32,
+                                bounds: prev.outer_bounds(frame.width, frame.height),
+                            });
+                        }
+                    }
                     let full_bounds = geom.outer_bounds(frame.width, frame.height);
                     self.last_geometry = Some(geom.clone());
+                    self.locked_score = local.score as f64;
+                    self.frames_since_refine = 0;
+                    self.last_frame_dims = Some((frame.width, frame.height));
                     self.consecutive_misses = 0;
                     return Some(LocateResult {
                         geometry: geom,
@@ -537,11 +675,17 @@ impl RoiTracker {
         match BoardLocator::locate(frame) {
             Some(res) => {
                 self.last_geometry = Some(res.geometry.clone());
+                self.locked_score = res.score as f64;
+                self.frames_since_refine = 0;
+                self.last_frame_dims = Some((frame.width, frame.height));
                 self.consecutive_misses = 0;
                 Some(res)
             }
             None => {
                 self.last_geometry = None;
+                self.locked_score = 0.0;
+                self.frames_since_refine = 0;
+                self.last_frame_dims = None;
                 None
             }
         }

@@ -3,8 +3,8 @@ name: ci
 # (manual workflow_dispatch or v* tag), so this workflow stays ~1 minute.
 # Note: sibling `xiangqix-engine` is checked out at tag v7.0.0 — the desktop
 # in-process host (`EmbeddedEngineHost` / TablebasePath / .xqpack) and xq_wasm require it.
-# Bundled NNUE weights are pinned in apps/desktop/src-tauri/engine-net.json.
-# `./scripts/fetch-engine-net.sh` fetches both the desktop flagship net and the Web small net.
+# Bundled NNUE weights, opening book, and tablebase are pinned in apps/desktop/src-tauri/engine-net.json.
+# `./scripts/fetch-engine-net.sh` fetches the desktop/web nets, `.xqbook`, and `.xqtb` shards.
 
 on:
   push:
@@ -39,10 +39,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: xiangqix
-      - name: fetch builtin nets
+      - name: fetch builtin assets
         env:
           GH_TOKEN: ${{ secrets.XIANGQIX_ENGINE_TOKEN }}
-        run: ./scripts/fetch-engine-net.sh
+        run: |
+          command -v zstd >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          ./scripts/fetch-engine-net.sh
       - name: fmt
         run: |
           cargo fmt --all -- --check

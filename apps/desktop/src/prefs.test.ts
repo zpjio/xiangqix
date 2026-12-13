@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_ENGINE_PATH, loadPrefs } from './prefs';
+import { analyzeOptsForDifficulty, validatePlayDifficultyTable } from './playVsEngine';
 
 const KEY = 'xiangqix.desktop.prefs.v1';
 
@@ -63,5 +64,34 @@ describe('loadPrefs legacy engine migration', () => {
     expect(prefs.enginePath).toBe('/opt/engines/my-uci-engine');
     expect(prefs.engineWorkDir).toBe('/opt/engines');
     expect(prefs.evalFile).toBe('/opt/engines/engine.nnue');
+  });
+
+  it('defaults playUseOpeningBook to true and preserves explicit false', () => {
+    expect(loadPrefs().playUseOpeningBook).toBe(true);
+
+    localStorage.setItem(KEY, JSON.stringify({ playUseOpeningBook: false }));
+    expect(loadPrefs().playUseOpeningBook).toBe(false);
+  });
+});
+
+describe('playVsEngine opening book contract', () => {
+  it('enables opening book by default on master tier and allows disabling cleanly', () => {
+    expect(validatePlayDifficultyTable()).toEqual([]);
+
+    const defaultMaster = analyzeOptsForDifficulty('master');
+    expect(defaultMaster.ownBook).toBe(true);
+    expect(defaultMaster.bookVariety).toBe(35);
+
+    const noBookMaster = analyzeOptsForDifficulty('master', { useOpeningBook: false });
+    expect(noBookMaster.ownBook).toBe(false);
+    expect(noBookMaster.bookVariety).toBe(0);
+
+    const defaultBeginner = analyzeOptsForDifficulty('beginner');
+    expect(defaultBeginner.ownBook).toBe(true);
+    expect(defaultBeginner.bookVariety).toBe(80);
+
+    const noBookAmateur = analyzeOptsForDifficulty('amateur', { useOpeningBook: false });
+    expect(noBookAmateur.ownBook).toBe(false);
+    expect(noBookAmateur.bookVariety).toBe(0);
   });
 });

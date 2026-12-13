@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Link2, Lock, Play, ShieldCheck, Square, X } from 'lucide-react';
+import { AlertTriangle, Link2, Lock, Play, Square, X } from 'lucide-react';
 import {
-  linkGetRiskNotice,
+  formatHotkeyLabel,
   linkListBooks,
   linkListProfiles,
   linkListTargets,
@@ -16,12 +16,15 @@ import type {
   LinkUiState,
   ModelCatalogItemDto,
   ProfileSummaryDto,
-  RiskNoticeDto,
+  SessionState,
   SourceSpecDto,
   TargetsListDto,
 } from '../../types/link';
+import {
+  isLinkRecognitionReady,
+  shouldAutoCloseLinkModal,
+} from '../../hooks/useLinkController';
 import { ThemeSelect } from '../ThemeSelect';
-import { AutoPlayConfirmModal } from './AutoPlayConfirmModal';
 import { LinkCalibrateView } from './LinkCalibrateView';
 import { LinkModePicker, LinkSettings } from './LinkSettings';
 import { LinkTargetPicker } from './LinkTargetPicker';
@@ -35,7 +38,13 @@ function loadStickyTarget(): StickyTarget | null {
     const raw = localStorage.getItem(LAST_TARGET_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StickyTarget;
-    if (!parsed?.spec?.kind || parsed.spec.value == null) return null;
+    if (
+      !parsed?.spec ||
+      (parsed.spec.kind !== 'window' && parsed.spec.kind !== 'monitor') ||
+      typeof parsed.spec.value !== 'number'
+    ) {
+      return null;
+    }
     return {
       spec: parsed.spec,
       label: typeof parsed.label === 'string' ? parsed.label : '',
@@ -59,7 +68,12 @@ export interface LinkModalProps {
   currentBoardFen: string;
   canLinkObserve: boolean;
   canLinkAutoPlay: boolean;
-  onStartLink: (spec: SourceSpecDto, label: string, profileId?: string | null) => Promise<void>;
+  onStartLink: (
+    spec: SourceSpecDto,
+    label: string,
+    profileId?: string | null,
+    autoPlay?: boolean,
+  ) => Promise<void>;
   onStopLink: () => Promise<void>;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<LinkConfig>;
   onChangeLinkMode: (mode: LinkMode) => Promise<LinkConfig>;
@@ -100,29 +114,67 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<SourceSpecDto | null>(null);
   const [selectedLabel, setSelectedLabel] = useState('');
-  const [replayPath, setReplayPath] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [models, setModels] = useState<ModelCatalogItemDto[]>([]);
   const [books, setBooks] = useState<BookSummaryDto[]>([]);
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [modelProgressMsg, setModelProgressMsg] = useState<string | null>(null);
-  const [riskModal, setRiskModal] = useState<RiskNoticeDto | null>(null);
   const [starting, setStarting] = useState(false);
   const [probeHint, setProbeHint] = useState<string | null>(null);
+  const [showAllWindows, setShowAllWindows] = useState(false);
+  const [closeOnAutoplayReady, setCloseOnAutoplayReady] = useState(false);
   /** Once the user picks a target, auto-recommend must not overwrite it. */
   const userPickedRef = useRef(false);
+  const selectedSpecRef = useRef<SourceSpecDto | null>(null);
+  const uiStateRef = useRef<LinkUiState>(uiState);
+  uiStateRef.current = uiState;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const prevSessionStateRef = useRef<SessionState>(uiState.sessionState);
+  const mountedRef = useRef(true);
+  const refreshReqIdRef = useRef(0);
+
+  useEffect(() => {
+    const prevSessionState = prevSessionStateRef.current;
+    prevSessionStateRef.current = uiState.sessionState;
+    if (
+      shouldAutoCloseLinkModal({
+        prevSessionState,
+        sessionState: uiState.sessionState,
+        active: uiState.active,
+        mode: linkConfig.mode,
+        piecesReady: Boolean(uiState.diagnostics?.piecesReady),
+        closeOnAutoplayReady,
+      })
+    ) {
+      setCloseOnAutoplayReady(false);
+      onCloseRef.current();
+    }
+  }, [
+    uiState.sessionState,
+    uiState.active,
+    uiState.diagnostics?.piecesReady,
+    linkConfig.mode,
+    closeOnAutoplayReady,
+  ]);
+
+  const setSelection = useCallback((spec: SourceSpecDto | null, label: string) => {
+    selectedSpecRef.current = spec;
+    setSelectedSpec(spec);
+    setSelectedLabel(label);
+  }, []);
 
   const applyTargetList = useCallback(
     (res: TargetsListDto, probed: boolean) => {
       setTargets(res);
+      const currentSpec = selectedSpecRef.current;
       // Drop sticky window pick if that window id no longer exists (app relaunch).
-      if (userPickedRef.current && selectedSpec?.kind === 'window') {
-        const stillThere = res.windows.some((w) => w.window.id === selectedSpec.value);
+      if (userPickedRef.current && currentSpec?.kind === 'window') {
+        const stillThere = res.windows.some((w) => w.window.id === currentSpec.value);
         if (!stillThere) {
           userPickedRef.current = false;
-          setSelectedSpec(null);
-          setSelectedLabel('');
-          setProbeHint('上次窗口已失效，请重新点选或「自动识窗」。');
+          setSelection(null, '');
+          setProbeHint('上次窗口已失效，请重新点选');
         }
       }
       const scored = res.windows.filter((w) => w.boardScore != null);
@@ -130,99 +182,112 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         if (res.recommendedWindowId != null && !userPickedRef.current) {
           const hit = res.windows.find((w) => w.window.id === res.recommendedWindowId);
           if (hit) {
-            setSelectedSpec({ kind: 'window', value: hit.window.id });
-            setSelectedLabel(hit.window.title);
-            setProbeHint('已自动选中置信度明显更高的棋盘窗口，可直接一键连线。');
+            setSelection({ kind: 'window', value: hit.window.id }, hit.window.title);
+            setProbeHint('已自动选中棋盘窗口');
             return;
           }
         }
         if (scored.length > 1) {
-          setProbeHint(`找到 ${scored.length} 个疑似棋盘窗口，请点选其中一个确认。`);
+          setProbeHint(`找到 ${scored.length} 个疑似棋盘，请点选`);
         } else if (scored.length === 1 && !userPickedRef.current) {
           const only = scored[0]!;
-          setSelectedSpec({ kind: 'window', value: only.window.id });
-          setSelectedLabel(only.window.title);
-          setProbeHint('找到 1 个疑似棋盘窗口，已帮你选中，可直接一键连线。');
+          setSelection({ kind: 'window', value: only.window.id }, only.window.title);
+          setProbeHint('已自动选中棋盘窗口');
         } else if (scored.length === 0) {
           setProbeHint(
             res.windows.length > 0
-              ? '未在窗口画面中识别到棋盘，请手动点选目标窗口；仍不行再展开下方全屏。'
-              : '未发现外部窗口。请打开象棋软件后点「自动识窗」，或展开全屏作为后备。',
+              ? '未自动识别到棋盘，请手动点选'
+              : '未发现可用窗口，请先打开象棋软件',
           );
         } else {
           setProbeHint(null);
         }
-      } else if (!userPickedRef.current && !selectedSpec) {
+      } else if (!userPickedRef.current && !selectedSpecRef.current) {
         setProbeHint(
           res.windows.length > 0
-            ? '请点选要连线的窗口，或点「自动识窗」探测棋盘。'
-            : '未发现外部窗口。可先打开象棋软件再刷新，或使用全屏后备。',
+            ? '请点选棋盘窗口，或点「刷新」'
+            : '未发现可用窗口，请先打开象棋软件',
         );
       }
     },
-    [selectedSpec],
+    [setSelection],
   );
 
   const refreshTargets = useCallback(
-    async (probe: boolean) => {
+    async (includeAllOverride?: boolean) => {
+      const reqId = ++refreshReqIdRef.current;
       setLoadingTargets(true);
-      if (probe) {
-        setProbeHint('正在探测各窗口是否含棋盘…');
-      }
+      setProbeHint('正在探测窗口…');
       try {
-        const res = await linkListTargets(probe);
-        applyTargetList(res, probe);
+        const res = await linkListTargets(true, includeAllOverride ?? showAllWindows);
+        if (!mountedRef.current || reqId !== refreshReqIdRef.current) return;
+        applyTargetList(res, true);
       } catch (e) {
+        if (!mountedRef.current || reqId !== refreshReqIdRef.current) return;
         onStatus(`枚举目标失败：${String(e)}`);
         setProbeHint('枚举窗口失败，请检查屏幕录制权限后重试。');
       } finally {
-        setLoadingTargets(false);
+        if (mountedRef.current && reqId === refreshReqIdRef.current) {
+          setLoadingTargets(false);
+        }
       }
     },
-    [applyTargetList, onStatus],
+    [applyTargetList, onStatus, showAllWindows],
   );
 
   const refreshModels = useCallback(async (remote: boolean) => {
     const list = await modelListCatalog(remote).catch(() => []);
-    setModels(list);
+    if (mountedRef.current) setModels(list);
   }, []);
 
   const refreshBooks = useCallback(async () => {
     const list = await linkListBooks().catch(() => []);
-    setBooks(list);
+    if (mountedRef.current) setBooks(list);
   }, []);
 
   const refreshProfiles = useCallback(async () => {
     const list = await linkListProfiles().catch(() => []);
-    setProfiles(list);
+    if (mountedRef.current) setProfiles(list);
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const sticky = loadStickyTarget();
     if (sticky) {
       userPickedRef.current = true;
-      setSelectedSpec(sticky.spec);
-      setSelectedLabel(sticky.label);
-      setProbeHint('已恢复上次选择的目标，可直接一键连线；需要换窗时再点「自动识窗」。');
-      // Refresh the list only — do not re-probe and overwrite the sticky pick.
-      void refreshTargets(false);
-    } else {
-      void refreshTargets(true);
+      setSelection(sticky.spec, sticky.label);
+      setProbeHint('已恢复上次窗口');
     }
+    void refreshTargets(false);
     void refreshModels(false);
     void refreshBooks();
     void refreshProfiles();
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let clearMsgTimer: ReturnType<typeof setTimeout> | undefined;
     void onModelInstallProgress((p) => {
+      if (cancelled) return;
       const pct = p.total > 0 ? ` (${Math.round((p.loaded / p.total) * 100)}%)` : '';
       setModelProgressMsg(`${p.message}${pct}`);
       if (p.phase === 'ready') {
-        setTimeout(() => setModelProgressMsg(null), 2500);
+        if (clearMsgTimer) clearTimeout(clearMsgTimer);
+        clearMsgTimer = setTimeout(() => {
+          if (!cancelled) setModelProgressMsg(null);
+        }, 2500);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      if (clearMsgTimer) clearTimeout(clearMsgTimer);
+      unlisten?.();
+    };
     // Intentionally once on mount — avoid re-probing when selection changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -235,13 +300,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     [onOpenCloudAccountModal, onStatus],
   );
 
-  const handleSelectTarget = useCallback((spec: SourceSpecDto, label: string) => {
-    userPickedRef.current = true;
-    setSelectedSpec(spec);
-    setSelectedLabel(label);
-    setProbeHint(null);
-    saveStickyTarget(spec, label);
-  }, []);
+  const handleSelectTarget = useCallback(
+    (spec: SourceSpecDto, label: string) => {
+      userPickedRef.current = true;
+      setSelection(spec, label);
+      setProbeHint(null);
+      saveStickyTarget(spec, label);
+    },
+    [setSelection],
+  );
 
   const handleOneClickStart = async () => {
     if (!canLinkObserve) {
@@ -250,11 +317,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
     setStarting(true);
     try {
-      let spec = selectedSpec;
+      let spec = selectedSpecRef.current;
       let label = selectedLabel;
       if (!spec) {
-        const probed = await linkListTargets(true);
-        applyTargetList(probed, true);
+        const reqId = ++refreshReqIdRef.current;
+        const probed = await linkListTargets(true, showAllWindows);
+        if (!mountedRef.current) return;
+        if (reqId === refreshReqIdRef.current) {
+          applyTargetList(probed, true);
+        }
         if (probed.recommendedWindowId != null) {
           const hit = probed.windows.find((w) => w.window.id === probed.recommendedWindowId);
           spec = { kind: 'window', value: probed.recommendedWindowId };
@@ -276,12 +347,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       }
       userPickedRef.current = true;
       saveStickyTarget(spec, label);
-      await onStartLink(spec, label, selectedProfileId);
-      onClose();
+      const wantAutoPlay =
+        canLinkAutoPlay && linkConfig.mode === 'auto_play' && spec.kind === 'window';
+      await onStartLink(spec, label, selectedProfileId, wantAutoPlay);
+      onCloseRef.current();
     } catch (e) {
       onStatus(`启动连线失败：${String(e)}`);
     } finally {
-      setStarting(false);
+      if (mountedRef.current) setStarting(false);
     }
   };
 
@@ -291,7 +364,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         requireAccount('连线需登录后使用（免费账号即可观棋）');
         return;
       }
-      await onChangeLinkMode('observe');
+      try {
+        setCloseOnAutoplayReady(false);
+        await onChangeLinkMode('observe');
+      } catch (e) {
+        onStatus(`切换观棋模式失败：${String(e)}`);
+      }
       return;
     }
     if (!canLinkAutoPlay) {
@@ -302,12 +380,23 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       );
       return;
     }
-    const notice = await linkGetRiskNotice();
-    if (!notice.accepted || !uiState.autoplaySessionConfirmed) {
-      setRiskModal(notice);
-      return;
+    try {
+      await onAcceptAutoplayRisk();
+      await onChangeLinkMode('auto_play');
+      const latest = uiStateRef.current;
+      if (latest.active) {
+        await onConfirmAutoplaySession(true);
+        if (isLinkRecognitionReady(uiStateRef.current)) {
+          onStatus('已开启自动走棋');
+          onCloseRef.current();
+        } else {
+          setCloseOnAutoplayReady(true);
+          onStatus('已开启自动走棋，识别就绪后自动开始');
+        }
+      }
+    } catch (e) {
+      onStatus(`切换自动走棋失败：${String(e)}`);
     }
-    await onChangeLinkMode('auto_play');
   };
 
   const perms = targets?.permissions;
@@ -319,12 +408,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Link2 className="w-5 h-5 text-[var(--xq-accent-gold)]" />
-          <div>
-            <h2 className="font-serif-sc font-bold text-base xq-text-primary">象棋X 自动连线</h2>
-            <p className="text-xs xq-text-muted">
-              跨平台截窗识局 · 合法着法防抖 · 默认安全观棋
-            </p>
-          </div>
+          <h2 className="font-serif-sc font-bold text-base xq-text-primary">外部连线</h2>
         </div>
         <div className="flex items-center gap-2">
           {uiState.active ? (
@@ -349,7 +433,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 <Lock className="w-3.5 h-3.5" />
               )}
               <span>
-                {starting ? '启动中…' : canLinkObserve ? '一键连线' : '登录后连线'}
+                {starting
+                  ? '启动中…'
+                  : !canLinkObserve
+                    ? '登录后连线'
+                    : canLinkAutoPlay &&
+                        linkConfig.mode === 'auto_play' &&
+                        selectedSpec?.kind !== 'monitor'
+                      ? '连线并自动走棋'
+                      : '开始连线'}
               </span>
             </button>
           )}
@@ -428,28 +520,28 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="xq-text-muted">方案:</span>
-          <ThemeSelect
-            value={selectedProfileId ?? ''}
-            options={[
-              { value: '', label: '自动识别（零配置）' },
-              ...profiles.map((p) => ({ value: p.id, label: p.name })),
-            ]}
-            onChange={(next) => setSelectedProfileId(next || null)}
-            ariaLabel="模板方案"
-            menuAlign="right"
-            triggerClassName="px-2.5 py-1 text-xs"
-          />
-        </div>
+        {profiles.length > 0 && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="xq-text-muted">方案:</span>
+            <ThemeSelect
+              value={selectedProfileId ?? ''}
+              options={[
+                { value: '', label: '自动识别' },
+                ...profiles.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              onChange={(next) => setSelectedProfileId(next || null)}
+              ariaLabel="模板方案"
+              menuAlign="right"
+              triggerClassName="px-2.5 py-1 text-xs"
+            />
+          </div>
+        )}
       </div>
 
       {tab === 'setup' ? (
         <div className="space-y-4">
           <LinkModePicker
             mode={linkConfig.mode}
-            isActiveSession={uiState.active}
-            autoplaySessionConfirmed={uiState.autoplaySessionConfirmed}
             canLinkObserve={canLinkObserve}
             canLinkAutoPlay={canLinkAutoPlay}
             onSelectMode={handleModeSelect}
@@ -467,12 +559,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               targets={targets}
               loading={loadingTargets}
               selectedSpec={selectedSpec}
-              selectedLabel={selectedLabel}
               probeHint={probeHint}
-              replayPath={replayPath}
-              onChangeReplayPath={setReplayPath}
+              showAllWindows={showAllWindows}
               onSelect={handleSelectTarget}
-              onRefresh={(probe) => void refreshTargets(probe)}
+              onRefresh={() => void refreshTargets()}
+              onToggleShowAllWindows={() => {
+                const next = !showAllWindows;
+                setShowAllWindows(next);
+                void refreshTargets(next);
+              }}
             />
           </div>
 
@@ -500,38 +595,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           selectedProfileId={selectedProfileId}
           currentBoardFen={currentBoardFen}
           onRefreshProfiles={refreshProfiles}
+          onSynced={onClose}
           onStatus={onStatus}
         />
       )}
 
-      <div className="pt-1 flex items-center justify-between text-[0.7rem] xq-text-muted border-t xq-border">
-        <span className="flex items-center gap-1">
-          <ShieldCheck className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-          <span>观棋默认零干预 · 急停热键 {linkConfig.advanced.emergencyHotkey}</span>
-        </span>
-        <span>xiangqix.com</span>
+      <div className="pt-2 text-[0.7rem] xq-text-muted border-t xq-border">
+        <span>急停快捷键：{formatHotkeyLabel(linkConfig.advanced.emergencyHotkey)}</span>
       </div>
-
-      {riskModal && (
-        <AutoPlayConfirmModal
-          riskText={riskModal.text}
-          alreadyAccepted={riskModal.accepted}
-          onCancel={() => setRiskModal(null)}
-          onConfirm={async () => {
-            if (!riskModal.accepted) {
-              await onAcceptAutoplayRisk();
-            }
-            await onConfirmAutoplaySession(true);
-            await onChangeLinkMode('auto_play');
-            setRiskModal(null);
-            onStatus(
-              uiState.active
-                ? '已确认并开启自动走棋'
-                : '已确认本次会话启用自动走棋，点击「一键连线」即可启动',
-            );
-          }}
-        />
-      )}
     </div>
   );
 };
