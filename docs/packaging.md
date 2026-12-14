@@ -2,7 +2,7 @@
 
 **内置** `xiangqix-engine` 与钉扎资产——自训评估网 `xiangqix_v7_0.xqnn`、官方开局库 `xiangqix_book_v7.xqbook` 与去重残局库分片 `xiangqix_tb_v7`（25 个 `.xqtb`）均打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用；本地快速跳过残局库可设 `XIANGQIX_SKIP_TB=1`）。
 
-版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.0.1**。
+版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.1.0**。
 
 ## 发版流程（三层）
 
@@ -16,7 +16,7 @@
 
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
-2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.0.1 && git push origin v1.0.1`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
+2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.1.0 && git push origin v1.1.0`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
 3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
 4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
 
@@ -112,12 +112,12 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 
 ```json
 {
-  "version": "1.0.1",
+  "version": "1.1.0",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-universal.dmg",
-    "windows": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-setup.exe",
-    "linux": "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1.AppImage"
+    "macos": "https://www.xiangqix.com/dl/1.1.0/XiangqiX-1.1.0-universal.dmg",
+    "windows": "https://www.xiangqix.com/dl/1.1.0/XiangqiX-1.1.0-setup.exe",
+    "linux": "https://www.xiangqix.com/dl/1.1.0/XiangqiX-1.1.0.AppImage"
   },
   "notes": ""
 }
