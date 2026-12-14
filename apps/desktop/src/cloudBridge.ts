@@ -71,6 +71,8 @@ export interface CloudAccountStatus {
   deviceId: string;
   platform: string;
   deviceName: string;
+  authMethod?: 'qr' | 'email' | null;
+  maskedEmail?: string | null;
   user: CloudUserProfile | null;
   entitlements: CloudEntitlements | null;
   serverMeta: CloudServerMeta | null;
@@ -120,6 +122,8 @@ export interface CloudQrPollResult {
   isFirstLink?: boolean;
 }
 
+export type CloudEmailOtpPurpose = 'login' | 'bind';
+
 export interface CloudOtpSendResult {
   sent: boolean;
   cooldownSec: number;
@@ -134,6 +138,25 @@ export interface CloudDeviceInfo {
   appVersion: string;
   lastSeenAt?: number | null;
   isCurrent: boolean;
+}
+
+export interface CloudDeviceLimitPayload {
+  limit: number;
+  currentActive: number;
+  devices: CloudDeviceInfo[];
+  evictionToken?: string | null;
+  detail?: string | null;
+}
+
+export interface CloudAuthStepResult {
+  outcome: 'signed_in' | 'needs_account_choice' | 'device_limit';
+  status?: CloudAccountStatus | null;
+  needsAccountChoice: boolean;
+  localLibraryCount: number;
+  dirtyCount: number;
+  previousUserId?: string | null;
+  isFirstLink: boolean;
+  deviceLimit?: CloudDeviceLimitPayload | null;
 }
 
 export interface CloudRedeemResult {
@@ -172,8 +195,37 @@ export async function cloudCancelPendingAuth(): Promise<void> {
   await invoke<void>('cloud_cancel_pending_auth');
 }
 
-export async function cloudEmailSend(email: string): Promise<CloudOtpSendResult> {
-  return await invoke<CloudOtpSendResult>('cloud_email_send', { email });
+export async function cloudEmailSend(
+  email: string,
+  purpose: CloudEmailOtpPurpose = 'bind',
+): Promise<CloudOtpSendResult> {
+  return await invoke<CloudOtpSendResult>('cloud_email_send', { email, purpose });
+}
+
+export async function cloudEmailVerify(
+  email: string,
+  code: string,
+  agreedLegalVersion?: string,
+): Promise<CloudAuthStepResult> {
+  return await invoke<CloudAuthStepResult>('cloud_email_verify', {
+    email,
+    code,
+    agreedLegalVersion: agreedLegalVersion ?? null,
+  });
+}
+
+export async function cloudDeviceEvictLogin(params: {
+  evictionToken: string;
+  evictSessionIds: string[];
+  evictAll?: boolean;
+  email?: string;
+}): Promise<CloudAuthStepResult> {
+  return await invoke<CloudAuthStepResult>('cloud_device_evict_login', {
+    evictionToken: params.evictionToken,
+    evictSessionIds: params.evictSessionIds,
+    evictAll: Boolean(params.evictAll),
+    email: params.email ?? null,
+  });
 }
 
 /** Bind an email to the signed-in account (no new session is issued). */
@@ -331,6 +383,10 @@ export async function cloudMessagesDelete(
 
 export async function cloudLogout(allDevices = false): Promise<void> {
   await invoke<void>('cloud_logout', { allDevices });
+}
+
+export async function cloudDeleteAccount(): Promise<void> {
+  await invoke<void>('cloud_delete_account');
 }
 
 export interface CloudContentPackSummary {

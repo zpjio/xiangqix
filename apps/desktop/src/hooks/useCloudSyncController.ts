@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cloudCancelPendingAuth,
   cloudCompletePendingAuth,
+  cloudDeleteAccount,
+  cloudDeviceEvictLogin,
   cloudEmailBind,
   cloudEmailSend,
+  cloudEmailVerify,
   cloudFetchMeta,
   cloudGetStatus,
   cloudListDevices,
@@ -17,7 +20,9 @@ import {
   isCloudDesktopRuntime,
   type AccountLinkStrategy,
   type CloudAccountStatus,
+  type CloudAuthStepResult,
   type CloudDeviceInfo,
+  type CloudEmailOtpPurpose,
   type CloudOtpSendResult,
   type CloudQrPollResult,
   type CloudQrTicket,
@@ -273,10 +278,78 @@ export function useCloudSyncController({
     onStatusMessage?.('已取消登录，本机棋谱未改动');
   }, [onStatusMessage]);
 
-  const sendEmailOtp = useCallback(async (email: string): Promise<CloudOtpSendResult> => {
-    setError(null);
-    return await cloudEmailSend(email);
-  }, []);
+  const handleDirectAuthStepResult = useCallback(
+    async (res: CloudAuthStepResult): Promise<CloudAuthStepResult> => {
+      if (res.outcome === 'needs_account_choice') {
+        setPendingAccountChoice({
+          localLibraryCount: res.localLibraryCount ?? 0,
+          dirtyCount: res.dirtyCount ?? 0,
+          isFirstLink: Boolean(res.isFirstLink),
+          previousUserId: res.previousUserId,
+        });
+        return res;
+      }
+      if (res.outcome === 'device_limit') {
+        return res;
+      }
+      setPendingAccountChoice(null);
+      if (res.status) {
+        setStatus(res.status);
+      }
+      await refreshAccountDetails();
+      await syncNow(true);
+      return res;
+    },
+    [refreshAccountDetails, syncNow],
+  );
+
+  const sendEmailOtp = useCallback(
+    async (
+      email: string,
+      purpose: CloudEmailOtpPurpose = 'bind',
+    ): Promise<CloudOtpSendResult> => {
+      setError(null);
+      return await cloudEmailSend(email, purpose);
+    },
+    [],
+  );
+
+  const verifyEmailOtp = useCallback(
+    async (
+      email: string,
+      code: string,
+      agreedLegalVersion: string,
+    ): Promise<CloudAuthStepResult> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await cloudEmailVerify(email, code, agreedLegalVersion);
+        return await handleDirectAuthStepResult(res);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleDirectAuthStepResult],
+  );
+
+  const evictDevicesAndLogin = useCallback(
+    async (params: {
+      evictionToken: string;
+      evictSessionIds: string[];
+      evictAll?: boolean;
+      email?: string;
+    }): Promise<CloudAuthStepResult> => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await cloudDeviceEvictLogin(params);
+        return await handleDirectAuthStepResult(res);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleDirectAuthStepResult],
+  );
 
   const bindEmail = useCallback(
     async (email: string, code: string) => {
@@ -328,6 +401,21 @@ export function useCloudSyncController({
     [onStatusMessage, refreshStatus],
   );
 
+  const deleteAccount = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await cloudDeleteAccount();
+      setDevices([]);
+      setLastReport(null);
+      setPendingAccountChoice(null);
+      await refreshStatus();
+      onStatusMessage?.('云端账号已永久注销，本机离线棋谱已安全保留');
+    } finally {
+      setLoading(false);
+    }
+  }, [onStatusMessage, refreshStatus]);
+
   const dismissNudge = useCallback((permanent: boolean) => {
     setNudgeDismissed(true);
     try {
@@ -368,11 +456,14 @@ export function useCloudSyncController({
     completeAccountLink,
     cancelAccountLink,
     sendEmailOtp,
+    verifyEmailOtp,
+    evictDevicesAndLogin,
     bindEmail,
     loadDevices,
     revokeDevice,
     redeemCode,
     logout,
+    deleteAccount,
     clearError: () => setError(null),
   };
 }

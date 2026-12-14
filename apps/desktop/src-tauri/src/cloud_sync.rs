@@ -15,12 +15,13 @@ use tauri::{AppHandle, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
     AuthResponse, BillingChannel, BillingOrderDto, BillingOrderStatus, BillingSkusResponse,
-    CreateOrderRequest, DevicesResponse, EmailBindRequest, EmailOtpPurpose, EmailSendRequest,
-    EntitlementsResponse, InboxListResponse, LogoutRequest, MarkMessagesReadRequest,
-    MarkPaidResponse, MessageSource, MetaResponse, MutationOp, Platform, ProblemDetails,
-    PullResponse, PushRequest, PushResponse, QrTicketCreateRequest, QrTicketCreateResponse,
-    QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse, RefreshRequest, TokenPair,
-    UnreadCountResponse, UserProfile, DEFAULT_PULL_LIMIT, MAX_MUTATIONS_PER_PUSH,
+    CreateOrderRequest, DeviceInfo, DevicesResponse, EmailBindRequest, EmailOtpPurpose,
+    EmailSendRequest, EmailVerifyRequest, EntitlementsResponse, InboxListResponse, LogoutRequest,
+    MarkMessagesReadRequest, MarkPaidResponse, MessageSource, MetaResponse, MutationOp, Platform,
+    ProblemDetails, PullResponse, PushRequest, PushResponse, QrTicketCreateRequest,
+    QrTicketCreateResponse, QrTicketPollResponse, QrTicketStatus, RedeemRequest, RedeemResponse,
+    RefreshRequest, TokenPair, UnreadCountResponse, UserProfile, DEFAULT_PULL_LIMIT,
+    MAX_MUTATIONS_PER_PUSH,
 };
 
 use crate::games_cmd::{with_db, GamesState};
@@ -35,6 +36,8 @@ const META_USER_ID: &str = "cloud.user_id";
 const META_USER_JSON: &str = "cloud.user_json";
 const META_SESSION_ID: &str = "cloud.session_id";
 const META_LAST_SYNC_AT: &str = "cloud.last_sync_at";
+const META_AUTH_METHOD: &str = "cloud.auth_method";
+const META_EMAIL_MASK: &str = "cloud.email_mask";
 /// Survives logout so same-account re-login can skip the merge/keep-offline dialog.
 const META_LAST_LINKED_USER_ID: &str = "cloud.last_linked_user_id";
 
@@ -48,13 +51,20 @@ struct StoredTokens {
     expires_at_ms: i64,
 }
 
+#[derive(Clone, Debug)]
+struct PendingAuth {
+    auth: AuthResponse,
+    auth_method: String,
+    masked_email: Option<String>,
+}
+
 #[derive(Default)]
 struct CloudRuntimeInfo {
     last_error: Option<String>,
     entitlements: Option<EntitlementsResponse>,
     server_meta: Option<MetaResponse>,
     /// Auth approved by QR (or email verify) but waiting for account-link strategy.
-    pending_auth: Option<AuthResponse>,
+    pending_auth: Option<PendingAuth>,
 }
 
 /// How to attach local library data when signing into a (possibly new) cloud account.
@@ -97,6 +107,10 @@ pub struct CloudAccountStatusDto {
     pub device_id: String,
     pub platform: String,
     pub device_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masked_email: Option<String>,
     pub user: Option<UserProfile>,
     pub entitlements: Option<EntitlementsResponse>,
     pub server_meta: Option<MetaResponse>,
@@ -106,6 +120,35 @@ pub struct CloudAccountStatusDto {
     pub local_library_count: usize,
     pub syncing: bool,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudDeviceLimitDto {
+    pub limit: u32,
+    pub current_active: u32,
+    pub devices: Vec<DeviceInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAuthStepResultDto {
+    /// "signed_in" | "needs_account_choice" | "device_limit"
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<CloudAccountStatusDto>,
+    pub needs_account_choice: bool,
+    pub local_library_count: usize,
+    pub dirty_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_user_id: Option<String>,
+    pub is_first_link: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_limit: Option<CloudDeviceLimitDto>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -200,6 +243,17 @@ fn normalize_and_validate_email(raw: &str) -> Result<String, String> {
         return Err("请输入正确的邮箱地址".to_string());
     }
     Ok(email.to_string())
+}
+
+fn mask_email(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((local, domain)) = trimmed.split_once('@') {
+        if !local.is_empty() && !domain.is_empty() {
+            let prefix: String = local.chars().take(3).collect();
+            return format!("{prefix}***@{domain}");
+        }
+    }
+    trimmed.to_string()
 }
 
 fn normalize_otp_code(raw: &str) -> Result<String, String> {
@@ -342,6 +396,7 @@ fn format_problem_error(status: reqwest::StatusCode, body: &str) -> String {
 struct HttpFailure {
     status: reqwest::StatusCode,
     message: String,
+    body: String,
 }
 
 fn send_json_request<B: Serialize, R: DeserializeOwned>(
@@ -361,6 +416,7 @@ fn send_json_request<B: Serialize, R: DeserializeOwned>(
     let resp = req.send().map_err(|e| HttpFailure {
         status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
         message: format!("无法连接云服务：{e}"),
+        body: String::new(),
     })?;
     let status = resp.status();
     let text = resp.text().unwrap_or_default();
@@ -368,11 +424,13 @@ fn send_json_request<B: Serialize, R: DeserializeOwned>(
         return Err(HttpFailure {
             status,
             message: format_problem_error(status, &text),
+            body: text,
         });
     }
     serde_json::from_str::<R>(&text).map_err(|e| HttpFailure {
         status,
         message: format!("解析云服务响应失败：{e}"),
+        body: text,
     })
 }
 
@@ -393,6 +451,7 @@ fn send_empty_request<B: Serialize>(
     let resp = req.send().map_err(|e| HttpFailure {
         status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
         message: format!("无法连接云服务：{e}"),
+        body: String::new(),
     })?;
     let status = resp.status();
     if !status.is_success() {
@@ -400,6 +459,7 @@ fn send_empty_request<B: Serialize>(
         return Err(HttpFailure {
             status,
             message: format_problem_error(status, &text),
+            body: text,
         });
     }
     Ok(())
@@ -424,6 +484,8 @@ fn clear_local_session_only(
         db.delete_sync_meta(META_SESSION_ID)?;
         db.delete_sync_meta(META_CURSOR)?;
         db.delete_sync_meta(META_LAST_SYNC_AT)?;
+        db.delete_sync_meta(META_AUTH_METHOD)?;
+        db.delete_sync_meta(META_EMAIL_MASK)?;
         Ok(())
     });
     if let Ok(mut rt) = cloud_state.runtime.lock() {
@@ -571,17 +633,25 @@ fn optional_auth_get_json<R: DeserializeOwned>(ctx: CloudCtx<'_>, path: &str) ->
         .map_err(|e| e.message)
 }
 
-fn authorized_empty<B: Serialize>(
+fn authorized_empty_raw<B: Serialize>(
     ctx: CloudCtx<'_>,
     method: Method,
     path: &str,
     body: Option<&B>,
-) -> Result<(), String> {
-    let mut tokens = TokenVault::load(ctx.app).ok_or_else(|| "尚未登录云端账号".to_string())?;
+) -> Result<(), HttpFailure> {
+    let mut tokens = TokenVault::load(ctx.app).ok_or_else(|| HttpFailure {
+        status: reqwest::StatusCode::UNAUTHORIZED,
+        message: "尚未登录云端账号".to_string(),
+        body: String::new(),
+    })?;
     let url = format!("{}{path}", ctx.api_base);
 
     if tokens.expires_at_ms > 0 && now_ms() + 30_000 >= tokens.expires_at_ms {
-        tokens = refresh_tokens(ctx, &tokens)?;
+        tokens = refresh_tokens(ctx, &tokens).map_err(|message| HttpFailure {
+            status: reqwest::StatusCode::UNAUTHORIZED,
+            message,
+            body: String::new(),
+        })?;
     }
 
     match send_empty_request(
@@ -593,7 +663,11 @@ fn authorized_empty<B: Serialize>(
     ) {
         Ok(()) => Ok(()),
         Err(err) if err.status == reqwest::StatusCode::UNAUTHORIZED => {
-            let refreshed = refresh_tokens(ctx, &tokens)?;
+            let refreshed = refresh_tokens(ctx, &tokens).map_err(|message| HttpFailure {
+                status: reqwest::StatusCode::UNAUTHORIZED,
+                message,
+                body: String::new(),
+            })?;
             send_empty_request(
                 &ctx.cloud_state.http,
                 method,
@@ -601,10 +675,18 @@ fn authorized_empty<B: Serialize>(
                 Some(&refreshed.access_token),
                 body,
             )
-            .map_err(|e| e.message)
         }
-        Err(err) => Err(err.message),
+        Err(err) => Err(err),
     }
+}
+
+fn authorized_empty<B: Serialize>(
+    ctx: CloudCtx<'_>,
+    method: Method,
+    path: &str,
+    body: Option<&B>,
+) -> Result<(), String> {
+    authorized_empty_raw(ctx, method, path, body).map_err(|e| e.message)
 }
 
 fn persist_auth_session(
@@ -612,6 +694,8 @@ fn persist_auth_session(
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
     auth: &AuthResponse,
+    auth_method: &str,
+    masked_email: Option<&str>,
     strategy: Option<AccountLinkStrategy>,
 ) -> Result<(), String> {
     let new_uid = auth.user.user_id.to_string();
@@ -642,6 +726,12 @@ fn persist_auth_session(
         db.set_sync_meta(META_LAST_LINKED_USER_ID, &new_uid)?;
         db.set_sync_meta(META_USER_JSON, &user_json)?;
         db.set_sync_meta(META_SESSION_ID, &session_id_str)?;
+        db.set_sync_meta(META_AUTH_METHOD, auth_method)?;
+        if let Some(mask) = masked_email.filter(|s| !s.trim().is_empty()) {
+            db.set_sync_meta(META_EMAIL_MASK, mask)?;
+        } else {
+            db.delete_sync_meta(META_EMAIL_MASK)?;
+        }
         Ok(())
     })?;
 
@@ -666,21 +756,143 @@ fn stash_or_persist_auth(
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
     auth: &AuthResponse,
+    auth_method: &str,
+    masked_email: Option<String>,
+    replace_pending: bool,
 ) -> Result<AccountLinkPreview, String> {
     let new_uid = auth.user.user_id.to_string();
     let preview = preview_account_link(app, games_state, &new_uid)?;
     if preview.needs_choice {
         if let Ok(mut rt) = cloud_state.runtime.lock() {
-            // Idempotent: repeated QR polls while waiting for the user must not churn.
-            if rt.pending_auth.is_none() {
-                rt.pending_auth = Some(auth.clone());
+            // Idempotent for repeated QR polls while waiting, unless a newer direct login replaces it.
+            if replace_pending || rt.pending_auth.is_none() {
+                rt.pending_auth = Some(PendingAuth {
+                    auth: auth.clone(),
+                    auth_method: auth_method.to_string(),
+                    masked_email,
+                });
             }
         }
     } else {
         // Same account re-login, or no local library to decide about.
-        persist_auth_session(app, games_state, cloud_state, auth, None)?;
+        persist_auth_session(
+            app,
+            games_state,
+            cloud_state,
+            auth,
+            auth_method,
+            masked_email.as_deref(),
+            None,
+        )?;
     }
     Ok(preview)
+}
+
+fn parse_device_limit_from_body(
+    _status: reqwest::StatusCode,
+    body: &str,
+) -> Option<CloudDeviceLimitDto> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    if val.get("code").and_then(|v| v.as_str()) != Some("device_limit") {
+        return None;
+    }
+    let limit = val
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(3);
+    let current_active = val
+        .get("currentActive")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(limit);
+    let devices: Vec<DeviceInfo> = val
+        .get("devices")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let eviction_token = val
+        .get("evictionToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let detail = val
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Some(CloudDeviceLimitDto {
+        limit,
+        current_active,
+        devices,
+        eviction_token,
+        detail,
+    })
+}
+
+fn finalize_direct_auth_response(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+    resp: Result<AuthResponse, HttpFailure>,
+    auth_method: &str,
+    masked_email: Option<String>,
+) -> Result<CloudAuthStepResultDto, String> {
+    match resp {
+        Ok(auth) => {
+            let preview = stash_or_persist_auth(
+                app,
+                games_state,
+                cloud_state,
+                &auth,
+                auth_method,
+                masked_email,
+                true,
+            )?;
+            if preview.needs_choice {
+                Ok(CloudAuthStepResultDto {
+                    outcome: "needs_account_choice".to_string(),
+                    status: None,
+                    needs_account_choice: true,
+                    local_library_count: preview.local_library_count,
+                    dirty_count: preview.dirty_count,
+                    previous_user_id: preview.previous_user_id,
+                    is_first_link: preview.is_first_link,
+                    device_limit: None,
+                })
+            } else {
+                let status = build_status_snapshot(app, games_state, cloud_state)?;
+                Ok(CloudAuthStepResultDto {
+                    outcome: "signed_in".to_string(),
+                    status: Some(status),
+                    needs_account_choice: false,
+                    local_library_count: preview.local_library_count,
+                    dirty_count: preview.dirty_count,
+                    previous_user_id: preview.previous_user_id,
+                    is_first_link: preview.is_first_link,
+                    device_limit: None,
+                })
+            }
+        }
+        Err(err) => {
+            if let Some(dl) = parse_device_limit_from_body(err.status, &err.body) {
+                Ok(CloudAuthStepResultDto {
+                    outcome: "device_limit".to_string(),
+                    status: None,
+                    needs_account_choice: false,
+                    local_library_count: 0,
+                    dirty_count: 0,
+                    previous_user_id: None,
+                    is_first_link: false,
+                    device_limit: Some(dl),
+                })
+            } else {
+                Err(err.message)
+            }
+        }
+    }
 }
 
 fn resolve_qr_url(api_base: &str, raw_url: &str) -> String {
@@ -772,23 +984,47 @@ fn build_status_snapshot(
     let api_base = load_api_base(app, games_state)?;
     let has_tokens = TokenVault::load(app).is_some();
 
-    let (device_id, user, sync_cursor, last_sync_at, dirty_count, local_library_count) =
-        with_db(app, games_state, |db| {
-            let device_id = db.device_id()?;
-            let user_raw = db.get_sync_meta(META_USER_JSON)?;
-            let user = user_raw.and_then(|s| serde_json::from_str::<UserProfile>(&s).ok());
-            let cursor = db
-                .get_sync_meta(META_CURSOR)?
-                .and_then(|s| s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let last_sync = db
-                .get_sync_meta(META_LAST_SYNC_AT)?
-                .and_then(|s| s.parse::<i64>().ok());
-            let dirty = db.cloud_count_dirty()?;
-            let lib_cnt = db.cloud_count_local_library_games()?;
-            Ok((device_id, user, cursor, last_sync, dirty, lib_cnt))
-        })?;
+    let (
+        device_id,
+        user,
+        sync_cursor,
+        last_sync_at,
+        dirty_count,
+        local_library_count,
+        auth_method,
+        masked_email,
+    ) = with_db(app, games_state, |db| {
+        let device_id = db.device_id()?;
+        let user_raw = db.get_sync_meta(META_USER_JSON)?;
+        let user = user_raw.and_then(|s| serde_json::from_str::<UserProfile>(&s).ok());
+        let cursor = db
+            .get_sync_meta(META_CURSOR)?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let last_sync = db
+            .get_sync_meta(META_LAST_SYNC_AT)?
+            .and_then(|s| s.parse::<i64>().ok());
+        let dirty = db.cloud_count_dirty()?;
+        let lib_cnt = db.cloud_count_local_library_games()?;
+        let auth_method = db
+            .get_sync_meta(META_AUTH_METHOD)?
+            .filter(|v| !v.trim().is_empty());
+        let masked_email = db
+            .get_sync_meta(META_EMAIL_MASK)?
+            .filter(|v| !v.trim().is_empty());
+        Ok((
+            device_id,
+            user,
+            cursor,
+            last_sync,
+            dirty,
+            lib_cnt,
+            auth_method,
+            masked_email,
+        ))
+    })?;
 
+    let signed_in = has_tokens && user.is_some();
     let (entitlements, server_meta, last_error) = cloud_state
         .runtime
         .lock()
@@ -802,11 +1038,13 @@ fn build_status_snapshot(
         .unwrap_or((None, None, None));
 
     Ok(CloudAccountStatusDto {
-        signed_in: has_tokens && user.is_some(),
+        signed_in,
         api_base,
         device_id,
         platform: current_platform().as_str().to_string(),
         device_name: default_device_name(),
+        auth_method: if signed_in { auth_method } else { None },
+        masked_email: if signed_in { masked_email } else { None },
         user,
         entitlements,
         server_meta,
@@ -927,7 +1165,15 @@ pub async fn cloud_qr_poll(
 
         if resp.status == QrTicketStatus::Approved {
             if let Some(ref auth) = resp.auth {
-                let preview = stash_or_persist_auth(&app, &games_state, &cloud_state, auth)?;
+                let preview = stash_or_persist_auth(
+                    &app,
+                    &games_state,
+                    &cloud_state,
+                    auth,
+                    "qr",
+                    None,
+                    false,
+                )?;
                 out.needs_account_choice = preview.needs_choice;
                 out.local_library_count = preview.local_library_count;
                 out.dirty_count = preview.dirty_count;
@@ -955,23 +1201,31 @@ pub async fn cloud_complete_pending_auth(
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let auth = {
+        let pending = {
             let mut rt = cloud_state
                 .runtime
                 .lock()
                 .map_err(|_| "内部状态锁定失败".to_string())?;
             rt.pending_auth
                 .take()
-                .ok_or_else(|| "没有待确认的登录会话，请重新扫码".to_string())?
+                .ok_or_else(|| "没有待确认的登录会话，请重新登录".to_string())?
         };
-        persist_auth_session(&app, &games_state, &cloud_state, &auth, Some(strategy))?;
+        persist_auth_session(
+            &app,
+            &games_state,
+            &cloud_state,
+            &pending.auth,
+            &pending.auth_method,
+            pending.masked_email.as_deref(),
+            Some(strategy),
+        )?;
         build_status_snapshot(&app, &games_state, &cloud_state)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
-/// Drop a pending QR auth without signing in (user cancelled the merge/keep dialog).
+/// Drop a pending QR/email auth without signing in (user cancelled the merge/keep dialog).
 #[tauri::command]
 pub async fn cloud_cancel_pending_auth(cloud: State<'_, CloudSyncState>) -> Result<(), String> {
     if let Ok(mut rt) = cloud.runtime.lock() {
@@ -986,11 +1240,13 @@ pub async fn cloud_email_send(
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
     email: String,
+    purpose: Option<EmailOtpPurpose>,
 ) -> Result<xq_sync_proto::OtpSendResponse, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if TokenVault::load(&app).is_none() {
+        let effective_purpose = purpose.unwrap_or(EmailOtpPurpose::Bind);
+        if effective_purpose == EmailOtpPurpose::Bind && TokenVault::load(&app).is_none() {
             return Err("请先登录后再绑定邮箱".to_string());
         }
         let clean_email = normalize_and_validate_email(&email)?;
@@ -998,11 +1254,119 @@ pub async fn cloud_email_send(
         let url = format!("{api_base}/v1/auth/email/send");
         let req = EmailSendRequest {
             email: clean_email,
-            purpose: Some(EmailOtpPurpose::Bind),
+            purpose: Some(effective_purpose),
             captcha_ticket: None,
         };
         send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&req))
             .map_err(|e| e.message)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_email_verify(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    email: String,
+    code: String,
+    agreed_legal_version: Option<String>,
+) -> Result<CloudAuthStepResultDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_email = normalize_and_validate_email(&email)?;
+        let clean_code = normalize_otp_code(&code)?;
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let req = EmailVerifyRequest {
+            email: clean_email.clone(),
+            code: clean_code,
+            device_id,
+            device_name: default_device_name(),
+            platform: current_platform(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            agreed_legal_version,
+        };
+        let url = format!("{api_base}/v1/auth/email/verify");
+        let resp: Result<AuthResponse, HttpFailure> =
+            send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&req));
+        finalize_direct_auth_response(
+            &app,
+            &games_state,
+            &cloud_state,
+            resp,
+            "email",
+            Some(mask_email(&clean_email)),
+        )
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceEvictLoginRequest {
+    eviction_token: String,
+    evict_session_ids: Vec<String>,
+    evict_all: bool,
+    device_id: String,
+    device_name: String,
+    app_version: String,
+}
+
+#[tauri::command]
+pub async fn cloud_device_evict_login(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    eviction_token: String,
+    evict_session_ids: Vec<String>,
+    evict_all: bool,
+    email: Option<String>,
+) -> Result<CloudAuthStepResultDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_token = validate_url_path_token(&eviction_token, "设备替换凭证")?;
+        if !evict_all && evict_session_ids.is_empty() {
+            return Err("请至少选择一台需要下线的旧设备".to_string());
+        }
+        let mut clean_session_ids = Vec::with_capacity(evict_session_ids.len());
+        for sid in evict_session_ids {
+            clean_session_ids.push(validate_url_path_token(&sid, "设备会话")?);
+        }
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let req = DeviceEvictLoginRequest {
+            eviction_token: clean_token,
+            evict_session_ids: clean_session_ids,
+            evict_all,
+            device_id,
+            device_name: default_device_name(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        let url = format!("{api_base}/v1/auth/device-evict-login");
+        let resp: Result<AuthResponse, HttpFailure> =
+            send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&req));
+        let masked_email = email
+            .as_deref()
+            .and_then(|raw| normalize_and_validate_email(raw).ok())
+            .map(|e| mask_email(&e));
+        let auth_method = if masked_email.is_some() {
+            "email"
+        } else {
+            "qr"
+        };
+        finalize_direct_auth_response(
+            &app,
+            &games_state,
+            &cloud_state,
+            resp,
+            auth_method,
+            masked_email,
+        )
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
@@ -1029,11 +1393,26 @@ pub async fn cloud_email_bind(
             api_base: &api_base,
             device_id: &device_id,
         };
+        let clean_email = normalize_and_validate_email(&email)?;
         let req = EmailBindRequest {
-            email: normalize_and_validate_email(&email)?,
+            email: clean_email.clone(),
             code: normalize_otp_code(&code)?,
         };
-        authorized_json(ctx, Method::POST, "/v1/me/email/bind", Some(&req))
+        let profile: UserProfile =
+            authorized_json(ctx, Method::POST, "/v1/me/email/bind", Some(&req))?;
+        let masked = mask_email(&clean_email);
+        if let Ok(profile_json) = serde_json::to_string(&profile) {
+            let _ = with_db(&app, &games_state, |db| {
+                db.set_sync_meta(META_USER_JSON, &profile_json)?;
+                db.set_sync_meta(META_EMAIL_MASK, &masked)?;
+                Ok(())
+            });
+        } else {
+            let _ = with_db(&app, &games_state, |db| {
+                db.set_sync_meta(META_EMAIL_MASK, &masked)
+            });
+        }
+        Ok(profile)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
@@ -1461,6 +1840,61 @@ pub async fn cloud_messages_delete(
             percent_encode_url_component(id.trim())
         );
         authorized_empty::<()>(ctx, Method::DELETE, &path, None)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+fn format_delete_account_error(err: &HttpFailure) -> String {
+    if err.status == reqwest::StatusCode::NOT_FOUND
+        || err.status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+    {
+        return "当前同步网关暂未启用自助注销接口（DELETE /v1/me），请待服务端升级后再试"
+            .to_string();
+    }
+    if err.status == reqwest::StatusCode::UNAUTHORIZED {
+        return "当前登录状态已失效，请重新登录后再执行注销".to_string();
+    }
+    if err.status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return "操作过于频繁，请稍后再试".to_string();
+    }
+    err.message.clone()
+}
+
+#[tauri::command]
+pub async fn cloud_delete_account(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    link: State<'_, crate::link::LinkState>,
+) -> Result<(), String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    let link_state = link.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        authorized_empty_raw::<()>(ctx, Method::DELETE, "/v1/me", None)
+            .map_err(|e| format_delete_account_error(&e))?;
+
+        clear_local_session_only(&app, &games_state, &cloud_state);
+        let _ = with_db(&app, &games_state, |db| {
+            db.delete_sync_meta(META_LAST_LINKED_USER_ID)
+        });
+        set_last_error(&cloud_state, None);
+        crate::link::access::enforce_after_auth_change(
+            &app,
+            &link_state,
+            crate::link::access::LinkAccess::DENIED,
+        );
+        Ok(())
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
@@ -1947,5 +2381,70 @@ mod tests {
     #[test]
     fn percent_encode_url_component_escapes_specials() {
         assert_eq!(percent_encode_url_component("ab/c?x=1"), "ab%2Fc%3Fx%3D1");
+    }
+
+    #[test]
+    fn mask_email_masks_local_part_safely() {
+        assert_eq!(mask_email("alice@example.com"), "ali***@example.com");
+        assert_eq!(mask_email("  ab@example.com "), "ab***@example.com");
+        assert_eq!(mask_email("张三丰棋友@qq.com"), "张三丰***@qq.com");
+    }
+
+    #[test]
+    fn parse_device_limit_from_body_extracts_eviction_token_and_devices() {
+        let body = r#"{
+            "type": "https://api.xiangqix.com/errors/device_limit",
+            "title": "Device limit exceeded",
+            "status": 409,
+            "code": "device_limit",
+            "detail": "最多同时登录 3 台设备",
+            "limit": 3,
+            "currentActive": 3,
+            "evictionToken": "xqe_tok_123",
+            "devices": [
+                {
+                    "sessionId": "11111111-1111-4111-8111-111111111111",
+                    "deviceId": "dev-1",
+                    "deviceName": "MacBook",
+                    "platform": "desktop-mac",
+                    "appVersion": "1.0.0",
+                    "lastSeenAt": 1700000000000,
+                    "isCurrent": false
+                }
+            ]
+        }"#;
+        let parsed =
+            parse_device_limit_from_body(reqwest::StatusCode::CONFLICT, body).expect("parsed");
+        assert_eq!(parsed.limit, 3);
+        assert_eq!(parsed.current_active, 3);
+        assert_eq!(parsed.eviction_token.as_deref(), Some("xqe_tok_123"));
+        assert_eq!(parsed.detail.as_deref(), Some("最多同时登录 3 台设备"));
+        assert_eq!(parsed.devices.len(), 1);
+        assert_eq!(parsed.devices[0].device_id, "dev-1");
+        assert_eq!(parsed.devices[0].platform, Platform::DesktopMac);
+    }
+
+    #[test]
+    fn format_delete_account_error_maps_404_and_405_friendly() {
+        let e404 = HttpFailure {
+            status: reqwest::StatusCode::NOT_FOUND,
+            message: "not found".into(),
+            body: String::new(),
+        };
+        assert!(format_delete_account_error(&e404).contains("DELETE /v1/me"));
+
+        let e405 = HttpFailure {
+            status: reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            message: "method not allowed".into(),
+            body: String::new(),
+        };
+        assert!(format_delete_account_error(&e405).contains("DELETE /v1/me"));
+
+        let e401 = HttpFailure {
+            status: reqwest::StatusCode::UNAUTHORIZED,
+            message: "unauthorized".into(),
+            body: String::new(),
+        };
+        assert!(format_delete_account_error(&e401).contains("重新登录"));
     }
 }
