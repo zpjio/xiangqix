@@ -6,9 +6,12 @@ set -euo pipefail
 
 CLEANUP_DIRS=()
 cleanup_tmpdirs() {
-  for d in "${CLEANUP_DIRS[@]}"; do
-    [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+  for d in "${CLEANUP_DIRS[@]:-}"; do
+    if [[ -n "$d" && -d "$d" ]]; then
+      rm -rf "$d"
+    fi
   done
+  return 0
 }
 trap cleanup_tmpdirs EXIT
 
