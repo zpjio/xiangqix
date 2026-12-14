@@ -445,6 +445,11 @@ pub struct UserProfile {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub providers: Vec<String>,
+    /// Masked email bound to the account (e.g. `ali***@example.com`), when the
+    /// server can disclose it. Serves as the authoritative source so clients can
+    /// show the bound mailbox even after a QR login where no email was entered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_email: Option<String>,
     pub sync_seq: i64,
     pub created_at: i64,
 }

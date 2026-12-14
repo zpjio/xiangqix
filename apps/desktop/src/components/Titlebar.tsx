@@ -32,6 +32,7 @@ interface TitlebarProps {
   cloudSyncing?: boolean;
   cloudNickname?: string;
   cloudEmailBound?: boolean;
+  cloudMaskedEmail?: string | null;
   unreadInboxCount?: number;
   hasUpdate?: boolean;
   latestVersion?: string | null;
@@ -52,6 +53,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   cloudSyncing = false,
   cloudNickname,
   cloudEmailBound = false,
+  cloudMaskedEmail,
   unreadInboxCount = 0,
   hasUpdate = false,
   latestVersion = null,
@@ -206,7 +208,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           title={
             cloudSignedIn
               ? cloudEmailBound
-                ? `账号与云同步：${cloudNickname || '已登录'} · 邮箱已绑定${cloudSyncing ? '（同步中…）' : ''}`
+                ? `账号与云同步：${cloudNickname || '已登录'} · ${cloudMaskedEmail ? `已绑定邮箱 ${cloudMaskedEmail}` : '邮箱已绑定'}${cloudSyncing ? '（同步中…）' : ''}`
                 : `账号与云同步：${cloudNickname || '已登录'} · 建议绑定邮箱，方便换设备找回棋谱${cloudSyncing ? '（同步中…）' : ''}`
               : '登录并跨端同步棋谱（可选）'
           }

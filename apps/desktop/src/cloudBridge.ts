@@ -9,6 +9,7 @@ export interface CloudUserProfile {
   nickname: string;
   avatarUrl?: string | null;
   providers: string[];
+  maskedEmail?: string | null;
   syncSeq: number;
   createdAt: number;
 }

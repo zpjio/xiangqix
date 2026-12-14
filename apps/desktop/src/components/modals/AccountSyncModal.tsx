@@ -66,18 +66,6 @@ function platformLabel(platform: string): string {
   }
 }
 
-function maskEmailLocal(raw: string): string {
-  const clean = raw.trim();
-  const at = clean.indexOf('@');
-  if (at > 0) {
-    const local = clean.slice(0, at);
-    const domain = clean.slice(at + 1);
-    const prefix = Array.from(local).slice(0, 3).join('');
-    return `${prefix}***@${domain}`;
-  }
-  return clean;
-}
-
 function formatEmailAuthError(err: unknown, fallback: string): string {
   const msg = err instanceof Error ? err.message : String(err);
   const codeMatch = msg.match(/^\[([a-z0-9_]+)\]/i);
@@ -414,10 +402,11 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     const wasBound = Boolean(status?.user?.providers?.includes('email'));
     const isEmailLogin = status?.authMethod === 'email';
     const boundEmail = email.trim();
-    const maskedBound = maskEmailLocal(boundEmail);
     setBinding(true);
     try {
-      await cloud.bindEmail(boundEmail, otpCode.trim());
+      const profile = await cloud.bindEmail(boundEmail, otpCode.trim());
+      // 服务端返回权威掩码邮箱（mask_email），成功后直接展示，避免本地重复掩码规则不一致。
+      const maskedBound = profile.maskedEmail || boundEmail;
       setOtpCode('');
       setShowBindEmail(false);
       setBindSuccess(
@@ -536,6 +525,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                 </div>
                 <div className="text-[0.8125rem] xq-text-muted mt-0.5">
                   上次同步：{formatTimeMs(status.lastSyncAt)} · 待上传变更 {status.dirtyCount} 条
+                  {lastReport && (
+                    <>
+                      {' · '}本次上传 {lastReport.pushed} / 拉取 {lastReport.pulled}
+                      {lastReport.conflicts > 0 ? ` · 冲突副本 ${lastReport.conflicts}` : ''}
+                      {lastReport.quotaRejected > 0 ? ` · 超额跳过 ${lastReport.quotaRejected}` : ''}
+                    </>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -570,6 +566,11 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                         }`}
                       />
                       {isEmailAuth ? '登录邮箱' : hasEmail ? '邮箱已绑定' : '建议绑定常用邮箱'}
+                      {(isEmailAuth || hasEmail) && maskedEmail && (
+                        <span className="text-[11px] font-mono-tabular xq-text-secondary font-normal">
+                          {maskedEmail}
+                        </span>
+                      )}
                       <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                           hasEmail || isEmailAuth
@@ -582,10 +583,10 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                     </div>
                     <div className="text-[0.8125rem] xq-text-secondary mt-1 leading-relaxed">
                       {isEmailAuth
-                        ? `当前登录邮箱：${maskedEmail || '已绑定'} · 可随时换绑新邮箱，换绑后将使用新邮箱验证码登录。`
+                        ? '可随时换绑新邮箱，换绑后将使用新邮箱验证码登录。'
                         : hasEmail
-                          ? `${maskedEmail ? `当前绑定邮箱：${maskedEmail} · ` : ''}已绑定邮箱，换设备或微信变动时可用邮箱验证码找回账号；邮箱不再使用可随时换绑。`
-                          : '为了更完整地享受云服务、方便日后更换设备或找回云端棋谱，建议绑定您的常用邮箱。'}
+                          ? '换设备或微信变动时可用邮箱验证码找回账号，邮箱不再使用可随时换绑。'
+                          : '建议绑定常用邮箱，方便更换设备或找回云端棋谱。'}
                     </div>
                   </div>
                   {!showBindEmail && (
@@ -666,17 +667,6 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   </form>
                 )}
               </section>
-            )}
-
-            {lastReport && (
-              <div className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-accent-jade)]/10 text-xs xq-text-secondary flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                <span>
-                  本次同步：上传 {lastReport.pushed} 条 · 拉取 {lastReport.pulled} 条
-                  {lastReport.conflicts > 0 ? ` · 冲突副本 ${lastReport.conflicts}` : ''}
-                  {lastReport.quotaRejected > 0 ? ` · 超额跳过 ${lastReport.quotaRejected}` : ''}
-                </span>
-              </div>
             )}
 
             <section className="p-4 rounded-xl border xq-border xq-elevated space-y-2.5">
@@ -802,7 +792,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   className="px-3 py-1.5 rounded-md xq-btn-danger text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>退出登录（保留本地棋谱）</span>
+                  <span>退出登录</span>
                 </button>
               </div>
             </div>

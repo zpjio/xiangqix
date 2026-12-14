@@ -249,7 +249,8 @@ fn mask_email(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some((local, domain)) = trimmed.split_once('@') {
         if !local.is_empty() && !domain.is_empty() {
-            let prefix: String = local.chars().take(3).collect();
+            // 与服务端 xqs_api::services::auth::mask_email 保持一致：保留前 2 位。
+            let prefix: String = local.chars().take(2).collect();
             return format!("{prefix}***@{domain}");
         }
     }
@@ -727,8 +728,19 @@ fn persist_auth_session(
         db.set_sync_meta(META_USER_JSON, &user_json)?;
         db.set_sync_meta(META_SESSION_ID, &session_id_str)?;
         db.set_sync_meta(META_AUTH_METHOD, auth_method)?;
-        if let Some(mask) = masked_email.filter(|s| !s.trim().is_empty()) {
-            db.set_sync_meta(META_EMAIL_MASK, mask)?;
+        // Authoritative mask precedence: caller-supplied (email login/bind) >
+        // server-disclosed profile field (QR login) > keep/clear local cache.
+        let effective_mask = masked_email
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                auth.user
+                    .masked_email
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        if let Some(mask) = effective_mask {
+            db.set_sync_meta(META_EMAIL_MASK, &mask)?;
         } else {
             db.delete_sync_meta(META_EMAIL_MASK)?;
         }
@@ -965,7 +977,15 @@ pub fn try_refresh_entitlements_blocking(
     if let Ok(profile) = authorized_json::<(), UserProfile>(ctx, Method::GET, "/v1/me", None) {
         if let Ok(profile_json) = serde_json::to_string(&profile) {
             let _ = with_db(app, games_state, |db| {
-                db.set_sync_meta(META_USER_JSON, &profile_json)
+                db.set_sync_meta(META_USER_JSON, &profile_json)?;
+                // Sync the server-disclosed masked email so the UI can always show
+                // the bound mailbox, even after a QR login or a bind done elsewhere.
+                if let Some(mask) = profile.masked_email.filter(|s| !s.trim().is_empty()) {
+                    db.set_sync_meta(META_EMAIL_MASK, &mask)?;
+                } else {
+                    db.delete_sync_meta(META_EMAIL_MASK)?;
+                }
+                Ok(())
             });
         }
     }
@@ -1400,7 +1420,13 @@ pub async fn cloud_email_bind(
         };
         let profile: UserProfile =
             authorized_json(ctx, Method::POST, "/v1/me/email/bind", Some(&req))?;
-        let masked = mask_email(&clean_email);
+        // Prefer the server-disclosed mask when present; otherwise mask locally so
+        // the bound mailbox is still shown even if the server omits the field.
+        let masked = profile
+            .masked_email
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| mask_email(&clean_email));
         if let Ok(profile_json) = serde_json::to_string(&profile) {
             let _ = with_db(&app, &games_state, |db| {
                 db.set_sync_meta(META_USER_JSON, &profile_json)?;
@@ -2385,9 +2411,9 @@ mod tests {
 
     #[test]
     fn mask_email_masks_local_part_safely() {
-        assert_eq!(mask_email("alice@example.com"), "ali***@example.com");
+        assert_eq!(mask_email("alice@example.com"), "al***@example.com");
         assert_eq!(mask_email("  ab@example.com "), "ab***@example.com");
-        assert_eq!(mask_email("张三丰棋友@qq.com"), "张三丰***@qq.com");
+        assert_eq!(mask_email("张三丰棋友@qq.com"), "张三***@qq.com");
     }
 
     #[test]

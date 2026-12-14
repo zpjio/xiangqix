@@ -965,6 +965,7 @@ export default function App() {
         cloudSyncing={cloud.syncing}
         cloudNickname={cloud.status?.user?.nickname}
         cloudEmailBound={Boolean(cloud.status?.user?.providers?.includes('email'))}
+        cloudMaskedEmail={cloud.status?.maskedEmail}
         unreadInboxCount={unreadInboxCount}
         hasUpdate={appUpdate.hasUpdate}
         latestVersion={appUpdate.updateInfo?.latest ?? null}
