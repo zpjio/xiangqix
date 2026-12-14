@@ -250,7 +250,11 @@ out["notes"] = os.environ.get("NOTES", "")[:500]
 json.dump(out, open(os.environ["NEW"], "w"), ensure_ascii=False, indent=2)
 print("新清单:", json.dumps(out, ensure_ascii=False))
 PY
-  run oss cp "$OSS_BUCKET/version.json" "$OSS_BUCKET/version.json.bak" 2>/dev/null || true
+  # 备份必须来自「覆盖前的旧清单」：用已下载的 $OLD 直接回传，
+  # 而不是 oss cp 远端 version.json（远端可能已存在 .bak，缺 -f 会卡交互提示导致备份未更新）。
+  if [[ -s "$OLD" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$OLD" 2>/dev/null; then
+    run oss cp -f --content-type application/json "$OLD" "$OSS_BUCKET/version.json.bak"
+  fi
 fi
 run oss cp -f --content-type application/json --cache-control no-cache "$NEW" "$OSS_BUCKET/version.json"
 
