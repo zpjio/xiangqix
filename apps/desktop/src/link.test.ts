@@ -176,6 +176,27 @@ describe('linkReducer', () => {
     });
     expect(s.resyncPrompt?.message).toBe('局面跳跃，请确认');
   });
+
+  it('persists orientationMode and ourSideChoice across reducer actions', () => {
+    let s = linkReducer(initialLinkUiState, {
+      type: 'set_orientation_pref',
+      orientationMode: 'black_bottom',
+      ourSideChoice: 'black',
+    });
+    expect(s.orientationMode).toBe('black_bottom');
+    expect(s.ourSideChoice).toBe('black');
+
+    s = linkReducer(s, {
+      type: 'session_started',
+      targetLabel: '测试窗口',
+    });
+    expect(s.orientationMode).toBe('black_bottom');
+    expect(s.ourSideChoice).toBe('black');
+
+    s = linkReducer(s, { type: 'session_stopped' });
+    expect(s.orientationMode).toBe('auto');
+    expect(s.ourSideChoice).toBe('auto');
+  });
 });
 
 describe('link modal close and post-login return helpers', () => {
@@ -527,5 +548,61 @@ describe('link modal close and post-login return helpers', () => {
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
     expect(formatHotkeyLabel('Control+Alt+P', false)).toBe('Ctrl + Alt + P');
+  });
+
+  it('updates lastOrientation and diagnostics metadata on orientation_changed without clearing ply', () => {
+    let s = linkReducer(initialLinkUiState, {
+      type: 'session_started',
+      targetLabel: '测试窗口',
+    });
+    s = linkReducer(s, {
+      type: 'event',
+      event: {
+        type: 'position_confirmed',
+        fen: INITIAL_FEN,
+        uci: 'h2e2',
+        wxf: '炮二平五',
+        ply: 1,
+        truncate_to_ply: null,
+        orientation: 'red_bottom',
+        geometry: { h_img_from_board: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], cell_pitch_x: 50, cell_pitch_y: 50 },
+        is_new_game: false,
+        by_us: true,
+        confidence_pct: 95,
+      },
+    });
+    s = linkReducer(s, {
+      type: 'event',
+      event: {
+        type: 'diagnostics',
+        fps: 4,
+        latency_p95_ms: 80,
+        confidence_pct: 96,
+        recognizer: 'template',
+        has_templates: true,
+        pieces_ready: true,
+        is_animating: false,
+        follow_status: 'flipped',
+        orientation: 'black_bottom',
+        recognized_fen: INITIAL_FEN,
+        recognized_piece_count: 32,
+      },
+    });
+    expect(s.lastOrientation).toBe('black_bottom');
+    expect(s.diagnostics?.recognizedPieceCount).toBe(32);
+    expect(s.diagnostics?.recognizedFen).toBe(INITIAL_FEN);
+
+    s = linkReducer(s, {
+      type: 'event',
+      event: {
+        type: 'orientation_changed',
+        orientation: 'red_bottom',
+        our_side: 'red',
+      },
+    });
+    expect(s.lastOrientation).toBe('red_bottom');
+    expect(s.ourSide).toBe('red');
+    expect(s.ply).toBe(1);
+    expect(s.active).toBe(true);
   });
 });

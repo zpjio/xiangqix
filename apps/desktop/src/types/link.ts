@@ -3,6 +3,8 @@ export type StylePreset = 'fast' | 'balanced' | 'calm';
 export type RecognitionMode = 'auto' | 'template_only' | 'ai_enhanced';
 export type MoveGesture = 'click' | 'drag';
 export type Orientation = 'red_bottom' | 'black_bottom';
+export type OrientationMode = 'auto' | Orientation;
+export type OurSideChoice = 'auto' | 'red' | 'black';
 export type SessionState =
   | 'idle'
   | 'acquiring'
@@ -245,6 +247,11 @@ export type LinkEventDto =
       message: string;
     }
   | {
+      type: 'orientation_changed';
+      orientation: Orientation;
+      our_side: string | null;
+    }
+  | {
       type: 'game_over';
       result: string;
       reason: string;
@@ -263,6 +270,9 @@ export type LinkEventDto =
       pieces_ready?: boolean;
       is_animating?: boolean;
       follow_status?: string;
+      orientation?: Orientation | null;
+      recognized_fen?: string | null;
+      recognized_piece_count?: number | null;
     }
   | {
       type: 'preview';
@@ -285,6 +295,8 @@ export interface LinkUiState {
   ply: number;
   lastFen: string | null;
   lastOrientation: Orientation | null;
+  orientationMode: OrientationMode;
+  ourSideChoice: OurSideChoice;
   confidencePct: number | null;
   decisionUci: string | null;
   decisionSource: DecisionSource | null;
@@ -306,6 +318,28 @@ export interface LinkUiState {
     piecesReady: boolean;
     isAnimating: boolean;
     followStatus: string;
+    orientation?: Orientation | null;
+    recognizedFen?: string | null;
+    recognizedPieceCount?: number | null;
   } | null;
   unreadCount: number;
+}
+
+export interface VisionResyncResultDto {
+  fen: string;
+  orientation: Orientation;
+}
+
+export interface TargetPreviewDto {
+  jpegBase64: string;
+  width: number;
+  height: number;
+  geometry: BoardGeometryDto | null;
+  orientation: Orientation;
+  piecesReady: boolean;
+  confidencePct: number | null;
+  recognizedFen: string | null;
+  recognizedPieceCount: number | null;
+  hasTemplates: boolean;
+  hasDetector: boolean;
 }

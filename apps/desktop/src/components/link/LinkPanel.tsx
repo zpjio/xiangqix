@@ -1,12 +1,12 @@
 import React from 'react';
-import { Pause, Play, SlidersHorizontal, Unplug } from 'lucide-react';
+import { Crosshair, Pause, Play, SlidersHorizontal, Unplug } from 'lucide-react';
 import type { LinkUiState } from '../../types/link';
 
 export interface LinkPanelProps {
   uiState: LinkUiState;
   onPause: () => void;
   onResume: () => void;
-  onOpenModal: () => void;
+  onOpenModal: (tab?: 'setup' | 'calibrate') => void;
   onDisconnect: () => void;
 }
 
@@ -79,9 +79,19 @@ export const LinkPanel: React.FC<LinkPanelProps> = ({
           )}
           <button
             type="button"
-            onClick={onOpenModal}
-            aria-label="打开连线设置与校准"
-            title="打开连线设置与校准"
+            onClick={() => onOpenModal('calibrate')}
+            aria-label="校准与重新识别"
+            title="校准与重新识别"
+            className="h-6 px-2 rounded-md xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Crosshair className="w-3 h-3" />
+            <span>校准</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenModal('setup')}
+            aria-label="打开连线设置"
+            title="打开连线设置"
             className="w-6 h-6 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -127,7 +137,7 @@ export const LinkPanel: React.FC<LinkPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[0.72rem] xq-text-secondary">
           <button
             type="button"
-            onClick={onOpenModal}
+            onClick={() => onOpenModal('calibrate')}
             className="text-[var(--xq-accent-gold)] underline cursor-pointer"
           >
             局面不同步，去校准

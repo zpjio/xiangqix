@@ -32,6 +32,7 @@ export interface BuildModalHostArgs {
   importTab: 'fen-pgn' | 'image';
   exportTab: 'import' | 'export';
   helpTab: HelpManualTab;
+  linkModalTab: 'setup' | 'calibrate';
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -142,6 +143,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     compareMode: a.eng.compareMode,
     uiState: a.link.uiState,
     linkConfig: a.link.config,
+    initialTab: a.linkModalTab,
     currentBoardFen: currentFen,
     currentFen,
     currentPgn,
@@ -249,6 +251,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     ),
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
+    onChangeOrientationPref: a.link.setOrientationPref,
     onUpdateLinkConfig: a.link.updateConfig,
     onChangeLinkMode: a.link.changeMode,
     onAcceptAutoplayRisk: a.link.acceptAutoplayRisk,

@@ -9,11 +9,14 @@ import type {
   LinkStatusSnapshotDto,
   ModelCatalogItemDto,
   Orientation,
+  OurSideChoice,
   ProfileSummaryDto,
   SourceSpecDto,
   StaticRecognitionResultDto,
+  TargetPreviewDto,
   TargetProfileDto,
   TargetsListDto,
+  VisionResyncResultDto,
 } from './types/link';
 
 function inTauri(): boolean {
@@ -117,17 +120,38 @@ export async function linkListTargets(
   return invoke<TargetsListDto>('link_list_targets', { detectBoards, includeAll });
 }
 
+export async function linkPreviewTarget(
+  spec: SourceSpecDto,
+  profileId?: string | null,
+  orientationOverride?: Orientation | null,
+): Promise<TargetPreviewDto> {
+  requireTauri('预览目标窗口');
+  return invoke<TargetPreviewDto>('link_preview_target', {
+    spec,
+    profileId: profileId ?? null,
+    orientationOverride: orientationOverride ?? null,
+  });
+}
+
 export async function linkStart(
   spec: SourceSpecDto,
   profileId: string | null,
   onEvent: (ev: LinkEventDto) => void,
   autoPlay = false,
+  initialOrientation?: Orientation | null,
+  initialOurSide?: OurSideChoice | null,
 ): Promise<LinkStatusSnapshotDto> {
   requireTauri('启动连线');
   const ch = new Channel<LinkEventDto>();
   ch.onmessage = onEvent;
   return invoke<LinkStatusSnapshotDto>('link_start', {
-    args: { spec, profileId, autoPlay },
+    args: {
+      spec,
+      profileId,
+      autoPlay,
+      initialOrientation: initialOrientation ?? null,
+      initialOurSide: initialOurSide ?? null,
+    },
     onEvent: ch,
   });
 }
@@ -170,15 +194,32 @@ export async function linkResyncFen(
   });
 }
 
-/** Sync tracking to the live external-window recognition (any position). */
+/**
+ * Re-locate and re-identify the live external-window recognition (any position).
+ * Passing `orientation = null` enables automatic RedBottom/BlackBottom detection;
+ * passing `resetTemplates = true` clears stale piece templates first.
+ */
 export async function linkResyncVision(
-  ourSide?: 'red' | 'black',
-  orientation?: 'red_bottom' | 'black_bottom',
-): Promise<string> {
-  requireTauri('同步当前画面');
-  return invoke<string>('link_resync_vision', {
+  ourSide?: 'red' | 'black' | 'auto',
+  orientation?: 'red_bottom' | 'black_bottom' | null,
+  resetTemplates = false,
+): Promise<VisionResyncResultDto> {
+  requireTauri('重新识别');
+  return invoke<VisionResyncResultDto>('link_resync_vision', {
     ourSide: ourSide ?? null,
     orientation: orientation ?? null,
+    resetTemplates,
+  });
+}
+
+export async function linkSetOrientation(
+  orientation: Orientation | null,
+  ourSide?: 'red' | 'black' | 'auto' | null,
+): Promise<void> {
+  requireTauri('切换朝向设置');
+  await invoke('link_set_orientation', {
+    orientation,
+    ourSide: ourSide ?? null,
   });
 }
 

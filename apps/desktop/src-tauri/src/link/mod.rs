@@ -69,7 +69,10 @@ pub struct LastVisionSnapshot {
     pub is_animating: bool,
     /// Latest legal argmax FEN when pieces look classified; used by one-click vision sync.
     pub recognized_fen: Option<String>,
+    pub recognized_piece_count: Option<u8>,
+    pub orientation: Option<Orientation>,
     pub recognizer: String,
+    pub screen_map: ScreenMap,
 }
 
 #[derive(Default)]
@@ -128,6 +131,14 @@ pub enum VisionControlMsg {
     Detector(Option<Box<dyn DetectorBackend>>),
     /// Last confirmed board FEN (placement prior for residual follow).
     ExpectedBoard(Option<String>),
+    /// Clear cached ROI / residual baseline (and optionally piece templates) and
+    /// immediately re-classify the latest frame, returning `(fen, orientation)`.
+    Reidentify {
+        orientation_override: Option<Orientation>,
+        reset_templates: bool,
+        preferred_stm: Option<xq_rules::Color>,
+        reply: Sender<Result<(String, Orientation), String>>,
+    },
 }
 
 struct RunningSession {
@@ -149,6 +160,7 @@ pub struct LinkState {
     runtime: Arc<Mutex<Option<RunningSession>>>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
+    active_cache_key: Arc<Mutex<Option<String>>>,
 }
 
 impl LinkState {
@@ -178,6 +190,18 @@ impl LinkState {
 
     pub fn datasets_dir(app: &AppHandle) -> Result<PathBuf, String> {
         Ok(Self::link_root(app)?.join("datasets"))
+    }
+
+    pub fn template_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(Self::link_root(app)?.join("template_cache"))
+    }
+
+    pub fn save_active_cache_templates(&self, app: &AppHandle, bank: &TemplateBank) {
+        if let Ok(g) = self.active_cache_key.lock() {
+            if let Some(key) = g.as_deref() {
+                save_cached_templates(app, key, bank);
+            }
+        }
     }
 
     pub fn get_config(&self, app: &AppHandle) -> Result<LinkConfig, String> {
@@ -226,8 +250,35 @@ impl LinkState {
         if let Ok(g) = self.runtime.lock() {
             if let Some(rt) = g.as_ref() {
                 let _ = rt.vision_tx.send(msg);
+                rt.slot.wake();
             }
         }
+    }
+
+    pub fn request_reidentify(
+        &self,
+        orientation_override: Option<Orientation>,
+        reset_templates: bool,
+        preferred_stm: Option<xq_rules::Color>,
+    ) -> Result<(String, Orientation), String> {
+        let (vision_tx, slot) = {
+            let g = self.runtime.lock().map_err(|e| e.to_string())?;
+            let rt = g.as_ref().ok_or_else(|| "当前未建立连线会话".to_string())?;
+            (rt.vision_tx.clone(), Arc::clone(&rt.slot))
+        };
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        vision_tx
+            .send(VisionControlMsg::Reidentify {
+                orientation_override,
+                reset_templates,
+                preferred_stm,
+                reply: reply_tx,
+            })
+            .map_err(|_| "视觉识别线程未响应".to_string())?;
+        slot.wake();
+        reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "重新识别超时，请确认画面正常后重试".to_string())?
     }
 
     pub fn reload_active_detector(&self, app: &AppHandle) {
@@ -276,6 +327,7 @@ impl LinkState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
         app: AppHandle,
@@ -283,6 +335,8 @@ impl LinkState {
         games_state: GamesState,
         spec: SourceSpec,
         profile_id: Option<String>,
+        initial_orientation: Option<Orientation>,
+        initial_our_side: Option<String>,
         channel: Channel<LinkEvent>,
     ) -> Result<LinkStatusSnapshot, String> {
         self.stop_internal(Some(&app));
@@ -294,6 +348,10 @@ impl LinkState {
         let config = self.get_config(&app)?;
         let source = open_source(&spec).map_err(|e| e.to_string())?;
         let source_info = source.describe();
+        let cache_key = resolve_source_cache_key(&spec, &source_info.title);
+        if let Ok(mut ck) = self.active_cache_key.lock() {
+            *ck = Some(cache_key.clone());
+        }
         let source_kind = match spec.source_kind() {
             xq_link_capture::SourceKind::Window => xq_link_core::SourceKind::Window,
             xq_link_capture::SourceKind::Monitor => xq_link_core::SourceKind::Monitor,
@@ -306,19 +364,32 @@ impl LinkState {
             _ => None,
         };
 
-        let templates = profile_id
+        let profile_templates = profile_id
             .as_deref()
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
+        let cached_templates = if profile_templates.is_none() {
+            load_cached_templates(&app, &cache_key)
+        } else {
+            None
+        };
 
         let (active_detector, detector_warn) = load_active_detector_report(&app);
         let strategy = config.derived_recognition_strategy();
         let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
-        let mut recognizer = HybridRecognizer::new(templates, active_detector, strategy);
+        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        if let Some(cached) = cached_templates {
+            recognizer.set_cached_templates(cached);
+        }
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
-                recognizer.set_orientation_override(prof.orientation);
+                if let Some(o) = prof.orientation {
+                    recognizer.set_initial_orientation(o);
+                }
             }
+        }
+        if let Some(o) = initial_orientation {
+            recognizer.set_orientation_override(Some(o));
         }
 
         let sessions_dir = Self::sessions_dir(&app)?;
@@ -393,6 +464,8 @@ impl LinkState {
             }
         };
         let vision_handle = match spawn_vision_thread(
+            app.clone(),
+            cache_key,
             recognizer,
             vision_rx,
             stop_flag.clone(),
@@ -506,6 +579,12 @@ impl LinkState {
             window_id,
             screen_map: ScreenMap::default(),
         }));
+        if initial_orientation.is_some() || initial_our_side.is_some() {
+            let _ = input_tx.send(Input::Command(Command::SetOurSide {
+                our_side: initial_our_side,
+                orientation: initial_orientation,
+            }));
+        }
         let _ = source_info;
 
         let status = LinkStatusSnapshot {
@@ -609,6 +688,9 @@ impl LinkState {
         if let Ok(mut snap) = self.last_snapshot.lock() {
             *snap = None;
         }
+        if let Ok(mut ck) = self.active_cache_key.lock() {
+            *ck = None;
+        }
     }
 }
 
@@ -694,7 +776,75 @@ fn spawn_capture_thread(
         .map_err(|e| format!("无法启动截屏线程：{e}"))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn record_vision_snapshot(
+    last_snapshot: &Arc<Mutex<Option<LastVisionSnapshot>>>,
+    snapshot_seq: &mut u64,
+    frame: RgbaFrame,
+    screen_map: ScreenMap,
+    geom: Option<BoardGeometry>,
+    has_templates: bool,
+    has_detector: bool,
+    obs_res: &Result<xq_link_vision::Observation, xq_link_vision::VisionError>,
+    preferred_stm: Option<xq_rules::Color>,
+) -> (Option<String>, Option<Orientation>) {
+    let (
+        mean_confidence,
+        pieces_ready,
+        is_animating,
+        recognized_fen,
+        recognized_piece_count,
+        obs_orientation,
+        rec_name,
+    ) = match obs_res {
+        Ok(obs) => {
+            let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+            let fen = if ready {
+                recognized_fen_from_obs_with_hint(obs, preferred_stm)
+            } else {
+                None
+            };
+            let pcount = fen.as_deref().map(count_pieces_in_fen);
+            let name = recognizer_label(obs.source, has_detector);
+            (
+                obs.mean_confidence,
+                ready,
+                obs.quality.is_animating,
+                fen,
+                pcount,
+                Some(obs.orientation),
+                name,
+            )
+        }
+        Err(_) => (0.0, false, false, None, None, None, "none".to_string()),
+    };
+
+    if let Ok(mut sg) = last_snapshot.lock() {
+        *snapshot_seq = snapshot_seq.wrapping_add(1);
+        *sg = Some(LastVisionSnapshot {
+            seq: *snapshot_seq,
+            frame,
+            geometry: geom,
+            backend: "native".to_string(),
+            has_templates,
+            mean_confidence,
+            pieces_ready,
+            is_animating,
+            recognized_fen: recognized_fen.clone(),
+            recognized_piece_count,
+            orientation: obs_orientation,
+            recognizer: rec_name,
+            screen_map,
+        });
+    }
+
+    (recognized_fen, obs_orientation)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_vision_thread(
+    app: AppHandle,
+    cache_key: String,
     mut recognizer: HybridRecognizer,
     vision_rx: crossbeam_channel::Receiver<VisionControlMsg>,
     stop_flag: Arc<AtomicBool>,
@@ -715,11 +865,118 @@ fn spawn_vision_thread(
                         VisionControlMsg::Templates(bank) => recognizer.set_templates(bank),
                         VisionControlMsg::Orientation(o) => {
                             recognizer.set_orientation_override(o);
+                            let latest = last_snapshot
+                                .lock()
+                                .ok()
+                                .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)));
+                            if let Some((frame, screen_map)) = latest {
+                                let obs_res = recognizer.process_frame(&frame, now_ms());
+                                if let Some(bank) = recognizer.take_templates_if_dirty() {
+                                    save_cached_templates(&app, &cache_key, &bank);
+                                }
+                                let has_tpl = recognizer
+                                    .templates()
+                                    .is_some_and(|b| b.is_complete() && b.is_sane());
+                                let has_det = recognizer.has_detector();
+                                let geom = obs_res
+                                    .as_ref()
+                                    .map(|o| o.geometry.clone())
+                                    .ok()
+                                    .or_else(|| recognizer.last_geometry().cloned());
+                                record_vision_snapshot(
+                                    &last_snapshot,
+                                    &mut snapshot_seq,
+                                    frame,
+                                    screen_map,
+                                    geom,
+                                    has_tpl,
+                                    has_det,
+                                    &obs_res,
+                                    None,
+                                );
+                                if let Ok(obs) = obs_res {
+                                    let cursor = driver.cursor();
+                                    let _ = input_tx.send(Input::Observation {
+                                        obs: Box::new(obs),
+                                        screen_map,
+                                        cursor,
+                                    });
+                                }
+                            }
                         }
                         VisionControlMsg::Strategy(s) => recognizer.set_strategy(s),
                         VisionControlMsg::Detector(det) => recognizer.set_detector(det),
                         VisionControlMsg::ExpectedBoard(fen) => {
                             recognizer.set_expected_board(fen.as_deref());
+                        }
+                        VisionControlMsg::Reidentify {
+                            orientation_override,
+                            reset_templates,
+                            preferred_stm,
+                            reply,
+                        } => {
+                            let latest = last_snapshot
+                                .lock()
+                                .ok()
+                                .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
+                                .or_else(|| {
+                                    slot.take_wait(&stop_flag, Duration::from_millis(400))
+                                        .map(|(cf, map)| (cf.frame, map))
+                                });
+                            let res = match latest {
+                                Some((frame, screen_map)) => {
+                                    let obs_res = recognizer.reidentify_frame(
+                                        &frame,
+                                        now_ms(),
+                                        orientation_override,
+                                        reset_templates,
+                                    );
+                                    if let Some(bank) = recognizer.take_templates_if_dirty() {
+                                        save_cached_templates(&app, &cache_key, &bank);
+                                    }
+                                    let has_tpl = recognizer
+                                        .templates()
+                                        .is_some_and(|b| b.is_complete() && b.is_sane());
+                                    let has_det = recognizer.has_detector();
+                                    let geom = obs_res
+                                        .as_ref()
+                                        .map(|o| o.geometry.clone())
+                                        .ok()
+                                        .or_else(|| recognizer.last_geometry().cloned());
+                                    let (fen_opt, _) = record_vision_snapshot(
+                                        &last_snapshot,
+                                        &mut snapshot_seq,
+                                        frame,
+                                        screen_map,
+                                        geom,
+                                        has_tpl,
+                                        has_det,
+                                        &obs_res,
+                                        preferred_stm,
+                                    );
+                                    match obs_res {
+                                        Ok(obs) => {
+                                            if let Some(fen) = fen_opt {
+                                                let orient = obs.orientation;
+                                                let cursor = driver.cursor();
+                                                let _ = input_tx.send(Input::Observation {
+                                                    obs: Box::new(obs),
+                                                    screen_map,
+                                                    cursor,
+                                                });
+                                                Ok((fen, orient))
+                                            } else if !has_tpl && !has_det {
+                                                Err("尚未学习当前棋盘的棋子样式：请在开局（或刚走第一手）时点「重新识别」自动学习，或展开「高级纠错」按 FEN 校准一次（学会后后续对局会自动记住）".to_string())
+                                            } else {
+                                                Err("当前画面未能识别出完整合法局面，请确认棋盘完整、画面静止且无弹窗遮挡后重试".to_string())
+                                            }
+                                        }
+                                        Err(e) => Err(format!("未检测到棋盘网格：{e}")),
+                                    }
+                                }
+                                None => Err("尚未获取到连线画面帧，请稍候再试".to_string()),
+                            };
+                            let _ = reply.send(res);
                         }
                     }
                 }
@@ -732,60 +989,30 @@ fn spawn_vision_thread(
                 }
 
                 let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
-                let has_templates = recognizer.templates().is_some_and(|b| b.is_complete());
-
+                if let Some(bank) = recognizer.take_templates_if_dirty() {
+                    save_cached_templates(&app, &cache_key, &bank);
+                }
+                let has_templates = recognizer
+                    .templates()
+                    .is_some_and(|b| b.is_complete() && b.is_sane());
+                let has_detector = recognizer.has_detector();
                 let geom = obs_res
                     .as_ref()
                     .map(|o| o.geometry.clone())
                     .ok()
                     .or_else(|| recognizer.last_geometry().cloned());
 
-                let has_detector = recognizer.has_detector();
-                let (mean_confidence, pieces_ready, is_animating, recognized_fen, rec_name) =
-                    match &obs_res {
-                        Ok(obs) => {
-                            let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
-                            let fen = if ready {
-                                // Prefer a setup that validates; try both STMs so
-                                // black-to-move midgames are not dropped as illegal.
-                                recognized_fen_from_obs(obs)
-                            } else {
-                                None
-                            };
-                            let name = match obs.source {
-                                RecognizerUsed::Template if !has_detector => {
-                                    "template_no_ai".to_string()
-                                }
-                                RecognizerUsed::Template => "template".to_string(),
-                                RecognizerUsed::Detector => "detector".to_string(),
-                                RecognizerUsed::Fused => "fused".to_string(),
-                            };
-                            (
-                                obs.mean_confidence,
-                                ready,
-                                obs.quality.is_animating,
-                                fen,
-                                name,
-                            )
-                        }
-                        Err(_) => (0.0, false, false, None, "none".to_string()),
-                    };
-
-                if let Ok(mut sg) = last_snapshot.lock() {
-                    snapshot_seq = snapshot_seq.wrapping_add(1);
-                    *sg = Some(LastVisionSnapshot {
-                        seq: snapshot_seq,
-                        frame: cf.frame.clone(),
-                        geometry: geom.clone(),
-                        backend: "native".to_string(),
-                        has_templates,
-                        mean_confidence,
-                        pieces_ready,
-                        is_animating,
-                        recognized_fen,
-                        recognizer: rec_name,
-                    });
-                }
+                record_vision_snapshot(
+                    &last_snapshot,
+                    &mut snapshot_seq,
+                    cf.frame.clone(),
+                    map,
+                    geom,
+                    has_templates,
+                    has_detector,
+                    &obs_res,
+                    None,
+                );
 
                 match obs_res {
                     Ok(obs) => {
@@ -1133,6 +1360,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 if last_diag.elapsed() >= Duration::from_secs(1) {
                     last_diag = Instant::now();
                     if obs_count > 0 {
+                        let mut diag_orient: Option<Orientation> = None;
+                        let mut diag_fen: Option<String> = None;
+                        let mut diag_pcount: Option<u8> = None;
                         if let Ok(sg) = args.last_snapshot.lock() {
                             if let Some(snap) = sg.as_ref() {
                                 last_has_templates = snap.has_templates;
@@ -1141,6 +1371,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 last_conf_pct =
                                     Some((snap.mean_confidence * 100.0).round().clamp(0.0, 100.0)
                                         as u8);
+                                diag_orient = snap.orientation;
+                                diag_fen = snap.recognized_fen.clone();
+                                diag_pcount = snap.recognized_piece_count;
                             }
                         }
                         let diag = LinkEvent::Diagnostics {
@@ -1152,6 +1385,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             pieces_ready: last_pieces_ready,
                             is_animating: last_is_animating,
                             follow_status: sess.tracker.last_follow_status.to_string(),
+                            orientation: diag_orient.or(Some(sess.tracker.orientation)),
+                            recognized_fen: diag_fen,
+                            recognized_piece_count: diag_pcount,
                         };
                         append_diag_log(&args.diag_log_path, &diag);
                         let _ = args.channel.send(diag);
@@ -1439,6 +1675,57 @@ pub(crate) fn load_active_detector_report(
     }
 }
 
+pub(crate) fn resolve_source_cache_key(spec: &SourceSpec, fallback_title: &str) -> String {
+    let raw = match spec {
+        SourceSpec::Window(id) => xq_link_capture::default_enumerator()
+            .list_windows()
+            .ok()
+            .and_then(|wins| wins.into_iter().find(|w| w.id == *id))
+            .map(|w| {
+                if !w.app_name.trim().is_empty() {
+                    w.app_name
+                } else {
+                    w.title
+                }
+            })
+            .unwrap_or_else(|| fallback_title.to_string()),
+        _ => fallback_title.to_string(),
+    };
+    if raw.trim().is_empty() {
+        "default".to_string()
+    } else {
+        sanitize_id(&raw)
+    }
+}
+
+pub(crate) fn load_cached_templates(app: &AppHandle, cache_key: &str) -> Option<TemplateBank> {
+    let dir = LinkState::template_cache_dir(app)
+        .ok()?
+        .join(sanitize_id(cache_key));
+    let tpl_path = dir.join("templates.json");
+    if !tpl_path.is_file() {
+        return None;
+    }
+    match TemplateBank::load_dir(&dir) {
+        Ok(bank) if bank.is_complete() && bank.is_sane() => Some(bank),
+        _ => {
+            // Self-heal poisoned or incomplete cache files from earlier sessions.
+            let _ = fs::remove_file(&tpl_path);
+            None
+        }
+    }
+}
+
+pub(crate) fn save_cached_templates(app: &AppHandle, cache_key: &str, bank: &TemplateBank) {
+    if !bank.is_complete() || !bank.is_sane() {
+        return;
+    }
+    if let Ok(root) = LinkState::template_cache_dir(app) {
+        let dir = root.join(sanitize_id(cache_key));
+        let _ = bank.save_dir(&dir);
+    }
+}
+
 pub fn load_profile(app: &AppHandle, id: &str) -> Result<TargetProfile, String> {
     let id = sanitize_id(id);
     let p = LinkState::profiles_dir(app)?.join(id).join("profile.json");
@@ -1495,9 +1782,63 @@ fn persist_linked_game(
     save_linked_game(app, games_state, upsert).map(|_| ())
 }
 
-fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> {
+fn recognizer_label(source: RecognizerUsed, has_detector: bool) -> String {
+    match source {
+        RecognizerUsed::Template if !has_detector => "template_no_ai".to_string(),
+        RecognizerUsed::Template => "template".to_string(),
+        RecognizerUsed::Detector => "detector".to_string(),
+        RecognizerUsed::Fused => "fused".to_string(),
+    }
+}
+
+pub(crate) fn count_pieces_in_fen(fen: &str) -> u8 {
+    fen.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .count()
+        .min(32) as u8
+}
+
+fn same_board_placement(a: &Position, b: &Position) -> bool {
+    use xq_rules::{Square, FILES, RANKS};
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).expect("valid square");
+            if a.get(sq) != b.get(sq) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn recognized_fen_from_obs_with_hint(
+    obs: &xq_link_vision::Observation,
+    preferred_stm: Option<xq_rules::Color>,
+) -> Option<String> {
     use xq_rules::Color;
-    for stm in [Color::Red, Color::Black] {
+    let base_pos = obs.argmax_position_unchecked(Color::Red);
+    let start = Position::start();
+    let preferred = if same_board_placement(&base_pos, &start) {
+        Color::Red
+    } else if start.legal_moves().into_iter().any(|mv| {
+        let mut next = start.clone();
+        next.apply(mv).is_ok() && same_board_placement(&base_pos, &next)
+    }) {
+        Color::Black
+    } else {
+        preferred_stm.unwrap_or(match obs.orientation {
+            Orientation::BlackBottom => Color::Black,
+            Orientation::RedBottom => Color::Red,
+        })
+    };
+    let other = match preferred {
+        Color::Red => Color::Black,
+        Color::Black => Color::Red,
+    };
+    for stm in [preferred, other] {
         if let Some(pos) = obs.argmax_position(stm) {
             if pos.validate_setup().is_ok() {
                 return Some(pos.to_fen());
@@ -1505,6 +1846,10 @@ fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> 
         }
     }
     None
+}
+
+pub(crate) fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> {
+    recognized_fen_from_obs_with_hint(obs, None)
 }
 
 fn append_event_log(path: &Path, ev: &LinkEvent) {
@@ -1617,12 +1962,53 @@ fn _unused_orient_check(_: Orientation, _: ScreenPx) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{prune_old_sessions, query_builtin_xqbook};
+    use super::{prune_old_sessions, query_builtin_xqbook, recognized_fen_from_obs};
     use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
     use xq_book::{select_move_for_position, SelectionPolicy};
-    use xq_rules::Position;
+    use xq_link_vision::{
+        BoardGeometry, CellClass, CellDist, FrameQuality, Observation, Orientation, RecognizerUsed,
+    };
+    use xq_rules::{Move, Position, Square, FILES, RANKS};
+
+    fn make_obs(pos: &Position, orientation: Orientation) -> Observation {
+        let mut cells = [[CellDist::uniform(); 9]; 10];
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let cls = CellClass::from_piece(pos.get(sq));
+                let mut scores = [0.0f32; 15];
+                scores[cls.index()] = 4.5;
+                cells[rank as usize][file as usize] = CellDist::from_scores(&scores, 1.0);
+            }
+        }
+        Observation {
+            frame_ts_ms: 1000,
+            geometry: BoardGeometry::from_affine(100.0, 80.0, 50.0, 50.0),
+            cells,
+            orientation,
+            quality: FrameQuality::default(),
+            source: RecognizerUsed::Template,
+            mean_confidence: 0.95,
+            min_confidence: 0.90,
+            drifted_cells: 0,
+        }
+    }
+
+    #[test]
+    fn recognized_fen_from_obs_prefers_black_stm_on_ply1_and_red_on_startpos() {
+        let start = Position::start();
+        let start_obs = make_obs(&start, Orientation::BlackBottom);
+        let start_fen = recognized_fen_from_obs(&start_obs).expect("startpos fen");
+        assert_eq!(start_fen.split_whitespace().nth(1), Some("w"));
+
+        let mut ply1 = start.clone();
+        ply1.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        let ply1_obs = make_obs(&ply1, Orientation::BlackBottom);
+        let ply1_fen = recognized_fen_from_obs(&ply1_obs).expect("ply1 fen");
+        assert_eq!(ply1_fen.split_whitespace().nth(1), Some("b"));
+    }
 
     #[test]
     fn prune_old_sessions_keeps_newest_only() {

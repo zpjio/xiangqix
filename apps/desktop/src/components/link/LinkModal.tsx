@@ -15,6 +15,8 @@ import type {
   LinkMode,
   LinkUiState,
   ModelCatalogItemDto,
+  OrientationMode,
+  OurSideChoice,
   ProfileSummaryDto,
   SessionState,
   SourceSpecDto,
@@ -66,6 +68,7 @@ export interface LinkModalProps {
   uiState: LinkUiState;
   linkConfig: LinkConfig;
   currentBoardFen: string;
+  initialTab?: 'setup' | 'calibrate';
   canLinkObserve: boolean;
   canLinkAutoPlay: boolean;
   onStartLink: (
@@ -73,8 +76,14 @@ export interface LinkModalProps {
     label: string,
     profileId?: string | null,
     autoPlay?: boolean,
+    initialOrientation?: OrientationMode,
+    initialOurSide?: OurSideChoice,
   ) => Promise<void>;
   onStopLink: () => Promise<void>;
+  onChangeOrientationPref?: (next: {
+    orientationMode?: OrientationMode;
+    ourSideChoice?: OurSideChoice;
+  }) => void;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<LinkConfig>;
   onChangeLinkMode: (mode: LinkMode) => Promise<LinkConfig>;
   onAcceptAutoplayRisk: () => Promise<LinkConfig>;
@@ -88,10 +97,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   uiState,
   linkConfig,
   currentBoardFen,
+  initialTab,
   canLinkObserve,
   canLinkAutoPlay,
   onStartLink,
   onStopLink,
+  onChangeOrientationPref,
   onUpdateLinkConfig,
   onChangeLinkMode,
   onAcceptAutoplayRisk,
@@ -101,15 +112,21 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'setup' | 'calibrate'>(
-    uiState.resyncPrompt ? 'calibrate' : 'setup',
+    uiState.resyncPrompt ? 'calibrate' : (initialTab ?? 'setup'),
   );
 
-  // Jump to calibrate when host nudges for FEN sync (e.g. Sync button while Syncing).
+  // Jump to calibrate when host nudges for FEN sync or when opened directly into calibrate.
   useEffect(() => {
     if (uiState.resyncPrompt) {
       setTab('calibrate');
     }
   }, [uiState.resyncPrompt]);
+
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
   const [targets, setTargets] = useState<TargetsListDto | null>(null);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<SourceSpecDto | null>(null);
@@ -349,7 +366,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       saveStickyTarget(spec, label);
       const wantAutoPlay =
         canLinkAutoPlay && linkConfig.mode === 'auto_play' && spec.kind === 'window';
-      await onStartLink(spec, label, selectedProfileId, wantAutoPlay);
+      await onStartLink(
+        spec,
+        label,
+        selectedProfileId,
+        wantAutoPlay,
+        uiState.orientationMode,
+        uiState.ourSideChoice,
+      );
       onCloseRef.current();
     } catch (e) {
       onStatus(`启动连线失败：${String(e)}`);
@@ -593,8 +617,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           uiState={uiState}
           profiles={profiles}
           selectedProfileId={selectedProfileId}
+          selectedSpec={selectedSpec}
+          selectedLabel={selectedLabel}
+          linkMode={linkConfig.mode}
           currentBoardFen={currentBoardFen}
+          onChangeOrientationPref={onChangeOrientationPref}
           onRefreshProfiles={refreshProfiles}
+          onBackToSetup={() => setTab('setup')}
           onSynced={onClose}
           onStatus={onStatus}
         />

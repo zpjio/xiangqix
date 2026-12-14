@@ -19,6 +19,8 @@ import type {
   LinkEventDto,
   LinkMode,
   LinkUiState,
+  OrientationMode,
+  OurSideChoice,
   SessionState,
   SourceSpecDto,
 } from '../types/link';
@@ -131,6 +133,8 @@ export const initialLinkUiState: LinkUiState = {
   ply: 0,
   lastFen: null,
   lastOrientation: null,
+  orientationMode: 'auto',
+  ourSideChoice: 'auto',
   confidencePct: null,
   decisionUci: null,
   decisionSource: null,
@@ -144,11 +148,17 @@ export const initialLinkUiState: LinkUiState = {
 };
 
 export type LinkUiAction =
-  | { type: 'session_started'; targetLabel: string }
+  | {
+      type: 'session_started';
+      targetLabel: string;
+      orientationMode?: OrientationMode;
+      ourSideChoice?: OurSideChoice;
+    }
   | { type: 'session_stopped' }
   | { type: 'event'; event: LinkEventDto }
   | { type: 'set_unread'; count: number }
   | { type: 'set_autoplay_confirmed'; confirmed: boolean }
+  | { type: 'set_orientation_pref'; orientationMode?: OrientationMode; ourSideChoice?: OurSideChoice }
   | { type: 'clear_resync_prompt' };
 
 export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiState {
@@ -159,6 +169,8 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         active: true,
         sessionState: 'acquiring',
         targetLabel: action.targetLabel,
+        orientationMode: action.orientationMode ?? state.orientationMode,
+        ourSideChoice: action.ourSideChoice ?? state.ourSideChoice,
       };
     case 'session_stopped':
       return {
@@ -168,6 +180,12 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
       return { ...state, unreadCount: action.count };
     case 'set_autoplay_confirmed':
       return { ...state, autoplaySessionConfirmed: action.confirmed };
+    case 'set_orientation_pref':
+      return {
+        ...state,
+        orientationMode: action.orientationMode ?? state.orientationMode,
+        ourSideChoice: action.ourSideChoice ?? state.ourSideChoice,
+      };
     case 'clear_resync_prompt':
       return { ...state, resyncPrompt: null };
     case 'event': {
@@ -217,6 +235,13 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             ...state,
             resyncPrompt: { fen: ev.fen, message: ev.message },
           };
+        case 'orientation_changed':
+          return {
+            ...state,
+            lastOrientation: ev.orientation,
+            ourSide:
+              ev.our_side === 'red' || ev.our_side === 'black' ? ev.our_side : state.ourSide,
+          };
         case 'warning':
           return {
             ...state,
@@ -226,6 +251,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
           return {
             ...state,
             confidencePct: ev.confidence_pct ?? state.confidencePct,
+            lastOrientation: ev.orientation ?? state.lastOrientation,
             diagnostics: {
               fps: ev.fps,
               latencyP95Ms: ev.latency_p95_ms,
@@ -234,6 +260,9 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
               piecesReady: Boolean(ev.pieces_ready),
               isAnimating: Boolean(ev.is_animating),
               followStatus: ev.follow_status ?? '',
+              orientation: ev.orientation ?? null,
+              recognizedFen: ev.recognized_fen ?? null,
+              recognizedPieceCount: ev.recognized_piece_count ?? null,
             },
           };
         case 'preview':
@@ -550,6 +579,9 @@ export function useLinkController({
         applyStudyMoveTree(result.nextTree, undefined, undefined);
         setSelectedPieceId(null);
       }
+      if (ev.orientation) {
+        setFlipped(ev.orientation === 'black_bottom');
+      }
       return true;
     },
     [
@@ -636,6 +668,10 @@ export function useLinkController({
               : '',
           });
         }
+      } else if (ev.type === 'orientation_changed') {
+        if (configRef.current.syncBoard) {
+          setFlipped(ev.orientation === 'black_bottom');
+        }
       } else if (ev.type === 'warning') {
         setStatusMessage(ev.message);
       } else if (ev.type === 'game_over') {
@@ -656,14 +692,43 @@ export function useLinkController({
     [workspaceRef, setStatusMessage, setHintArrow],
   );
 
+  const orientationPrefRef = useRef<{
+    orientationMode: OrientationMode;
+    ourSideChoice: OurSideChoice;
+  }>({
+    orientationMode: 'auto',
+    ourSideChoice: 'auto',
+  });
+
+  const setOrientationPref = useCallback(
+    (next: { orientationMode?: OrientationMode; ourSideChoice?: OurSideChoice }) => {
+      if (next.orientationMode !== undefined) {
+        orientationPrefRef.current.orientationMode = next.orientationMode;
+      }
+      if (next.ourSideChoice !== undefined) {
+        orientationPrefRef.current.ourSideChoice = next.ourSideChoice;
+      }
+      dispatch({ type: 'set_orientation_pref', ...next });
+    },
+    [],
+  );
+
   const startSession = useCallback(
     async (
       spec: SourceSpecDto,
       label: string,
       profileId: string | null = null,
       wantAutoPlay?: boolean,
+      initialOrientation?: OrientationMode,
+      initialOurSide?: OurSideChoice,
     ) => {
       const startWithAutoPlay = wantAutoPlay ?? configRef.current.mode === 'auto_play';
+      const orientPref = initialOrientation ?? orientationPrefRef.current.orientationMode;
+      const sidePref = initialOurSide ?? orientationPrefRef.current.ourSideChoice;
+      orientationPrefRef.current = {
+        orientationMode: orientPref,
+        ourSideChoice: sidePref,
+      };
       const curConfig = configRef.current;
       if (curConfig.syncBoard) {
         onClearLinkTerminalRef.current?.();
@@ -671,10 +736,22 @@ export function useLinkController({
       pendingMovesRef.current = [];
       setDrainPaused(false);
       setHintArrow?.(null);
-      dispatch({ type: 'session_started', targetLabel: label });
+      dispatch({
+        type: 'session_started',
+        targetLabel: label,
+        orientationMode: orientPref,
+        ourSideChoice: sidePref,
+      });
       let snap;
       try {
-        snap = await linkStart(spec, profileId, handleLinkEvent, startWithAutoPlay);
+        snap = await linkStart(
+          spec,
+          profileId,
+          handleLinkEvent,
+          startWithAutoPlay,
+          orientPref === 'auto' ? null : orientPref,
+          sidePref === 'auto' ? null : sidePref,
+        );
       } catch (e) {
         dispatch({ type: 'session_stopped' });
         throw e;
@@ -710,6 +787,7 @@ export function useLinkController({
     pendingMovesRef.current = [];
     setDrainPaused(false);
     setHintArrow?.(null);
+    orientationPrefRef.current = { orientationMode: 'auto', ourSideChoice: 'auto' };
     dispatch({ type: 'session_stopped' });
     setStatusMessage('已断开连线');
   }, [setStatusMessage, setHintArrow]);
@@ -795,6 +873,7 @@ export function useLinkController({
     stopSession,
     pauseSession,
     resumeSession,
+    setOrientationPref,
     updateConfig,
     changeMode,
     acceptAutoplayRisk,

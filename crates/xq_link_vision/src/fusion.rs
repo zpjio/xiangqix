@@ -7,8 +7,8 @@ use crate::image::RgbaFrame;
 use crate::locate::{BoardLocator, RoiTracker};
 use crate::quality::{FrameQuality, QualityEvaluator};
 use crate::template::{
-    extract_cell_patch, CellClass, CellDist, TemplateBank, TemplateClassifier, TemplateStats,
-    PATCH_DIM,
+    extract_cell_patch, infer_orientation_from_chroma, CellClass, CellDist, TemplateBank,
+    TemplateClassifier, TemplateStats, PATCH_DIM,
 };
 use crate::VisionError;
 
@@ -107,6 +107,10 @@ pub struct HybridRecognizer {
     detector: Option<Box<dyn DetectorBackend>>,
     strategy: RecognitionStrategy,
     orientation_override: Option<Orientation>,
+    active_orientation: Orientation,
+    flip_candidate_streak: u8,
+    templates_from_cache: bool,
+    templates_dirty: bool,
     low_conf_tau: f32,
     /// Last confirmed placement (board-agnostic prior). Cleared patches force a
     /// fresh calm snapshot on the next matching frame.
@@ -127,6 +131,10 @@ impl HybridRecognizer {
         detector: Option<Box<dyn DetectorBackend>>,
         strategy: RecognitionStrategy,
     ) -> Self {
+        let initial_orient = templates
+            .as_ref()
+            .map(|b| b.orientation)
+            .unwrap_or(Orientation::RedBottom);
         Self {
             tracker: RoiTracker::default(),
             quality: QualityEvaluator::default(),
@@ -134,6 +142,10 @@ impl HybridRecognizer {
             detector,
             strategy,
             orientation_override: None,
+            active_orientation: initial_orient,
+            flip_candidate_streak: 0,
+            templates_from_cache: false,
+            templates_dirty: false,
             low_conf_tau: 0.62,
             expected_classes: None,
             expected_patches: None,
@@ -150,7 +162,36 @@ impl HybridRecognizer {
     }
 
     pub fn set_templates(&mut self, bank: TemplateBank) {
+        if self.orientation_override.is_none() {
+            self.active_orientation = bank.orientation;
+        }
+        self.flip_candidate_streak = 0;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.templates_from_cache = false;
+        self.templates_dirty = false;
         self.templates = Some(bank);
+    }
+
+    pub fn set_cached_templates(&mut self, bank: TemplateBank) {
+        if !bank.is_complete() || !bank.is_sane() {
+            return;
+        }
+        self.flip_candidate_streak = 0;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.templates_from_cache = true;
+        self.templates_dirty = false;
+        self.templates = Some(bank);
+    }
+
+    pub fn take_templates_if_dirty(&mut self) -> Option<TemplateBank> {
+        if self.templates_dirty {
+            self.templates_dirty = false;
+            self.templates.clone()
+        } else {
+            None
+        }
     }
 
     pub fn templates(&self) -> Option<&TemplateBank> {
@@ -161,8 +202,82 @@ impl HybridRecognizer {
         self.detector = detector;
     }
 
+    pub fn set_initial_orientation(&mut self, orientation: Orientation) {
+        if self.orientation_override.is_none() {
+            self.active_orientation = orientation;
+        }
+    }
+
     pub fn set_orientation_override(&mut self, orientation: Option<Orientation>) {
         self.orientation_override = orientation;
+        if let Some(o) = orientation {
+            self.active_orientation = o;
+        }
+        self.flip_candidate_streak = 0;
+        self.expected_patches = None;
+        self.expected_geom = None;
+    }
+
+    /// Clear cached ROI geometry, residual baseline, and optionally piece templates so
+    /// the next frame re-locates and re-identifies the board from scratch.
+    pub fn reset_for_reidentify(&mut self, clear_templates: bool) {
+        self.tracker.reset();
+        self.last_valid_geom = None;
+        self.last_valid_geom_dims = None;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.expected_classes = None;
+        self.residual_calm_ema = 0.04;
+        self.flip_candidate_streak = 0;
+        if clear_templates {
+            self.templates = None;
+        }
+    }
+
+    /// Non-destructive re-locate and re-identify helper: preserves working templates if
+    /// re-learning on a mid-game/occluded frame cannot form a new bank, while auto-relearning
+    /// on startpos/ply-1 frames when current templates fail to classify cleanly.
+    pub fn reidentify_frame(
+        &mut self,
+        frame: &RgbaFrame,
+        ts_ms: u64,
+        orientation_override: Option<Orientation>,
+        force_reset_templates: bool,
+    ) -> Result<Observation, VisionError> {
+        let prev_templates = self.templates.clone();
+        let prev_from_cache = self.templates_from_cache;
+        self.set_orientation_override(orientation_override);
+        self.reset_for_reidentify(force_reset_templates);
+
+        let first = self.process_frame(frame, ts_ms);
+        let is_usable = |res: &Result<Observation, VisionError>| -> bool {
+            matches!(
+                res,
+                Ok(obs)
+                    if obs.mean_confidence >= 0.40
+                        && obs.min_confidence > 0.05
+                        && cells_have_valid_setup(&obs.cells)
+            )
+        };
+
+        if !force_reset_templates && !is_usable(&first) && prev_templates.is_some() {
+            self.templates = None;
+            self.templates_from_cache = false;
+            let second = self.process_frame(frame, ts_ms);
+            if is_usable(&second) {
+                return second;
+            }
+            self.templates = prev_templates;
+            self.templates_from_cache = prev_from_cache;
+            return first;
+        }
+
+        if force_reset_templates && self.templates.is_none() && prev_templates.is_some() {
+            self.templates = prev_templates;
+            self.templates_from_cache = prev_from_cache;
+        }
+
+        first
     }
 
     pub fn has_detector(&self) -> bool {
@@ -205,22 +320,94 @@ impl HybridRecognizer {
         let bounds = geom.outer_bounds(frame.width, frame.height);
         let quality = self.quality.evaluate(frame, bounds);
 
-        // Auto-bootstrap templates if missing and frame genuinely matches a starting board
+        // Auto-bootstrap templates if missing and frame matches a start/ply-1 board
         if self.templates.is_none() && self.strategy != RecognitionStrategy::DetectorOnly {
-            if let Ok(bank) = TemplateBank::sample_from_start_position(frame, &geom) {
+            if let Ok(bank) = TemplateBank::sample_from_start_position_with_hint(
+                frame,
+                &geom,
+                self.orientation_override,
+            ) {
+                if self.orientation_override.is_none() {
+                    self.active_orientation = bank.orientation;
+                }
+                self.templates_from_cache = false;
+                self.templates_dirty = true;
                 self.templates = Some(bank);
             }
         }
 
         let use_detector_only = self.strategy == RecognitionStrategy::DetectorOnly;
-        let has_templates = self.templates.as_ref().is_some_and(|b| b.is_complete());
+        let has_templates = self
+            .templates
+            .as_ref()
+            .is_some_and(|b| b.is_complete() && b.is_sane());
 
         if !use_detector_only && has_templates {
-            let bank = self.templates.as_ref().expect("checked");
-            let orientation = self.orientation_override.unwrap_or(bank.orientation);
-            let (mut tpl_cells, mut stats) =
-                TemplateClassifier::classify(frame, &geom, orientation, bank);
+            let mut orientation = self.orientation_override.unwrap_or(self.active_orientation);
+            let (mut tpl_cells, mut stats) = {
+                let bank = self.templates.as_ref().expect("checked");
+                TemplateClassifier::classify(frame, &geom, orientation, bank)
+            };
 
+            if self.orientation_override.is_none() {
+                let flipped = rotate_cells_180(&tpl_cells);
+                let cur_valid = cells_have_valid_setup(&tpl_cells);
+                let flip_valid = cells_have_valid_setup(&flipped);
+                let cur_score = orientation_legality_score(&tpl_cells);
+                let flip_score = orientation_legality_score(&flipped);
+                let switch_now = flip_valid && !cur_valid;
+                let switch_by_score = if !cur_valid && flip_score >= cur_score + 40 {
+                    self.flip_candidate_streak = self.flip_candidate_streak.saturating_add(1);
+                    self.flip_candidate_streak >= 2
+                } else {
+                    self.flip_candidate_streak = 0;
+                    false
+                };
+                if switch_now || switch_by_score {
+                    orientation = orientation.flipped();
+                    self.active_orientation = orientation;
+                    tpl_cells = flipped;
+                    self.flip_candidate_streak = 0;
+                    self.expected_patches = None;
+                    self.expected_geom = None;
+                    self.last_valid_geom = None;
+                } else if cur_valid {
+                    self.flip_candidate_streak = 0;
+                }
+            }
+
+            if self.templates_from_cache
+                && (!cells_have_valid_setup(&tpl_cells) || stats.mean_confidence < 0.50)
+            {
+                if let Ok(fresh_bank) = TemplateBank::sample_from_start_position_with_hint(
+                    frame,
+                    &geom,
+                    self.orientation_override,
+                ) {
+                    let fresh_orient = fresh_bank.orientation;
+                    self.templates = Some(fresh_bank);
+                    self.templates_from_cache = false;
+                    self.templates_dirty = true;
+                    if self.orientation_override.is_none() {
+                        orientation = fresh_orient;
+                        self.active_orientation = orientation;
+                    }
+                    let (re_cells, re_stats) = TemplateClassifier::classify(
+                        frame,
+                        &geom,
+                        orientation,
+                        self.templates.as_ref().expect("just set"),
+                    );
+                    tpl_cells = re_cells;
+                    stats = re_stats;
+                    self.flip_candidate_streak = 0;
+                    self.expected_patches = None;
+                    self.expected_geom = None;
+                    self.last_valid_geom = None;
+                }
+            }
+
+            let bank = self.templates.as_ref().expect("checked");
             if self.last_valid_geom_dims != Some((frame.width, frame.height)) {
                 self.last_valid_geom = None;
                 self.last_valid_geom_dims = Some((frame.width, frame.height));
@@ -234,8 +421,18 @@ impl HybridRecognizer {
                     || !(0.95..=1.05).contains(&(geom.cell_pitch_x / prev_g.cell_pitch_x))
                     || !(0.95..=1.05).contains(&(geom.cell_pitch_y / prev_g.cell_pitch_y));
                 if jumped && !cells_have_valid_setup(&tpl_cells) {
-                    let (prev_cells, prev_stats) =
+                    let (mut prev_cells, prev_stats) =
                         TemplateClassifier::classify(frame, &prev_g, orientation, bank);
+                    if self.orientation_override.is_none() && !cells_have_valid_setup(&prev_cells) {
+                        let prev_flipped = rotate_cells_180(&prev_cells);
+                        if cells_have_valid_setup(&prev_flipped) {
+                            orientation = orientation.flipped();
+                            self.active_orientation = orientation;
+                            prev_cells = prev_flipped;
+                            self.expected_patches = None;
+                            self.expected_geom = None;
+                        }
+                    }
                     if cells_have_valid_setup(&prev_cells) {
                         geom = prev_g.clone();
                         tpl_cells = prev_cells;
@@ -337,6 +534,8 @@ impl HybridRecognizer {
                 if let Some(pos) = obs.argmax_position(Color::Red) {
                     if let Ok(bank) = TemplateBank::sample_from_fen(frame, &geom, orientation, &pos)
                     {
+                        self.templates_from_cache = false;
+                        self.templates_dirty = true;
                         self.templates = Some(bank);
                     }
                 }
@@ -345,9 +544,15 @@ impl HybridRecognizer {
         }
 
         // Grid locked but no piece templates / AI model yet.
-        // Still emit a low-confidence observation so the session leaves Acquiring
-        // (preview already has geometry) and the UI can prompt for FEN sampling / model.
-        let orientation = self.orientation_override.unwrap_or(Orientation::RedBottom);
+        // Infer orientation from red-ink distribution when not explicitly locked so
+        // BlackBottom boards do not wrongly display RedBottom before templates arrive.
+        let orientation = self
+            .orientation_override
+            .or_else(|| infer_orientation_from_chroma(frame, &geom))
+            .unwrap_or(self.active_orientation);
+        if self.orientation_override.is_none() {
+            self.active_orientation = orientation;
+        }
         Ok(Observation {
             frame_ts_ms: ts_ms,
             geometry: geom,
@@ -508,6 +713,80 @@ fn cells_have_valid_setup(cells: &[[CellDist; 9]; 10]) -> bool {
     false
 }
 
+/// Rotating logical board cells 180° is exact for switching between `RedBottom` and `BlackBottom`
+/// because `square_to_image(sq, orient.flipped()) == square_to_image((8 - file, 9 - rank), orient)`.
+pub fn rotate_cells_180(cells: &[[CellDist; 9]; 10]) -> [[CellDist; 9]; 10] {
+    std::array::from_fn(|r| {
+        std::array::from_fn(|f| cells[(RANKS as usize) - 1 - r][(FILES as usize) - 1 - f])
+    })
+}
+
+/// Scores how well a classified 9x10 grid obeys Xiangqi camp/palace geography and setup rules.
+pub fn orientation_legality_score(cells: &[[CellDist; 9]; 10]) -> i32 {
+    let mut score = if cells_have_valid_setup(cells) {
+        100
+    } else {
+        0
+    };
+    for (rank, row) in cells.iter().enumerate() {
+        for (file, cell) in row.iter().enumerate() {
+            let (cls, _) = cell.argmax();
+            match cls {
+                CellClass::RedKing => {
+                    if rank <= 2 && (3..=5).contains(&file) {
+                        score += 30;
+                    } else if rank >= 7 && (3..=5).contains(&file) {
+                        score -= 30;
+                    }
+                }
+                CellClass::BlackKing => {
+                    if rank >= 7 && (3..=5).contains(&file) {
+                        score += 30;
+                    } else if rank <= 2 && (3..=5).contains(&file) {
+                        score -= 30;
+                    }
+                }
+                CellClass::RedAdvisor | CellClass::RedElephant => {
+                    score += if rank <= 4 { 5 } else { -5 };
+                }
+                CellClass::BlackAdvisor | CellClass::BlackElephant => {
+                    score += if rank >= 5 { 5 } else { -5 };
+                }
+                CellClass::RedPawn => {
+                    score += if rank >= 3 { 1 } else { -3 };
+                }
+                CellClass::BlackPawn => {
+                    score += if rank <= 6 { 1 } else { -3 };
+                }
+                _ => {}
+            }
+        }
+    }
+    score
+}
+
+fn choose_best_orientation(
+    cells: &[[CellDist; 9]; 10],
+    current: Orientation,
+) -> (Orientation, [[CellDist; 9]; 10], bool) {
+    let flipped = rotate_cells_180(cells);
+    let cur_valid = cells_have_valid_setup(cells);
+    let flip_valid = cells_have_valid_setup(&flipped);
+    if flip_valid && !cur_valid {
+        return (current.flipped(), flipped, true);
+    }
+    if cur_valid && !flip_valid {
+        return (current, *cells, false);
+    }
+    let cur_score = orientation_legality_score(cells);
+    let flip_score = orientation_legality_score(&flipped);
+    if flip_score > cur_score + 10 {
+        (current.flipped(), flipped, true)
+    } else {
+        (current, *cells, false)
+    }
+}
+
 fn placement_classes_from_fen(fen: &str) -> Option<[[CellClass; 9]; 10]> {
     let pos = Position::from_fen(fen).ok()?;
     let mut out = [[CellClass::Empty; 9]; 10];
@@ -646,21 +925,18 @@ pub fn recognize_static_image<'d>(
 
     let (cells, orientation, source_used, min_conf) = match (bank, det_out) {
         (Some(b), Some(out)) if b.is_complete() => {
-            let (tpl, stats) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
-            let det = detections_to_cells(&out, &geom, b.orientation);
+            let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
+            let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
+            let det = detections_to_cells(&out, &geom, orient);
             let fused = fuse_cells(&tpl, &det, 0.55, 0.45);
             let (_, mc) = summarize_cell_confidence(&fused);
-            let _ = stats;
-            (fused, b.orientation, RecognizerUsed::Fused, mc)
+            (fused, orient, RecognizerUsed::Fused, mc)
         }
         (Some(b), None) if b.is_complete() => {
-            let (tpl, stats) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
-            (
-                tpl,
-                b.orientation,
-                RecognizerUsed::Template,
-                stats.min_confidence,
-            )
+            let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
+            let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
+            let (_, mc) = summarize_cell_confidence(&tpl);
+            (tpl, orient, RecognizerUsed::Template, mc)
         }
         (_, Some(out)) => {
             let orient = infer_orientation_from_detections(&out, &geom);
@@ -968,8 +1244,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hybrid_recognizer_reverts_invalid_geometry_jump() {
+    fn render_synthetic_board(pos: &Position, orient: Orientation) -> (RgbaFrame, BoardGeometry) {
         let (w, h, x0, y0, dx, dy) = (640u32, 680u32, 110.0f64, 90.0f64, 50.0f64, 50.0f64);
         let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
         for px in data.chunks_exact_mut(4) {
@@ -998,7 +1273,6 @@ mod tests {
                 }
             }
         };
-        // Draw canonical 9x10 grid + river break + outer double border 1 cell outside.
         for r in 0..10 {
             let py = (y0 + r as f64 * dy).round() as i32;
             draw_line(
@@ -1049,18 +1323,15 @@ mod tests {
         draw_line(&mut data, bx0, by0, bx0, by1, [60, 40, 24]);
         draw_line(&mut data, bx1, by0, bx1, by1, [60, 40, 24]);
 
-        let start = Position::start();
         let true_geom = BoardGeometry::from_affine(x0, y0, dx, dy);
         let r_disc = (dx * 0.40).round() as i32;
         for rank in 0..RANKS {
             for file in 0..FILES {
                 let sq = Square::new(file, rank).unwrap();
-                let Some(piece) = start.get(sq) else {
+                let Some(piece) = pos.get(sq) else {
                     continue;
                 };
-                let (cx, cy) = true_geom
-                    .square_to_image(sq, Orientation::RedBottom)
-                    .unwrap();
+                let (cx, cy) = true_geom.square_to_image(sq, orient).unwrap();
                 let (icx, icy) = (cx.round() as i32, cy.round() as i32);
                 let ink = match piece.color {
                     Color::Red => [200, 28, 28],
@@ -1120,7 +1391,15 @@ mod tests {
                 }
             }
         }
-        let frame = RgbaFrame::new(w, h, data).unwrap();
+        (RgbaFrame::new(w, h, data).unwrap(), true_geom)
+    }
+
+    #[test]
+    fn hybrid_recognizer_reverts_invalid_geometry_jump() {
+        let start = Position::start();
+        let (frame, true_geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let x0 = true_geom.h_img_from_board.0[0][2];
+        let dx = true_geom.cell_pitch_x;
         let bank =
             TemplateBank::sample_from_fen(&frame, &true_geom, Orientation::RedBottom, &start)
                 .expect("sample start bank");
@@ -1131,7 +1410,12 @@ mod tests {
         assert!(rec.last_valid_geom.is_some());
 
         // Restore a valid geometry after injecting a shifted one (ensure locked_score resets).
-        let shifted = BoardGeometry::from_affine(x0 + dx, y0, dx, dy);
+        let shifted = BoardGeometry::from_affine(
+            x0 + dx,
+            true_geom.h_img_from_board.0[1][2],
+            dx,
+            true_geom.cell_pitch_y,
+        );
         rec.tracker.restore_geometry(shifted);
         assert_eq!(rec.tracker.locked_score, 0.0);
         let obs2 = rec.process_frame(&frame, 200).expect("obs2");
@@ -1143,6 +1427,207 @@ mod tests {
         assert!(
             obs2.argmax_position(Color::Red).is_some(),
             "restored geometry should classify a valid board setup"
+        );
+    }
+
+    #[test]
+    fn red_bottom_bank_auto_detects_black_bottom_board_and_midgame_flip() {
+        let start = Position::start();
+        let (red_frame, true_geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let bank =
+            TemplateBank::sample_from_fen(&red_frame, &true_geom, Orientation::RedBottom, &start)
+                .expect("sample start bank");
+
+        // 1) Feed a BlackBottom midgame frame into a recognizer holding a RedBottom bank.
+        let mut mid = start.clone();
+        mid.apply(xq_rules::Move::from_uci("h2e2").unwrap())
+            .unwrap();
+        mid.apply(xq_rules::Move::from_uci("h9g7").unwrap())
+            .unwrap();
+        let (black_mid_frame, _) = render_synthetic_board(&mid, Orientation::BlackBottom);
+        let mut rec =
+            HybridRecognizer::new(Some(bank.clone()), None, RecognitionStrategy::TemplateOnly);
+        let obs_b = rec
+            .process_frame(&black_mid_frame, 100)
+            .expect("black bottom frame");
+        assert_eq!(obs_b.orientation, Orientation::BlackBottom);
+        assert_eq!(
+            obs_b
+                .argmax_position(Color::Red)
+                .expect("valid black-bottom setup")
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            mid.to_fen().split_whitespace().next()
+        );
+
+        // 2) Flip mid-game from RedBottom -> BlackBottom while expected_board & patches are active.
+        let mut rec2 = HybridRecognizer::new(Some(bank), None, RecognitionStrategy::TemplateOnly);
+        let (red_mid_frame, _) = render_synthetic_board(&mid, Orientation::RedBottom);
+        rec2.set_expected_board(Some(&mid.to_fen()));
+        let obs1 = rec2.process_frame(&red_mid_frame, 100).expect("red mid 1");
+        assert_eq!(obs1.orientation, Orientation::RedBottom);
+        let obs2 = rec2.process_frame(&red_mid_frame, 200).expect("red mid 2");
+        assert_eq!(obs2.drifted_cells, 0);
+
+        let obs3 = rec2
+            .process_frame(&black_mid_frame, 300)
+            .expect("flipped mid");
+        assert_eq!(obs3.orientation, Orientation::BlackBottom);
+        assert_eq!(obs3.drifted_cells, 0);
+        assert_eq!(
+            obs3.argmax_position(Color::Red)
+                .expect("valid after flip")
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            mid.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn recognize_static_image_handles_black_bottom_with_red_bank() {
+        let start = Position::start();
+        let (red_frame, true_geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let bank =
+            TemplateBank::sample_from_fen(&red_frame, &true_geom, Orientation::RedBottom, &start)
+                .expect("sample start bank");
+
+        let mut mid = start.clone();
+        mid.apply(xq_rules::Move::from_uci("c3c4").unwrap())
+            .unwrap();
+        let (black_frame, _) = render_synthetic_board(&mid, Orientation::BlackBottom);
+
+        let res = recognize_static_image(&black_frame, Some(&bank), None, Color::Black)
+            .expect("static recognition");
+        assert_eq!(res.orientation, Orientation::BlackBottom);
+        assert!(res.valid_setup);
+        assert_eq!(
+            res.fen.split_whitespace().next(),
+            mid.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn no_template_fallback_detects_black_bottom_via_chroma() {
+        let mut mid = Position::start();
+        for uci in ["h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7"] {
+            mid.apply(xq_rules::Move::from_uci(uci).unwrap()).unwrap();
+        }
+        let (black_mid, _) = render_synthetic_board(&mid, Orientation::BlackBottom);
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        let obs = rec
+            .process_frame(&black_mid, 100)
+            .expect("no-template black-bottom observation");
+        assert_eq!(obs.orientation, Orientation::BlackBottom);
+        assert_eq!(obs.mean_confidence, 0.0);
+    }
+
+    #[test]
+    fn reidentify_frame_preserves_working_templates_when_midgame_reset_fails() {
+        let start = Position::start();
+        let (red_frame, geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let bank = TemplateBank::sample_from_fen(&red_frame, &geom, Orientation::RedBottom, &start)
+            .expect("sample bank");
+
+        let mut mid = start.clone();
+        for uci in [
+            "h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5", "c4c5", "g7f5",
+        ] {
+            mid.apply(xq_rules::Move::from_uci(uci).unwrap()).unwrap();
+        }
+        let (black_mid, _) = render_synthetic_board(&mid, Orientation::BlackBottom);
+
+        let mut rec = HybridRecognizer::new(Some(bank), None, RecognitionStrategy::TemplateOnly);
+        // Simulate accidental force-reset on a mid-game frame: cannot learn from startpos,
+        // so existing working templates must be preserved instead of bricking recognition.
+        let _ = rec.reidentify_frame(&black_mid, 200, Some(Orientation::BlackBottom), true);
+        assert!(rec.templates().is_some_and(|b| b.is_complete()));
+
+        let obs_after = rec
+            .process_frame(&black_mid, 300)
+            .expect("continues tracking after preserved templates");
+        assert!(obs_after.mean_confidence >= 0.60);
+        assert_eq!(obs_after.orientation, Orientation::BlackBottom);
+        assert_eq!(
+            obs_after
+                .argmax_position(Color::Red)
+                .expect("valid midgame after failed reset")
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            mid.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn cached_templates_auto_relearn_when_skin_changes_on_startpos() {
+        let start = Position::start();
+        let (skin_a_frame, geom_a) = render_synthetic_board(&start, Orientation::RedBottom);
+        let cached_bank =
+            TemplateBank::sample_from_fen(&skin_a_frame, &geom_a, Orientation::RedBottom, &start)
+                .expect("sample skin A bank");
+
+        // Build a drastically different dark-disc Skin B start frame (preserving piece glyph shapes)
+        // so Skin A light-disc templates fail to match and trigger auto-relearning.
+        let (mut skin_b_frame, geom_b) = render_synthetic_board(&start, Orientation::BlackBottom);
+        let r_disc = (geom_b.cell_pitch_x * 0.40).round() as i32;
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                if start.get(sq).is_none() {
+                    continue;
+                }
+                let (cx, cy) = geom_b
+                    .square_to_image(sq, Orientation::BlackBottom)
+                    .unwrap();
+                let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+                for dy_i in -r_disc..=r_disc {
+                    for dx_i in -r_disc..=r_disc {
+                        if dx_i * dx_i + dy_i * dy_i <= r_disc * r_disc {
+                            let x = (icx + dx_i) as usize;
+                            let y = (icy + dy_i) as usize;
+                            let idx = (y * skin_b_frame.width as usize + x) * 4;
+                            let r = skin_b_frame.data[idx];
+                            let g = skin_b_frame.data[idx + 1];
+                            let b = skin_b_frame.data[idx + 2];
+                            if r > 200 && g > 200 && b > 180 {
+                                // Invert ivory disc background -> dark slate disc
+                                skin_b_frame.data[idx] = 38;
+                                skin_b_frame.data[idx + 1] = 44;
+                                skin_b_frame.data[idx + 2] = 54;
+                            } else if r < 60 && g < 60 && b < 60 {
+                                // Invert dark black ink -> bright silver ink
+                                skin_b_frame.data[idx] = 228;
+                                skin_b_frame.data[idx + 1] = 234;
+                                skin_b_frame.data[idx + 2] = 244;
+                            } else if r > 150 && g < 60 {
+                                // Brighten crimson ink for contrast against dark disc
+                                skin_b_frame.data[idx] = 245;
+                                skin_b_frame.data[idx + 1] = 70;
+                                skin_b_frame.data[idx + 2] = 70;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_cached_templates(cached_bank);
+        let obs = rec
+            .process_frame(&skin_b_frame, 100)
+            .expect("auto-relearn on skin B");
+        assert_eq!(obs.orientation, Orientation::BlackBottom);
+        assert!(obs.mean_confidence >= 0.70);
+        assert!(rec.take_templates_if_dirty().is_some());
+        assert_eq!(
+            obs.argmax_position(Color::Red)
+                .expect("valid startpos after relearn")
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            start.to_fen().split_whitespace().next()
         );
     }
 }

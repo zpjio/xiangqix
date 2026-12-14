@@ -115,6 +115,7 @@ export default function App() {
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [helpTab, setHelpTab] = useState<HelpManualTab>('quickstart');
+  const [linkModalTab, setLinkModalTab] = useState<'setup' | 'calibrate'>('setup');
   const [initialLibrarySearch, setInitialLibrarySearch] = useState<string | null>(null);
   const [libraryPositionSearchActive, setLibraryPositionSearchActive] = useState(false);
   const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
@@ -602,6 +603,7 @@ export default function App() {
         ioTab?: 'import' | 'export';
         libraryCategory?: string;
         helpTab?: HelpManualTab;
+        linkTab?: 'setup' | 'calibrate';
         returnTo?: ActiveModalId;
       },
     ) => {
@@ -613,6 +615,8 @@ export default function App() {
         setExportTab(opts?.ioTab ?? 'import');
       } else if (id === 'help') {
         setHelpTab(opts?.helpTab ?? 'quickstart');
+      } else if (id === 'link') {
+        setLinkModalTab(opts?.linkTab ?? 'setup');
       }
       if (id === 'account') {
         setAccountReturnModal(opts?.returnTo ?? null);
@@ -822,6 +826,7 @@ export default function App() {
     importTab,
     exportTab,
     helpTab,
+    linkModalTab,
     onUnreadInboxCountChange: setUnreadInboxCount,
     appTheme,
     fontScale,

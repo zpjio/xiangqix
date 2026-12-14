@@ -163,6 +163,7 @@ export interface WorkspaceRightSidebarProps {
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
       helpTab?: HelpManualTab;
+      linkTab?: 'setup' | 'calibrate';
     },
   ) => void;
   onToggleLectureSpoilerMask: () => void;
@@ -570,7 +571,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onOpenLibraryModal={() => props.onOpenModal('library')}
               onPauseLink={props.onPauseLink}
               onResumeLink={props.onResumeLink}
-              onOpenLinkModal={() => props.onOpenModal('link')}
+              onOpenLinkModal={(tab) =>
+                props.onOpenModal('link', tab ? { linkTab: tab } : undefined)
+              }
               onDisconnectExternal={props.onDisconnectExternal}
             />
           ) : (

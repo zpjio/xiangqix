@@ -79,7 +79,7 @@ interface MoveListProps {
   onOpenLibraryModal: () => void;
   onPauseLink?: () => void;
   onResumeLink?: () => void;
-  onOpenLinkModal?: () => void;
+  onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
   onDisconnectExternal?: () => void;
   onMirrorMoveTree?: () => void;
 }
@@ -978,7 +978,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
             uiState={linkUiState}
             onPause={() => onPauseLink?.()}
             onResume={() => onResumeLink?.()}
-            onOpenModal={() => onOpenLinkModal?.()}
+            onOpenModal={(tab) => onOpenLinkModal?.(tab)}
             onDisconnect={() => onDisconnectExternal?.()}
           />
         )}

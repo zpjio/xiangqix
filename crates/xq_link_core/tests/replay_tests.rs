@@ -243,6 +243,7 @@ fn observe_never_searches_or_acts_autoplay_only_on_our_turn() {
         Input::Command(Command::ResyncWithFen {
             fen: after_red.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -283,6 +284,7 @@ fn observe_never_searches_or_acts_autoplay_only_on_our_turn() {
         Input::Command(Command::ResyncWithFen {
             fen: after_red.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -669,6 +671,7 @@ fn confirms_opening_one_ply_without_waiting_for_reply() {
         Input::Command(Command::ResyncWithFen {
             fen: Position::start().to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         20,
     );
@@ -731,6 +734,7 @@ fn rapid_two_ply_catchup_after_midgame_resync_does_not_reset_game() {
         Input::Command(Command::ResyncWithFen {
             fen: mid.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         20,
     );
@@ -811,6 +815,7 @@ fn external_new_game_auto_syncs_after_midgame_resync_and_after_play() {
         Input::Command(Command::ResyncWithFen {
             fen: mid.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         20,
     );
@@ -932,6 +937,7 @@ fn external_switch_to_other_match_auto_syncs() {
         Input::Command(Command::ResyncWithFen {
             fen: match_a.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         20,
     );
@@ -2249,6 +2255,7 @@ fn autoplay_resync_corrects_side_to_move() {
         Input::Command(Command::ResyncWithFen {
             fen: before.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -2436,6 +2443,7 @@ fn autoplay_resync_keeps_opponent_stm_when_opponent_in_check() {
         Input::Command(Command::ResyncWithFen {
             fen: before.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -3119,6 +3127,7 @@ fn checkmate_move_emits_position_confirmed_before_game_over_and_stays_game_over(
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -3278,6 +3287,7 @@ fn occluded_endgame_banner_still_syncs_unique_checkmating_move() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -3354,6 +3364,7 @@ fn our_verified_checkmating_move_emits_position_confirmed_and_game_over() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -3453,6 +3464,7 @@ fn mid_slide_rook_move_is_revised_in_place_without_losing_history() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_slide.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -3560,6 +3572,7 @@ fn mid_slide_revision_aborts_pending_unclicked_act() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_slide.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         1100,
     );
@@ -4055,6 +4068,7 @@ fn autoplay_new_game_after_gameover_pauses_by_default_and_resumes_on_command() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         200,
     );
@@ -4146,6 +4160,7 @@ fn autoplay_new_game_auto_continues_when_setting_enabled() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("red".into()),
+            orientation: None,
         }),
         200,
     );
@@ -4751,6 +4766,7 @@ fn undo_detected_from_gameover_recovers_to_tracking_and_accepts_engine_move() {
         Input::Command(Command::ResyncWithFen {
             fen: pre_mate.to_fen(),
             our_side: Some("black".into()),
+            orientation: None,
         }),
         200,
     );
@@ -4997,5 +5013,201 @@ fn persistent_is_animating_does_not_stall_verifying_indefinitely() {
     assert!(
         saw_retry,
         "continuous animation must not stall Verifying past verify_timeout"
+    );
+}
+
+#[test]
+fn midgame_flip_syncs_orientation_preserves_history_and_flips_act_coords() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    // 1) Start in RedBottom, Red plays h2e2 (or observe 1 ply) then Black plays h9g7.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                200,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    let mut after_red = start.clone();
+    after_red.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_red,
+                Orientation::RedBottom,
+                400,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        400,
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert_eq!(sess.tracker.orientation, Orientation::RedBottom);
+
+    // 2) External board flips mid-game to BlackBottom on the exact same board placement.
+    let flip_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_red,
+                Orientation::BlackBottom,
+                600,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        600,
+    );
+    assert_eq!(sess.tracker.orientation, Orientation::BlackBottom);
+    assert_eq!(sess.tracker.our_side, Color::Red);
+    assert_eq!(sess.tracker.history.len(), 1);
+    assert!(flip_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::OrientationChanged {
+            orientation: Orientation::BlackBottom,
+            ..
+        })
+    )));
+
+    // 3) Black answers h9g7, Red plays b0c2 -> AutoPlay click coords must use BlackBottom!
+    let mut after_black = after_red.clone();
+    after_black.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &after_black,
+                Orientation::BlackBottom,
+                800,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        800,
+    );
+    let act_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("b0c2".into()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        900,
+    );
+    let plan = act_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("autoplay move must emit Act after flip");
+    // In BlackBottom, Red's b0 (file=1, rank=0) maps to image row 0, col (8-1)=7: x=100+7*50=450, y=80+0*50=80.
+    assert!((plan.target_from.x - 450.0).abs() < 2.0);
+    assert!((plan.target_from.y - 80.0).abs() < 2.0);
+}
+
+#[test]
+fn resync_with_fen_respects_orientation_and_infers_our_side() {
+    let mut sess = setup_autoplay_session(false);
+    let eff = sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: Position::start().to_fen(),
+            our_side: None,
+            orientation: Some(Orientation::BlackBottom),
+        }),
+        200,
+    );
+    assert_eq!(sess.tracker.orientation, Orientation::BlackBottom);
+    assert_eq!(sess.tracker.our_side, Color::Black);
+    assert!(eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::PositionConfirmed {
+            orientation: Orientation::BlackBottom,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn black_bottom_autoplay_starting_on_ply1_h2e2_syncs_and_plays_black_reply() {
+    let mut sess = setup_autoplay_session(false);
+    let mut ply1 = Position::start();
+    ply1.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs_ply1 = obs_from_pos(&ply1, Orientation::BlackBottom, 500, &[], false);
+
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_ply1),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        500,
+    );
+
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.orientation, Orientation::BlackBottom);
+    assert_eq!(sess.tracker.our_side, Color::Black);
+    assert_eq!(sess.tracker.confirmed.side_to_move, Color::Black);
+    assert!(eff.iter().any(|e| matches!(e, Effect::QueryBook { .. })));
+
+    let act_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h9g7".into()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        600,
+    );
+    assert!(act_eff.iter().any(|e| matches!(
+        e,
+        Effect::Act { uci, .. } if uci == "h9g7"
+    )));
+}
+
+#[test]
+fn set_our_side_before_initial_sync_is_preserved() {
+    let mut sess = setup_autoplay_session(false);
+    // User preset our_side = black before initial observation arrives (e.g. RedBottom upside-down or custom)
+    sess.handle(
+        Input::Command(Command::SetOurSide {
+            our_side: Some("black".into()),
+            orientation: None,
+        }),
+        200,
+    );
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 400, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        400,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.orientation, Orientation::RedBottom);
+    assert_eq!(
+        sess.tracker.our_side,
+        Color::Black,
+        "explicit SetOurSide before InitialSynced must not be overwritten by infer_our_side"
     );
 }

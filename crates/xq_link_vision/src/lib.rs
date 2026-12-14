@@ -26,7 +26,10 @@ pub use geometry::{BoardGeometry, Mat3, Orientation, ScreenMap};
 pub use image::{rgb_to_hsv, GrayImage, RgbaFrame};
 pub use locate::{BoardLocator, LocateResult, Rect, RoiTracker};
 pub use quality::{FrameQuality, QualityEvaluator};
-pub use template::{CellClass, CellDist, TemplateBank, TemplateClassifier, TemplateStats};
+pub use template::{
+    infer_orientation_from_chroma, CellClass, CellDist, TemplateBank, TemplateClassifier,
+    TemplateStats,
+};
 
 pub const BRAND_ID: &str = "xiangqix.com";
 pub const ASSET_LICENSE: &str = "XiangqiX-Asset-1.0";

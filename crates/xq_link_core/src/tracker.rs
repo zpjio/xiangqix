@@ -130,6 +130,9 @@ pub enum TrackerAction {
         reason: String,
         game: GameRecordDraft,
     },
+    OrientationChanged {
+        orientation: Orientation,
+    },
 }
 
 pub struct GameTracker {
@@ -146,6 +149,7 @@ pub struct GameTracker {
     pub start_pos: Position,
     pub confirmed: Position,
     pub our_side: Color,
+    pub our_side_override: Option<Color>,
     pub orientation: Orientation,
     pub history: Vec<TrackedMove>,
     /// Latest observe path label for diagnostics UI (snake_case token).
@@ -184,6 +188,7 @@ impl GameTracker {
             start_pos: Position::start(),
             confirmed: Position::start(),
             our_side: Color::Red,
+            our_side_override: None,
             orientation: Orientation::RedBottom,
             history: Vec::new(),
             last_follow_status: "idle",
@@ -208,7 +213,13 @@ impl GameTracker {
         self.settle_until_ms = None;
         self.clear_unreachable_tracking();
         self.verifying = None;
+        self.our_side_override = None;
         self.last_follow_status = "idle";
+    }
+
+    fn effective_our_side(&self, obs: &Observation) -> Color {
+        self.our_side_override
+            .unwrap_or_else(|| infer_our_side(obs))
     }
 
     pub fn force_resync(&mut self, pos: Position, our_side: Color, orientation: Orientation) {
@@ -317,9 +328,23 @@ impl GameTracker {
 
         // Initial sync path
         if !self.synced {
+            let start = Position::start();
+            if obs.mean_confidence >= 0.70 {
+                if let Some((_mv, ply1_pos, fit)) = best_fit_one_ply(&start, obs) {
+                    if fit >= 89 {
+                        let our_side = self.effective_our_side(obs);
+                        self.force_resync(ply1_pos.clone(), our_side, obs.orientation);
+                        return TrackerAction::InitialSynced {
+                            pos: ply1_pos,
+                            our_side,
+                            orientation: obs.orientation,
+                            is_new_game: false,
+                        };
+                    }
+                }
+            }
             if is_likely_start_position(obs) {
-                let our_side = infer_our_side(obs);
-                let start = Position::start();
+                let our_side = self.effective_our_side(obs);
                 self.force_resync(start.clone(), our_side, obs.orientation);
                 return TrackerAction::InitialSynced {
                     pos: start,
@@ -328,12 +353,12 @@ impl GameTracker {
                     is_new_game: true,
                 };
             }
-            if let Some(pos) = obs.argmax_position(infer_our_side(obs)) {
-                let our_side = infer_our_side(obs);
-                self.force_resync(pos.clone(), our_side, obs.orientation);
+            let init_side = self.effective_our_side(obs);
+            if let Some(pos) = obs.argmax_position(init_side) {
+                self.force_resync(pos.clone(), init_side, obs.orientation);
                 return TrackerAction::InitialSynced {
                     pos,
-                    our_side,
+                    our_side: init_side,
                     orientation: obs.orientation,
                     is_new_game: false,
                 };
@@ -581,6 +606,16 @@ impl GameTracker {
         }
         match decoded {
             DecodeOutcome::Unchanged => {
+                if obs.orientation != self.orientation {
+                    self.orientation = obs.orientation;
+                    self.pending = None;
+                    self.sustained_start = None;
+                    self.sustained_unreachable = None;
+                    self.last_follow_status = "flipped";
+                    return TrackerAction::OrientationChanged {
+                        orientation: obs.orientation,
+                    };
+                }
                 // Keep a fitting 1-ply pending across brief "looks like old board" flicker.
                 if let Some(p) = &self.pending {
                     if p.moves.len() == 1
@@ -746,6 +781,7 @@ impl GameTracker {
                     if undo_idx > 0 && !is_start_board_fen(&pos.to_fen()) {
                         self.history.truncate(undo_idx);
                         self.confirmed = pos.clone();
+                        self.orientation = obs.orientation;
                         self.sustained_start = None;
                         self.sustained_unreachable = None;
                         self.clear_unreachable_tracking();
@@ -774,6 +810,7 @@ impl GameTracker {
                 if let Some((undo_idx, pos)) = self.match_history_undo(obs) {
                     self.history.truncate(undo_idx);
                     self.confirmed = pos.clone();
+                    self.orientation = obs.orientation;
                     self.sustained_start = None;
                     self.sustained_unreachable = None;
                     self.clear_unreachable_tracking();
@@ -846,7 +883,7 @@ impl GameTracker {
         let our_side = if self.synced {
             self.our_side
         } else {
-            infer_our_side(obs)
+            self.effective_our_side(obs)
         };
         self.force_resync(pos.clone(), our_side, obs.orientation);
         self.last_follow_status = "unreachable_resync";
@@ -900,7 +937,7 @@ impl GameTracker {
             let our_side = if self.synced {
                 self.our_side
             } else {
-                infer_our_side(obs)
+                self.effective_our_side(obs)
             };
             self.force_resync(jump_pos.clone(), our_side, obs.orientation);
             self.last_follow_status = "board_jump";
@@ -936,7 +973,7 @@ impl GameTracker {
         });
         if ready {
             let prev_game = self.draft_record("*");
-            let our_side = infer_our_side(obs);
+            let our_side = self.effective_our_side(obs);
             self.force_resync(start.clone(), our_side, obs.orientation);
             self.last_follow_status = "new_game";
             return TrackerAction::NewGameDetected {
@@ -956,6 +993,7 @@ impl GameTracker {
         now_ms: u64,
     ) -> TrackerAction {
         self.clear_unreachable_tracking();
+        self.orientation = obs.orientation;
         self.last_follow_status = "confirmed";
         let mut steps = Vec::with_capacity(accepted.moves.len());
         let mut cur = self.confirmed.clone();
@@ -1114,6 +1152,7 @@ impl GameTracker {
             confidence: obs.mean_confidence,
         };
         self.confirmed = real_pos.clone();
+        self.orientation = obs.orientation;
         self.verifying = None;
         self.pending = None;
         self.settle_until_ms = None;

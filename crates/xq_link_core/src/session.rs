@@ -341,11 +341,10 @@ impl Session {
                         let fen = Position::start().to_fen();
                         effects.push(Effect::Emit(LinkEvent::ResyncSuggested {
                             fen,
-                            message: "棋盘网格已锁定，但棋子识别尚未就绪。请打开「校准与预览」，等识别就绪后点「同步当前画面」（开局/中局均可，无需在象棋X摆盘）".into(),
+                            message: "棋盘网格已锁定，但棋子识别尚未就绪。请打开「校准与预览」，点「重新识别」或展开「高级纠错」按 FEN 校准一次".into(),
                         }));
                         effects.push(Effect::Emit(LinkEvent::Warning {
-                            message: "棋盘已找到，等待局面同步——请到校准页点「同步当前画面」"
-                                .into(),
+                            message: "棋盘已找到，等待局面同步——请到校准页点「重新识别」".into(),
                         }));
                     }
                 }
@@ -713,7 +712,11 @@ impl Session {
                 self.emit_state(effects, None);
                 self.kick_turn_if_newly_actionable(was_can_act, now_ms, effects);
             }
-            Command::ResyncWithFen { fen, our_side } => {
+            Command::ResyncWithFen {
+                fen,
+                our_side,
+                orientation,
+            } => {
                 if let Ok(pos) = Position::from_fen(&fen) {
                     if pos.validate_setup().is_ok() {
                         self.epoch = self.epoch.wrapping_add(1);
@@ -728,16 +731,24 @@ impl Session {
                         self.watchdog.on_search_stopped();
                         effects.push(Effect::StopSearch);
                         effects.push(Effect::AbortActuator);
-                        let side = match our_side.as_deref() {
-                            Some("black" | "b") => xq_rules::Color::Black,
-                            Some("red" | "r") => xq_rules::Color::Red,
-                            None => match self.tracker.orientation {
-                                xq_link_vision::Orientation::BlackBottom => xq_rules::Color::Black,
-                                xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
-                            },
-                            Some(_) => xq_rules::Color::Red,
+                        let orient = orientation.unwrap_or(self.tracker.orientation);
+                        let (side_override, side) = match our_side.as_deref() {
+                            Some("black" | "b") => {
+                                (Some(xq_rules::Color::Black), xq_rules::Color::Black)
+                            }
+                            Some("red" | "r") => (Some(xq_rules::Color::Red), xq_rules::Color::Red),
+                            None | Some("auto") => (
+                                None,
+                                match orient {
+                                    xq_link_vision::Orientation::BlackBottom => {
+                                        xq_rules::Color::Black
+                                    }
+                                    xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
+                                },
+                            ),
+                            Some(_) => (None, xq_rules::Color::Red),
                         };
-                        let orient = self.tracker.orientation;
+                        self.tracker.our_side_override = side_override;
                         self.tracker.force_resync(pos.clone(), side, orient);
                         self.state = SessionState::Tracking;
                         self.sync_wait_frames = 0;
@@ -764,7 +775,7 @@ impl Session {
                             by_us: false,
                             confidence_pct: None,
                         }));
-                        self.emit_state(effects, Some("已手动校准同步局面".into()));
+                        self.emit_state(effects, Some("已重新同步当前画面".into()));
                         if analyze {
                             self.begin_our_turn(now_ms, effects);
                         }
@@ -777,6 +788,89 @@ impl Session {
                     effects.push(Effect::Emit(LinkEvent::Warning {
                         message: "无法解析 FEN，请检查格式".into(),
                     }));
+                }
+            }
+            Command::SetOurSide {
+                our_side,
+                orientation,
+            } => {
+                if let Some(orient) = orientation {
+                    self.tracker.orientation = orient;
+                }
+                let mut side_changed = false;
+                if let Some(raw) = our_side.as_deref() {
+                    let (override_val, next_side) = match raw {
+                        "black" | "b" => {
+                            (Some(xq_rules::Color::Black), Some(xq_rules::Color::Black))
+                        }
+                        "red" | "r" => (Some(xq_rules::Color::Red), Some(xq_rules::Color::Red)),
+                        "auto" => (
+                            None,
+                            Some(match self.tracker.orientation {
+                                xq_link_vision::Orientation::BlackBottom => xq_rules::Color::Black,
+                                xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
+                            }),
+                        ),
+                        _ => (self.tracker.our_side_override, None),
+                    };
+                    self.tracker.our_side_override = override_val;
+                    if let Some(s) = next_side {
+                        if self.tracker.our_side != s {
+                            self.tracker.our_side = s;
+                            side_changed = true;
+                        }
+                    }
+                }
+                let side_label = if side_changed || our_side.is_some() {
+                    Some(
+                        match self.tracker.our_side {
+                            xq_rules::Color::Red => "red",
+                            xq_rules::Color::Black => "black",
+                        }
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
+                effects.push(Effect::Emit(LinkEvent::OrientationChanged {
+                    orientation: self.tracker.orientation,
+                    our_side: side_label,
+                }));
+                if self.state == SessionState::Tracking {
+                    let analyze = self.wants_stm_analysis();
+                    let in_flight = matches!(
+                        self.phase,
+                        Some(
+                            TurnPhase::Deciding
+                                | TurnPhase::Pacing
+                                | TurnPhase::Acting
+                                | TurnPhase::Verifying
+                        )
+                    );
+                    if !in_flight || side_changed {
+                        if in_flight && side_changed {
+                            self.epoch = self.epoch.wrapping_add(1);
+                            self.clear_search_state();
+                            self.deferred_act = None;
+                            self.pending_act_retry = None;
+                            self.tracker.verifying = None;
+                            effects.push(Effect::StopSearch);
+                            effects.push(Effect::AbortActuator);
+                        }
+                        self.phase = Some(if analyze {
+                            TurnPhase::OurTurn
+                        } else {
+                            TurnPhase::OpponentTurn
+                        });
+                        self.emit_state(effects, None);
+                        if analyze {
+                            self.begin_our_turn(now_ms, effects);
+                        }
+                    } else {
+                        self.emit_state(effects, None);
+                    }
+                } else {
+                    self.emit_state(effects, None);
                 }
             }
             Command::SyncOurTurnNow => {
@@ -797,19 +891,17 @@ impl Session {
                 } else {
                     effects.push(Effect::Emit(LinkEvent::ResyncSuggested {
                         fen: Position::start().to_fen(),
-                        message:
-                            "尚未完成局面同步。请打开「校准与预览」，等识别就绪后点「同步当前画面」"
-                                .into(),
+                        message: "尚未完成局面同步。请打开「校准与预览」，点「重新识别」完成校准"
+                            .into(),
                     }));
                     effects.push(Effect::Emit(LinkEvent::Warning {
                         message: match self.state {
                             SessionState::Acquiring => {
-                                "仍在寻窗：请确认目标窗口可见；预览有网格时可到校准页点「同步当前画面」"
+                                "仍在寻窗：请确认目标窗口可见；预览有网格时可到校准页点「重新识别」"
                                     .into()
                             }
                             SessionState::Syncing => {
-                                "棋盘已定位但未同步：请到「校准与预览」点「同步当前画面」"
-                                    .into()
+                                "棋盘已定位但未同步：请到「校准与预览」点「重新识别」".into()
                             }
                             _ => "当前未在跟踪状态，请先到校准页完成同步".into(),
                         },
@@ -1314,6 +1406,14 @@ impl Session {
                 self.phase = None;
                 effects.push(Effect::Emit(LinkEvent::GameOver { result, reason }));
                 self.emit_state(effects, None);
+                self.emit_rate(effects);
+            }
+            TrackerAction::OrientationChanged { orientation } => {
+                effects.push(Effect::Emit(LinkEvent::OrientationChanged {
+                    orientation,
+                    our_side: None,
+                }));
+                self.emit_state(effects, Some("检测到外部棋盘翻转，已自动同步方向".into()));
                 self.emit_rate(effects);
             }
         }

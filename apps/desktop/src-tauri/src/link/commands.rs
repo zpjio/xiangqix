@@ -20,8 +20,8 @@ use xq_link_core::event::{Command, LinkEvent, PauseReason};
 use xq_link_input::open_input_permission_settings;
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::{
-    recognize_static_image, BoardLocator, Orientation, RgbaFrame, StaticRecognitionResult,
-    TemplateBank,
+    infer_orientation_from_chroma, recognize_static_image, BoardGeometry, BoardLocator,
+    HybridRecognizer, Orientation, RgbaFrame, StaticRecognitionResult, TemplateBank,
 };
 use xq_rules::{Color, Position};
 use zip::write::SimpleFileOptions;
@@ -32,8 +32,9 @@ use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
-    load_active_detector_report, load_profile, load_profile_templates, now_ms, sanitize_id,
-    LinkState, LinkStatusSnapshot, VisionControlMsg,
+    count_pieces_in_fen, load_active_detector_report, load_cached_templates, load_profile,
+    load_profile_templates, now_ms, recognized_fen_from_obs, resolve_source_cache_key, sanitize_id,
+    save_cached_templates, LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -114,6 +115,26 @@ pub struct LinkStartArgs {
     pub profile_id: Option<String>,
     #[serde(default)]
     pub auto_play: bool,
+    #[serde(default)]
+    pub initial_orientation: Option<Orientation>,
+    #[serde(default)]
+    pub initial_our_side: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetPreviewDto {
+    pub jpeg_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub geometry: Option<BoardGeometry>,
+    pub orientation: Orientation,
+    pub pieces_ready: bool,
+    pub confidence_pct: Option<u8>,
+    pub recognized_fen: Option<String>,
+    pub recognized_piece_count: Option<u8>,
+    pub has_templates: bool,
+    pub has_detector: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -380,6 +401,124 @@ fn probe_window_board_score(window_id: u64) -> Option<f32> {
 }
 
 #[tauri::command]
+pub async fn link_preview_target(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    spec: SourceSpec,
+    profile_id: Option<String>,
+    orientation_override: Option<Orientation>,
+) -> Result<TargetPreviewDto, String> {
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut src = open_source(&spec).map_err(|e| e.to_string())?;
+        let source_info = src.describe();
+        let cf = src.grab().map_err(|e| e.to_string())?;
+        let jpeg = cf
+            .frame
+            .encode_jpeg_bytes(420)
+            .map_err(|e| format!("预览图像编码失败：{e}"))?;
+        let jpeg_base64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+
+        let config = link_state.get_config(&app)?;
+        let strategy = config.derived_recognition_strategy();
+        let (active_detector, _) = load_active_detector_report(&app);
+        let has_detector = active_detector.is_some();
+
+        let cache_key = resolve_source_cache_key(&spec, &source_info.title);
+        let profile_templates = profile_id
+            .as_deref()
+            .and_then(|id| load_profile_templates(&app, id).ok())
+            .flatten();
+        let cached_templates = if profile_templates.is_none() {
+            load_cached_templates(&app, &cache_key)
+        } else {
+            None
+        };
+
+        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        if let Some(cached) = cached_templates {
+            recognizer.set_cached_templates(cached);
+        }
+        if let Some(pid) = profile_id.as_deref() {
+            if let Ok(prof) = load_profile(&app, pid) {
+                if let Some(o) = prof.orientation {
+                    recognizer.set_initial_orientation(o);
+                }
+            }
+        }
+        if let Some(o) = orientation_override {
+            recognizer.set_orientation_override(Some(o));
+        }
+
+        let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+        if let Some(bank) = recognizer.take_templates_if_dirty() {
+            save_cached_templates(&app, &cache_key, &bank);
+        }
+        let has_templates = recognizer
+            .templates()
+            .is_some_and(|b| b.is_complete() && b.is_sane());
+
+        let (
+            geometry,
+            orientation,
+            pieces_ready,
+            confidence_pct,
+            recognized_fen,
+            recognized_piece_count,
+        ) = match obs_res {
+            Ok(obs) => {
+                let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+                let conf_pct = if obs.mean_confidence > 0.0 {
+                    Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8)
+                } else {
+                    None
+                };
+                let fen = if ready {
+                    recognized_fen_from_obs(&obs)
+                } else {
+                    None
+                };
+                let pcount = fen.as_deref().map(count_pieces_in_fen);
+                (
+                    Some(obs.geometry),
+                    obs.orientation,
+                    ready,
+                    conf_pct,
+                    fen,
+                    pcount,
+                )
+            }
+            Err(_) => {
+                let geom = BoardLocator::locate(&cf.frame).map(|l| l.geometry);
+                let orient = orientation_override
+                    .or_else(|| {
+                        geom.as_ref()
+                            .and_then(|g| infer_orientation_from_chroma(&cf.frame, g))
+                    })
+                    .unwrap_or(Orientation::RedBottom);
+                (geom, orient, false, None, None, None)
+            }
+        };
+
+        Ok(TargetPreviewDto {
+            jpeg_base64,
+            width: cf.frame.width,
+            height: cf.frame.height,
+            geometry,
+            orientation,
+            pieces_ready,
+            confidence_pct,
+            recognized_fen,
+            recognized_piece_count,
+            has_templates,
+            has_detector,
+        })
+    })
+    .await
+    .map_err(|e| format!("预览目标画面失败：{e}"))?
+}
+
+#[tauri::command]
 pub async fn link_start(
     app: AppHandle,
     link_state: State<'_, LinkState>,
@@ -428,6 +567,8 @@ pub async fn link_start(
             games_state,
             args.spec,
             args.profile_id,
+            args.initial_orientation,
+            args.initial_our_side,
             on_event,
         )?;
         if want_autoplay
@@ -535,8 +676,16 @@ pub fn link_confirm_autoplay_session(
     link_state.send_command(Command::ConfirmAutoPlaySession { confirmed })
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionResyncResultDto {
+    pub fen: String,
+    pub orientation: Orientation,
+}
+
 #[tauri::command]
 pub async fn link_resync_fen(
+    app: AppHandle,
     link_state: State<'_, LinkState>,
     fen: String,
     our_side: Option<String>,
@@ -547,11 +696,12 @@ pub async fn link_resync_fen(
     link_state.send_command(Command::ResyncWithFen {
         fen: fen.clone(),
         our_side,
+        orientation: Some(orient),
     })?;
     // Best-effort template bootstrap. Mid-game FEN often cannot form a complete
     // bank; keep existing templates when sampling fails.
     let boot = tauri::async_runtime::spawn_blocking(move || {
-        bootstrap_templates_from_snapshot(&link_state, &fen, orient)
+        bootstrap_templates_from_snapshot(&app, &link_state, &fen, orient)
     })
     .await
     .map_err(|e| format!("采样棋子模板任务失败：{e}"))?;
@@ -559,73 +709,61 @@ pub async fn link_resync_fen(
     Ok(())
 }
 
-/// One-click sync from the live external window recognition (any position).
-/// Does not use the XiangqiX board as a reference — the study board is pulled
-/// to the recognized FEN via PositionConfirmed after Resync.
+/// Immediately re-locate & re-identify the live external window frame and sync
+/// tracking to it. Supports `orientation: None` (auto-detect) or explicit override,
+/// and `reset_templates: true` to clear stale piece templates (e.g. skin change).
 #[tauri::command]
 pub async fn link_resync_vision(
     link_state: State<'_, LinkState>,
     our_side: Option<String>,
     orientation: Option<Orientation>,
-) -> Result<String, String> {
+    reset_templates: Option<bool>,
+) -> Result<VisionResyncResultDto, String> {
     let link_state = link_state.inner().clone();
-    let orient = orientation.unwrap_or(Orientation::RedBottom);
-    let resolved = tauri::async_runtime::spawn_blocking({
+    let reset = reset_templates.unwrap_or(false);
+    let preferred_stm = match our_side.as_deref() {
+        Some("red" | "r") => Some(Color::Red),
+        Some("black" | "b") => Some(Color::Black),
+        _ => None,
+    };
+    let (fen, detected_orient) = tauri::async_runtime::spawn_blocking({
         let link_state = link_state.clone();
-        move || resolve_vision_sync_fen(&link_state, orient)
+        move || link_state.request_reidentify(orientation, reset, preferred_stm)
     })
     .await
-    .map_err(|e| format!("解析外部局面失败：{e}"))??;
+    .map_err(|e| format!("重新识别外部画面失败：{e}"))??;
 
     link_state.send_command(Command::ResyncWithFen {
-        fen: resolved.clone(),
+        fen: fen.clone(),
         our_side,
+        orientation: Some(detected_orient),
     })?;
-    Ok(resolved)
+    Ok(VisionResyncResultDto {
+        fen,
+        orientation: detected_orient,
+    })
 }
 
-fn resolve_vision_sync_fen(
-    link_state: &LinkState,
-    orientation: Orientation,
-) -> Result<String, String> {
-    let snap = link_state
-        .last_snapshot()
-        .ok_or_else(|| "尚未获取到连线画面帧，请稍候再试".to_string())?;
-    let geom = snap
-        .geometry
-        .clone()
-        .or_else(|| BoardLocator::locate(&snap.frame).map(|l| l.geometry))
-        .ok_or_else(|| "当前帧未检测到棋盘网格，请确认预览对准外部棋盘".to_string())?;
-
-    if let Some(fen) = snap
-        .recognized_fen
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let pos = Position::from_fen(fen).map_err(|e| format!("识别局面无效：{e}"))?;
-        if pos.validate_setup().is_err() {
-            return Err("识别局面不合法，请等画面静止且棋子识别稳定后再同步".into());
-        }
-        bootstrap_templates_from_snapshot(link_state, fen, orientation)?;
-        return Ok(fen.to_string());
+/// Switch live orientation mode (`None` = auto-detect) and/or our AutoPlay side
+/// immediately without wiping the current move tree.
+#[tauri::command]
+pub fn link_set_orientation(
+    link_state: State<'_, LinkState>,
+    orientation: Option<Orientation>,
+    our_side: Option<String>,
+) -> Result<(), String> {
+    link_state.notify_vision(VisionControlMsg::Orientation(orientation));
+    if orientation.is_some() || our_side.is_some() {
+        link_state.send_command(Command::SetOurSide {
+            our_side,
+            orientation,
+        })?;
     }
-
-    // Cold start: only auto-bootstrap when the external board still looks like start.
-    match TemplateBank::sample_from_start_position(&snap.frame, &geom) {
-        Ok(bank) => {
-            link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
-            link_state.notify_vision(VisionControlMsg::Templates(bank));
-            Ok(Position::start().to_fen())
-        }
-        Err(_) => Err(
-            "尚未识别到稳定局面。请等「棋子识别」就绪且画面静止后再点同步（无需在象棋X摆盘；中局需已有识别模板或先在开局采样一次）"
-                .into(),
-        ),
-    }
+    Ok(())
 }
 
 fn bootstrap_templates_from_snapshot(
+    app: &AppHandle,
     link_state: &LinkState,
     fen: &str,
     orientation: Orientation,
@@ -644,6 +782,7 @@ fn bootstrap_templates_from_snapshot(
     }
     match TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos) {
         Ok(bank) => {
+            link_state.save_active_cache_templates(app, &bank);
             link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
             link_state.notify_vision(VisionControlMsg::Templates(bank));
             Ok(())
@@ -919,9 +1058,9 @@ pub async fn link_capture_templates_from_fen(
         });
         prof.orientation = Some(orientation);
         prof.geometry = Some(geom);
-        let _ = link_save_profile(app, prof);
+        let _ = link_save_profile(app.clone(), prof);
 
-        link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));
+        link_state.save_active_cache_templates(&app, &bank);
         link_state.notify_vision(VisionControlMsg::Templates(bank));
         Ok(())
     })

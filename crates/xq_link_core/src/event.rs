@@ -88,6 +88,13 @@ pub enum Command {
     ResyncWithFen {
         fen: String,
         our_side: Option<String>,
+        #[serde(default)]
+        orientation: Option<Orientation>,
+    },
+    SetOurSide {
+        our_side: Option<String>,
+        #[serde(default)]
+        orientation: Option<Orientation>,
     },
     SyncOurTurnNow,
     UpdateScreenMap {
@@ -260,6 +267,11 @@ pub enum LinkEvent {
         fen: String,
         message: String,
     },
+    OrientationChanged {
+        orientation: Orientation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        our_side: Option<String>,
+    },
     GameOver {
         result: String,
         reason: String,
@@ -280,6 +292,15 @@ pub enum LinkEvent {
         is_animating: bool,
         /// Tracker observe path: unchanged / pending / animating / confirmed / …
         follow_status: String,
+        /// Live detected board orientation (`red_bottom` / `black_bottom`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orientation: Option<Orientation>,
+        /// Latest valid setup FEN recognized by vision (for calibration overlay).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recognized_fen: Option<String>,
+        /// Piece count parsed from `recognized_fen`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recognized_piece_count: Option<u8>,
     },
     Preview {
         jpeg_base64: String,

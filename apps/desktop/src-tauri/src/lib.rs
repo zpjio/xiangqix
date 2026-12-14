@@ -50,8 +50,9 @@ use link::commands::{
     link_export_dataset, link_export_profile_zip, link_get_config, link_get_risk_notice,
     link_import_profile_zip, link_list_books, link_list_profiles, link_list_targets,
     link_open_permission_settings, link_pause, link_permissions_status, link_pick_board_image,
-    link_recognize_image, link_resume, link_resync_fen, link_resync_vision, link_save_profile,
-    link_set_config, link_set_mode, link_start, link_status, link_stop, link_sync_our_turn,
+    link_preview_target, link_recognize_image, link_resume, link_resync_fen, link_resync_vision,
+    link_save_profile, link_set_config, link_set_mode, link_set_orientation, link_start,
+    link_status, link_stop, link_sync_our_turn,
 };
 use link::LinkState;
 use model_install::{model_install, model_list_catalog, model_set_active, model_uninstall};
@@ -242,6 +243,7 @@ pub fn run() {
             sync_export_changeset_file,
             sync_import_changeset_file,
             link_list_targets,
+            link_preview_target,
             link_start,
             link_stop,
             link_pause,
@@ -253,6 +255,7 @@ pub fn run() {
             link_confirm_autoplay_session,
             link_resync_fen,
             link_resync_vision,
+            link_set_orientation,
             link_sync_our_turn,
             link_get_config,
             link_set_config,
