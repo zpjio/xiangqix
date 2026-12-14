@@ -1993,6 +1993,7 @@ mod tests {
             mean_confidence: 0.95,
             min_confidence: 0.90,
             drifted_cells: 0,
+            drifted_squares: 0,
         }
     }
 

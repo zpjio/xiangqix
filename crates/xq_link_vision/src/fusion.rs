@@ -43,9 +43,17 @@ pub struct Observation {
     /// calm snapshot of the last confirmed board (`0` when no prior snapshot).
     #[serde(default)]
     pub drifted_cells: u8,
+    /// Bitmask of drifted intersections (`bit = rank * 9 + file`, `0` when unknown/synthetic).
+    #[serde(skip)]
+    pub drifted_squares: u128,
 }
 
 impl Observation {
+    #[inline]
+    pub fn square_bit(sq: Square) -> u128 {
+        1u128 << ((sq.rank as usize) * (FILES as usize) + (sq.file as usize))
+    }
+
     pub fn low_conf_cells(&self, threshold: f32) -> usize {
         self.cells
             .iter()
@@ -450,7 +458,7 @@ impl HybridRecognizer {
             // the last confirmed board (any skin). Suppress the expected class on
             // drifted cells so we cannot sit in high-conf Unchanged on a stale
             // template match. No fixed animation-duration assumptions.
-            let drifted_cells =
+            let (drifted_cells, drifted_squares) =
                 self.apply_expected_residual(frame, &geom, orientation, &mut tpl_cells, &mut stats);
             let drifted = drifted_cells > 0;
 
@@ -471,6 +479,7 @@ impl HybridRecognizer {
                     mean_confidence: stats.mean_confidence,
                     min_confidence: stats.min_confidence,
                     drifted_cells: drifted_cells.min(90) as u8,
+                    drifted_squares,
                 });
             }
 
@@ -493,6 +502,7 @@ impl HybridRecognizer {
                         mean_confidence: mean_c,
                         min_confidence: min_c,
                         drifted_cells: drifted_cells.min(90) as u8,
+                        drifted_squares,
                     });
                 }
             }
@@ -507,6 +517,7 @@ impl HybridRecognizer {
                 mean_confidence: stats.mean_confidence,
                 min_confidence: stats.min_confidence,
                 drifted_cells: drifted_cells.min(90) as u8,
+                drifted_squares,
             });
         }
 
@@ -528,6 +539,7 @@ impl HybridRecognizer {
                 mean_confidence: mean_c,
                 min_confidence: min_c,
                 drifted_cells: 0,
+                drifted_squares: 0,
             };
             // Auto-bootstrap template bank if a high-confidence valid position is spotted
             if self.templates.is_none() && min_c >= 0.72 {
@@ -563,10 +575,11 @@ impl HybridRecognizer {
             mean_confidence: 0.0,
             min_confidence: 0.0,
             drifted_cells: 0,
+            drifted_squares: 0,
         })
     }
 
-    /// Returns the number of intersections whose live patch drifted vs the expected calm patches.
+    /// Returns `(drifted_count, drifted_mask)` for intersections whose live patch drifted vs the expected calm patches.
     fn apply_expected_residual(
         &mut self,
         frame: &RgbaFrame,
@@ -574,9 +587,9 @@ impl HybridRecognizer {
         orientation: Orientation,
         cells: &mut [[CellDist; 9]; 10],
         stats: &mut TemplateStats,
-    ) -> usize {
+    ) -> (usize, u128) {
         let Some(expected) = self.expected_classes else {
-            return 0;
+            return (0, 0);
         };
 
         if let Some(prev_g) = &self.expected_geom {
@@ -607,19 +620,23 @@ impl HybridRecognizer {
                 self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
                 self.expected_geom = Some(geom.clone());
             }
-            return 0;
+            return (0, 0);
         }
 
+        // Sample live patches at `expected_geom` (the exact grid where the calm
+        // patches were captured) so sub-pixel BoardTracker jitter cannot cause
+        // synthetic drift on piece rims / grid lines.
+        let ref_geom = self.expected_geom.as_ref().unwrap_or(geom).clone();
         let patches = self.expected_patches.as_ref().expect("checked");
         let mut residuals = [0.0f32; 90];
         let mut idx = 0usize;
         for rank in 0..RANKS {
             for file in 0..FILES {
                 let sq = Square::new(file, rank).expect("valid");
-                let res = geom
+                let res = ref_geom
                     .square_to_image(sq, orientation)
                     .map(|(cx, cy)| {
-                        let (live, _) = extract_cell_patch(frame, geom, cx, cy);
+                        let (live, _) = extract_cell_patch(frame, &ref_geom, cx, cy);
                         patch_mae(&live, &patches[rank as usize][file as usize])
                     })
                     .unwrap_or(0.0);
@@ -629,26 +646,33 @@ impl HybridRecognizer {
         }
 
         // Adaptive threshold from this board's own calm residual EMA — no
-        // skin-specific constants beyond a tiny absolute floor. Compute `tau` and
-        // `drifted_total` *before* updating the EMA, and only update when the
-        // board is genuinely calm (`drifted_total <= 4`), so a persistent modal
-        // or dim backdrop cannot creep the baseline upward.
+        // skin-specific constants beyond an absolute floor in z-score units.
+        // Compute `tau` and `drifted_total` *before* updating the EMA, and only
+        // update when the board is genuinely calm (`drifted_total <= 4`), so a
+        // persistent modal or dim backdrop cannot creep the baseline upward.
         let mut sorted = residuals;
         sorted.sort_by(|a, b| a.total_cmp(b));
         let median = sorted[45];
-        let tau = (self.residual_calm_ema * 3.5).max(0.035);
-        let drifted_total = residuals.iter().filter(|&&r| r > tau).count();
+        let tau = (self.residual_calm_ema * 3.5).max(0.10);
+        let mut drifted_total = 0usize;
+        let mut drifted_mask = 0u128;
+        for (i, &r) in residuals.iter().enumerate() {
+            if r > tau {
+                drifted_total += 1;
+                drifted_mask |= 1u128 << i;
+            }
+        }
         if matching_cells >= 88 && drifted_total <= 4 {
             self.residual_calm_ema = self.residual_calm_ema * 0.9 + median * 0.1;
         }
         if drifted_total == 0 {
-            return 0;
+            return (0, 0);
         }
         // Global shift / popup / lighting jump (>= 8 squares changed at once):
-        // do not poison per-cell probabilities; still return `drifted_total` so
-        // callers and the occlusion guard see the drift cleanly.
+        // do not poison per-cell probabilities; still return `(drifted_total, drifted_mask)`
+        // so callers and the occlusion guard see the drift cleanly.
         if drifted_total >= 8 {
-            return drifted_total;
+            return (drifted_total, drifted_mask);
         }
 
         let mut modified = false;
@@ -690,7 +714,7 @@ impl HybridRecognizer {
             stats.mean_confidence = mean_c;
             stats.min_confidence = min_c;
         }
-        drifted_total
+        (drifted_total, drifted_mask)
     }
 }
 
@@ -972,6 +996,7 @@ pub fn recognize_static_image<'d>(
         mean_confidence: 0.0,
         min_confidence: min_conf,
         drifted_cells: 0,
+        drifted_squares: 0,
     };
 
     let pos = obs.argmax_position_unchecked(side_to_move);
@@ -1115,7 +1140,7 @@ mod tests {
                 &mut cells0,
                 &mut stats0
             ),
-            0
+            (0, 0)
         );
 
         // 2a) Capture on h2 (RedCannon expected, template already sees BlackKnight):
@@ -1142,7 +1167,7 @@ mod tests {
                 &mut cells1,
                 &mut stats1
             ),
-            2
+            (2, Observation::square_bit(h2) | Observation::square_bit(e0))
         );
         assert_eq!(
             cells1[h2.rank as usize][h2.file as usize].argmax().0,
@@ -1163,7 +1188,7 @@ mod tests {
             mean_confidence: 0.90,
             min_confidence: 0.90,
         };
-        let drifted_cnt = rec.apply_expected_residual(
+        let (drifted_cnt, _) = rec.apply_expected_residual(
             &global_shift,
             &geom,
             Orientation::RedBottom,
@@ -1202,7 +1227,7 @@ mod tests {
                 &mut cells0,
                 &mut stats0
             ),
-            0
+            (0, 0)
         );
 
         // Dim / modal-backdrop frame across the entire board over many consecutive frames
@@ -1213,7 +1238,7 @@ mod tests {
                 mean_confidence: 0.92,
                 min_confidence: 0.92,
             };
-            let drifted = rec.apply_expected_residual(
+            let (drifted, _) = rec.apply_expected_residual(
                 &dimmed,
                 &geom,
                 Orientation::RedBottom,
@@ -1240,7 +1265,105 @@ mod tests {
                 &mut cells_clear,
                 &mut stats_clear,
             ),
-            0
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn expected_residual_ignores_subpixel_geometry_jitter() {
+        let start = Position::start();
+        let (frame, geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_expected_board(Some(&start.to_fen()));
+
+        let mut cells0 = cells_from_pos(&start, 0.95);
+        let mut stats0 = TemplateStats {
+            mean_confidence: 0.95,
+            min_confidence: 0.95,
+        };
+        assert_eq!(
+            rec.apply_expected_residual(
+                &frame,
+                &geom,
+                Orientation::RedBottom,
+                &mut cells0,
+                &mut stats0
+            ),
+            (0, 0)
+        );
+
+        // Sub-pixel BoardTracker jitter within 2px tolerance must sample at expected_geom
+        // and produce zero drifted cells.
+        let jittered = BoardGeometry::from_affine(
+            geom.h_img_from_board.0[0][2] + 0.7,
+            geom.h_img_from_board.0[1][2] + 0.6,
+            geom.cell_pitch_x,
+            geom.cell_pitch_y,
+        );
+        let mut cells1 = cells_from_pos(&start, 0.95);
+        let mut stats1 = TemplateStats {
+            mean_confidence: 0.95,
+            min_confidence: 0.95,
+        };
+        assert_eq!(
+            rec.apply_expected_residual(
+                &frame,
+                &jittered,
+                Orientation::RedBottom,
+                &mut cells1,
+                &mut stats1
+            ),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn expected_residual_records_drifted_squares_bitmask() {
+        let start = Position::start();
+        let geom = BoardGeometry::from_affine(40.0, 40.0, 48.0, 48.0);
+        let calm = make_solid_frame(520, 560, 120);
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_expected_board(Some(&start.to_fen()));
+
+        let mut cells0 = cells_from_pos(&start, 0.92);
+        let mut stats0 = TemplateStats {
+            mean_confidence: 0.92,
+            min_confidence: 0.92,
+        };
+        assert_eq!(
+            rec.apply_expected_residual(
+                &calm,
+                &geom,
+                Orientation::RedBottom,
+                &mut cells0,
+                &mut stats0
+            ),
+            (0, 0)
+        );
+
+        let h2 = Square::from_uci("h2").unwrap();
+        let e0 = Square::from_uci("e0").unwrap();
+        let mut live = calm.clone();
+        paint_patch_at(&mut live, &geom, h2, Orientation::RedBottom, 240, 40);
+        paint_patch_at(&mut live, &geom, e0, Orientation::RedBottom, 240, 40);
+
+        let mut cells1 = cells_from_pos(&start, 0.92);
+        let mut stats1 = TemplateStats {
+            mean_confidence: 0.92,
+            min_confidence: 0.92,
+        };
+        let (cnt, mask) = rec.apply_expected_residual(
+            &live,
+            &geom,
+            Orientation::RedBottom,
+            &mut cells1,
+            &mut stats1,
+        );
+        assert_eq!(cnt, 2);
+        assert_eq!(
+            mask,
+            Observation::square_bit(h2) | Observation::square_bit(e0)
         );
     }
 

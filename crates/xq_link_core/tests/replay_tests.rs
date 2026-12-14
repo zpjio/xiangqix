@@ -52,6 +52,7 @@ fn obs_from_pos(
         mean_confidence: 0.92,
         min_confidence: 0.85,
         drifted_cells: 0,
+        drifted_squares: 0,
     }
 }
 
@@ -5209,5 +5210,190 @@ fn set_our_side_before_initial_sync_is_preserved() {
         sess.tracker.our_side,
         Color::Black,
         "explicit SetOurSide before InitialSynced must not be overwritten by infer_our_side"
+    );
+}
+
+#[test]
+fn mid_click_legal_move_dots_do_not_abort_in_flight_act_or_deadlock() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1_000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_000,
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+
+    // Deliver move past turn_started_ms + 2000 so delay_ms == 0 (Click 1 starts immediately).
+    let act_eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("b2f2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(0),
+                note: None,
+            },
+        },
+        3_000,
+    );
+    assert!(act_eff
+        .iter()
+        .any(|e| matches!(e, Effect::Act { uci, think_delay_ms: 0, .. } if uci == "b2f2")));
+    assert_eq!(sess.phase, Some(TurnPhase::Acting));
+
+    // While Click 1 -> Click 2 is in flight, the client draws 14 legal-move dots on the board.
+    let mut mid_click_obs = obs_with_drift(&start, Orientation::RedBottom, 3_300, 14);
+    mid_click_obs.mean_confidence = 0.99;
+    let mid_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(mid_click_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3_300,
+    );
+    assert!(
+        !mid_eff.iter().any(|e| matches!(e, Effect::AbortActuator)),
+        "mid-click legal-move dots must not abort in-flight Actuator: {mid_eff:?}"
+    );
+    assert!(
+        !mid_eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+        )),
+        "mid-click dots must not emit popup-occlusion warning: {mid_eff:?}"
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Acting));
+
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        3_900,
+    );
+    assert_eq!(sess.phase, Some(TurnPhase::Verifying));
+}
+
+#[test]
+fn rook_selection_legal_ray_dots_not_flagged_as_popup_while_2d_popup_still_blocked() {
+    let mid_fen = "2bakab2/1r7/1c4nc1/p3p1p1p/1np6/6P2/P1P1Pr2P/2N1BCN2/3RA4/2BAK2CR w - - 0 1";
+    let mid_pos = Position::from_fen(mid_fen).expect("valid mid fen");
+    let rook_sq = Square::from_uci("d1").expect("d1");
+    let mut ray_mask = Observation::square_bit(rook_sq);
+    let mut ray_count = 1u8;
+    for mv in mid_pos.legal_moves() {
+        if mv.from == rook_sq {
+            let bit = Observation::square_bit(mv.to);
+            if ray_mask & bit == 0 {
+                ray_mask |= bit;
+                ray_count = ray_count.saturating_add(1);
+            }
+        }
+    }
+    assert!(
+        ray_count >= 8,
+        "expected >= 8 drifted squares along rook legal rays, got {ray_count}"
+    );
+
+    // 1) Legal-move ray dots (11 destinations + origin = 12 squares, high conf) must NOT trigger popup deferral.
+    let mut sess_ray = setup_autoplay_session(false);
+    sess_ray.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: mid_fen.to_string(),
+            our_side: Some("red".into()),
+            orientation: Some(Orientation::RedBottom),
+        }),
+        1_000,
+    );
+    let mut ray_obs = obs_with_drift(&mid_pos, Orientation::RedBottom, 1_100, ray_count);
+    ray_obs.mean_confidence = 0.99;
+    ray_obs.drifted_squares = ray_mask;
+    sess_ray.handle(
+        Input::Observation {
+            obs: Box::new(ray_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_100,
+    );
+    let ray_act = sess_ray.handle(
+        Input::Book {
+            epoch: sess_ray.epoch,
+            res: BookResult {
+                hit_uci: Some("d1d4".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(120),
+                note: None,
+            },
+        },
+        1_200,
+    );
+    assert!(
+        ray_act
+            .iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "d1d4")),
+        "legal-move ray dots should not defer Act: {ray_act:?}"
+    );
+
+    // 2) Centered 4x4 2D popup box (16 squares across unrelated files/ranks) MUST still defer Act.
+    let mut popup_mask = 0u128;
+    for rank in 3u8..7 {
+        for file in 2u8..6 {
+            popup_mask |= Observation::square_bit(Square::new(file, rank).unwrap());
+        }
+    }
+    let mut sess_popup = setup_autoplay_session(false);
+    sess_popup.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: mid_fen.to_string(),
+            our_side: Some("red".into()),
+            orientation: Some(Orientation::RedBottom),
+        }),
+        1_000,
+    );
+    let mut popup_obs = obs_with_drift(&mid_pos, Orientation::RedBottom, 1_100, 16);
+    popup_obs.mean_confidence = 0.92;
+    popup_obs.drifted_squares = popup_mask;
+    sess_popup.handle(
+        Input::Observation {
+            obs: Box::new(popup_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_100,
+    );
+    let popup_act = sess_popup.handle(
+        Input::Book {
+            epoch: sess_popup.epoch,
+            res: BookResult {
+                hit_uci: Some("d1d4".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(120),
+                note: None,
+            },
+        },
+        1_200,
+    );
+    assert!(
+        !popup_act.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "2D popup box must defer Act: {popup_act:?}"
+    );
+    assert!(
+        popup_act.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+        )),
+        "2D popup box must emit popup-occlusion warning: {popup_act:?}"
     );
 }

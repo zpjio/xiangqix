@@ -101,6 +101,7 @@ pub struct Session {
     occlusion_clear_streak: u32,
     occlusion_warning_emitted: bool,
     deferred_act: Option<DeferredAct>,
+    act_click_start_ms: Option<u64>,
 }
 
 impl Session {
@@ -150,6 +151,7 @@ impl Session {
             occlusion_clear_streak: 0,
             occlusion_warning_emitted: false,
             deferred_act: None,
+            act_click_start_ms: None,
         }
     }
 
@@ -250,9 +252,16 @@ impl Session {
                     self.emit_state(&mut effects, None);
                     self.emit_rate(&mut effects);
                 }
+                let in_click_execution = self.phase == Some(TurnPhase::Acting)
+                    && self.act_click_start_ms.is_some_and(|start| now_ms >= start);
+                let in_verifying = self.phase == Some(TurnPhase::Verifying);
                 let frame_occluded = self.state == SessionState::Tracking
                     && self.tracker.synced
-                    && self.is_board_occluded(&obs);
+                    && if in_click_execution || in_verifying {
+                        self.is_hard_board_occluded(&obs)
+                    } else {
+                        self.is_board_occluded(&obs)
+                    };
                 if frame_occluded {
                     self.board_occluded_since_ms.get_or_insert(now_ms);
                     self.occlusion_clear_streak = 0;
@@ -481,6 +490,7 @@ impl Session {
                 match ev {
                     ActuatorEvent::Completed => {
                         self.pending_act_retry = None;
+                        self.act_click_start_ms = None;
                         self.tracker.on_action_completed(now_ms);
                         self.time_mgr
                             .on_our_move_done(now_ms.saturating_sub(self.turn_started_ms));
@@ -1311,6 +1321,7 @@ impl Session {
                         self.defer_act_for_occlusion(mv, mv.to_uci(), now_ms, effects);
                     } else if let Some(plan) = self.build_move_input_plan(mv) {
                         self.phase = Some(TurnPhase::Acting);
+                        self.act_click_start_ms = Some(now_ms.saturating_add(80));
                         self.pending_act_retry = Some(PendingActRetry {
                             epoch: self.epoch,
                             next_at_ms: 0,
@@ -1760,6 +1771,7 @@ impl Session {
             ..retry.clone()
         });
         self.tracker.on_action_retried(now_ms);
+        self.act_click_start_ms = Some(now_ms);
         effects.push(Effect::Act {
             epoch: retry.epoch,
             uci: self
@@ -1860,6 +1872,7 @@ impl Session {
         self.occlusion_clear_streak = 0;
         self.occlusion_warning_emitted = false;
         self.deferred_act = None;
+        self.act_click_start_ms = None;
     }
 
     fn same_board_placement(a: &Position, b: &Position) -> bool {
@@ -1875,17 +1888,39 @@ impl Session {
         true
     }
 
-    fn is_board_occluded(&self, obs: &xq_link_vision::Observation) -> bool {
-        if obs.quality.is_exposed_bad || obs.mean_confidence < 0.60 {
-            return true;
+    fn is_hard_board_occluded(&self, obs: &xq_link_vision::Observation) -> bool {
+        obs.quality.is_exposed_bad || obs.mean_confidence < 0.60 || obs.low_conf_cells(0.60) >= 6
+    }
+
+    fn is_piece_selection_overlay(&self, obs: &xq_link_vision::Observation) -> bool {
+        if obs.drifted_squares == 0 || obs.mean_confidence < 0.85 || obs.low_conf_cells(0.60) > 1 {
+            return false;
         }
-        let low_conf = obs.low_conf_cells(0.60);
-        if low_conf >= 6 {
+        if crate::decode::count_matching_cells(&self.tracker.confirmed, obs) < 88 {
+            return false;
+        }
+        let mut ray_masks = [0u128; 90];
+        for mv in self.tracker.confirmed.legal_moves() {
+            let from_idx = (mv.from.rank as usize) * (FILES as usize) + (mv.from.file as usize);
+            ray_masks[from_idx] |= xq_link_vision::Observation::square_bit(mv.from)
+                | xq_link_vision::Observation::square_bit(mv.to);
+        }
+        ray_masks
+            .into_iter()
+            .filter(|&mask| mask != 0)
+            .any(|mask| (obs.drifted_squares & !mask).count_ones() <= 2)
+    }
+
+    fn is_board_occluded(&self, obs: &xq_link_vision::Observation) -> bool {
+        if self.is_hard_board_occluded(obs) {
             return true;
         }
         if obs.drifted_cells >= 8 {
+            if self.is_piece_selection_overlay(obs) {
+                return false;
+            }
             let clean_other_board = obs.mean_confidence >= 0.85
-                && low_conf <= 1
+                && obs.low_conf_cells(0.60) <= 1
                 && [
                     self.tracker.confirmed.side_to_move,
                     self.tracker.confirmed.side_to_move.opposite(),
@@ -1956,6 +1991,7 @@ impl Session {
             return;
         }
         self.phase = Some(TurnPhase::Acting);
+        self.act_click_start_ms = Some(now_ms.saturating_add(delay_ms));
         effects.push(Effect::Emit(LinkEvent::ActionPlanned {
             epoch: self.epoch,
             uci: uci.to_string(),
