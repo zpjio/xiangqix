@@ -1,21 +1,8 @@
 use std::ffi::{c_char, c_void, CString};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
 
-use crate::{InputAction, InputCaps, InputError, InputPlan, MouseButton, PointerDriver, ScreenPx};
-
-const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
-const CURSOR_SETTLE_DELTA_PX: f64 = 6.0;
-
-fn cursor_distance_px(a: ScreenPx, b: ScreenPx) -> f64 {
-    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
-}
-
-fn needs_pointer_reclaim(actual: Option<ScreenPx>, target: ScreenPx) -> bool {
-    actual.is_some_and(|c| cursor_distance_px(c, target) > POINTER_RECLAIM_TOLERANCE_PX)
-}
+use crate::engine::{PlatformBackend, TopmostCheck};
+use crate::{InputCaps, InputError, MouseButton, ScreenPx};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -98,6 +85,8 @@ extern "C" {
     /// adding an entry often binds a different path than the running executable.
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
+    fn AXUIElementCreateSystemWide() -> *const c_void;
+    fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: *const c_void, timeout_in_seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(
         element: *const c_void,
@@ -320,21 +309,16 @@ fn rect_contains(r: &CGRect, pt: ScreenPx) -> bool {
         && pt.y <= r.origin.y + r.size.height - INSET
 }
 
-fn verify_target_visible_topmost(
-    expected_window_id: Option<u64>,
-    pts: &[ScreenPx],
-) -> Result<(), InputError> {
-    let Some(expected_wid) = expected_window_id else {
-        return Ok(());
-    };
+fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> TopmostCheck {
     let opts = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
     if arr.0.is_null() {
-        return Err(InputError::TargetNotForeground);
+        return TopmostCheck::Covered;
     }
     let count = unsafe { CFArrayGetCount(arr.0) };
     let mut matched = vec![false; pts.len()];
     let mut decided = vec![false; pts.len()];
+    let mut target_pid: Option<i32> = None;
 
     for i in 0..count {
         let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
@@ -342,10 +326,6 @@ fn verify_target_visible_topmost(
             continue;
         }
         let layer = unsafe { dict_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
-        // Skip desktop wallpaper/background (`layer < 0`) and system cursor /
-        // screensaver layers (`layer >= 1000`), while keeping floating panels,
-        // modal sheets, popovers, and notifications (`0 <= layer < 1000`) so an
-        // occluding overlay covering the board is not clicked through.
         if !(0..1000).contains(&layer) {
             continue;
         }
@@ -365,6 +345,11 @@ fn verify_target_visible_topmost(
         else {
             continue;
         };
+        if wid == expected_wid && target_pid.is_none() {
+            target_pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
+                .filter(|&n| n > 0)
+                .map(|n| n as i32);
+        }
         for (idx, &pt) in pts.iter().enumerate() {
             if !decided[idx] && rect_contains(&rect, pt) {
                 decided[idx] = true;
@@ -376,10 +361,31 @@ fn verify_target_visible_topmost(
         }
     }
 
-    if matched.iter().all(|&m| m) {
-        Ok(())
-    } else {
-        Err(InputError::TargetNotForeground)
+    if !matched.iter().all(|&m| m) {
+        return TopmostCheck::Covered;
+    }
+    if let Some(tpid) = target_pid {
+        if focused_app_pid() == Some(tpid) {
+            return TopmostCheck::TopmostAndFocused;
+        }
+    }
+    TopmostCheck::TopmostUnfocused
+}
+
+fn focused_app_pid() -> Option<i32> {
+    unsafe {
+        let sys = CfGuard(AXUIElementCreateSystemWide());
+        if sys.0.is_null() {
+            return None;
+        }
+        let _ = AXUIElementSetMessagingTimeout(sys.0, 0.15);
+        let app = ax_copy_attr(sys.0, "AXFocusedApplication")?;
+        let mut pid: i32 = 0;
+        if AXUIElementGetPid(app.0, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
+            Some(pid)
+        } else {
+            None
+        }
     }
 }
 
@@ -496,116 +502,15 @@ fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
     }
 }
 
-/// On macOS multi-Space setups the target window may be on another Space (or occluded
-/// behind XiangqiX). Activate its owning app via Accessibility so macOS switches to
-/// that Space and brings the board to the foreground before mouse input is posted.
-fn bring_target_window_to_front(
-    expected_wid: u64,
-    pts: &[ScreenPx],
-    abort_flag: &AtomicBool,
-) -> bool {
-    let Some((pid, bounds)) = lookup_window_pid_and_bounds(expected_wid) else {
-        return false;
-    };
-    try_raise_ax_window(pid, bounds);
-    let started = Instant::now();
-    let mut retried_raise = false;
-    while started.elapsed() < Duration::from_millis(900) {
-        if abort_flag.load(Ordering::Relaxed) {
-            return false;
-        }
-        if verify_target_visible_topmost(Some(expected_wid), pts).is_ok() {
-            let settle_deadline = Instant::now() + Duration::from_millis(220);
-            while let Some(rem) = settle_deadline.checked_duration_since(Instant::now()) {
-                if abort_flag.load(Ordering::Relaxed) {
-                    return false;
-                }
-                thread::sleep(rem.min(Duration::from_millis(40)));
-            }
-            if abort_flag.load(Ordering::Relaxed) {
-                return false;
-            }
-            if verify_target_visible_topmost(Some(expected_wid), pts).is_ok() {
-                return true;
-            }
-        }
-        if !retried_raise && started.elapsed() >= Duration::from_millis(250) {
-            retried_raise = true;
-            try_raise_ax_window(pid, bounds);
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    false
-}
+pub struct MacBackend;
 
-fn next_step_sleep(
-    scheduled_at: &mut Instant,
-    now: Instant,
-    step_delay: Duration,
-) -> Option<Duration> {
-    *scheduled_at += step_delay;
-    scheduled_at.checked_duration_since(now)
-}
-
-struct EventGuard(*mut c_void);
-
-impl Drop for EventGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0) };
-        }
-    }
-}
-
-pub struct MacPointerDriver {
-    last_pos: Option<ScreenPx>,
-}
-
-impl MacPointerDriver {
+impl MacBackend {
     pub fn new() -> Self {
-        Self { last_pos: None }
-    }
-
-    /// When the user bumped/moved the mouse, wait briefly for hand motion to
-    /// settle before re-claiming the pointer onto `target`. Returns `Ok(true)` if
-    /// drift was detected and settled, `Ok(false)` when already on target.
-    fn wait_for_cursor_settle(
-        &self,
-        target: ScreenPx,
-        abort_flag: &AtomicBool,
-    ) -> Result<bool, InputError> {
-        if !needs_pointer_reclaim(self.cursor(), target) {
-            return Ok(false);
-        }
-        let started = Instant::now();
-        let mut prev = self.cursor();
-        let mut calm_since: Option<Instant> = None;
-        while started.elapsed() < Duration::from_millis(1200) {
-            if abort_flag.load(Ordering::Relaxed) {
-                return Err(InputError::Aborted);
-            }
-            thread::sleep(Duration::from_millis(30));
-            if abort_flag.load(Ordering::Relaxed) {
-                return Err(InputError::Aborted);
-            }
-            let cur = self.cursor();
-            if let (Some(p), Some(c)) = (prev, cur) {
-                if cursor_distance_px(p, c) <= CURSOR_SETTLE_DELTA_PX {
-                    let since = *calm_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= Duration::from_millis(120) {
-                        return Ok(true);
-                    }
-                } else {
-                    calm_since = None;
-                }
-            }
-            prev = cur;
-        }
-        Ok(true)
+        Self
     }
 }
 
-impl Default for MacPointerDriver {
+impl Default for MacBackend {
     fn default() -> Self {
         Self::new()
     }
@@ -658,7 +563,17 @@ pub fn prompt_accessibility_trust() -> bool {
     unsafe { AXIsProcessTrustedWithOptions(opts.0) }
 }
 
-impl PointerDriver for MacPointerDriver {
+struct EventGuard(*mut c_void);
+
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+impl PlatformBackend for MacBackend {
     fn capabilities(&self) -> InputCaps {
         let granted = check_permission();
         InputCaps {
@@ -670,9 +585,6 @@ impl PointerDriver for MacPointerDriver {
             note: if granted {
                 "macOS 前台指针已就绪".to_string()
             } else if cfg!(debug_assertions) {
-                // Unsigned dev binaries are matched by their exact executable
-                // path, so show it verbatim — adding a same-named app or a
-                // stale path silently leaves AXIsProcessTrusted() false.
                 let path = std::env::current_exe()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| "<unknown>".to_string());
@@ -694,161 +606,35 @@ impl PointerDriver for MacPointerDriver {
         }
     }
 
-    fn execute(
-        &mut self,
-        plan: &InputPlan,
-        expected_window_id: Option<u64>,
-        abort_flag: &AtomicBool,
-    ) -> Result<(), InputError> {
-        if !check_permission() {
-            return Err(InputError::PermissionDenied(
-                "macOS 需要授予「辅助功能」权限才可执行自动走棋".into(),
-            ));
-        }
-        if verify_target_visible_topmost(expected_window_id, &[plan.target_from, plan.target_to])
-            .is_err()
-        {
-            if let Some(wid) = expected_window_id {
-                if !bring_target_window_to_front(
-                    wid,
-                    &[plan.target_from, plan.target_to],
-                    abort_flag,
-                ) {
-                    if abort_flag.load(Ordering::Relaxed) {
-                        return Err(InputError::Aborted);
-                    }
-                    return Err(InputError::TargetNotForeground);
-                }
-            } else {
-                return Err(InputError::TargetNotForeground);
-            }
-        }
-        let mut expected_cursor: Option<ScreenPx> = None;
-        let mut pressed: Option<MouseButton> = None;
-        let mut scheduled_at = Instant::now();
+    fn check_topmost(&self, window_id: u64, points: &[ScreenPx]) -> TopmostCheck {
+        verify_target_visible_topmost(window_id, points)
+    }
 
-        let res = (|| -> Result<(), InputError> {
-            for action in &plan.actions {
-                if abort_flag.load(Ordering::Relaxed) {
-                    return Err(InputError::Aborted);
-                }
-                match *action {
-                    InputAction::MoveTo {
-                        pos,
-                        step_delay_ms,
-                        dragging,
-                    } => {
-                        let ev_type = if dragging {
-                            K_CG_EVENT_LEFT_MOUSE_DRAGGED
-                        } else {
-                            K_CG_EVENT_MOUSE_MOVED
-                        };
-                        post_mouse(ev_type, pos, K_CG_MOUSE_BUTTON_LEFT)?;
-                        self.last_pos = Some(pos);
-                        expected_cursor = Some(pos);
-                        if let Some(rem) = next_step_sleep(
-                            &mut scheduled_at,
-                            Instant::now(),
-                            Duration::from_millis(step_delay_ms as u64),
-                        ) {
-                            thread::sleep(rem);
-                        }
-                    }
-                    InputAction::MouseDown(btn) => {
-                        let pos = expected_cursor
-                            .or(self.last_pos)
-                            .unwrap_or(plan.target_from);
-                        let drifted = self.wait_for_cursor_settle(pos, abort_flag)?;
-                        if verify_target_visible_topmost(expected_window_id, &[pos]).is_err() {
-                            if let Some(wid) = expected_window_id {
-                                if !bring_target_window_to_front(wid, &[pos], abort_flag) {
-                                    if abort_flag.load(Ordering::Relaxed) {
-                                        return Err(InputError::Aborted);
-                                    }
-                                    return Err(InputError::TargetNotForeground);
-                                }
-                            } else {
-                                return Err(InputError::TargetNotForeground);
-                            }
-                        }
-                        if drifted || needs_pointer_reclaim(self.cursor(), pos) {
-                            post_mouse(K_CG_EVENT_MOUSE_MOVED, pos, K_CG_MOUSE_BUTTON_LEFT)?;
-                            thread::sleep(Duration::from_millis(12));
-                        }
-                        let (ty, b) = match btn {
-                            MouseButton::Left => {
-                                (K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_LEFT)
-                            }
-                            MouseButton::Right => {
-                                (K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_RIGHT)
-                            }
-                        };
-                        post_mouse(ty, pos, b)?;
-                        pressed = Some(btn);
-                        scheduled_at = Instant::now();
-                    }
-                    InputAction::MouseUp(btn) => {
-                        let pos = expected_cursor.or(self.last_pos).unwrap_or(plan.target_to);
-                        if pressed.is_some()
-                            && verify_target_visible_topmost(expected_window_id, &[pos]).is_err()
-                        {
-                            return Err(InputError::TargetNotForeground);
-                        }
-                        if needs_pointer_reclaim(self.cursor(), pos) {
-                            let ev_type = if pressed == Some(MouseButton::Left) {
-                                K_CG_EVENT_LEFT_MOUSE_DRAGGED
-                            } else {
-                                K_CG_EVENT_MOUSE_MOVED
-                            };
-                            post_mouse(ev_type, pos, K_CG_MOUSE_BUTTON_LEFT)?;
-                            thread::sleep(Duration::from_millis(10));
-                            if abort_flag.load(Ordering::Relaxed) {
-                                return Err(InputError::Aborted);
-                            }
-                        }
-                        if pressed.is_some()
-                            && verify_target_visible_topmost(expected_window_id, &[pos]).is_err()
-                        {
-                            return Err(InputError::TargetNotForeground);
-                        }
-                        let (ty, b) = match btn {
-                            MouseButton::Left => (K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT),
-                            MouseButton::Right => {
-                                (K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_MOUSE_BUTTON_RIGHT)
-                            }
-                        };
-                        post_mouse(ty, pos, b)?;
-                        if pressed == Some(btn) {
-                            pressed = None;
-                        }
-                        scheduled_at = Instant::now();
-                    }
-                    InputAction::WaitMs(ms) => {
-                        let wait_deadline = Instant::now() + Duration::from_millis(ms as u64);
-                        while let Some(rem) = wait_deadline.checked_duration_since(Instant::now()) {
-                            if abort_flag.load(Ordering::Relaxed) {
-                                return Err(InputError::Aborted);
-                            }
-                            thread::sleep(rem.min(Duration::from_millis(25)));
-                        }
-                        scheduled_at = Instant::now();
-                    }
-                }
-            }
-            Ok(())
-        })();
+    fn activate_window(&mut self, window_id: u64) -> Result<(), InputError> {
+        let Some((pid, bounds)) = lookup_window_pid_and_bounds(window_id) else {
+            return Err(InputError::TargetNotForeground);
+        };
+        try_raise_ax_window(pid, bounds);
+        Ok(())
+    }
 
-        if res.is_err() {
-            if let Some(btn) = pressed.take() {
-                let pos = expected_cursor.or(self.last_pos).unwrap_or(plan.target_to);
-                let (ty, b) = match btn {
-                    MouseButton::Left => (K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT),
-                    MouseButton::Right => (K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_MOUSE_BUTTON_RIGHT),
-                };
-                let _ = post_mouse(ty, pos, b);
-            }
-        }
-        res
+    fn move_pointer(&mut self, pos: ScreenPx, dragging: bool) -> Result<(), InputError> {
+        let ev_type = if dragging {
+            K_CG_EVENT_LEFT_MOUSE_DRAGGED
+        } else {
+            K_CG_EVENT_MOUSE_MOVED
+        };
+        post_mouse(ev_type, pos, K_CG_MOUSE_BUTTON_LEFT)
+    }
+
+    fn button(&mut self, pos: ScreenPx, btn: MouseButton, down: bool) -> Result<(), InputError> {
+        let (ty, b) = match (btn, down) {
+            (MouseButton::Left, true) => (K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_LEFT),
+            (MouseButton::Left, false) => (K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT),
+            (MouseButton::Right, true) => (K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_RIGHT),
+            (MouseButton::Right, false) => (K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_MOUSE_BUTTON_RIGHT),
+        };
+        post_mouse(ty, pos, b)
     }
 }
 
@@ -882,45 +668,5 @@ mod tests {
             "NSProcessInfo.beginActivityWithOptions should return a valid token"
         );
         drop(guard);
-    }
-
-    #[test]
-    fn next_step_sleep_catches_up_after_overshoot() {
-        let t0 = Instant::now();
-        let mut scheduled = t0;
-        let step = Duration::from_millis(12);
-
-        // Simulate an OS sleep stall that jumps wall-clock time to t0 + 200ms.
-        let now_after_stall = t0 + Duration::from_millis(200);
-
-        // First 16 steps (16 * 12ms = 192ms <= 200ms) must return None to catch up.
-        for _ in 0..16 {
-            assert_eq!(next_step_sleep(&mut scheduled, now_after_stall, step), None);
-        }
-
-        // Step 17 puts schedule at t0 + 204ms -> 4ms positive sleep remains.
-        assert_eq!(
-            next_step_sleep(&mut scheduled, now_after_stall, step),
-            Some(Duration::from_millis(4))
-        );
-        // Step 18 at t0 + 204ms resumes full 12ms cadence.
-        assert_eq!(
-            next_step_sleep(&mut scheduled, t0 + Duration::from_millis(204), step),
-            Some(Duration::from_millis(12))
-        );
-    }
-
-    #[test]
-    fn needs_pointer_reclaim_detects_drift_above_threshold() {
-        let target = ScreenPx { x: 400.0, y: 300.0 };
-        assert!(!needs_pointer_reclaim(None, target));
-        assert!(!needs_pointer_reclaim(
-            Some(ScreenPx { x: 402.0, y: 302.0 }),
-            target
-        ));
-        assert!(needs_pointer_reclaim(
-            Some(ScreenPx { x: 410.0, y: 300.0 }),
-            target
-        ));
     }
 }

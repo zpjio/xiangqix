@@ -1,10 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
+use crate::engine::{PlatformBackend, TopmostCheck};
+use crate::{InputCaps, InputError, MouseButton, ScreenPx};
 
-use crate::{InputAction, InputCaps, InputError, InputPlan, MouseButton, PointerDriver, ScreenPx};
-
-const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
 const INPUT_MOUSE: u32 = 0;
 const MOUSEEVENTF_MOVE: u32 = 0x0001;
 const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
@@ -18,6 +14,10 @@ const SM_XVIRTUALSCREEN: i32 = 76;
 const SM_YVIRTUALSCREEN: i32 = 77;
 const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
+
+const GA_ROOT: u32 = 2;
+const SW_RESTORE: i32 = 9;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -56,29 +56,85 @@ extern "system" {
     fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
     fn GetCursorPos(lp_point: *mut POINT) -> i32;
     fn GetForegroundWindow() -> isize;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn BringWindowToTop(hwnd: isize) -> i32;
+    fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+    fn IsIconic(hwnd: isize) -> i32;
+    fn IsWindow(hwnd: isize) -> i32;
     fn GetSystemMetrics(n_index: i32) -> i32;
+    fn WindowFromPoint(point: POINT) -> isize;
+    fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
+    fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLastError() -> u32;
+    fn GetCurrentThreadId() -> u32;
+    fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
 }
 
-pub struct WinPointerDriver;
+struct DpiAwarenessGuard {
+    prev: isize,
+    setter: Option<unsafe extern "system" fn(isize) -> isize>,
+}
 
-impl WinPointerDriver {
+impl DpiAwarenessGuard {
+    fn enter_per_monitor_v2() -> Self {
+        let mut user32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        let hmod = unsafe { GetModuleHandleW(user32_w.as_mut_ptr()) };
+        if hmod == 0 {
+            return Self {
+                prev: 0,
+                setter: None,
+            };
+        }
+        let proc = unsafe { GetProcAddress(hmod, b"SetThreadDpiAwarenessContext\0".as_ptr()) };
+        if proc == 0 {
+            return Self {
+                prev: 0,
+                setter: None,
+            };
+        }
+        let setter: unsafe extern "system" fn(isize) -> isize =
+            unsafe { std::mem::transmute(proc) };
+        let prev = unsafe { setter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self {
+            prev,
+            setter: Some(setter),
+        }
+    }
+}
+
+impl Drop for DpiAwarenessGuard {
+    fn drop(&mut self) {
+        if let (Some(setter), prev) = (self.setter, self.prev) {
+            if prev != 0 {
+                unsafe {
+                    let _ = setter(prev);
+                }
+            }
+        }
+    }
+}
+
+pub struct WinBackend;
+
+impl WinBackend {
     pub fn new() -> Self {
         Self
     }
 }
 
-impl Default for WinPointerDriver {
+impl Default for WinBackend {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PointerDriver for WinPointerDriver {
+impl PlatformBackend for WinBackend {
     fn capabilities(&self) -> InputCaps {
         InputCaps {
             foreground: true,
@@ -92,6 +148,7 @@ impl PointerDriver for WinPointerDriver {
     }
 
     fn cursor(&self) -> Option<ScreenPx> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let mut pt = POINT { x: 0, y: 0 };
         let ok = unsafe { GetCursorPos(&mut pt) };
         if ok != 0 {
@@ -104,116 +161,118 @@ impl PointerDriver for WinPointerDriver {
         }
     }
 
-    fn execute(
-        &mut self,
-        plan: &InputPlan,
-        expected_window_id: Option<u64>,
-        abort_flag: &AtomicBool,
-    ) -> Result<(), InputError> {
-        check_foreground_window(expected_window_id)?;
-        let mut expected_cursor: Option<ScreenPx> = None;
-        let mut pressed: Option<MouseButton> = None;
+    fn check_topmost(&self, window_id: u64, points: &[ScreenPx]) -> TopmostCheck {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
+        let hwnd = window_id as isize;
+        if unsafe { IsWindow(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+            return TopmostCheck::Covered;
+        }
+        let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let mut target_pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut target_pid) };
 
-        let res = (|| -> Result<(), InputError> {
-            for action in &plan.actions {
-                if abort_flag.load(Ordering::Relaxed) {
-                    return Err(InputError::Aborted);
-                }
-                check_foreground_window(expected_window_id)?;
-                match *action {
-                    InputAction::MoveTo {
-                        pos,
-                        step_delay_ms,
-                        dragging: _,
-                    } => {
-                        send_move(pos)?;
-                        expected_cursor = Some(pos);
-                        thread::sleep(Duration::from_millis(step_delay_ms as u64));
-                    }
-                    InputAction::MouseDown(btn) => {
-                        if let Some(target) = expected_cursor {
-                            if self.cursor().is_some_and(|c| {
-                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
-                                    > POINTER_RECLAIM_TOLERANCE_PX
-                            }) {
-                                send_move(target)?;
-                                thread::sleep(Duration::from_millis(10));
-                                if abort_flag.load(Ordering::Relaxed) {
-                                    return Err(InputError::Aborted);
-                                }
-                                check_foreground_window(expected_window_id)?;
-                            }
-                        }
-                        let flag = match btn {
-                            MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
-                            MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
-                        };
-                        send_flags(0, 0, flag)?;
-                        pressed = Some(btn);
-                    }
-                    InputAction::MouseUp(btn) => {
-                        if let Some(target) = expected_cursor {
-                            if self.cursor().is_some_and(|c| {
-                                ((c.x - target.x).powi(2) + (c.y - target.y).powi(2)).sqrt()
-                                    > POINTER_RECLAIM_TOLERANCE_PX
-                            }) {
-                                send_move(target)?;
-                                thread::sleep(Duration::from_millis(10));
-                                if abort_flag.load(Ordering::Relaxed) {
-                                    return Err(InputError::Aborted);
-                                }
-                                check_foreground_window(expected_window_id)?;
-                            }
-                        }
-                        let flag = match btn {
-                            MouseButton::Left => MOUSEEVENTF_LEFTUP,
-                            MouseButton::Right => MOUSEEVENTF_RIGHTUP,
-                        };
-                        send_flags(0, 0, flag)?;
-                        if pressed == Some(btn) {
-                            pressed = None;
-                        }
-                    }
-                    InputAction::WaitMs(ms) => {
-                        let deadline = std::time::Instant::now() + Duration::from_millis(ms as u64);
-                        while let Some(rem) =
-                            deadline.checked_duration_since(std::time::Instant::now())
-                        {
-                            if abort_flag.load(Ordering::Relaxed) {
-                                return Err(InputError::Aborted);
-                            }
-                            thread::sleep(rem.min(Duration::from_millis(25)));
-                        }
-                    }
-                }
+        for pt in points {
+            let hit = unsafe {
+                WindowFromPoint(POINT {
+                    x: pt.x.round() as i32,
+                    y: pt.y.round() as i32,
+                })
+            };
+            if hit == 0 {
+                return TopmostCheck::Covered;
             }
-            Ok(())
-        })();
-
-        if res.is_err() {
-            if let Some(btn) = pressed.take() {
-                let up_flag = match btn {
-                    MouseButton::Left => MOUSEEVENTF_LEFTUP,
-                    MouseButton::Right => MOUSEEVENTF_RIGHTUP,
-                };
-                let _ = send_flags(0, 0, up_flag);
+            let hit_root = unsafe { GetAncestor(hit, GA_ROOT) };
+            let mut hit_pid: u32 = 0;
+            unsafe { GetWindowThreadProcessId(hit, &mut hit_pid) };
+            let same_window = hit == hwnd
+                || hit_root == hwnd
+                || (target_root != 0 && hit_root == target_root)
+                || (target_pid != 0 && hit_pid == target_pid);
+            if !same_window {
+                return TopmostCheck::Covered;
             }
         }
-        res
-    }
-}
 
-fn check_foreground_window(expected_window_id: Option<u64>) -> Result<(), InputError> {
-    if let Some(hwnd) = expected_window_id {
         let fg = unsafe { GetForegroundWindow() };
-        if fg as u64 != hwnd {
+        let fg_root = if fg != 0 {
+            unsafe { GetAncestor(fg, GA_ROOT) }
+        } else {
+            0
+        };
+        let mut fg_pid: u32 = 0;
+        if fg != 0 {
+            unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+        }
+        if fg == hwnd
+            || (target_root != 0 && fg_root == target_root)
+            || (target_pid != 0 && fg_pid == target_pid)
+        {
+            TopmostCheck::TopmostAndFocused
+        } else {
+            TopmostCheck::TopmostUnfocused
+        }
+    }
+
+    fn activate_window(&mut self, window_id: u64) -> Result<(), InputError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
+        let hwnd = window_id as isize;
+        if unsafe { IsWindow(hwnd) } == 0 {
             return Err(InputError::TargetNotForeground);
         }
+        if unsafe { IsIconic(hwnd) } != 0 {
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        }
+        unsafe {
+            let _ = BringWindowToTop(hwnd);
+            if SetForegroundWindow(hwnd) == 0 {
+                // Attach thread input briefly to bypass Windows foreground lock when invoked from
+                // a newly unfocused desktop click.
+                let fg = GetForegroundWindow();
+                if fg != 0 && fg != hwnd {
+                    let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                    let cur_tid = GetCurrentThreadId();
+                    if fg_tid != 0
+                        && fg_tid != cur_tid
+                        && AttachThreadInput(cur_tid, fg_tid, 1) != 0
+                    {
+                        let _ = BringWindowToTop(hwnd);
+                        let _ = SetForegroundWindow(hwnd);
+                        let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn move_pointer(&mut self, pos: ScreenPx, _dragging: bool) -> Result<(), InputError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
+        let (nx, ny) = normalize_virtual_screen(pos);
+        send_flags(
+            nx,
+            ny,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        )
+    }
+
+    fn button(&mut self, pos: ScreenPx, btn: MouseButton, down: bool) -> Result<(), InputError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
+        let (nx, ny) = normalize_virtual_screen(pos);
+        let btn_flag = match (btn, down) {
+            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+        };
+        send_flags(
+            nx,
+            ny,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | btn_flag,
+        )
+    }
 }
 
-fn send_move(pos: ScreenPx) -> Result<(), InputError> {
+fn normalize_virtual_screen(pos: ScreenPx) -> (i32, i32) {
     let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) } as f64;
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) } as f64;
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1) as f64;
@@ -224,11 +283,7 @@ fn send_move(pos: ScreenPx) -> Result<(), InputError> {
     let ny = (((pos.y - vy) * 65535.0) / (vh - 1.0).max(1.0))
         .round()
         .clamp(0.0, 65535.0) as i32;
-    send_flags(
-        nx,
-        ny,
-        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-    )
+    (nx, ny)
 }
 
 fn send_flags(dx: i32, dy: i32, dw_flags: u32) -> Result<(), InputError> {

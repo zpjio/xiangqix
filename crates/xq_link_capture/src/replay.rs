@@ -4,7 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use xq_link_vision::RgbaFrame;
 
-use crate::{CaptureError, CapturedFrame, FrameSource, ScreenRect, SourceInfo, SourceKind};
+use crate::{
+    screen_map_for_rect, CaptureError, CaptureHealth, CapturedFrame, FrameSource, ScreenRect,
+    SourceInfo, SourceKind,
+};
 
 pub struct ReplaySource {
     paths: Vec<PathBuf>,
@@ -81,14 +84,18 @@ impl FrameSource for ReplaySource {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        let screen_rect = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: frame.width as f64,
+            height: frame.height as f64,
+        };
+        let input_map = screen_map_for_rect(screen_rect, frame.width, frame.height);
         Ok(CapturedFrame {
-            screen_rect: ScreenRect {
-                x: 0.0,
-                y: 0.0,
-                width: frame.width as f64,
-                height: frame.height as f64,
-            },
+            screen_rect,
             dpi_scale: 1.0,
+            input_map,
+            health: CaptureHealth::Healthy,
             ts_ms,
             frame,
         })

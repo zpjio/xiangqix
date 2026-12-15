@@ -73,6 +73,46 @@ export interface LinkConfig {
   advanced: AdvancedLinkConfig;
 }
 
+export type RecognitionStage =
+  | 'capture_error'
+  | 'grid_not_found'
+  | 'learning_skin'
+  | 'piece_uncertain'
+  | 'rule_invalid'
+  | 'ready';
+
+export interface ProblemSquareDto {
+  square: string;
+  top1: string;
+  top2?: string | null;
+  confPct: number;
+  reason: string;
+}
+
+export interface RecognitionDiagnosisDto {
+  stage: RecognitionStage;
+  stageMessage: string;
+  rawFen: string | null;
+  redCount: number;
+  blackCount: number;
+  problemSquares: ProblemSquareDto[];
+  captureSuspended?: boolean;
+}
+
+export interface SquareCorrectionDto {
+  square: string;
+  piece: string | null;
+}
+
+export interface CorrectPreviewSquaresArgs {
+  spec?: SourceSpecDto | null;
+  profileId?: string | null;
+  orientation: Orientation;
+  corrections: SquareCorrectionDto[];
+  geometryOverride?: BoardGeometryDto | null;
+  preferredStm?: string | null;
+}
+
 export interface BoardGeometryDto {
   h_img_from_board: number[][];
   cell_pitch_x: number;
@@ -273,6 +313,7 @@ export type LinkEventDto =
       orientation?: Orientation | null;
       recognized_fen?: string | null;
       recognized_piece_count?: number | null;
+      diagnosis?: RecognitionDiagnosisDto | null;
     }
   | {
       type: 'preview';
@@ -321,6 +362,7 @@ export interface LinkUiState {
     orientation?: Orientation | null;
     recognizedFen?: string | null;
     recognizedPieceCount?: number | null;
+    diagnosis?: RecognitionDiagnosisDto | null;
   } | null;
   unreadCount: number;
 }
@@ -328,6 +370,7 @@ export interface LinkUiState {
 export interface VisionResyncResultDto {
   fen: string;
   orientation: Orientation;
+  diagnosis?: RecognitionDiagnosisDto | null;
 }
 
 export interface TargetPreviewDto {
@@ -342,4 +385,5 @@ export interface TargetPreviewDto {
   recognizedPieceCount: number | null;
   hasTemplates: boolean;
   hasDetector: boolean;
+  diagnosis?: RecognitionDiagnosisDto | null;
 }

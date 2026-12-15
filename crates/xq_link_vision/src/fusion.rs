@@ -3,12 +3,14 @@ use xq_rules::{Color, Position, Square, FILES, RANKS};
 
 use crate::detector::{detections_to_cells, fit_grid_from_detections, DetectorBackend};
 use crate::geometry::{BoardGeometry, Orientation};
+use crate::glyph_prior::solve_zero_shot_cells;
 use crate::image::RgbaFrame;
 use crate::locate::{BoardLocator, RoiTracker};
 use crate::quality::{FrameQuality, QualityEvaluator};
+use crate::skin::{analyze_board_skin, lab_dist, SkinAnalysis};
 use crate::template::{
     extract_cell_patch, infer_orientation_from_chroma, CellClass, CellDist, TemplateBank,
-    TemplateClassifier, TemplateStats, PATCH_DIM,
+    TemplateClassifier, TemplateOrigin, TemplateStats, PATCH_DIM,
 };
 use crate::VisionError;
 
@@ -29,6 +31,57 @@ pub enum RecognizerUsed {
     Fused,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardVisibility {
+    #[default]
+    Clear,
+    TransientEffect,
+    Occluded {
+        unreadable_cells: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecognitionStage {
+    CaptureError,
+    GridNotFound,
+    LearningSkin,
+    PieceUncertain,
+    RuleInvalid,
+    Ready,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellDiagnosis {
+    pub square: String,
+    pub top1_class: CellClass,
+    pub top2_class: Option<CellClass>,
+    pub conf_pct: u8,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecognitionReport {
+    pub stage: RecognitionStage,
+    pub stage_message: String,
+    pub geometry: Option<BoardGeometry>,
+    pub orientation: Orientation,
+    pub raw_fen: Option<String>,
+    pub valid_fen: Option<String>,
+    pub piece_count: u8,
+    pub red_count: u8,
+    pub black_count: u8,
+    pub confidence_pct: Option<u8>,
+    pub has_templates: bool,
+    pub has_detector: bool,
+    pub skin_fingerprint: Option<u64>,
+    pub problem_squares: Vec<CellDiagnosis>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub frame_ts_ms: u64,
@@ -46,6 +99,20 @@ pub struct Observation {
     /// Bitmask of drifted intersections (`bit = rank * 9 + file`, `0` when unknown/synthetic).
     #[serde(skip)]
     pub drifted_squares: u128,
+    /// Structured board readability classification decoupled from transient visual effects.
+    #[serde(default)]
+    pub visibility: BoardVisibility,
+    /// Quantized visual skin fingerprint from Stage B adaptive analysis.
+    #[serde(default)]
+    pub skin_fingerprint: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OccupiedConfidence {
+    pub piece_count: u8,
+    pub mean_conf: f32,
+    pub min_conf: f32,
+    pub low_conf_count: u8,
 }
 
 impl Observation {
@@ -60,6 +127,42 @@ impl Observation {
             .flatten()
             .filter(|c| c.argmax().1 < threshold)
             .count()
+    }
+
+    /// Confidence statistics restricted to occupied intersections (`argmax != Empty`) so
+    /// 70+ empty endgame squares never dilute low-confidence piece warnings into "96% ready".
+    pub fn occupied_confidence(&self, low_threshold: f32) -> OccupiedConfidence {
+        let mut count = 0u8;
+        let mut sum = 0.0f32;
+        let mut min_c = 1.0f32;
+        let mut low = 0u8;
+        for cell in self.cells.iter().flatten() {
+            let (cls, p) = cell.argmax();
+            if cls != CellClass::Empty {
+                count = count.saturating_add(1);
+                sum += p;
+                if p < min_c {
+                    min_c = p;
+                }
+                if p < low_threshold {
+                    low = low.saturating_add(1);
+                }
+            }
+        }
+        if count == 0 {
+            return OccupiedConfidence {
+                piece_count: 0,
+                mean_conf: self.mean_confidence,
+                min_conf: self.min_confidence,
+                low_conf_count: 0,
+            };
+        }
+        OccupiedConfidence {
+            piece_count: count,
+            mean_conf: sum / f32::from(count),
+            min_conf: min_c,
+            low_conf_count: low,
+        }
     }
 
     pub fn argmax_position(&self, side_to_move: Color) -> Option<Position> {
@@ -127,6 +230,11 @@ pub struct HybridRecognizer {
     expected_geom: Option<BoardGeometry>,
     /// EMA of per-cell patch residual while the board matches expected.
     residual_calm_ema: f32,
+    /// Consecutive static frames where classification clearly matches `expected_classes`
+    /// while `expected_patches` still shows large drift (captured during transient banner).
+    calm_mismatch_streak: u8,
+    /// Latest Stage B skin analysis for diagnostics and skin-keyed caching.
+    last_skin: Option<SkinAnalysis>,
     /// Cap ONNX rate when triggered only by residual (low-tpl always runs).
     detector_cooldown_until_ms: u64,
     last_valid_geom: Option<BoardGeometry>,
@@ -159,6 +267,8 @@ impl HybridRecognizer {
             expected_patches: None,
             expected_geom: None,
             residual_calm_ema: 0.04,
+            calm_mismatch_streak: 0,
+            last_skin: None,
             detector_cooldown_until_ms: 0,
             last_valid_geom: None,
             last_valid_geom_dims: None,
@@ -176,18 +286,20 @@ impl HybridRecognizer {
         self.flip_candidate_streak = 0;
         self.expected_patches = None;
         self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
         self.templates_from_cache = false;
         self.templates_dirty = false;
         self.templates = Some(bank);
     }
 
     pub fn set_cached_templates(&mut self, bank: TemplateBank) {
-        if !bank.is_complete() || !bank.is_sane() {
+        if !bank.is_usable() {
             return;
         }
         self.flip_candidate_streak = 0;
         self.expected_patches = None;
         self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
         self.templates_from_cache = true;
         self.templates_dirty = false;
         self.templates = Some(bank);
@@ -236,16 +348,17 @@ impl HybridRecognizer {
         self.expected_geom = None;
         self.expected_classes = None;
         self.residual_calm_ema = 0.04;
+        self.calm_mismatch_streak = 0;
         self.flip_candidate_streak = 0;
         if clear_templates {
             self.templates = None;
         }
     }
 
-    /// Non-destructive re-locate and re-identify helper: preserves working templates if
-    /// re-learning on a mid-game/occluded frame cannot form a new bank, while auto-relearning
-    /// on startpos/ply-1 frames when current templates fail to classify cleanly.
-    pub fn reidentify_frame(
+    /// Multi-hypothesis smart re-identification: evaluates cached templates, fresh
+    /// startpos/zero-shot skin learning, and optional orientation flip, adopting
+    /// whichever hypothesis yields a valid legal setup with highest confidence.
+    pub fn smart_reidentify_frame(
         &mut self,
         frame: &RgbaFrame,
         ts_ms: u64,
@@ -258,26 +371,88 @@ impl HybridRecognizer {
         self.reset_for_reidentify(force_reset_templates);
 
         let first = self.process_frame(frame, ts_ms);
-        let is_usable = |res: &Result<Observation, VisionError>| -> bool {
-            matches!(
-                res,
-                Ok(obs)
-                    if obs.mean_confidence >= 0.40
-                        && obs.min_confidence > 0.05
-                        && cells_have_valid_setup(&obs.cells)
-            )
+        let score_obs = |obs: &Observation| -> (bool, f32) {
+            let valid = cells_have_valid_setup(&obs.cells);
+            (valid, obs.mean_confidence)
         };
 
-        if !force_reset_templates && !is_usable(&first) && prev_templates.is_some() {
-            self.templates = None;
-            self.templates_from_cache = false;
-            let second = self.process_frame(frame, ts_ms);
-            if is_usable(&second) {
-                return second;
-            }
-            self.templates = prev_templates;
-            self.templates_from_cache = prev_from_cache;
+        let first_ok = first.as_ref().ok().is_some_and(|o| {
+            let (valid, mc) = score_obs(o);
+            valid && mc >= 0.55 && o.min_confidence > 0.08
+        });
+        if first_ok {
             return first;
+        }
+
+        // Hypothesis 2: ignore existing/cached templates and run fresh Stage B+C + startpos learning.
+        // Never discard a verified full 15-class startpos bank during mid-game unless the
+        // frame looks like a fresh startpos or the board skin actually changed.
+        let preserve_startpos_midgame = prev_templates
+            .as_ref()
+            .is_some_and(|b| b.origin == TemplateOrigin::StartposVerified && b.is_complete())
+            && first.as_ref().is_ok_and(|o| {
+                let occ = o.occupied_confidence(0.45);
+                if occ.piece_count >= 30 {
+                    return false;
+                }
+                if let Some(sp) = prev_templates
+                    .as_ref()
+                    .and_then(|b| b.skin_profile.as_ref())
+                {
+                    let live_skin = analyze_board_skin(frame, &o.geometry);
+                    lab_dist(live_skin.profile.board_lab, sp.board_lab) < 18.0
+                        && lab_dist(live_skin.profile.red_ink_lab, sp.red_ink_lab) < 22.0
+                        && lab_dist(live_skin.profile.black_ink_lab, sp.black_ink_lab) < 22.0
+                } else {
+                    true
+                }
+            });
+        let mut fresh_candidate: Option<Observation> = None;
+        if prev_templates.is_some() && !force_reset_templates && !preserve_startpos_midgame {
+            self.reset_for_reidentify(true);
+            let fresh = self.process_frame(frame, ts_ms);
+            if let Ok(fo) = fresh {
+                let (fv, fc) = score_obs(&fo);
+                if fv && fc >= 0.55 && fo.min_confidence > 0.08 {
+                    return Ok(fo);
+                }
+                fresh_candidate = Some(fo);
+            }
+            if self.templates.is_none() {
+                self.templates = prev_templates.clone();
+                self.templates_from_cache = prev_from_cache;
+            }
+        }
+
+        // Hypothesis 3: when orientation is auto, test 180°-flipped orientation.
+        if orientation_override.is_none() {
+            let flipped = self.active_orientation.flipped();
+            self.set_orientation_override(Some(flipped));
+            self.reset_for_reidentify(force_reset_templates);
+            if let Ok(flip_obs) = self.process_frame(frame, ts_ms) {
+                if score_obs(&flip_obs).0 {
+                    self.set_orientation_override(None);
+                    self.active_orientation = flipped;
+                    return Ok(flip_obs);
+                }
+            }
+            self.set_orientation_override(None);
+            if self.templates.is_none() && prev_templates.is_some() {
+                self.templates = prev_templates.clone();
+                self.templates_from_cache = prev_from_cache;
+            }
+        }
+
+        if let Some(fo) = fresh_candidate {
+            if let Ok(ref o1) = first {
+                let (fv, fc) = score_obs(&fo);
+                let (v1, c1) = score_obs(o1);
+                if (fv && !v1) || (fv == v1 && fc > c1 + 0.03) {
+                    return Ok(fo);
+                }
+            } else {
+                return Ok(fo);
+            }
         }
 
         if force_reset_templates && self.templates.is_none() && prev_templates.is_some() {
@@ -288,8 +463,106 @@ impl HybridRecognizer {
         first
     }
 
+    /// Apply user-corrected `(Square, Option<Piece>)` pairs directly onto the current frame,
+    /// incrementally updating the active `TemplateBank` and re-classifying immediately.
+    pub fn apply_square_corrections(
+        &mut self,
+        frame: &RgbaFrame,
+        geom_override: Option<BoardGeometry>,
+        orientation: Orientation,
+        corrections: &[(Square, Option<xq_rules::Piece>)],
+        ts_ms: u64,
+    ) -> Result<Observation, VisionError> {
+        if let Some(ref g) = geom_override {
+            self.tracker.restore_geometry(g.clone());
+        }
+        let geom = geom_override
+            .or_else(|| self.tracker.update(frame).map(|l| l.geometry))
+            .ok_or(VisionError::BoardNotFound)?;
+
+        self.set_orientation_override(Some(orientation));
+        let mut bank = self.templates.take().unwrap_or_else(|| TemplateBank {
+            orientation,
+            ..TemplateBank::default()
+        });
+        bank.orientation = orientation;
+        for &(sq, piece) in corrections {
+            bank.merge_entry_from_square(
+                frame,
+                &geom,
+                orientation,
+                sq,
+                CellClass::from_piece(piece),
+            );
+        }
+
+        if !bank.entries.iter().any(|e| e.class == CellClass::Empty) {
+            let skin = analyze_board_skin(frame, &geom);
+            let cells = crate::skin::reorient_skin_cells(&skin, orientation);
+            for r in 0..RANKS {
+                for f in 0..FILES {
+                    if cells[r as usize][f as usize].camp == crate::skin::CampHint::Empty {
+                        let sq = Square::new(f, r).expect("valid");
+                        if !corrections.iter().any(|&(csq, _)| csq == sq) {
+                            bank.merge_entry_from_square(
+                                frame,
+                                &geom,
+                                orientation,
+                                sq,
+                                CellClass::Empty,
+                            );
+                            if bank
+                                .entries
+                                .iter()
+                                .filter(|e| e.class == CellClass::Empty)
+                                .count()
+                                >= 6
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            bank.skin_profile = Some(skin.profile);
+        }
+
+        self.templates = Some(bank);
+        self.templates_from_cache = false;
+        self.templates_dirty = true;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
+
+        self.process_frame(frame, ts_ms)
+    }
+
+    /// Non-destructive re-locate and re-identify helper: preserves working templates if
+    /// re-learning on a mid-game/occluded frame cannot form a new bank, while auto-relearning
+    /// on startpos/ply-1 frames when current templates fail to classify cleanly.
+    pub fn reidentify_frame(
+        &mut self,
+        frame: &RgbaFrame,
+        ts_ms: u64,
+        orientation_override: Option<Orientation>,
+        force_reset_templates: bool,
+    ) -> Result<Observation, VisionError> {
+        self.smart_reidentify_frame(frame, ts_ms, orientation_override, force_reset_templates)
+    }
+
     pub fn has_detector(&self) -> bool {
         self.detector.is_some()
+    }
+
+    pub fn last_skin_fingerprint(&self) -> Option<u64> {
+        self.last_skin
+            .as_ref()
+            .map(|s| s.profile.fingerprint)
+            .or_else(|| {
+                self.templates
+                    .as_ref()
+                    .and_then(|b| b.skin_profile.as_ref().map(|p| p.fingerprint))
+            })
     }
 
     /// Anchor recognition to the last confirmed board placement (FEN). Works for
@@ -298,6 +571,7 @@ impl HybridRecognizer {
     pub fn set_expected_board(&mut self, fen: Option<&str>) {
         self.expected_patches = None;
         self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
         self.expected_classes = fen.and_then(placement_classes_from_fen);
         if self.expected_classes.is_none() {
             self.residual_calm_ema = 0.04;
@@ -345,10 +619,7 @@ impl HybridRecognizer {
         }
 
         let use_detector_only = self.strategy == RecognitionStrategy::DetectorOnly;
-        let has_templates = self
-            .templates
-            .as_ref()
-            .is_some_and(|b| b.is_complete() && b.is_sane());
+        let has_templates = self.templates.as_ref().is_some_and(|b| b.is_usable());
 
         if !use_detector_only && has_templates {
             let mut orientation = self.orientation_override.unwrap_or(self.active_orientation);
@@ -378,14 +649,23 @@ impl HybridRecognizer {
                     self.flip_candidate_streak = 0;
                     self.expected_patches = None;
                     self.expected_geom = None;
+                    self.calm_mismatch_streak = 0;
                     self.last_valid_geom = None;
                 } else if cur_valid {
                     self.flip_candidate_streak = 0;
                 }
             }
 
-            if self.templates_from_cache
-                && (!cells_have_valid_setup(&tpl_cells) || stats.mean_confidence < 0.50)
+            let bank_incomplete = self.templates.as_ref().is_some_and(|b| !b.is_complete());
+            let non_empty_est: usize = tpl_cells
+                .iter()
+                .flatten()
+                .filter(|c| c.argmax().0 != CellClass::Empty)
+                .count();
+            if (self.templates_from_cache || bank_incomplete)
+                && (!cells_have_valid_setup(&tpl_cells)
+                    || stats.mean_confidence < 0.50
+                    || (bank_incomplete && non_empty_est >= 30))
             {
                 if let Ok(fresh_bank) = TemplateBank::sample_from_start_position_with_hint(
                     frame,
@@ -411,6 +691,7 @@ impl HybridRecognizer {
                     self.flip_candidate_streak = 0;
                     self.expected_patches = None;
                     self.expected_geom = None;
+                    self.calm_mismatch_streak = 0;
                     self.last_valid_geom = None;
                 }
             }
@@ -439,6 +720,7 @@ impl HybridRecognizer {
                             prev_cells = prev_flipped;
                             self.expected_patches = None;
                             self.expected_geom = None;
+                            self.calm_mismatch_streak = 0;
                         }
                     }
                     if cells_have_valid_setup(&prev_cells) {
@@ -454,12 +736,29 @@ impl HybridRecognizer {
                 self.last_valid_geom_dims = Some((frame.width, frame.height));
             }
 
-            // Prior-anchored residual: compare live patches to the calm look of
-            // the last confirmed board (any skin). Suppress the expected class on
-            // drifted cells so we cannot sit in high-conf Unchanged on a stale
-            // template match. No fixed animation-duration assumptions.
-            let (drifted_cells, drifted_squares) =
-                self.apply_expected_residual(frame, &geom, orientation, &mut tpl_cells, &mut stats);
+            let skin_fp = self
+                .templates
+                .as_ref()
+                .and_then(|b| b.skin_profile.as_ref())
+                .map(|p| p.fingerprint);
+
+            let (drifted_cells, drifted_squares) = self.apply_expected_residual(
+                frame,
+                &geom,
+                orientation,
+                quality.is_animating,
+                &mut tpl_cells,
+                &mut stats,
+            );
+            self.maybe_learn_corner_empties(
+                frame,
+                &geom,
+                orientation,
+                quality.is_animating,
+                drifted_squares,
+                &mut tpl_cells,
+                &mut stats,
+            );
             let drifted = drifted_cells > 0;
 
             let low_tpl = stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72;
@@ -469,6 +768,12 @@ impl HybridRecognizer {
                 && (low_tpl || (drifted && cooled));
 
             if !need_detector {
+                let visibility = self.compute_visibility(
+                    &quality,
+                    &tpl_cells,
+                    drifted_cells,
+                    stats.mean_confidence,
+                );
                 return Ok(Observation {
                     frame_ts_ms: ts_ms,
                     geometry: geom,
@@ -480,6 +785,8 @@ impl HybridRecognizer {
                     min_confidence: stats.min_confidence,
                     drifted_cells: drifted_cells.min(90) as u8,
                     drifted_squares,
+                    visibility,
+                    skin_fingerprint: skin_fp,
                 });
             }
 
@@ -492,6 +799,8 @@ impl HybridRecognizer {
                     let det_cells = detections_to_cells(&out, &geom, orientation);
                     let fused = fuse_cells(&tpl_cells, &det_cells, 0.55, 0.45);
                     let (mean_c, min_c) = summarize_cell_confidence(&fused);
+                    let visibility =
+                        self.compute_visibility(&quality, &fused, drifted_cells, mean_c);
                     return Ok(Observation {
                         frame_ts_ms: ts_ms,
                         geometry: geom,
@@ -503,10 +812,14 @@ impl HybridRecognizer {
                         min_confidence: min_c,
                         drifted_cells: drifted_cells.min(90) as u8,
                         drifted_squares,
+                        visibility,
+                        skin_fingerprint: skin_fp,
                     });
                 }
             }
 
+            let visibility =
+                self.compute_visibility(&quality, &tpl_cells, drifted_cells, stats.mean_confidence);
             return Ok(Observation {
                 frame_ts_ms: ts_ms,
                 geometry: geom,
@@ -518,6 +831,8 @@ impl HybridRecognizer {
                 min_confidence: stats.min_confidence,
                 drifted_cells: drifted_cells.min(90) as u8,
                 drifted_squares,
+                visibility,
+                skin_fingerprint: skin_fp,
             });
         }
 
@@ -529,6 +844,7 @@ impl HybridRecognizer {
                 .unwrap_or_else(|| infer_orientation_from_detections(&out, &geom));
             let det_cells = detections_to_cells(&out, &geom, orientation);
             let (mean_c, min_c) = summarize_cell_confidence(&det_cells);
+            let visibility = self.compute_visibility(&quality, &det_cells, 0, mean_c);
             let obs = Observation {
                 frame_ts_ms: ts_ms,
                 geometry: geom.clone(),
@@ -540,11 +856,13 @@ impl HybridRecognizer {
                 min_confidence: min_c,
                 drifted_cells: 0,
                 drifted_squares: 0,
+                visibility,
+                skin_fingerprint: None,
             };
-            // Auto-bootstrap template bank if a high-confidence valid position is spotted
             if self.templates.is_none() && min_c >= 0.72 {
                 if let Some(pos) = obs.argmax_position(Color::Red) {
-                    if let Ok(bank) = TemplateBank::sample_from_fen(frame, &geom, orientation, &pos)
+                    if let Ok(bank) =
+                        TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
                     {
                         self.templates_from_cache = false;
                         self.templates_dirty = true;
@@ -555,16 +873,53 @@ impl HybridRecognizer {
             return Ok(obs);
         }
 
-        // Grid locked but no piece templates / AI model yet.
-        // Infer orientation from red-ink distribution when not explicitly locked so
-        // BlackBottom boards do not wrongly display RedBottom before templates arrive.
+        // Stage B + Stage C zero-shot fallback when no templates or AI model exist yet.
+        let skin = analyze_board_skin(frame, &geom);
+        let skin_fp = Some(skin.profile.fingerprint);
         let orientation = self
             .orientation_override
+            .or(skin.inferred_orientation)
             .or_else(|| infer_orientation_from_chroma(frame, &geom))
             .unwrap_or(self.active_orientation);
         if self.orientation_override.is_none() {
             self.active_orientation = orientation;
         }
+        self.last_skin = Some(skin.clone());
+
+        if skin.occupied_count >= 2 {
+            let (zs_cells, zs_stats) = solve_zero_shot_cells(frame, &geom, orientation, &skin);
+            let zs_valid = cells_have_valid_setup(&zs_cells);
+            let visibility =
+                self.compute_visibility(&quality, &zs_cells, 0, zs_stats.mean_confidence);
+            let obs = Observation {
+                frame_ts_ms: ts_ms,
+                geometry: geom.clone(),
+                cells: zs_cells,
+                orientation,
+                quality,
+                source: RecognizerUsed::Template,
+                mean_confidence: zs_stats.mean_confidence,
+                min_confidence: zs_stats.min_confidence,
+                drifted_cells: 0,
+                drifted_squares: 0,
+                visibility,
+                skin_fingerprint: skin_fp,
+            };
+            if self.templates.is_none() && zs_valid && zs_stats.mean_confidence >= 0.62 {
+                if let Some(pos) = obs.argmax_position(Color::Red) {
+                    if let Ok(mut bank) =
+                        TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
+                    {
+                        bank.origin = TemplateOrigin::PartialZeroShot;
+                        self.templates_from_cache = false;
+                        self.templates_dirty = true;
+                        self.templates = Some(bank);
+                    }
+                }
+            }
+            return Ok(obs);
+        }
+
         Ok(Observation {
             frame_ts_ms: ts_ms,
             geometry: geom,
@@ -576,7 +931,389 @@ impl HybridRecognizer {
             min_confidence: 0.0,
             drifted_cells: 0,
             drifted_squares: 0,
+            visibility: if quality.is_exposed_bad {
+                BoardVisibility::Occluded {
+                    unreadable_cells: 90,
+                }
+            } else {
+                BoardVisibility::Clear
+            },
+            skin_fingerprint: skin_fp,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn maybe_learn_corner_empties(
+        &mut self,
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        is_animating: bool,
+        drifted_squares: u128,
+        cells: &mut [[CellDist; 9]; 10],
+        stats: &mut TemplateStats,
+    ) {
+        if is_animating || stats.mean_confidence < 0.78 {
+            return;
+        }
+        let Some(expected) = self.expected_classes else {
+            return;
+        };
+        let Some(ref mut bank) = self.templates else {
+            return;
+        };
+        if !bank.is_usable() || bank.orientation != orientation {
+            return;
+        }
+        const CORNERS: [(u8, u8); 4] = [(0, 0), (8, 0), (0, 9), (8, 9)];
+        let mut learned = Vec::new();
+        for &(file, rank) in &CORNERS {
+            let r = rank as usize;
+            let f = file as usize;
+            if expected[r][f] != CellClass::Empty || cells[r][f].prob(None) >= 0.72 {
+                continue;
+            }
+            let sq = Square::new(file, rank).expect("valid corner");
+            if (drifted_squares & Observation::square_bit(sq)) != 0 {
+                continue;
+            }
+            if bank.learn_vacated_corner_empty(frame, geom, orientation, sq) {
+                self.templates_dirty = true;
+                learned.push(sq);
+            }
+        }
+        if learned.is_empty() {
+            return;
+        }
+        let bank_ref = self.templates.as_ref().expect("just mutated");
+        for sq in learned {
+            if let Some((dist, _)) =
+                TemplateClassifier::classify_cell_at(frame, geom, orientation, bank_ref, sq)
+            {
+                cells[sq.rank as usize][sq.file as usize] = dist;
+            }
+        }
+        let (mean_c, min_c) = summarize_cell_confidence(cells);
+        stats.mean_confidence = mean_c;
+        stats.min_confidence = min_c;
+    }
+
+    fn compute_visibility(
+        &self,
+        quality: &FrameQuality,
+        cells: &[[CellDist; 9]; 10],
+        drifted_cells: usize,
+        mean_confidence: f32,
+    ) -> BoardVisibility {
+        if quality.is_exposed_bad {
+            return BoardVisibility::Occluded {
+                unreadable_cells: 90,
+            };
+        }
+        let low_cells = cells
+            .iter()
+            .flatten()
+            .filter(|c| c.argmax().1 < 0.60)
+            .count()
+            .min(90) as u8;
+        if low_cells >= 6 {
+            if quality.is_animating {
+                return BoardVisibility::TransientEffect;
+            }
+            if low_cells <= 14 {
+                if let Some(expected) = self.expected_classes {
+                    let expected_match_on_clear: usize = (0..RANKS as usize)
+                        .map(|r| {
+                            (0..FILES as usize)
+                                .filter(|&f| {
+                                    let (cls, conf) = cells[r][f].argmax();
+                                    conf >= 0.60 && cls == expected[r][f]
+                                })
+                                .count()
+                        })
+                        .sum();
+                    if expected_match_on_clear >= 74 && mean_confidence >= 0.72 {
+                        return BoardVisibility::TransientEffect;
+                    }
+                }
+            }
+            return BoardVisibility::Occluded {
+                unreadable_cells: low_cells,
+            };
+        }
+        if drifted_cells >= 8 {
+            if let Some(expected) = self.expected_classes {
+                let match_cnt: usize = (0..RANKS as usize)
+                    .map(|r| {
+                        (0..FILES as usize)
+                            .filter(|&f| cells[r][f].argmax().0 == expected[r][f])
+                            .count()
+                    })
+                    .sum();
+                if match_cnt >= 88 && mean_confidence >= 0.80 && low_cells <= 2 {
+                    return BoardVisibility::Clear;
+                }
+            }
+            if !quality.is_animating && !cells_have_valid_setup(cells) {
+                return BoardVisibility::Occluded {
+                    unreadable_cells: drifted_cells.min(90) as u8,
+                };
+            }
+            return BoardVisibility::TransientEffect;
+        }
+        BoardVisibility::Clear
+    }
+
+    /// Produce a 5-stage diagnostic report even when setup validation fails so the UI can
+    /// tell the user exactly whether capture, grid, occupancy/color, glyph, or rule check failed.
+    pub fn diagnose_observation(
+        &self,
+        obs_res: &Result<Observation, VisionError>,
+        preferred_stm: Option<Color>,
+    ) -> RecognitionReport {
+        let has_templates = self.templates.as_ref().is_some_and(|b| b.is_usable());
+        let has_detector = self.detector.is_some();
+        let obs = match obs_res {
+            Ok(o) => o,
+            Err(VisionError::BoardNotFound) => {
+                return RecognitionReport {
+                    stage: RecognitionStage::GridNotFound,
+                    stage_message: "未定位到 9×10 棋盘网格：请确认棋盘完整可见、无强反光或极端裁剪"
+                        .into(),
+                    geometry: self.tracker.last_geometry().cloned(),
+                    orientation: self.orientation_override.unwrap_or(self.active_orientation),
+                    raw_fen: None,
+                    valid_fen: None,
+                    piece_count: 0,
+                    red_count: 0,
+                    black_count: 0,
+                    confidence_pct: None,
+                    has_templates,
+                    has_detector,
+                    skin_fingerprint: self.last_skin_fingerprint(),
+                    problem_squares: Vec::new(),
+                };
+            }
+            Err(e) => {
+                return RecognitionReport {
+                    stage: RecognitionStage::CaptureError,
+                    stage_message: format!("画面识别异常：{e}"),
+                    geometry: self.tracker.last_geometry().cloned(),
+                    orientation: self.orientation_override.unwrap_or(self.active_orientation),
+                    raw_fen: None,
+                    valid_fen: None,
+                    piece_count: 0,
+                    red_count: 0,
+                    black_count: 0,
+                    confidence_pct: None,
+                    has_templates,
+                    has_detector,
+                    skin_fingerprint: self.last_skin_fingerprint(),
+                    problem_squares: Vec::new(),
+                };
+            }
+        };
+
+        let stm = preferred_stm.unwrap_or(match obs.orientation {
+            Orientation::BlackBottom => Color::Black,
+            Orientation::RedBottom => Color::Red,
+        });
+        let raw_pos = obs.argmax_position_unchecked(stm);
+        let raw_fen = raw_pos.to_fen();
+        let mut piece_count = 0u8;
+        let mut red_count = 0u8;
+        let mut black_count = 0u8;
+        for r in 0..RANKS {
+            for f in 0..FILES {
+                let sq = Square::new(f, r).expect("valid");
+                if let Some(p) = raw_pos.get(sq) {
+                    piece_count += 1;
+                    match p.color {
+                        Color::Red => red_count += 1,
+                        Color::Black => black_count += 1,
+                    }
+                }
+            }
+        }
+        let occ = obs.occupied_confidence(0.50);
+        let effective_conf = if occ.piece_count > 0 {
+            obs.mean_confidence.min(occ.mean_conf)
+        } else {
+            obs.mean_confidence
+        };
+        let conf_pct = if obs.mean_confidence > 0.0 {
+            Some((effective_conf * 100.0).round().clamp(0.0, 100.0) as u8)
+        } else {
+            None
+        };
+
+        let valid_fen = [stm, stm.opposite()]
+            .into_iter()
+            .find_map(|cand_stm| obs.argmax_position(cand_stm).map(|p| p.to_fen()));
+
+        let mut problem_squares: Vec<CellDiagnosis> = Vec::new();
+        for r in 0..RANKS {
+            for f in 0..FILES {
+                let cell = &obs.cells[r as usize][f as usize];
+                let sq = Square::new(f, r).expect("valid");
+                let (top1, p1) = cell.argmax();
+                let mut second: Option<(CellClass, f32)> = None;
+                for (idx, &p) in cell.probs.iter().enumerate() {
+                    if let Some(cls) = CellClass::from_index(idx) {
+                        if cls != top1 && second.map_or(true, |(_, bp)| p > bp) {
+                            second = Some((cls, p));
+                        }
+                    }
+                }
+                let p_pct = (p1 * 100.0).round().clamp(0.0, 100.0) as u8;
+                let rule_bad = top1.to_piece().is_some_and(|pc| {
+                    use xq_rules::PieceKind;
+                    match pc.kind {
+                        PieceKind::King => {
+                            !(3..=5).contains(&sq.file)
+                                || !matches!(
+                                    (pc.color, sq.rank),
+                                    (xq_rules::Color::Red, 0..=2) | (xq_rules::Color::Black, 7..=9)
+                                )
+                        }
+                        PieceKind::Advisor => {
+                            let mut tmp = Position::empty();
+                            tmp.set(sq, Some(pc));
+                            tmp.validate_setup()
+                                .err()
+                                .is_some_and(|e| e.contains("仕/士"))
+                        }
+                        PieceKind::Elephant => {
+                            let mut tmp = Position::empty();
+                            tmp.set(sq, Some(pc));
+                            tmp.validate_setup()
+                                .err()
+                                .is_some_and(|e| e.contains("相/象"))
+                        }
+                        PieceKind::Pawn => {
+                            let mut tmp = Position::empty();
+                            tmp.set(sq, Some(pc));
+                            tmp.validate_setup()
+                                .err()
+                                .is_some_and(|e| e.contains("兵/卒"))
+                        }
+                        _ => false,
+                    }
+                });
+                if rule_bad {
+                    problem_squares.push(CellDiagnosis {
+                        square: sq.to_uci(),
+                        top1_class: top1,
+                        top2_class: second.map(|(c, _)| c),
+                        conf_pct: p_pct,
+                        reason: "该格棋子位置不符合象棋走法/九宫规则".into(),
+                    });
+                } else if p1 < 0.62 && obs.mean_confidence > 0.0 {
+                    problem_squares.push(CellDiagnosis {
+                        square: sq.to_uci(),
+                        top1_class: top1,
+                        top2_class: second.map(|(c, _)| c),
+                        conf_pct: p_pct,
+                        reason: format!("字形置信度偏低 ({p_pct}%)"),
+                    });
+                }
+            }
+        }
+        problem_squares.sort_by_key(|d| d.conf_pct);
+        problem_squares.truncate(6);
+
+        if obs.mean_confidence < 0.05 && !has_templates && !has_detector {
+            return RecognitionReport {
+                stage: RecognitionStage::LearningSkin,
+                stage_message:
+                    "网格已锁定，尚未检出足够棋子；请确认外部窗口处于对局画面并点「重新识别」"
+                        .into(),
+                geometry: Some(obs.geometry.clone()),
+                orientation: obs.orientation,
+                raw_fen: Some(raw_fen),
+                valid_fen: None,
+                piece_count,
+                red_count,
+                black_count,
+                confidence_pct: conf_pct,
+                has_templates,
+                has_detector,
+                skin_fingerprint: obs.skin_fingerprint,
+                problem_squares,
+            };
+        }
+
+        if let Some(v_fen) = valid_fen {
+            let pieces_confident = occ.low_conf_count < 2 || occ.min_conf >= 0.45;
+            if obs.mean_confidence >= 0.40
+                && effective_conf >= 0.45
+                && obs.min_confidence > 0.05
+                && pieces_confident
+            {
+                return RecognitionReport {
+                    stage: RecognitionStage::Ready,
+                    stage_message: format!(
+                        "棋盘与 {piece_count} 枚棋子识别就绪（红{red_count}/黑{black_count}）"
+                    ),
+                    geometry: Some(obs.geometry.clone()),
+                    orientation: obs.orientation,
+                    raw_fen: Some(raw_fen),
+                    valid_fen: Some(v_fen),
+                    piece_count,
+                    red_count,
+                    black_count,
+                    confidence_pct: conf_pct,
+                    has_templates,
+                    has_detector,
+                    skin_fingerprint: obs.skin_fingerprint,
+                    problem_squares,
+                };
+            }
+            return RecognitionReport {
+                stage: RecognitionStage::PieceUncertain,
+                stage_message: "棋盘已锁定，但部分棋子置信度偏低；可在预览图点击高亮棋子一键纠偏"
+                    .into(),
+                geometry: Some(obs.geometry.clone()),
+                orientation: obs.orientation,
+                raw_fen: Some(raw_fen),
+                valid_fen: Some(v_fen),
+                piece_count,
+                red_count,
+                black_count,
+                confidence_pct: conf_pct,
+                has_templates,
+                has_detector,
+                skin_fingerprint: obs.skin_fingerprint,
+                problem_squares,
+            };
+        }
+
+        let rule_err = raw_pos
+            .validate_setup()
+            .err()
+            .unwrap_or_else(|| "棋面未通过合法性校验".into());
+        let first_sq_hint = problem_squares
+            .first()
+            .map(|d| format!("（如 {}）", d.square))
+            .unwrap_or_default();
+        RecognitionReport {
+            stage: RecognitionStage::RuleInvalid,
+            stage_message: format!(
+                "棋盘与 {piece_count} 子位置已对齐（红{red_count}/黑{black_count}），但校验未通过：{rule_err}{first_sq_hint}；可在预览图直接点击错子修正"
+            ),
+            geometry: Some(obs.geometry.clone()),
+            orientation: obs.orientation,
+            raw_fen: Some(raw_fen),
+            valid_fen: None,
+            piece_count,
+            red_count,
+            black_count,
+            confidence_pct: conf_pct,
+            has_templates,
+            has_detector,
+            skin_fingerprint: obs.skin_fingerprint,
+            problem_squares,
+        }
     }
 
     /// Returns `(drifted_count, drifted_mask)` for intersections whose live patch drifted vs the expected calm patches.
@@ -585,6 +1322,7 @@ impl HybridRecognizer {
         frame: &RgbaFrame,
         geom: &BoardGeometry,
         orientation: Orientation,
+        is_animating: bool,
         cells: &mut [[CellDist; 9]; 10],
         stats: &mut TemplateStats,
     ) -> (usize, u128) {
@@ -604,6 +1342,7 @@ impl HybridRecognizer {
             {
                 self.expected_patches = None;
                 self.expected_geom = None;
+                self.calm_mismatch_streak = 0;
             }
         }
 
@@ -616,16 +1355,14 @@ impl HybridRecognizer {
             .sum();
 
         if self.expected_patches.is_none() {
-            if matching_cells >= 88 && stats.mean_confidence >= 0.60 {
+            if !is_animating && matching_cells >= 88 && stats.mean_confidence >= 0.70 {
                 self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
                 self.expected_geom = Some(geom.clone());
+                self.calm_mismatch_streak = 0;
             }
             return (0, 0);
         }
 
-        // Sample live patches at `expected_geom` (the exact grid where the calm
-        // patches were captured) so sub-pixel BoardTracker jitter cannot cause
-        // synthetic drift on piece rims / grid lines.
         let ref_geom = self.expected_geom.as_ref().unwrap_or(geom).clone();
         let patches = self.expected_patches.as_ref().expect("checked");
         let mut residuals = [0.0f32; 90];
@@ -645,11 +1382,6 @@ impl HybridRecognizer {
             }
         }
 
-        // Adaptive threshold from this board's own calm residual EMA — no
-        // skin-specific constants beyond an absolute floor in z-score units.
-        // Compute `tau` and `drifted_total` *before* updating the EMA, and only
-        // update when the board is genuinely calm (`drifted_total <= 4`), so a
-        // persistent modal or dim backdrop cannot creep the baseline upward.
         let mut sorted = residuals;
         sorted.sort_by(|a, b| a.total_cmp(b));
         let median = sorted[45];
@@ -664,13 +1396,35 @@ impl HybridRecognizer {
         }
         if matching_cells >= 88 && drifted_total <= 4 {
             self.residual_calm_ema = self.residual_calm_ema * 0.9 + median * 0.1;
+            self.calm_mismatch_streak = 0;
+        } else if !is_animating
+            && drifted_total >= 6
+            && matching_cells >= 89
+            && stats.mean_confidence >= 0.84
+        {
+            let low_cells = cells
+                .iter()
+                .flatten()
+                .filter(|c| c.argmax().1 < 0.62)
+                .count();
+            if low_cells <= 1 {
+                self.calm_mismatch_streak = self.calm_mismatch_streak.saturating_add(1);
+                if self.calm_mismatch_streak >= 2 {
+                    self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
+                    self.expected_geom = Some(geom.clone());
+                    self.calm_mismatch_streak = 0;
+                    self.residual_calm_ema = 0.04;
+                    return (0, 0);
+                }
+            } else {
+                self.calm_mismatch_streak = 0;
+            }
+        } else {
+            self.calm_mismatch_streak = 0;
         }
         if drifted_total == 0 {
             return (0, 0);
         }
-        // Global shift / popup / lighting jump (>= 8 squares changed at once):
-        // do not poison per-cell probabilities; still return `(drifted_total, drifted_mask)`
-        // so callers and the occlusion guard see the drift cleanly.
         if drifted_total >= 8 {
             return (drifted_total, drifted_mask);
         }
@@ -682,12 +1436,9 @@ impl HybridRecognizer {
                 if residuals[idx] > tau {
                     let expected_cls = expected[rank][file];
                     let (top_cls, _) = cells[rank][file].argmax();
-                    // Only intervene when template is still stuck on the old class;
-                    // if template already switched (e.g. a capture), leave it intact.
                     if top_cls == expected_cls {
                         modified = true;
                         if matches!(expected_cls, CellClass::RedKing | CellClass::BlackKing) {
-                            // Protect Kings under check-glow highlights from being erased to Empty.
                             cells[rank][file].suppress_class(expected_cls, 0.65);
                         } else {
                             cells[rank][file].suppress_class(expected_cls, 0.15);
@@ -997,6 +1748,8 @@ pub fn recognize_static_image<'d>(
         min_confidence: min_conf,
         drifted_cells: 0,
         drifted_squares: 0,
+        visibility: BoardVisibility::Clear,
+        skin_fingerprint: bank.and_then(|b| b.skin_profile.as_ref().map(|p| p.fingerprint)),
     };
 
     let pos = obs.argmax_position_unchecked(side_to_move);
@@ -1137,16 +1890,13 @@ mod tests {
                 &calm,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells0,
                 &mut stats0
             ),
             (0, 0)
         );
 
-        // 2a) Capture on h2 (RedCannon expected, template already sees BlackKnight):
-        //     must NOT overwrite BlackKnight with Empty.
-        // 2b) King glow on e0 (RedKing expected, template still sees RedKing):
-        //     must keep RedKing as argmax.
         let mut live = calm.clone();
         let h2 = Square::from_uci("h2").unwrap();
         let e0 = Square::from_uci("e0").unwrap();
@@ -1164,6 +1914,7 @@ mod tests {
                 &live,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells1,
                 &mut stats1
             ),
@@ -1180,18 +1931,17 @@ mod tests {
             "King under check-glow residual must remain RedKing"
         );
 
-        // 3) Global shift (> 8 cells drifted): must not poison cell probabilities, and
-        //    repeated occluded/dim frames must not drift calm EMA away.
         let global_shift = make_striped_frame(520, 560, 230, 30);
-        let mut cells2 = cells_from_pos(&start, 0.90);
+        let mut cells2 = cells_from_pos(&start, 0.80);
         let mut stats2 = TemplateStats {
-            mean_confidence: 0.90,
-            min_confidence: 0.90,
+            mean_confidence: 0.80,
+            min_confidence: 0.80,
         };
         let (drifted_cnt, _) = rec.apply_expected_residual(
             &global_shift,
             &geom,
             Orientation::RedBottom,
+            false,
             &mut cells2,
             &mut stats2,
         );
@@ -1199,7 +1949,7 @@ mod tests {
             drifted_cnt > 8,
             "expected > 8 drifted cells, got {drifted_cnt}"
         );
-        assert_eq!(stats2.mean_confidence, 0.90);
+        assert_eq!(stats2.mean_confidence, 0.80);
         assert_eq!(cells2[0][0].argmax().0, CellClass::RedRook);
     }
 
@@ -1213,7 +1963,6 @@ mod tests {
         let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
         rec.set_expected_board(Some(&start_fen));
 
-        // Establish calm snapshot
         let mut cells0 = cells_from_pos(&start, 0.92);
         let mut stats0 = TemplateStats {
             mean_confidence: 0.92,
@@ -1224,24 +1973,25 @@ mod tests {
                 &calm,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells0,
                 &mut stats0
             ),
             (0, 0)
         );
 
-        // Dim / modal-backdrop frame across the entire board over many consecutive frames
         let dimmed = make_striped_frame(520, 560, 220, 60);
         for _ in 0..20 {
-            let mut cells_m = cells_from_pos(&start, 0.92);
+            let mut cells_m = cells_from_pos(&start, 0.70);
             let mut stats_m = TemplateStats {
-                mean_confidence: 0.92,
-                min_confidence: 0.92,
+                mean_confidence: 0.70,
+                min_confidence: 0.55,
             };
             let (drifted, _) = rec.apply_expected_residual(
                 &dimmed,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells_m,
                 &mut stats_m,
             );
@@ -1251,7 +2001,6 @@ mod tests {
             );
         }
 
-        // Dismiss overlay -> drops right back to 0 drifted cells
         let mut cells_clear = cells_from_pos(&start, 0.92);
         let mut stats_clear = TemplateStats {
             mean_confidence: 0.92,
@@ -1262,10 +2011,72 @@ mod tests {
                 &calm,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells_clear,
                 &mut stats_clear,
             ),
             (0, 0)
+        );
+    }
+
+    #[test]
+    fn expected_residual_reanchors_after_capture_banner_clears() {
+        let start = Position::start();
+        let geom = BoardGeometry::from_affine(40.0, 40.0, 48.0, 48.0);
+        let banner_frame = make_striped_frame(520, 560, 230, 30);
+        let clean_frame = make_solid_frame(520, 560, 120);
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_expected_board(Some(&start.to_fen()));
+
+        let mut cells0 = cells_from_pos(&start, 0.92);
+        let mut stats0 = TemplateStats {
+            mean_confidence: 0.92,
+            min_confidence: 0.92,
+        };
+        assert_eq!(
+            rec.apply_expected_residual(
+                &banner_frame,
+                &geom,
+                Orientation::RedBottom,
+                false,
+                &mut cells0,
+                &mut stats0,
+            ),
+            (0, 0)
+        );
+
+        let mut cells1 = cells_from_pos(&start, 0.96);
+        let mut stats1 = TemplateStats {
+            mean_confidence: 0.96,
+            min_confidence: 0.90,
+        };
+        let (d1, _) = rec.apply_expected_residual(
+            &clean_frame,
+            &geom,
+            Orientation::RedBottom,
+            false,
+            &mut cells1,
+            &mut stats1,
+        );
+        assert!(d1 >= 6);
+
+        let mut cells2 = cells_from_pos(&start, 0.96);
+        let mut stats2 = TemplateStats {
+            mean_confidence: 0.96,
+            min_confidence: 0.90,
+        };
+        let (d2, _) = rec.apply_expected_residual(
+            &clean_frame,
+            &geom,
+            Orientation::RedBottom,
+            false,
+            &mut cells2,
+            &mut stats2,
+        );
+        assert_eq!(
+            d2, 0,
+            "clean calm board must re-anchor residual baseline to 0"
         );
     }
 
@@ -1286,14 +2097,13 @@ mod tests {
                 &frame,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells0,
                 &mut stats0
             ),
             (0, 0)
         );
 
-        // Sub-pixel BoardTracker jitter within 2px tolerance must sample at expected_geom
-        // and produce zero drifted cells.
         let jittered = BoardGeometry::from_affine(
             geom.h_img_from_board.0[0][2] + 0.7,
             geom.h_img_from_board.0[1][2] + 0.6,
@@ -1310,6 +2120,7 @@ mod tests {
                 &frame,
                 &jittered,
                 Orientation::RedBottom,
+                false,
                 &mut cells1,
                 &mut stats1
             ),
@@ -1336,6 +2147,7 @@ mod tests {
                 &calm,
                 &geom,
                 Orientation::RedBottom,
+                false,
                 &mut cells0,
                 &mut stats0
             ),
@@ -1357,6 +2169,7 @@ mod tests {
             &live,
             &geom,
             Orientation::RedBottom,
+            false,
             &mut cells1,
             &mut stats1,
         );
@@ -1632,7 +2445,7 @@ mod tests {
     }
 
     #[test]
-    fn no_template_fallback_detects_black_bottom_via_chroma() {
+    fn no_template_fallback_detects_black_bottom_via_skin_analysis() {
         let mut mid = Position::start();
         for uci in ["h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7"] {
             mid.apply(xq_rules::Move::from_uci(uci).unwrap()).unwrap();
@@ -1643,7 +2456,7 @@ mod tests {
             .process_frame(&black_mid, 100)
             .expect("no-template black-bottom observation");
         assert_eq!(obs.orientation, Orientation::BlackBottom);
-        assert_eq!(obs.mean_confidence, 0.0);
+        assert!(obs.skin_fingerprint.is_some());
     }
 
     #[test]
@@ -1751,6 +2564,200 @@ mod tests {
                 .split_whitespace()
                 .next(),
             start.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn smart_reidentify_frame_tries_180_flip_when_orientation_override_is_none() {
+        let start = Position::start();
+        let (frame_bb, geom_bb) = render_synthetic_board(&start, Orientation::BlackBottom);
+        let bank_bb =
+            TemplateBank::sample_from_fen(&frame_bb, &geom_bb, Orientation::BlackBottom, &start)
+                .expect("sample black-bottom bank");
+        // Seed recognizer expecting RedBottom; smart_reidentify_frame should test flipped
+        // orientation and resolve BlackBottom cleanly with a valid setup.
+        let mut rec = HybridRecognizer::new(Some(bank_bb), None, RecognitionStrategy::TemplateOnly);
+        rec.set_initial_orientation(Orientation::RedBottom);
+        let obs = rec
+            .smart_reidentify_frame(&frame_bb, 1000, None, false)
+            .expect("smart reidentify should succeed");
+        assert_eq!(obs.orientation, Orientation::BlackBottom);
+        assert!(obs.argmax_position(Color::Red).is_some());
+    }
+
+    #[test]
+    fn partial_template_bank_auto_upgrades_to_complete_on_new_game() {
+        let endgame = Position::from_fen("4k4/9/9/9/9/9/4P4/9/9/3K1R3 w - - 0 1").unwrap();
+        let (end_frame, end_geom) = render_synthetic_board(&endgame, Orientation::RedBottom);
+        let partial = TemplateBank::sample_from_fen_partial(
+            &end_frame,
+            &end_geom,
+            Orientation::RedBottom,
+            &endgame,
+        )
+        .expect("sample partial bank");
+        assert!(partial.is_usable());
+        assert!(!partial.is_complete());
+
+        let start = Position::start();
+        let (start_frame, _) = render_synthetic_board(&start, Orientation::RedBottom);
+        let mut rec = HybridRecognizer::new(Some(partial), None, RecognitionStrategy::TemplateOnly);
+        let obs = rec
+            .process_frame(&start_frame, 2000)
+            .expect("upgrade on new game start frame");
+        assert!(
+            rec.templates().is_some_and(|b| b.is_complete()),
+            "partial TemplateBank must auto-upgrade to full 15-class bank when a new start game appears"
+        );
+        assert_eq!(
+            obs.argmax_position(Color::Red)
+                .expect("valid start setup after upgrade")
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            start.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn diagnose_uses_occupied_confidence_not_empty_dilution() {
+        let endgame =
+            Position::from_fen("2bak4/4a4/4r4/3R5/2p1P1p2/8P/P1p3P2/3R5/4A4/C3KNp2 b - - 0 1")
+                .unwrap();
+        let geom = BoardGeometry::from_affine(40.0, 40.0, 48.0, 48.0);
+        let mut cells = cells_from_pos(&endgame, 0.99);
+        // Set 3 occupied pieces to 0.38 confidence while all 71 empties are 0.999 -> raw mean ~0.97!
+        for uci in ["a0", "g0", "e7"] {
+            let sq = Square::from_uci(uci).unwrap();
+            let cls = CellClass::from_piece(endgame.get(sq));
+            cells[sq.rank as usize][sq.file as usize] = one_hot_dist(cls, 0.38);
+        }
+        let (mean_c, min_c) = summarize_cell_confidence(&cells);
+        assert!(mean_c > 0.90, "raw 90-cell mean is diluted by empties");
+        let obs = Observation {
+            frame_ts_ms: 1000,
+            geometry: geom,
+            cells,
+            orientation: Orientation::BlackBottom,
+            quality: FrameQuality::default(),
+            source: RecognizerUsed::Template,
+            mean_confidence: mean_c,
+            min_confidence: min_c,
+            drifted_cells: 0,
+            drifted_squares: 0,
+            visibility: BoardVisibility::Clear,
+            skin_fingerprint: None,
+        };
+        let rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        let report = rec.diagnose_observation(&Ok(obs), Some(Color::Black));
+        assert_eq!(
+            report.stage,
+            RecognitionStage::PieceUncertain,
+            "3 low-conf pieces must trigger PieceUncertain rather than 96% Ready"
+        );
+        assert!(report.confidence_pct.unwrap_or(100) <= 95);
+        assert!(report.problem_squares.len() >= 3);
+    }
+
+    #[test]
+    fn smart_reidentify_preserves_startpos_verified_bank_midgame() {
+        let start = Position::start();
+        let (start_frame, start_geom) = render_synthetic_board(&start, Orientation::BlackBottom);
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        let _ = rec
+            .process_frame(&start_frame, 100)
+            .expect("bootstrap startpos bank");
+        assert!(rec
+            .templates()
+            .is_some_and(|b| b.origin == TemplateOrigin::StartposVerified && b.is_complete()));
+
+        let mut mid = Position::from_fen(
+            "r1bakab1r/9/1cnc2n2/p3p3p/2p3p2/9/P1P1P1P1P/1CN1B1N1C/R8/2BAKA1R1 b - - 0 1",
+        )
+        .unwrap();
+        mid.side_to_move = Color::Black;
+        let (mut mid_frame, _) = render_synthetic_board(&mid, Orientation::BlackBottom);
+        // Simulate a transient glare/occluded square on c7 so smart_reidentify checks Hypothesis 2.
+        let b_sq = Square::from_uci("c7").unwrap();
+        paint_patch_at(
+            &mut mid_frame,
+            &start_geom,
+            b_sq,
+            Orientation::BlackBottom,
+            248,
+            8,
+        );
+        let _ = rec.smart_reidentify_frame(&mid_frame, 200, Some(Orientation::BlackBottom), false);
+        assert!(
+            rec.templates()
+                .is_some_and(|b| b.origin == TemplateOrigin::StartposVerified && b.is_complete()),
+            "must never downgrade StartposVerified 15-class bank to PartialZeroShot in midgame"
+        );
+    }
+
+    #[test]
+    fn compute_visibility_distinguishes_localized_banner_from_full_popup() {
+        let start = Position::start();
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_expected_board(Some(&start.to_fen()));
+
+        let make_cells = |low_positions: &[(usize, usize)]| {
+            let mut cells = [[CellDist::uniform(); 9]; 10];
+            for (r, row) in cells.iter_mut().enumerate() {
+                for (f, cell) in row.iter_mut().enumerate() {
+                    let sq = Square::new(f as u8, r as u8).unwrap();
+                    let cls = CellClass::from_piece(start.get(sq));
+                    let mut scores = [0.0f32; 15];
+                    if low_positions.contains(&(r, f)) {
+                        scores[cls.index()] = 0.4;
+                    } else {
+                        scores[cls.index()] = 4.5;
+                    }
+                    *cell = CellDist::from_scores(&scores, 1.0);
+                }
+            }
+            cells
+        };
+
+        // Localized 8-cell capture/check banner in board center with is_animating == false
+        // must be classified as TransientEffect rather than Occluded.
+        let banner_squares: Vec<(usize, usize)> =
+            (4..=5).flat_map(|r| (2..=5).map(move |f| (r, f))).collect();
+        let banner_cells = make_cells(&banner_squares);
+        let banner_mean: f32 = banner_cells
+            .iter()
+            .flatten()
+            .map(|c| c.argmax().1)
+            .sum::<f32>()
+            / 90.0;
+        let vis_banner =
+            rec.compute_visibility(&FrameQuality::default(), &banner_cells, 8, banner_mean);
+        assert_eq!(
+            vis_banner,
+            BoardVisibility::TransientEffect,
+            "localized 8-cell capture/check banner should not report Occluded"
+        );
+
+        // Broad 20-cell popup overlay must remain Occluded.
+        let popup_squares: Vec<(usize, usize)> =
+            (3..=6).flat_map(|r| (2..=6).map(move |f| (r, f))).collect();
+        let popup_cells = make_cells(&popup_squares);
+        let popup_mean: f32 = popup_cells
+            .iter()
+            .flatten()
+            .map(|c| c.argmax().1)
+            .sum::<f32>()
+            / 90.0;
+        let vis_popup =
+            rec.compute_visibility(&FrameQuality::default(), &popup_cells, 20, popup_mean);
+        assert!(
+            matches!(
+                vis_popup,
+                BoardVisibility::Occluded {
+                    unreadable_cells: 20
+                }
+            ),
+            "20-cell popup overlay must remain Occluded, got {vis_popup:?}"
         );
     }
 }

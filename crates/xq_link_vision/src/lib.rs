@@ -6,9 +6,11 @@ pub mod autolabel;
 pub mod detector;
 pub mod fusion;
 pub mod geometry;
+pub mod glyph_prior;
 pub mod image;
 pub mod locate;
 pub mod quality;
+pub mod skin;
 pub mod template;
 
 pub use autolabel::{export_sample, AutoLabelMeta, AutoLabelSidecar};
@@ -19,16 +21,19 @@ pub use detector::{
     MockDetector,
 };
 pub use fusion::{
-    recognize_static_image, HybridRecognizer, Observation, RecognitionStrategy, RecognizerUsed,
+    recognize_static_image, BoardVisibility, CellDiagnosis, HybridRecognizer, Observation,
+    OccupiedConfidence, RecognitionReport, RecognitionStage, RecognitionStrategy, RecognizerUsed,
     StaticRecognitionResult,
 };
 pub use geometry::{BoardGeometry, Mat3, Orientation, ScreenMap};
+pub use glyph_prior::solve_zero_shot_cells;
 pub use image::{rgb_to_hsv, GrayImage, RgbaFrame};
 pub use locate::{BoardLocator, LocateResult, Rect, RoiTracker};
 pub use quality::{FrameQuality, QualityEvaluator};
+pub use skin::{analyze_board_skin, rgb_to_lab, CampHint, SkinAnalysis, SkinProfile};
 pub use template::{
     infer_orientation_from_chroma, CellClass, CellDist, TemplateBank, TemplateClassifier,
-    TemplateStats,
+    TemplateOrigin, TemplateStats,
 };
 
 pub const BRAND_ID: &str = "xiangqix.com";

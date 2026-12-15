@@ -1,4 +1,6 @@
-use xq_link_input::{build_move_plan, InputPlan, MotionProfile, MoveGesture, ScreenPx};
+use xq_link_input::{
+    build_move_plan, build_target_only_click_plan, InputPlan, MotionProfile, MoveGesture, ScreenPx,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PacingParams {
@@ -88,5 +90,14 @@ impl Pacer {
     ) -> InputPlan {
         let seed = self.next_u64();
         build_move_plan(origin_cursor, from, to, gesture, &self.params.motion, seed)
+    }
+
+    pub fn build_target_only_plan(
+        &mut self,
+        origin_cursor: Option<ScreenPx>,
+        to: ScreenPx,
+    ) -> InputPlan {
+        let seed = self.next_u64();
+        build_target_only_click_plan(origin_cursor, to, &self.params.motion, seed)
     }
 }

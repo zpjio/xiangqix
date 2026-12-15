@@ -16,14 +16,15 @@ use xq_link_core::config::{
     AutoPlayRiskAck, LinkConfig, LinkMode, TargetProfile, CURRENT_RISK_NOTICE_VERSION,
     RISK_NOTICE_TEXT,
 };
-use xq_link_core::event::{Command, LinkEvent, PauseReason};
+use xq_link_core::event::{Command, LinkEvent, PauseReason, RecognitionDiagnosisDto};
 use xq_link_input::open_input_permission_settings;
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::{
     infer_orientation_from_chroma, recognize_static_image, BoardGeometry, BoardLocator,
-    HybridRecognizer, Orientation, RgbaFrame, StaticRecognitionResult, TemplateBank,
+    HybridRecognizer, Orientation, RecognitionStage, RgbaFrame, StaticRecognitionResult,
+    TemplateBank,
 };
-use xq_rules::{Color, Position};
+use xq_rules::{Color, Piece, Position, Square};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -32,9 +33,10 @@ use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
-    count_pieces_in_fen, load_active_detector_report, load_cached_templates, load_profile,
-    load_profile_templates, now_ms, recognized_fen_from_obs, resolve_source_cache_key, sanitize_id,
-    save_cached_templates, LinkState, LinkStatusSnapshot, VisionControlMsg,
+    count_pieces_in_fen, load_active_detector_report, load_cached_templates,
+    load_cached_templates_for_skin, load_profile, load_profile_templates, now_ms,
+    resolve_source_cache_key, sanitize_id, save_cached_templates, LinkState, LinkStatusSnapshot,
+    VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -135,6 +137,25 @@ pub struct TargetPreviewDto {
     pub recognized_piece_count: Option<u8>,
     pub has_templates: bool,
     pub has_detector: bool,
+    pub diagnosis: RecognitionDiagnosisDto,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SquareCorrectionDto {
+    pub square: String,
+    pub piece: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectPreviewSquaresArgs {
+    pub spec: Option<SourceSpec>,
+    pub profile_id: Option<String>,
+    pub orientation: Orientation,
+    pub corrections: Vec<SquareCorrectionDto>,
+    pub geometry_override: Option<BoardGeometry>,
+    pub preferred_stm: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -450,13 +471,33 @@ pub async fn link_preview_target(
             recognizer.set_orientation_override(Some(o));
         }
 
-        let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+        let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
+            Err(xq_link_vision::VisionError::BoardNotFound)
+        } else {
+            recognizer.process_frame(&cf.frame, cf.ts_ms)
+        };
+        if let Ok(ref obs) = obs_res {
+            if let Some(fp) = obs.skin_fingerprint {
+                let bank_matches = recognizer
+                    .templates()
+                    .and_then(|b| b.skin_profile.as_ref())
+                    .is_some_and(|p| p.fingerprint == fp);
+                if !bank_matches {
+                    if let Some(cached) = load_cached_templates_for_skin(&app, &cache_key, Some(fp))
+                    {
+                        recognizer.set_cached_templates(cached);
+                        obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                    }
+                }
+            }
+        }
         if let Some(bank) = recognizer.take_templates_if_dirty() {
             save_cached_templates(&app, &cache_key, &bank);
         }
-        let has_templates = recognizer
-            .templates()
-            .is_some_and(|b| b.is_complete() && b.is_sane());
+        let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
+        let report = recognizer.diagnose_observation(&obs_res, None);
+        let mut diagnosis = RecognitionDiagnosisDto::from(&report);
+        crate::link::apply_capture_health_diagnosis(&mut diagnosis, cf.health);
 
         let (
             geometry,
@@ -466,15 +507,13 @@ pub async fn link_preview_target(
             recognized_fen,
             recognized_piece_count,
         ) = match obs_res {
-            Ok(obs) => {
-                let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+            Ok(obs) if !diagnosis.capture_suspended => {
+                let fen = report.valid_fen.clone();
+                let ready = (report.stage == RecognitionStage::Ready
+                    || (obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05))
+                    && fen.is_some();
                 let conf_pct = if obs.mean_confidence > 0.0 {
                     Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8)
-                } else {
-                    None
-                };
-                let fen = if ready {
-                    recognized_fen_from_obs(&obs)
                 } else {
                     None
                 };
@@ -488,14 +527,21 @@ pub async fn link_preview_target(
                     pcount,
                 )
             }
-            Err(_) => {
-                let geom = BoardLocator::locate(&cf.frame).map(|l| l.geometry);
+            Ok(_) | Err(_) => {
+                let geom = if diagnosis.capture_suspended {
+                    None
+                } else {
+                    report
+                        .geometry
+                        .clone()
+                        .or_else(|| BoardLocator::locate(&cf.frame).map(|l| l.geometry))
+                };
                 let orient = orientation_override
                     .or_else(|| {
                         geom.as_ref()
                             .and_then(|g| infer_orientation_from_chroma(&cf.frame, g))
                     })
-                    .unwrap_or(Orientation::RedBottom);
+                    .unwrap_or(report.orientation);
                 (geom, orient, false, None, None, None)
             }
         };
@@ -512,10 +558,218 @@ pub async fn link_preview_target(
             recognized_piece_count,
             has_templates,
             has_detector,
+            diagnosis,
         })
     })
     .await
     .map_err(|e| format!("预览目标画面失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn link_activate_target_window(window_id: u64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        xq_link_input::activate_window(window_id).map_err(|e| format!("无法切换至目标窗口：{e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn parse_square_name(raw: &str) -> Result<Square, String> {
+    let bytes = raw.trim().as_bytes();
+    if bytes.len() != 2 {
+        return Err(format!("无效坐标：{raw}"));
+    }
+    let file = match bytes[0] {
+        b'a'..=b'i' => bytes[0] - b'a',
+        b'A'..=b'I' => bytes[0] - b'A',
+        _ => return Err(format!("无效坐标列：{raw}")),
+    };
+    let rank = match bytes[1] {
+        b'0'..=b'9' => bytes[1] - b'0',
+        _ => return Err(format!("无效坐标行：{raw}")),
+    };
+    Square::new(file, rank).ok_or_else(|| format!("越界坐标：{raw}"))
+}
+
+fn parse_piece_opt(raw: Option<&str>) -> Result<Option<Piece>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut chars = s.chars();
+    let ch = chars.next().ok_or_else(|| "棋子字符为空".to_string())?;
+    if chars.next().is_some() {
+        return Err(format!("无效棋子标识：{s}"));
+    }
+    Piece::from_fen_char(ch)
+        .map(Some)
+        .ok_or_else(|| format!("无效 FEN 棋子字符：{s}"))
+}
+
+#[tauri::command]
+pub async fn link_correct_preview_squares(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    args: CorrectPreviewSquaresArgs,
+) -> Result<TargetPreviewDto, String> {
+    let link_state = link_state.inner().clone();
+    let mut parsed_corrections: Vec<(Square, Option<Piece>)> =
+        Vec::with_capacity(args.corrections.len());
+    for item in &args.corrections {
+        let sq = parse_square_name(&item.square)?;
+        let pc = parse_piece_opt(item.piece.as_deref())?;
+        parsed_corrections.push((sq, pc));
+    }
+    let preferred_stm = match args.preferred_stm.as_deref() {
+        Some("red" | "r") => Some(Color::Red),
+        Some("black" | "b") => Some(Color::Black),
+        _ => None,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // Active live session path: apply corrections directly into the live vision worker
+        if link_state.last_snapshot().is_some() {
+            if let Ok(out) = link_state.request_correct_squares(
+                args.orientation,
+                args.geometry_override.clone(),
+                parsed_corrections.clone(),
+                preferred_stm,
+            ) {
+                if out.pieces_ready {
+                    if let Some(ref fen) = out.recognized_fen {
+                        let _ = link_state.send_command(Command::ResyncWithFen {
+                            fen: fen.clone(),
+                            our_side: args.preferred_stm.clone(),
+                            orientation: Some(out.orientation),
+                        });
+                    }
+                }
+                if let Some(snap) = link_state.last_snapshot() {
+                    let jpeg = snap
+                        .frame
+                        .encode_jpeg_bytes(420)
+                        .map_err(|e| format!("预览图像编码失败：{e}"))?;
+                    let jpeg_base64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                    let recognized_piece_count =
+                        out.recognized_fen.as_deref().map(count_pieces_in_fen);
+                    return Ok(TargetPreviewDto {
+                        jpeg_base64,
+                        width: snap.frame.width,
+                        height: snap.frame.height,
+                        geometry: out.geometry,
+                        orientation: out.orientation,
+                        pieces_ready: out.pieces_ready,
+                        confidence_pct: out.confidence_pct,
+                        recognized_fen: out.recognized_fen,
+                        recognized_piece_count,
+                        has_templates: out.has_templates,
+                        has_detector: out.has_detector,
+                        diagnosis: out.diagnosis,
+                    });
+                }
+            }
+        }
+
+        // Idle preview path: grab from spec and apply corrections against skin-cached bank
+        let spec = args
+            .spec
+            .ok_or_else(|| "当前无活跃会话且未提供目标源，无法应用校准".to_string())?;
+        let mut src = open_source(&spec).map_err(|e| e.to_string())?;
+        let source_info = src.describe();
+        let cf = src.grab().map_err(|e| e.to_string())?;
+        let jpeg = cf
+            .frame
+            .encode_jpeg_bytes(420)
+            .map_err(|e| format!("预览图像编码失败：{e}"))?;
+        let jpeg_base64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+
+        let config = link_state.get_config(&app)?;
+        let strategy = config.derived_recognition_strategy();
+        let (active_detector, _) = load_active_detector_report(&app);
+        let has_detector = active_detector.is_some();
+
+        let cache_key = resolve_source_cache_key(&spec, &source_info.title);
+        let profile_templates = args
+            .profile_id
+            .as_deref()
+            .and_then(|id| load_profile_templates(&app, id).ok())
+            .flatten();
+        let cached_templates = if profile_templates.is_none() {
+            load_cached_templates(&app, &cache_key)
+        } else {
+            None
+        };
+
+        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        if let Some(cached) = cached_templates {
+            recognizer.set_cached_templates(cached);
+        }
+        let obs_res = recognizer.apply_square_corrections(
+            &cf.frame,
+            args.geometry_override,
+            args.orientation,
+            &parsed_corrections,
+            cf.ts_ms,
+        );
+        if let Some(bank) = recognizer.take_templates_if_dirty() {
+            save_cached_templates(&app, &cache_key, &bank);
+        }
+        let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
+        let report = recognizer.diagnose_observation(&obs_res, preferred_stm);
+        let diagnosis = RecognitionDiagnosisDto::from(&report);
+        let (
+            geometry,
+            orientation,
+            pieces_ready,
+            confidence_pct,
+            recognized_fen,
+            recognized_piece_count,
+        ) = match obs_res {
+            Ok(obs) => {
+                let fen = report.valid_fen.clone();
+                let ready = (report.stage == RecognitionStage::Ready
+                    || (obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05))
+                    && fen.is_some();
+                let conf_pct = if obs.mean_confidence > 0.0 {
+                    Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8)
+                } else {
+                    None
+                };
+                let pcount = fen.as_deref().map(count_pieces_in_fen);
+                (
+                    Some(obs.geometry),
+                    obs.orientation,
+                    ready,
+                    conf_pct,
+                    fen,
+                    pcount,
+                )
+            }
+            Err(_) => (
+                report.geometry.clone(),
+                report.orientation,
+                false,
+                None,
+                None,
+                None,
+            ),
+        };
+        Ok(TargetPreviewDto {
+            jpeg_base64,
+            width: cf.frame.width,
+            height: cf.frame.height,
+            geometry,
+            orientation,
+            pieces_ready,
+            confidence_pct,
+            recognized_fen,
+            recognized_piece_count,
+            has_templates,
+            has_detector,
+            diagnosis,
+        })
+    })
+    .await
+    .map_err(|e| format!("应用棋子纠错失败：{e}"))?
 }
 
 #[tauri::command]
@@ -681,6 +935,7 @@ pub fn link_confirm_autoplay_session(
 pub struct VisionResyncResultDto {
     pub fen: String,
     pub orientation: Orientation,
+    pub diagnosis: Option<RecognitionDiagnosisDto>,
 }
 
 #[tauri::command]
@@ -726,21 +981,30 @@ pub async fn link_resync_vision(
         Some("black" | "b") => Some(Color::Black),
         _ => None,
     };
-    let (fen, detected_orient) = tauri::async_runtime::spawn_blocking({
+    let (fen, detected_orient, diagnosis) = tauri::async_runtime::spawn_blocking({
         let link_state = link_state.clone();
         move || link_state.request_reidentify(orientation, reset, preferred_stm)
     })
     .await
     .map_err(|e| format!("重新识别外部画面失败：{e}"))??;
 
-    link_state.send_command(Command::ResyncWithFen {
-        fen: fen.clone(),
-        our_side,
-        orientation: Some(detected_orient),
-    })?;
+    if reset {
+        link_state.send_command(Command::ResyncWithFen {
+            fen: fen.clone(),
+            our_side,
+            orientation: Some(detected_orient),
+        })?;
+    } else {
+        link_state.send_command(Command::ReconcileVision {
+            fen: fen.clone(),
+            our_side,
+            orientation: Some(detected_orient),
+        })?;
+    }
     Ok(VisionResyncResultDto {
         fen,
         orientation: detected_orient,
+        diagnosis: Some(diagnosis),
     })
 }
 
@@ -780,7 +1044,7 @@ fn bootstrap_templates_from_snapshot(
     if pos.validate_setup().is_err() {
         return Err("FEN 局面不合法，无法采样棋子模板".into());
     }
-    match TemplateBank::sample_from_fen(&snap.frame, &geom, orientation, &pos) {
+    match TemplateBank::sample_from_fen_partial(&snap.frame, &geom, orientation, &pos) {
         Ok(bank) => {
             link_state.save_active_cache_templates(app, &bank);
             link_state.notify_vision(VisionControlMsg::Orientation(Some(orientation)));

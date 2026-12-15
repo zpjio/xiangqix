@@ -1,6 +1,6 @@
-use xq_link_input::ScreenPx;
-use xq_link_vision::{BoardGeometry, ScreenMap};
-use xq_rules::{Move, Position, Square, FILES, RANKS};
+use xq_link_input::{MoveGesture, ScreenPx};
+use xq_link_vision::{BoardGeometry, BoardVisibility, ScreenMap};
+use xq_rules::{Move, Position};
 
 use crate::config::{LinkConfig, LinkMode};
 use crate::event::{
@@ -55,6 +55,9 @@ struct DeferredAct {
 }
 
 const OCCLUSION_WAIT_TIMEOUT_MS: u64 = 30_000;
+const OCCLUSION_WARNING_PERSIST_MS: u64 = 1_500;
+const OCCLUSION_WARNING_MIN_FRAMES: u32 = 3;
+const TRANSIENT_EFFECT_MAX_WAIT_MS: u64 = 2_500;
 const OCCLUSION_CLEAR_STREAK: u32 = 2;
 
 pub struct Session {
@@ -98,10 +101,13 @@ pub struct Session {
     sync_wait_frames: u32,
     sync_nudge_emitted: bool,
     board_occluded_since_ms: Option<u64>,
+    transient_effect_since_ms: Option<u64>,
+    occluded_frame_streak: u32,
     occlusion_clear_streak: u32,
     occlusion_warning_emitted: bool,
     deferred_act: Option<DeferredAct>,
     act_click_start_ms: Option<u64>,
+    last_obs: Option<(xq_link_vision::Observation, u64)>,
 }
 
 impl Session {
@@ -148,10 +154,13 @@ impl Session {
             sync_wait_frames: 0,
             sync_nudge_emitted: false,
             board_occluded_since_ms: None,
+            transient_effect_since_ms: None,
+            occluded_frame_streak: 0,
             occlusion_clear_streak: 0,
             occlusion_warning_emitted: false,
             deferred_act: None,
             act_click_start_ms: None,
+            last_obs: None,
         }
     }
 
@@ -242,6 +251,7 @@ impl Session {
                 self.screen_map = screen_map;
                 self.last_cursor = cursor;
                 self.last_geometry = Some(obs.geometry.clone());
+                self.last_obs = Some(((*obs).clone(), now_ms));
                 if matches!(
                     self.state,
                     SessionState::Acquiring | SessionState::Calibrating | SessionState::Reacquiring
@@ -255,36 +265,66 @@ impl Session {
                 let in_click_execution = self.phase == Some(TurnPhase::Acting)
                     && self.act_click_start_ms.is_some_and(|start| now_ms >= start);
                 let in_verifying = self.phase == Some(TurnPhase::Verifying);
-                let frame_occluded = self.state == SessionState::Tracking
-                    && self.tracker.synced
-                    && if in_click_execution || in_verifying {
-                        self.is_hard_board_occluded(&obs)
-                    } else {
-                        self.is_board_occluded(&obs)
-                    };
-                if frame_occluded {
-                    self.board_occluded_since_ms.get_or_insert(now_ms);
-                    self.occlusion_clear_streak = 0;
-                    if self.can_act() && self.phase == Some(TurnPhase::Acting) {
-                        if let Some(ver) = self
-                            .tracker
-                            .verifying
-                            .as_ref()
-                            .filter(|v| v.click_done_ms.is_none())
-                            .cloned()
-                        {
-                            self.epoch = self.epoch.wrapping_add(1);
-                            effects.push(Effect::AbortActuator);
-                            self.tracker.verifying = None;
-                            self.pending_act_retry = None;
-                            self.defer_act_for_occlusion(
-                                ver.expected_mv,
-                                ver.expected_mv.to_uci(),
-                                now_ms,
-                                &mut effects,
-                            );
+                let frame_vis = self.effective_visibility(&obs);
+                match frame_vis {
+                    BoardVisibility::Occluded { .. } => {
+                        self.board_occluded_since_ms.get_or_insert(now_ms);
+                        self.transient_effect_since_ms = None;
+                        self.occluded_frame_streak = self.occluded_frame_streak.saturating_add(1);
+                        self.occlusion_clear_streak = 0;
+                        if self.can_act() && self.phase == Some(TurnPhase::Acting) {
+                            if let Some(ver) = self
+                                .tracker
+                                .verifying
+                                .as_ref()
+                                .filter(|v| v.click_done_ms.is_none())
+                                .cloned()
+                            {
+                                self.epoch = self.epoch.wrapping_add(1);
+                                effects.push(Effect::AbortActuator);
+                                self.tracker.verifying = None;
+                                self.pending_act_retry = None;
+                                self.defer_act_for_occlusion(
+                                    ver.expected_mv,
+                                    ver.expected_mv.to_uci(),
+                                    false,
+                                    now_ms,
+                                    &mut effects,
+                                );
+                            }
                         }
                     }
+                    BoardVisibility::TransientEffect
+                        if !(in_click_execution || in_verifying)
+                            && self.board_occluded_since_ms.is_none() =>
+                    {
+                        let since = *self.transient_effect_since_ms.get_or_insert(now_ms);
+                        if now_ms.saturating_sub(since) < TRANSIENT_EFFECT_MAX_WAIT_MS
+                            && self.can_act()
+                            && self.phase == Some(TurnPhase::Acting)
+                        {
+                            if let Some(ver) = self
+                                .tracker
+                                .verifying
+                                .as_ref()
+                                .filter(|v| v.click_done_ms.is_none())
+                                .cloned()
+                            {
+                                self.epoch = self.epoch.wrapping_add(1);
+                                effects.push(Effect::AbortActuator);
+                                self.tracker.verifying = None;
+                                self.pending_act_retry = None;
+                                self.defer_act_for_occlusion(
+                                    ver.expected_mv,
+                                    ver.expected_mv.to_uci(),
+                                    true,
+                                    now_ms,
+                                    &mut effects,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 if matches!(
                     self.state,
@@ -293,30 +333,53 @@ impl Session {
                     let action = self.tracker.on_observation(&obs, now_ms);
                     self.handle_tracker_action(action, &obs, now_ms, &mut effects);
                 }
-                if self.state == SessionState::Tracking
-                    && self.tracker.synced
-                    && self.board_occluded_since_ms.is_some()
-                    && !self.is_board_occluded(&obs)
-                {
-                    self.occlusion_clear_streak = self.occlusion_clear_streak.saturating_add(1);
-                    if self.occlusion_clear_streak >= OCCLUSION_CLEAR_STREAK {
-                        self.board_occluded_since_ms = None;
-                        self.occlusion_clear_streak = 0;
-                        self.occlusion_warning_emitted = false;
-                        if let Some(deferred) = self.deferred_act.take() {
-                            if deferred.epoch == self.epoch
-                                && self.can_act()
-                                && self.tracker.confirmed.legal_moves().contains(&deferred.mv)
-                            {
-                                self.dispatch_move_act(
-                                    deferred.mv,
-                                    &deferred.uci,
-                                    150,
-                                    now_ms,
-                                    Some("外部弹窗已关闭，继续自动走棋".into()),
-                                    &mut effects,
-                                );
+                if self.state == SessionState::Tracking && self.tracker.synced {
+                    match frame_vis {
+                        BoardVisibility::Clear => {
+                            self.transient_effect_since_ms = None;
+                            let mut cleared_after_warning = false;
+                            if self.board_occluded_since_ms.is_some() {
+                                self.occlusion_clear_streak =
+                                    self.occlusion_clear_streak.saturating_add(1);
+                                if self.occlusion_clear_streak >= OCCLUSION_CLEAR_STREAK {
+                                    self.board_occluded_since_ms = None;
+                                    self.occluded_frame_streak = 0;
+                                    self.occlusion_clear_streak = 0;
+                                    cleared_after_warning =
+                                        std::mem::take(&mut self.occlusion_warning_emitted);
+                                }
                             }
+                            if self.board_occluded_since_ms.is_none() {
+                                if let Some(deferred) = self.deferred_act.take() {
+                                    if deferred.epoch == self.epoch
+                                        && self.can_act()
+                                        && self
+                                            .tracker
+                                            .confirmed
+                                            .legal_moves()
+                                            .contains(&deferred.mv)
+                                    {
+                                        self.dispatch_move_act(
+                                            deferred.mv,
+                                            &deferred.uci,
+                                            150,
+                                            now_ms,
+                                            if cleared_after_warning {
+                                                Some("外部弹窗已关闭，继续自动走棋".into())
+                                            } else {
+                                                None
+                                            },
+                                            &mut effects,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        BoardVisibility::TransientEffect => {
+                            self.check_occlusion_timeout(now_ms, &mut effects);
+                        }
+                        BoardVisibility::Occluded { .. } => {
+                            self.check_occlusion_timeout(now_ms, &mut effects);
                         }
                     }
                 }
@@ -727,78 +790,94 @@ impl Session {
                 our_side,
                 orientation,
             } => {
-                if let Ok(pos) = Position::from_fen(&fen) {
-                    if pos.validate_setup().is_ok() {
-                        self.epoch = self.epoch.wrapping_add(1);
-                        self.pending_act_retry = None;
-                        self.verify_catchup = None;
-                        self.book_query_deadline_ms = None;
-                        self.search_hard_deadline_ms = None;
-                        self.pending_book_fallback = false;
-                        self.engine_error_retries = 0;
-                        self.reacquiring_synced = false;
-                        self.clear_occlusion_state();
-                        self.watchdog.on_search_stopped();
-                        effects.push(Effect::StopSearch);
-                        effects.push(Effect::AbortActuator);
-                        let orient = orientation.unwrap_or(self.tracker.orientation);
-                        let (side_override, side) = match our_side.as_deref() {
-                            Some("black" | "b") => {
-                                (Some(xq_rules::Color::Black), xq_rules::Color::Black)
-                            }
-                            Some("red" | "r") => (Some(xq_rules::Color::Red), xq_rules::Color::Red),
-                            None | Some("auto") => (
-                                None,
-                                match orient {
-                                    xq_link_vision::Orientation::BlackBottom => {
-                                        xq_rules::Color::Black
+                self.apply_full_resync(&fen, our_side, orientation, now_ms, effects);
+            }
+            Command::ReconcileVision {
+                fen,
+                our_side,
+                orientation,
+            } => {
+                if self.tracker.synced && !self.tracker.history.is_empty() {
+                    let orient_matches =
+                        orientation.map_or(true, |o| o == self.tracker.orientation);
+                    if orient_matches {
+                        if let Some((last_obs, rx_ms)) = self.last_obs.clone() {
+                            if now_ms.saturating_sub(rx_ms) <= 5_000 {
+                                self.epoch = self.epoch.wrapping_add(1);
+                                self.pending_act_retry = None;
+                                self.verify_catchup = None;
+                                self.deferred_act = None;
+                                self.book_query_deadline_ms = None;
+                                self.search_hard_deadline_ms = None;
+                                self.pending_book_fallback = false;
+                                self.engine_error_retries = 0;
+                                self.reacquiring_synced = false;
+                                self.clear_occlusion_state();
+                                self.watchdog.on_search_stopped();
+                                effects.push(Effect::StopSearch);
+                                effects.push(Effect::AbortActuator);
+                                match our_side.as_deref() {
+                                    Some("black" | "b") => {
+                                        self.tracker.our_side_override =
+                                            Some(xq_rules::Color::Black);
+                                        self.tracker.our_side = xq_rules::Color::Black;
                                     }
-                                    xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
-                                },
-                            ),
-                            Some(_) => (None, xq_rules::Color::Red),
-                        };
-                        self.tracker.our_side_override = side_override;
-                        self.tracker.force_resync(pos.clone(), side, orient);
-                        self.state = SessionState::Tracking;
-                        self.sync_wait_frames = 0;
-                        self.sync_nudge_emitted = false;
-                        let analyze = self.wants_stm_analysis_for(&pos);
-                        self.phase = Some(if analyze {
-                            TurnPhase::OurTurn
-                        } else {
-                            TurnPhase::OpponentTurn
-                        });
-                        let geom = self
-                            .last_geometry
-                            .clone()
-                            .unwrap_or_else(|| BoardGeometry::from_affine(0.0, 0.0, 1.0, 1.0));
-                        effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
-                            fen: pos.to_fen(),
-                            uci: None,
-                            wxf: None,
-                            ply: 0,
-                            truncate_to_ply: None,
-                            orientation: orient,
-                            geometry: geom,
-                            is_new_game: false,
-                            by_us: false,
-                            confidence_pct: None,
-                        }));
-                        self.emit_state(effects, Some("已重新同步当前画面".into()));
-                        if analyze {
-                            self.begin_our_turn(now_ms, effects);
+                                    Some("red" | "r") => {
+                                        self.tracker.our_side_override = Some(xq_rules::Color::Red);
+                                        self.tracker.our_side = xq_rules::Color::Red;
+                                    }
+                                    _ => {}
+                                }
+                                if let Some(action) =
+                                    self.tracker.try_soft_reconcile(&last_obs, now_ms)
+                                {
+                                    if matches!(action, TrackerAction::None) {
+                                        self.state = SessionState::Tracking;
+                                        self.sync_wait_frames = 0;
+                                        self.sync_nudge_emitted = false;
+                                        let analyze = self.wants_stm_analysis();
+                                        self.phase = Some(if analyze {
+                                            TurnPhase::OurTurn
+                                        } else {
+                                            TurnPhase::OpponentTurn
+                                        });
+                                        let conf_pct = Some(
+                                            (last_obs.mean_confidence * 100.0)
+                                                .round()
+                                                .clamp(1.0, 100.0)
+                                                as u8,
+                                        );
+                                        effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
+                                            fen: self.tracker.confirmed.to_fen(),
+                                            uci: None,
+                                            wxf: None,
+                                            ply: self.tracker.history.len() as u32,
+                                            truncate_to_ply: None,
+                                            orientation: self.tracker.orientation,
+                                            geometry: last_obs.geometry.clone(),
+                                            is_new_game: false,
+                                            by_us: false,
+                                            confidence_pct: conf_pct,
+                                        }));
+                                        self.emit_state(
+                                            effects,
+                                            Some("已对齐当前对局，保留历史着法".into()),
+                                        );
+                                        if analyze {
+                                            self.begin_our_turn(now_ms, effects);
+                                        }
+                                    } else {
+                                        self.handle_tracker_action(
+                                            action, &last_obs, now_ms, effects,
+                                        );
+                                    }
+                                    return;
+                                }
+                            }
                         }
-                    } else {
-                        effects.push(Effect::Emit(LinkEvent::Warning {
-                            message: "FEN 局面不合法，请检查后重试".into(),
-                        }));
                     }
-                } else {
-                    effects.push(Effect::Emit(LinkEvent::Warning {
-                        message: "无法解析 FEN，请检查格式".into(),
-                    }));
                 }
+                self.apply_full_resync(&fen, our_side, orientation, now_ms, effects);
             }
             Command::SetOurSide {
                 our_side,
@@ -924,6 +1003,85 @@ impl Session {
         }
     }
 
+    fn apply_full_resync(
+        &mut self,
+        fen: &str,
+        our_side: Option<String>,
+        orientation: Option<xq_link_vision::Orientation>,
+        now_ms: u64,
+        effects: &mut Vec<Effect>,
+    ) {
+        if let Ok(pos) = Position::from_fen(fen) {
+            if pos.validate_setup().is_ok() {
+                self.epoch = self.epoch.wrapping_add(1);
+                self.pending_act_retry = None;
+                self.verify_catchup = None;
+                self.deferred_act = None;
+                self.book_query_deadline_ms = None;
+                self.search_hard_deadline_ms = None;
+                self.pending_book_fallback = false;
+                self.engine_error_retries = 0;
+                self.reacquiring_synced = false;
+                self.clear_occlusion_state();
+                self.watchdog.on_search_stopped();
+                effects.push(Effect::StopSearch);
+                effects.push(Effect::AbortActuator);
+                let orient = orientation.unwrap_or(self.tracker.orientation);
+                let (side_override, side) = match our_side.as_deref() {
+                    Some("black" | "b") => (Some(xq_rules::Color::Black), xq_rules::Color::Black),
+                    Some("red" | "r") => (Some(xq_rules::Color::Red), xq_rules::Color::Red),
+                    None | Some("auto") => (
+                        None,
+                        match orient {
+                            xq_link_vision::Orientation::BlackBottom => xq_rules::Color::Black,
+                            xq_link_vision::Orientation::RedBottom => xq_rules::Color::Red,
+                        },
+                    ),
+                    Some(_) => (None, xq_rules::Color::Red),
+                };
+                self.tracker.our_side_override = side_override;
+                self.tracker.force_resync(pos.clone(), side, orient);
+                self.state = SessionState::Tracking;
+                self.sync_wait_frames = 0;
+                self.sync_nudge_emitted = false;
+                let analyze = self.wants_stm_analysis_for(&pos);
+                self.phase = Some(if analyze {
+                    TurnPhase::OurTurn
+                } else {
+                    TurnPhase::OpponentTurn
+                });
+                let geom = self
+                    .last_geometry
+                    .clone()
+                    .unwrap_or_else(|| BoardGeometry::from_affine(0.0, 0.0, 1.0, 1.0));
+                effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
+                    fen: pos.to_fen(),
+                    uci: None,
+                    wxf: None,
+                    ply: 0,
+                    truncate_to_ply: None,
+                    orientation: orient,
+                    geometry: geom,
+                    is_new_game: false,
+                    by_us: false,
+                    confidence_pct: None,
+                }));
+                self.emit_state(effects, Some("已重新同步当前画面".into()));
+                if analyze {
+                    self.begin_our_turn(now_ms, effects);
+                }
+            } else {
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: "FEN 局面不合法，请检查后重试".into(),
+                }));
+            }
+        } else {
+            effects.push(Effect::Emit(LinkEvent::Warning {
+                message: "无法解析 FEN，请检查格式".into(),
+            }));
+        }
+    }
+
     // Board-jump handling carries one event's worth of context; keep the explicit
     // argument list rather than hiding it behind a single-use parameter struct.
     #[allow(clippy::too_many_arguments)]
@@ -936,6 +1094,7 @@ impl Session {
         now_ms: u64,
         reason: &str,
         is_new_game: bool,
+        autoplay_pause_reason: Option<PauseReason>,
         effects: &mut Vec<Effect>,
     ) {
         // `argmax_position` stamps the new board with the OLD `confirmed`
@@ -996,12 +1155,13 @@ impl Session {
             by_us: false,
             confidence_pct: conf_pct,
         }));
-        let pause_on_new_game = is_new_game
-            && self.config.mode == LinkMode::AutoPlay
-            && !self.config.advanced.auto_continue_new_game;
-        if pause_on_new_game {
-            self.pause_with_reason(PauseReason::NewGameReady, effects);
-            return;
+        if let Some(pause_reason) = autoplay_pause_reason {
+            if self.config.mode == LinkMode::AutoPlay
+                && !self.config.advanced.auto_continue_new_game
+            {
+                self.pause_with_reason(pause_reason, effects);
+                return;
+            }
         }
         self.emit_state(effects, Some(reason.to_string()));
         self.emit_rate(effects);
@@ -1233,6 +1393,7 @@ impl Session {
                     now_ms,
                     "检测到新对局开始",
                     true,
+                    Some(PauseReason::NewGameReady),
                     effects,
                 );
             }
@@ -1241,7 +1402,7 @@ impl Session {
                 our_side: _,
                 prev_game,
             } => {
-                // Table switch / seek board — not a finished-game "新开一局".
+                // Table switch / seek board — sync cleanly and pause AutoPlay unless auto-continue is enabled.
                 self.on_board_jump(
                     pos,
                     prev_game,
@@ -1250,6 +1411,7 @@ impl Session {
                     now_ms,
                     "检测到外部切换到其它局面，已自动同步",
                     false,
+                    Some(PauseReason::BoardSwitched),
                     effects,
                 );
             }
@@ -1258,8 +1420,7 @@ impl Session {
                 our_side: _,
                 prev_game,
             } => {
-                // The board drifted too far from `confirmed` to decode. Resync to
-                // the observed position so decisions stop repeating a stale move.
+                // Bounded in-game catchup: keep playing without a BoardSwitched pause.
                 self.verify_catchup = None;
                 self.pending_act_retry = None;
                 self.on_board_jump(
@@ -1268,8 +1429,9 @@ impl Session {
                     obs,
                     conf_pct,
                     now_ms,
-                    "盘面长时间无法同步，已自动重新校准到当前局面",
+                    "盘面已自动同步追赶到当前局面",
                     false,
+                    None,
                     effects,
                 );
             }
@@ -1312,14 +1474,14 @@ impl Session {
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
             }
-            TrackerAction::VerifyRetryClick { mv } => {
+            TrackerAction::VerifyCompleteTargetOnly { mv } => {
                 if self.can_act() {
                     if self.board_occluded_since_ms.is_some() {
                         self.epoch = self.epoch.wrapping_add(1);
                         self.tracker.verifying = None;
                         self.pending_act_retry = None;
-                        self.defer_act_for_occlusion(mv, mv.to_uci(), now_ms, effects);
-                    } else if let Some(plan) = self.build_move_input_plan(mv) {
+                        self.defer_act_for_occlusion(mv, mv.to_uci(), false, now_ms, effects);
+                    } else if let Some(plan) = self.build_target_only_input_plan(mv) {
                         self.phase = Some(TurnPhase::Acting);
                         self.act_click_start_ms = Some(now_ms.saturating_add(80));
                         self.pending_act_retry = Some(PendingActRetry {
@@ -1340,6 +1502,50 @@ impl Session {
                         self.emit_rate(effects);
                     }
                 }
+            }
+            TrackerAction::VerifyRetryClick { mv, prefer_drag } => {
+                if self.can_act() {
+                    if self.board_occluded_since_ms.is_some() {
+                        self.epoch = self.epoch.wrapping_add(1);
+                        self.tracker.verifying = None;
+                        self.pending_act_retry = None;
+                        self.defer_act_for_occlusion(mv, mv.to_uci(), false, now_ms, effects);
+                    } else {
+                        let gesture = if prefer_drag {
+                            MoveGesture::Drag
+                        } else {
+                            self.config.advanced.move_gesture
+                        };
+                        if let Some(plan) = self.build_move_input_plan_with_gesture(mv, gesture) {
+                            self.phase = Some(TurnPhase::Acting);
+                            self.act_click_start_ms = Some(now_ms.saturating_add(80));
+                            self.pending_act_retry = Some(PendingActRetry {
+                                epoch: self.epoch,
+                                next_at_ms: 0,
+                                first_blocked_ms: None,
+                                attempts: 0,
+                                plan: plan.clone(),
+                            });
+                            effects.push(Effect::Act {
+                                epoch: self.epoch,
+                                uci: mv.to_uci(),
+                                think_delay_ms: 80,
+                                plan,
+                                window_id: self.window_id,
+                            });
+                            self.emit_state(effects, None);
+                            self.emit_rate(effects);
+                        }
+                    }
+                }
+            }
+            TrackerAction::VerifyMoveRejected { mv: _, reason } => {
+                self.deferred_act = None;
+                effects.push(Effect::SaveDiagFrame {
+                    reason: "verify_rejected".into(),
+                });
+                effects.push(Effect::Emit(LinkEvent::Warning { message: reason }));
+                self.pause_with_reason(PauseReason::MoveRejectedByClient, effects);
             }
             TrackerAction::VerifyFailed { reason } => {
                 self.deferred_act = None;
@@ -1458,19 +1664,26 @@ impl Session {
         self.last_eval_cp = None;
         self.eval_swing_cp = 0;
 
-        // Check Ponder cache hit first
+        // Check Ponder cache hit first, rejecting any move that would trigger or
+        // repeat a position while ahead so the full-history engine search picks another plan.
         let cur_fen = self.tracker.confirmed.to_fen();
         if let Some(ponder) = self.pending_ponder.take() {
             if ponder.expected_fen == cur_fen {
-                self.phase = Some(TurnPhase::Deciding);
-                self.on_move_decided(
-                    &ponder.best_uci,
-                    DecisionSource::PonderHit,
-                    ponder.score_cp,
-                    now_ms,
-                    effects,
-                );
-                return;
+                let avoid_repetition = Move::from_uci(&ponder.best_uci).is_some_and(|mv| {
+                    let occ = self.tracker.repetition_count_after(mv);
+                    occ >= 3 || (occ >= 2 && ponder.score_cp.is_some_and(|cp| cp >= 150))
+                });
+                if !avoid_repetition {
+                    self.phase = Some(TurnPhase::Deciding);
+                    self.on_move_decided(
+                        &ponder.best_uci,
+                        DecisionSource::PonderHit,
+                        ponder.score_cp,
+                        now_ms,
+                        effects,
+                    );
+                    return;
+                }
             }
         }
 
@@ -1507,7 +1720,6 @@ impl Session {
         self.soft_stop_sent = false;
         self.phase = Some(TurnPhase::Deciding);
         self.search_started_ms = now_ms;
-        self.watchdog.on_search_started(now_ms);
         let style_cap = self.config.derived_pacing().max_ms;
         let budget = self.time_mgr.allocate_budget(
             self.tracker.history.len() as u32,
@@ -1517,11 +1729,17 @@ impl Session {
             },
             style_cap,
         );
+        self.watchdog
+            .on_search_started_with_budget(now_ms, budget.hard_ms);
         self.search_hard_deadline_ms =
             Some(now_ms.saturating_add(budget.hard_ms).saturating_add(6_000));
+        let start_fen = self.tracker.start_pos.to_fen();
+        let moves_uci = self.tracker.history.iter().map(|m| m.mv.to_uci()).collect();
         effects.push(Effect::Search(SearchReq {
             epoch: self.epoch,
             fen: self.tracker.confirmed.to_fen(),
+            start_fen,
+            moves_uci,
             budget,
         }));
         self.emit_state(effects, None);
@@ -1612,8 +1830,9 @@ impl Session {
             return;
         }
 
-        if self.board_occluded_since_ms.is_some() {
-            self.defer_act_for_occlusion(mv, uci.to_string(), now_ms, effects);
+        if self.board_occluded_since_ms.is_some() || self.transient_effect_since_ms.is_some() {
+            let silent = self.board_occluded_since_ms.is_none();
+            self.defer_act_for_occlusion(mv, uci.to_string(), silent, now_ms, effects);
             return;
         }
 
@@ -1740,13 +1959,15 @@ impl Session {
             self.pending_act_retry = None;
             return;
         }
-        if self.board_occluded_since_ms.is_some() {
+        if self.board_occluded_since_ms.is_some() || self.transient_effect_since_ms.is_some() {
             self.pending_act_retry = None;
             if let Some(ver) = self.tracker.verifying.take() {
                 self.epoch = self.epoch.wrapping_add(1);
+                let silent = self.board_occluded_since_ms.is_none();
                 self.defer_act_for_occlusion(
                     ver.expected_mv,
                     ver.expected_mv.to_uci(),
+                    silent,
                     now_ms,
                     effects,
                 );
@@ -1789,6 +2010,14 @@ impl Session {
     }
 
     fn build_move_input_plan(&mut self, mv: Move) -> Option<xq_link_input::InputPlan> {
+        self.build_move_input_plan_with_gesture(mv, self.config.advanced.move_gesture)
+    }
+
+    fn build_move_input_plan_with_gesture(
+        &mut self,
+        mv: Move,
+        gesture: MoveGesture,
+    ) -> Option<xq_link_input::InputPlan> {
         let geom = self.last_geometry.as_ref()?;
         let orient = self.tracker.orientation;
         let (fx, fy) = geom.square_to_image(mv.from, orient)?;
@@ -1799,8 +2028,19 @@ impl Session {
             self.last_cursor,
             ScreenPx { x: sfx, y: sfy },
             ScreenPx { x: stx, y: sty },
-            self.config.advanced.move_gesture,
+            gesture,
         ))
+    }
+
+    fn build_target_only_input_plan(&mut self, mv: Move) -> Option<xq_link_input::InputPlan> {
+        let geom = self.last_geometry.as_ref()?;
+        let orient = self.tracker.orientation;
+        let (tx, ty) = geom.square_to_image(mv.to, orient)?;
+        let (stx, sty) = self.screen_map.image_to_screen(tx, ty);
+        Some(
+            self.pacer
+                .build_target_only_plan(self.last_cursor, ScreenPx { x: stx, y: sty }),
+        )
     }
 
     pub fn record_ponder_move(
@@ -1862,6 +2102,12 @@ impl Session {
             PauseReason::BoardOccluded => {
                 "外部棋盘持续被弹窗遮挡，已安全暂停自动走棋；请处理后点击继续"
             }
+            PauseReason::BoardSwitched => {
+                "检测到外部切换了对局/棋盘，已同步当前盘面并暂停自动走棋；确认后点击继续"
+            }
+            PauseReason::MoveRejectedByClient => {
+                "外部客户端未接受着法（焦点或落点被拒绝），已暂停自动走棋；请检查后继续"
+            }
         };
         self.emit_state(effects, Some(msg.to_string()));
         self.emit_rate(effects);
@@ -1869,79 +2115,36 @@ impl Session {
 
     fn clear_occlusion_state(&mut self) {
         self.board_occluded_since_ms = None;
+        self.transient_effect_since_ms = None;
+        self.occluded_frame_streak = 0;
         self.occlusion_clear_streak = 0;
         self.occlusion_warning_emitted = false;
         self.deferred_act = None;
         self.act_click_start_ms = None;
     }
 
-    fn same_board_placement(a: &Position, b: &Position) -> bool {
-        for rank in 0..RANKS {
-            for file in 0..FILES {
-                if let Some(sq) = Square::new(file, rank) {
-                    if a.get(sq) != b.get(sq) {
-                        return false;
-                    }
-                }
-            }
+    fn effective_visibility(&self, obs: &xq_link_vision::Observation) -> BoardVisibility {
+        if obs.quality.is_exposed_bad || obs.mean_confidence < 0.50 {
+            return BoardVisibility::Occluded {
+                unreadable_cells: obs.low_conf_cells(0.60).min(90) as u8,
+            };
         }
-        true
-    }
-
-    fn is_hard_board_occluded(&self, obs: &xq_link_vision::Observation) -> bool {
-        obs.quality.is_exposed_bad || obs.mean_confidence < 0.60 || obs.low_conf_cells(0.60) >= 6
-    }
-
-    fn is_piece_selection_overlay(&self, obs: &xq_link_vision::Observation) -> bool {
-        if obs.drifted_squares == 0 || obs.mean_confidence < 0.85 || obs.low_conf_cells(0.60) > 1 {
-            return false;
+        if obs.visibility != BoardVisibility::Clear {
+            return obs.visibility;
         }
-        if crate::decode::count_matching_cells(&self.tracker.confirmed, obs) < 88 {
-            return false;
+        if obs.mean_confidence < 0.60 || obs.low_conf_cells(0.60) >= 6 {
+            return BoardVisibility::Occluded {
+                unreadable_cells: obs.low_conf_cells(0.60).min(90) as u8,
+            };
         }
-        let mut ray_masks = [0u128; 90];
-        for mv in self.tracker.confirmed.legal_moves() {
-            let from_idx = (mv.from.rank as usize) * (FILES as usize) + (mv.from.file as usize);
-            ray_masks[from_idx] |= xq_link_vision::Observation::square_bit(mv.from)
-                | xq_link_vision::Observation::square_bit(mv.to);
-        }
-        ray_masks
-            .into_iter()
-            .filter(|&mask| mask != 0)
-            .any(|mask| (obs.drifted_squares & !mask).count_ones() <= 2)
-    }
-
-    fn is_board_occluded(&self, obs: &xq_link_vision::Observation) -> bool {
-        if self.is_hard_board_occluded(obs) {
-            return true;
-        }
-        if obs.drifted_cells >= 8 {
-            if self.is_piece_selection_overlay(obs) {
-                return false;
-            }
-            let clean_other_board = obs.mean_confidence >= 0.85
-                && obs.low_conf_cells(0.60) <= 1
-                && [
-                    self.tracker.confirmed.side_to_move,
-                    self.tracker.confirmed.side_to_move.opposite(),
-                ]
-                .into_iter()
-                .any(|stm| {
-                    obs.argmax_position(stm).is_some_and(|pos| {
-                        !Self::same_board_placement(&pos, &self.tracker.confirmed)
-                    })
-                });
-            if !clean_other_board {
-                return true;
-            }
-        }
-        false
+        BoardVisibility::Clear
     }
 
     fn defer_act_for_occlusion(
         &mut self,
         mv: Move,
         uci: String,
+        silent: bool,
         now_ms: u64,
         effects: &mut Vec<Effect>,
     ) {
@@ -1952,7 +2155,13 @@ impl Session {
             deferred_at_ms: now_ms,
         });
         self.phase = Some(TurnPhase::OurTurn);
-        if !self.occlusion_warning_emitted {
+        if !silent
+            && !self.occlusion_warning_emitted
+            && self.occluded_frame_streak >= OCCLUSION_WARNING_MIN_FRAMES
+            && self
+                .board_occluded_since_ms
+                .is_some_and(|since| now_ms.saturating_sub(since) >= OCCLUSION_WARNING_PERSIST_MS)
+        {
             self.occlusion_warning_emitted = true;
             effects.push(Effect::Emit(LinkEvent::Warning {
                 message: "检测到外部棋盘被弹窗遮挡，已暂缓落子；请先处理外部弹窗，关闭后将自动继续"
@@ -2018,10 +2227,51 @@ impl Session {
     }
 
     fn check_occlusion_timeout(&mut self, now_ms: u64, effects: &mut Vec<Effect>) {
+        if self.state != SessionState::Tracking || !self.can_act() {
+            self.deferred_act = None;
+            return;
+        }
+        // Transient banner/check effect: never warn or 30s-pause; auto-release once faded or >= 2.5s.
+        if self.board_occluded_since_ms.is_none() {
+            if let Some(since) = self.transient_effect_since_ms {
+                if now_ms.saturating_sub(since) >= TRANSIENT_EFFECT_MAX_WAIT_MS {
+                    self.transient_effect_since_ms = None;
+                    if let Some(deferred) = self.deferred_act.take() {
+                        if deferred.epoch == self.epoch
+                            && self.tracker.confirmed.legal_moves().contains(&deferred.mv)
+                        {
+                            self.dispatch_move_act(
+                                deferred.mv,
+                                &deferred.uci,
+                                80,
+                                now_ms,
+                                None,
+                                effects,
+                            );
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(since) = self.board_occluded_since_ms {
+            if self.deferred_act.is_some()
+                && !self.occlusion_warning_emitted
+                && self.occluded_frame_streak >= OCCLUSION_WARNING_MIN_FRAMES
+                && now_ms.saturating_sub(since) >= OCCLUSION_WARNING_PERSIST_MS
+            {
+                self.occlusion_warning_emitted = true;
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message:
+                        "检测到外部棋盘被弹窗遮挡，已暂缓落子；请先处理外部弹窗，关闭后将自动继续"
+                            .into(),
+                }));
+            }
+        }
         let Some(deferred) = &self.deferred_act else {
             return;
         };
-        if !self.can_act() || self.state != SessionState::Tracking || deferred.epoch != self.epoch {
+        if deferred.epoch != self.epoch {
             self.deferred_act = None;
             return;
         }

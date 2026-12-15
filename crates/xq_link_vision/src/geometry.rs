@@ -141,6 +141,12 @@ pub struct BoardGeometry {
     pub h_img_from_board: Mat3,
     pub cell_pitch_x: f64,
     pub cell_pitch_y: f64,
+    /// Optional per-column x offsets (in image pixels) to absorb slight non-uniformity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_x_offsets: Option<Box<[f64; 9]>>,
+    /// Optional per-row y offsets (in image pixels) to absorb non-uniform river gap or 2.5D warp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_y_offsets: Option<Box<[f64; 10]>>,
 }
 
 impl BoardGeometry {
@@ -149,6 +155,8 @@ impl BoardGeometry {
             h_img_from_board: Mat3::from_affine(x0, y0, pitch_x, pitch_y),
             cell_pitch_x: pitch_x,
             cell_pitch_y: pitch_y,
+            col_x_offsets: None,
+            row_y_offsets: None,
         }
     }
 
@@ -164,12 +172,21 @@ impl BoardGeometry {
             h_img_from_board: h,
             cell_pitch_x: 0.5 * (top_w + bot_w),
             cell_pitch_y: 0.5 * (left_h + right_h),
+            col_x_offsets: None,
+            row_y_offsets: None,
         })
     }
 
     #[inline]
     pub fn board_point_to_image(&self, file_img: f64, rank_img: f64) -> Option<(f64, f64)> {
-        self.h_img_from_board.transform(file_img, rank_img)
+        let (mut x, mut y) = self.h_img_from_board.transform(file_img, rank_img)?;
+        if let Some(ref cols) = self.col_x_offsets {
+            x += interp_axis_offset(cols.as_slice(), file_img);
+        }
+        if let Some(ref rows) = self.row_y_offsets {
+            y += interp_axis_offset(rows.as_slice(), rank_img);
+        }
+        Some((x, y))
     }
 
     pub fn square_to_image(&self, sq: Square, orientation: Orientation) -> Option<(f64, f64)> {
@@ -182,7 +199,18 @@ impl BoardGeometry {
 
     pub fn image_to_square(&self, x: f64, y: f64, orientation: Orientation) -> Option<Square> {
         let inv = self.h_img_from_board.invert()?;
-        let (bf, br) = inv.transform(x, y)?;
+        let (mut bf, mut br) = inv.transform(x, y)?;
+        if self.col_x_offsets.is_some() || self.row_y_offsets.is_some() {
+            let dx_off = self
+                .col_x_offsets
+                .as_ref()
+                .map_or(0.0, |cols| interp_axis_offset(cols.as_slice(), bf));
+            let dy_off = self
+                .row_y_offsets
+                .as_ref()
+                .map_or(0.0, |rows| interp_axis_offset(rows.as_slice(), br));
+            (bf, br) = inv.transform(x - dx_off, y - dy_off)?;
+        }
         let rf = bf.round();
         let rr = br.round();
         if (bf - rf).abs() > 0.48 || (br - rr).abs() > 0.48 {
@@ -252,8 +280,23 @@ impl BoardGeometry {
             h_img_from_board: shift.mul(&self.h_img_from_board),
             cell_pitch_x: self.cell_pitch_x,
             cell_pitch_y: self.cell_pitch_y,
+            col_x_offsets: self.col_x_offsets.clone(),
+            row_y_offsets: self.row_y_offsets.clone(),
         }
     }
+}
+
+#[inline]
+fn interp_axis_offset(offsets: &[f64], coord: f64) -> f64 {
+    if offsets.is_empty() {
+        return 0.0;
+    }
+    let max_idx = (offsets.len() - 1) as f64;
+    let clamped = coord.clamp(0.0, max_idx);
+    let lo = (clamped.floor() as usize).min(offsets.len() - 1);
+    let hi = (lo + 1).min(offsets.len() - 1);
+    let frac = clamped - lo as f64;
+    offsets[lo] * (1.0 - frac) + offsets[hi] * frac
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

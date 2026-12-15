@@ -25,7 +25,7 @@ use xq_link_capture::{
 use xq_link_core::config::{LinkConfig, TargetProfile};
 use xq_link_core::event::{
     ActuatorEvent, BookResult, Command, DecisionSource, Effect, GameRecordDraft, Input, LinkEvent,
-    PauseReason, SessionState,
+    PauseReason, RecognitionDiagnosisDto, SessionState,
 };
 use xq_link_core::session::Session;
 use xq_link_input::{check_input_permission, default_driver, InputError, InputPlan, ScreenPx};
@@ -33,10 +33,10 @@ use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 #[cfg(feature = "ai")]
 use xq_link_vision::TractYoloDetector;
 use xq_link_vision::{
-    BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStrategy,
-    RecognizerUsed, RgbaFrame, ScreenMap, TemplateBank,
+    BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStage,
+    RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, TemplateBank, TemplateOrigin,
 };
-use xq_rules::{Move, Position};
+use xq_rules::{Move, Piece, Position, Square};
 use xq_storage::GameUpsert;
 
 use crate::engine_cmd::EngineState;
@@ -73,6 +73,21 @@ pub struct LastVisionSnapshot {
     pub orientation: Option<Orientation>,
     pub recognizer: String,
     pub screen_map: ScreenMap,
+    pub diagnosis: Option<RecognitionDiagnosisDto>,
+    pub capture_health: xq_link_capture::CaptureHealth,
+}
+
+pub(crate) fn apply_capture_health_diagnosis(
+    diagnosis: &mut RecognitionDiagnosisDto,
+    health: xq_link_capture::CaptureHealth,
+) {
+    if health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+        && diagnosis.stage != RecognitionStage::Ready
+    {
+        diagnosis.stage = RecognitionStage::CaptureError;
+        diagnosis.capture_suspended = true;
+        diagnosis.stage_message = "目标窗口位于其它桌面、已最小化或被完全遮挡，系统已暂停其画面渲染（白屏）；请将外部棋盘与象棋X放在同一桌面，或点击「切到外部窗口」唤醒画面".to_string();
+    }
 }
 
 #[derive(Default)]
@@ -124,6 +139,18 @@ enum ActuatorMsg {
     Shutdown,
 }
 
+#[derive(Clone, Debug)]
+pub struct CorrectSquaresOutput {
+    pub recognized_fen: Option<String>,
+    pub orientation: Orientation,
+    pub diagnosis: RecognitionDiagnosisDto,
+    pub geometry: Option<BoardGeometry>,
+    pub has_templates: bool,
+    pub has_detector: bool,
+    pub pieces_ready: bool,
+    pub confidence_pct: Option<u8>,
+}
+
 pub enum VisionControlMsg {
     Templates(TemplateBank),
     Orientation(Option<Orientation>),
@@ -132,12 +159,20 @@ pub enum VisionControlMsg {
     /// Last confirmed board FEN (placement prior for residual follow).
     ExpectedBoard(Option<String>),
     /// Clear cached ROI / residual baseline (and optionally piece templates) and
-    /// immediately re-classify the latest frame, returning `(fen, orientation)`.
+    /// immediately re-classify the latest frame, returning `(fen, orientation, diagnosis)`.
     Reidentify {
         orientation_override: Option<Orientation>,
         reset_templates: bool,
         preferred_stm: Option<xq_rules::Color>,
-        reply: Sender<Result<(String, Orientation), String>>,
+        reply: Sender<Result<(String, Orientation, RecognitionDiagnosisDto), String>>,
+    },
+    /// Apply user square corrections incrementally to the live template bank and re-classify.
+    CorrectSquares {
+        orientation: Orientation,
+        geometry_override: Option<BoardGeometry>,
+        corrections: Vec<(Square, Option<Piece>)>,
+        preferred_stm: Option<xq_rules::Color>,
+        reply: Sender<Result<CorrectSquaresOutput, String>>,
     },
 }
 
@@ -260,7 +295,7 @@ impl LinkState {
         orientation_override: Option<Orientation>,
         reset_templates: bool,
         preferred_stm: Option<xq_rules::Color>,
-    ) -> Result<(String, Orientation), String> {
+    ) -> Result<(String, Orientation, RecognitionDiagnosisDto), String> {
         let (vision_tx, slot) = {
             let g = self.runtime.lock().map_err(|e| e.to_string())?;
             let rt = g.as_ref().ok_or_else(|| "当前未建立连线会话".to_string())?;
@@ -279,6 +314,34 @@ impl LinkState {
         reply_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "重新识别超时，请确认画面正常后重试".to_string())?
+    }
+
+    pub fn request_correct_squares(
+        &self,
+        orientation: Orientation,
+        geometry_override: Option<BoardGeometry>,
+        corrections: Vec<(Square, Option<Piece>)>,
+        preferred_stm: Option<xq_rules::Color>,
+    ) -> Result<CorrectSquaresOutput, String> {
+        let (vision_tx, slot) = {
+            let g = self.runtime.lock().map_err(|e| e.to_string())?;
+            let rt = g.as_ref().ok_or_else(|| "当前未建立连线会话".to_string())?;
+            (rt.vision_tx.clone(), Arc::clone(&rt.slot))
+        };
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        vision_tx
+            .send(VisionControlMsg::CorrectSquares {
+                orientation,
+                geometry_override,
+                corrections,
+                preferred_stm,
+                reply: reply_tx,
+            })
+            .map_err(|_| "视觉识别线程未响应".to_string())?;
+        slot.wake();
+        reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "应用棋子纠错超时，请稍后重试".to_string())?
     }
 
     pub fn reload_active_detector(&self, app: &AppHandle) {
@@ -741,20 +804,7 @@ fn spawn_capture_thread(
                             lost_sent = false;
                             let _ = input_tx.send(Input::BoardAcquired);
                         }
-                        let map = ScreenMap {
-                            offset_x: cf.screen_rect.x,
-                            offset_y: cf.screen_rect.y,
-                            scale_x: if cf.frame.width > 0 {
-                                cf.screen_rect.width / cf.frame.width as f64
-                            } else {
-                                1.0
-                            },
-                            scale_y: if cf.frame.height > 0 {
-                                cf.screen_rect.height / cf.frame.height as f64
-                            } else {
-                                1.0
-                            },
-                        };
+                        let map = cf.input_map;
                         slot.push(cf, map);
                     }
                     Err(_) => {
@@ -785,9 +835,14 @@ fn record_vision_snapshot(
     geom: Option<BoardGeometry>,
     has_templates: bool,
     has_detector: bool,
+    recognizer: &HybridRecognizer,
     obs_res: &Result<xq_link_vision::Observation, xq_link_vision::VisionError>,
     preferred_stm: Option<xq_rules::Color>,
-) -> (Option<String>, Option<Orientation>) {
+    capture_health: xq_link_capture::CaptureHealth,
+) -> (Option<String>, Option<Orientation>, RecognitionDiagnosisDto) {
+    let report = recognizer.diagnose_observation(obs_res, preferred_stm);
+    let mut diagnosis = RecognitionDiagnosisDto::from(&report);
+    apply_capture_health_diagnosis(&mut diagnosis, capture_health);
     let (
         mean_confidence,
         pieces_ready,
@@ -797,13 +852,14 @@ fn record_vision_snapshot(
         obs_orientation,
         rec_name,
     ) = match obs_res {
-        Ok(obs) => {
-            let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
-            let fen = if ready {
-                recognized_fen_from_obs_with_hint(obs, preferred_stm)
-            } else {
-                None
-            };
+        Ok(obs) if !diagnosis.capture_suspended => {
+            let fen = report
+                .valid_fen
+                .clone()
+                .or_else(|| recognized_fen_from_obs_with_hint(obs, preferred_stm));
+            let ready = (report.stage == RecognitionStage::Ready
+                || (obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05))
+                && fen.is_some();
             let pcount = fen.as_deref().map(count_pieces_in_fen);
             let name = recognizer_label(obs.source, has_detector);
             (
@@ -816,7 +872,7 @@ fn record_vision_snapshot(
                 name,
             )
         }
-        Err(_) => (0.0, false, false, None, None, None, "none".to_string()),
+        Err(_) | Ok(_) => (0.0, false, false, None, None, None, "none".to_string()),
     };
 
     if let Ok(mut sg) = last_snapshot.lock() {
@@ -835,10 +891,12 @@ fn record_vision_snapshot(
             orientation: obs_orientation,
             recognizer: rec_name,
             screen_map,
+            diagnosis: Some(diagnosis.clone()),
+            capture_health,
         });
     }
 
-    (recognized_fen, obs_orientation)
+    (recognized_fen, obs_orientation, diagnosis)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -874,9 +932,7 @@ fn spawn_vision_thread(
                                 if let Some(bank) = recognizer.take_templates_if_dirty() {
                                     save_cached_templates(&app, &cache_key, &bank);
                                 }
-                                let has_tpl = recognizer
-                                    .templates()
-                                    .is_some_and(|b| b.is_complete() && b.is_sane());
+                                let has_tpl = recognizer.templates().is_some_and(|b| b.is_usable());
                                 let has_det = recognizer.has_detector();
                                 let geom = obs_res
                                     .as_ref()
@@ -891,8 +947,10 @@ fn spawn_vision_thread(
                                     geom,
                                     has_tpl,
                                     has_det,
+                                    &recognizer,
                                     &obs_res,
                                     None,
+                                    xq_link_capture::CaptureHealth::Healthy,
                                 );
                                 if let Ok(obs) = obs_res {
                                     let cursor = driver.cursor();
@@ -925,25 +983,47 @@ fn spawn_vision_thread(
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
-                                    let obs_res = recognizer.reidentify_frame(
+                                    let mut obs_res = recognizer.smart_reidentify_frame(
                                         &frame,
                                         now_ms(),
                                         orientation_override,
                                         reset_templates,
                                     );
+                                    if let Ok(ref obs) = obs_res {
+                                        if let Some(fp) = obs.skin_fingerprint {
+                                            let bank_matches = recognizer
+                                                .templates()
+                                                .and_then(|b| b.skin_profile.as_ref())
+                                                .is_some_and(|p| p.fingerprint == fp);
+                                            if !bank_matches {
+                                                if let Some(cached) = load_cached_templates_for_skin(
+                                                    &app,
+                                                    &cache_key,
+                                                    Some(fp),
+                                                ) {
+                                                    recognizer.set_cached_templates(cached);
+                                                    obs_res = recognizer.smart_reidentify_frame(
+                                                        &frame,
+                                                        now_ms(),
+                                                        orientation_override,
+                                                        false,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     if let Some(bank) = recognizer.take_templates_if_dirty() {
                                         save_cached_templates(&app, &cache_key, &bank);
                                     }
-                                    let has_tpl = recognizer
-                                        .templates()
-                                        .is_some_and(|b| b.is_complete() && b.is_sane());
+                                    let has_tpl =
+                                        recognizer.templates().is_some_and(|b| b.is_usable());
                                     let has_det = recognizer.has_detector();
                                     let geom = obs_res
                                         .as_ref()
                                         .map(|o| o.geometry.clone())
                                         .ok()
                                         .or_else(|| recognizer.last_geometry().cloned());
-                                    let (fen_opt, _) = record_vision_snapshot(
+                                    let (fen_opt, _, diagnosis) = record_vision_snapshot(
                                         &last_snapshot,
                                         &mut snapshot_seq,
                                         frame,
@@ -951,8 +1031,10 @@ fn spawn_vision_thread(
                                         geom,
                                         has_tpl,
                                         has_det,
+                                        &recognizer,
                                         &obs_res,
                                         preferred_stm,
+                                        xq_link_capture::CaptureHealth::Healthy,
                                     );
                                     match obs_res {
                                         Ok(obs) => {
@@ -964,15 +1046,96 @@ fn spawn_vision_thread(
                                                     screen_map,
                                                     cursor,
                                                 });
-                                                Ok((fen, orient))
-                                            } else if !has_tpl && !has_det {
-                                                Err("尚未学习当前棋盘的棋子样式：请在开局（或刚走第一手）时点「重新识别」自动学习，或展开「高级纠错」按 FEN 校准一次（学会后后续对局会自动记住）".to_string())
+                                                Ok((fen, orient, diagnosis))
                                             } else {
-                                                Err("当前画面未能识别出完整合法局面，请确认棋盘完整、画面静止且无弹窗遮挡后重试".to_string())
+                                                Err(diagnosis.stage_message)
                                             }
                                         }
-                                        Err(e) => Err(format!("未检测到棋盘网格：{e}")),
+                                        Err(e) => Err(if diagnosis.stage_message.is_empty() {
+                                            format!("未检测到棋盘网格：{e}")
+                                        } else {
+                                            diagnosis.stage_message
+                                        }),
                                     }
+                                }
+                                None => Err("尚未获取到连线画面帧，请稍候再试".to_string()),
+                            };
+                            let _ = reply.send(res);
+                        }
+                        VisionControlMsg::CorrectSquares {
+                            orientation,
+                            geometry_override,
+                            corrections,
+                            preferred_stm,
+                            reply,
+                        } => {
+                            let latest = last_snapshot
+                                .lock()
+                                .ok()
+                                .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
+                                .or_else(|| {
+                                    slot.take_wait(&stop_flag, Duration::from_millis(400))
+                                        .map(|(cf, map)| (cf.frame, map))
+                                });
+                            let res = match latest {
+                                Some((frame, screen_map)) => {
+                                    let obs_res = recognizer.apply_square_corrections(
+                                        &frame,
+                                        geometry_override,
+                                        orientation,
+                                        &corrections,
+                                        now_ms(),
+                                    );
+                                    if let Some(bank) = recognizer.take_templates_if_dirty() {
+                                        save_cached_templates(&app, &cache_key, &bank);
+                                    }
+                                    let has_tpl =
+                                        recognizer.templates().is_some_and(|b| b.is_usable());
+                                    let has_det = recognizer.has_detector();
+                                    let geom = obs_res
+                                        .as_ref()
+                                        .map(|o| o.geometry.clone())
+                                        .ok()
+                                        .or_else(|| recognizer.last_geometry().cloned());
+                                    let (fen_opt, _, diagnosis) = record_vision_snapshot(
+                                        &last_snapshot,
+                                        &mut snapshot_seq,
+                                        frame,
+                                        screen_map,
+                                        geom.clone(),
+                                        has_tpl,
+                                        has_det,
+                                        &recognizer,
+                                        &obs_res,
+                                        preferred_stm,
+                                        xq_link_capture::CaptureHealth::Healthy,
+                                    );
+                                    let conf_pct = obs_res.as_ref().ok().map(|o| {
+                                        (o.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8
+                                    });
+                                    let pieces_ready = fen_opt.is_some();
+                                    let out_orient = obs_res
+                                        .as_ref()
+                                        .map(|o| o.orientation)
+                                        .unwrap_or(orientation);
+                                    if let Ok(obs) = obs_res {
+                                        let cursor = driver.cursor();
+                                        let _ = input_tx.send(Input::Observation {
+                                            obs: Box::new(obs),
+                                            screen_map,
+                                            cursor,
+                                        });
+                                    }
+                                    Ok(CorrectSquaresOutput {
+                                        recognized_fen: fen_opt,
+                                        orientation: out_orient,
+                                        diagnosis,
+                                        geometry: geom,
+                                        has_templates: has_tpl,
+                                        has_detector: has_det,
+                                        pieces_ready,
+                                        confidence_pct: conf_pct,
+                                    })
                                 }
                                 None => Err("尚未获取到连线画面帧，请稍候再试".to_string()),
                             };
@@ -988,13 +1151,50 @@ fn spawn_vision_thread(
                     break;
                 }
 
-                let obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
+                    let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
+                    let has_detector = recognizer.has_detector();
+                    let suspended_res: Result<
+                        xq_link_vision::Observation,
+                        xq_link_vision::VisionError,
+                    > = Err(xq_link_vision::VisionError::BoardNotFound);
+                    record_vision_snapshot(
+                        &last_snapshot,
+                        &mut snapshot_seq,
+                        cf.frame,
+                        map,
+                        None,
+                        has_templates,
+                        has_detector,
+                        &recognizer,
+                        &suspended_res,
+                        None,
+                        cf.health,
+                    );
+                    continue;
+                }
+
+                let mut obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                if let Ok(ref obs) = obs_res {
+                    if let Some(fp) = obs.skin_fingerprint {
+                        let bank_matches = recognizer
+                            .templates()
+                            .and_then(|b| b.skin_profile.as_ref())
+                            .is_some_and(|p| p.fingerprint == fp);
+                        if !bank_matches {
+                            if let Some(cached) =
+                                load_cached_templates_for_skin(&app, &cache_key, Some(fp))
+                            {
+                                recognizer.set_cached_templates(cached);
+                                obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                            }
+                        }
+                    }
+                }
                 if let Some(bank) = recognizer.take_templates_if_dirty() {
                     save_cached_templates(&app, &cache_key, &bank);
                 }
-                let has_templates = recognizer
-                    .templates()
-                    .is_some_and(|b| b.is_complete() && b.is_sane());
+                let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
                 let has_detector = recognizer.has_detector();
                 let geom = obs_res
                     .as_ref()
@@ -1010,8 +1210,10 @@ fn spawn_vision_thread(
                     geom,
                     has_templates,
                     has_detector,
+                    &recognizer,
                     &obs_res,
                     None,
+                    cf.health,
                 );
 
                 match obs_res {
@@ -1359,14 +1561,30 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
 
                 if last_diag.elapsed() >= Duration::from_secs(1) {
                     last_diag = Instant::now();
-                    if obs_count > 0 {
+                    let diag_suspended = args
+                        .last_snapshot
+                        .lock()
+                        .ok()
+                        .and_then(|g| {
+                            g.as_ref().map(|s| {
+                                s.capture_health
+                                    == xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+                            })
+                        })
+                        .unwrap_or(false);
+                    if obs_count > 0 || diag_suspended {
                         let mut diag_orient: Option<Orientation> = None;
                         let mut diag_fen: Option<String> = None;
                         let mut diag_pcount: Option<u8> = None;
+                        let mut diag_report: Option<RecognitionDiagnosisDto> = None;
                         if let Ok(sg) = args.last_snapshot.lock() {
                             if let Some(snap) = sg.as_ref() {
                                 last_has_templates = snap.has_templates;
-                                last_pieces_ready = snap.pieces_ready;
+                                last_pieces_ready = if diag_suspended {
+                                    false
+                                } else {
+                                    snap.pieces_ready
+                                };
                                 last_is_animating = snap.is_animating;
                                 last_conf_pct =
                                     Some((snap.mean_confidence * 100.0).round().clamp(0.0, 100.0)
@@ -1374,6 +1592,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 diag_orient = snap.orientation;
                                 diag_fen = snap.recognized_fen.clone();
                                 diag_pcount = snap.recognized_piece_count;
+                                diag_report = snap.diagnosis.clone();
                             }
                         }
                         let diag = LinkEvent::Diagnostics {
@@ -1384,10 +1603,15 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             has_templates: last_has_templates,
                             pieces_ready: last_pieces_ready,
                             is_animating: last_is_animating,
-                            follow_status: sess.tracker.last_follow_status.to_string(),
+                            follow_status: if diag_suspended {
+                                "off_space".to_string()
+                            } else {
+                                sess.tracker.last_follow_status.to_string()
+                            },
                             orientation: diag_orient.or(Some(sess.tracker.orientation)),
                             recognized_fen: diag_fen,
                             recognized_piece_count: diag_pcount,
+                            diagnosis: diag_report,
                         };
                         append_diag_log(&args.diag_log_path, &diag);
                         let _ = args.channel.send(diag);
@@ -1682,7 +1906,9 @@ pub(crate) fn resolve_source_cache_key(spec: &SourceSpec, fallback_title: &str) 
             .ok()
             .and_then(|wins| wins.into_iter().find(|w| w.id == *id))
             .map(|w| {
-                if !w.app_name.trim().is_empty() {
+                if !w.exe_name.trim().is_empty() {
+                    w.exe_name
+                } else if !w.app_name.trim().is_empty() {
                     w.app_name
                 } else {
                     w.title
@@ -1698,31 +1924,135 @@ pub(crate) fn resolve_source_cache_key(spec: &SourceSpec, fallback_title: &str) 
     }
 }
 
-pub(crate) fn load_cached_templates(app: &AppHandle, cache_key: &str) -> Option<TemplateBank> {
-    let dir = LinkState::template_cache_dir(app)
-        .ok()?
-        .join(sanitize_id(cache_key));
-    let tpl_path = dir.join("templates.json");
-    if !tpl_path.is_file() {
-        return None;
-    }
-    match TemplateBank::load_dir(&dir) {
-        Ok(bank) if bank.is_complete() && bank.is_sane() => Some(bank),
-        _ => {
-            // Self-heal poisoned or incomplete cache files from earlier sessions.
-            let _ = fs::remove_file(&tpl_path);
-            None
+fn prune_old_skin_caches(app_dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(app_dir) else {
+        return;
+    };
+    let mut dirs: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
         }
+        let tpl = p.join("templates.json");
+        let mtime = fs::metadata(&tpl)
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        dirs.push((mtime, p));
+    }
+    if dirs.len() <= keep {
+        return;
+    }
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, old_dir) in dirs.into_iter().skip(keep) {
+        let _ = fs::remove_dir_all(old_dir);
     }
 }
 
+pub(crate) fn load_cached_templates_for_skin(
+    app: &AppHandle,
+    cache_key: &str,
+    skin_fp: Option<u64>,
+) -> Option<TemplateBank> {
+    let app_dir = LinkState::template_cache_dir(app)
+        .ok()?
+        .join(sanitize_id(cache_key));
+
+    // 1) Exact skin fingerprint subdirectory match first
+    if let Some(fp) = skin_fp {
+        let fp_dir = app_dir.join(format!("{fp:016x}"));
+        let tpl_path = fp_dir.join("templates.json");
+        if tpl_path.is_file() {
+            if let Ok(bank) = TemplateBank::load_dir(&fp_dir) {
+                if bank.is_fresh_cache() {
+                    return Some(bank);
+                }
+            }
+            let _ = fs::remove_file(&tpl_path);
+        }
+    }
+
+    // 2) Fallback: newest valid skin cache under `<app_key>/*/` (when skin_fp unknown yet)
+    if skin_fp.is_none() {
+        if let Ok(entries) = fs::read_dir(&app_dir) {
+            let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let tpl = p.join("templates.json");
+                if p.is_dir() && tpl.is_file() {
+                    let mtime = fs::metadata(&tpl)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    candidates.push((mtime, p));
+                }
+            }
+            candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, dir) in candidates {
+                match TemplateBank::load_dir(&dir) {
+                    Ok(bank) if bank.is_fresh_cache() => {
+                        return Some(bank);
+                    }
+                    _ => {
+                        let _ = fs::remove_file(dir.join("templates.json"));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3) Legacy flat `<app_key>/templates.json` backwards-compat (only if skin_fp matches or unknown)
+    let legacy_tpl = app_dir.join("templates.json");
+    if legacy_tpl.is_file() {
+        match TemplateBank::load_dir(&app_dir) {
+            Ok(bank) if bank.is_fresh_cache() => {
+                if skin_fp.is_none()
+                    || bank
+                        .skin_profile
+                        .as_ref()
+                        .map_or(true, |p| Some(p.fingerprint) == skin_fp)
+                {
+                    return Some(bank);
+                }
+            }
+            _ => {
+                let _ = fs::remove_file(&legacy_tpl);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn load_cached_templates(app: &AppHandle, cache_key: &str) -> Option<TemplateBank> {
+    load_cached_templates_for_skin(app, cache_key, None)
+}
+
 pub(crate) fn save_cached_templates(app: &AppHandle, cache_key: &str, bank: &TemplateBank) {
-    if !bank.is_complete() || !bank.is_sane() {
+    if !bank.is_fresh_cache() {
         return;
     }
     if let Ok(root) = LinkState::template_cache_dir(app) {
-        let dir = root.join(sanitize_id(cache_key));
+        let app_dir = root.join(sanitize_id(cache_key));
+        let skin_key = bank
+            .skin_profile
+            .as_ref()
+            .map(|p| format!("{:016x}", p.fingerprint))
+            .unwrap_or_else(|| "default".to_string());
+        let dir = app_dir.join(skin_key);
+        // Never overwrite a verified complete 15-class startpos bank with a weak or partial bank.
+        if (!bank.is_complete() || bank.origin == TemplateOrigin::PartialZeroShot)
+            && dir.join("templates.json").is_file()
+        {
+            if let Ok(existing) = TemplateBank::load_dir(&dir) {
+                if existing.is_fresh_cache()
+                    && existing.origin == TemplateOrigin::StartposVerified
+                    && existing.is_complete()
+                {
+                    return;
+                }
+            }
+        }
         let _ = bank.save_dir(&dir);
+        prune_old_skin_caches(&app_dir, 8);
     }
 }
 
@@ -1848,6 +2178,7 @@ pub(crate) fn recognized_fen_from_obs_with_hint(
     None
 }
 
+#[cfg(test)]
 pub(crate) fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Option<String> {
     recognized_fen_from_obs_with_hint(obs, None)
 }
@@ -1994,6 +2325,8 @@ mod tests {
             min_confidence: 0.90,
             drifted_cells: 0,
             drifted_squares: 0,
+            visibility: xq_link_vision::BoardVisibility::Clear,
+            skin_fingerprint: None,
         }
     }
 

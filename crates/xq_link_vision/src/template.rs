@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use xq_rules::{Color, Piece, PieceKind, Position, Square, FILES, RANKS};
@@ -9,6 +10,10 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::geometry::{BoardGeometry, Orientation};
 use crate::image::{rgb_to_hsv, RgbaFrame};
+use crate::skin::{
+    analyze_board_skin, lab_dist, reorient_skin_cells, rgb_to_lab, CampHint, SkinAnalysis,
+    SkinProfile,
+};
 use crate::{VisionError, ASSET_LICENSE, BRAND_ID};
 
 pub const PATCH_DIM: usize = 24;
@@ -213,7 +218,17 @@ impl CellDist {
     }
 }
 
-pub const TEMPLATE_BANK_SCHEMA_VERSION: u32 = 2;
+pub const TEMPLATE_BANK_SCHEMA_VERSION: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateOrigin {
+    StartposVerified,
+    UserCorrected,
+    PartialZeroShot,
+    #[default]
+    Legacy,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChromaStats {
@@ -237,9 +252,18 @@ pub struct ChromaStats {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TemplateEntry {
     pub class: CellClass,
-    pub patch: Vec<f32>, // PATCH_DIM * PATCH_DIM normalized luma values
+    pub patch: Vec<f32>, // PATCH_DIM * PATCH_DIM normalized luma values (r = 0.40 * pitch)
     pub patch_rot180: Vec<f32>,
     pub chroma: ChromaStats,
+    /// Inner-circle normalized luma patch (`r = 0.28 * pitch`, immune to selection/last-move halos).
+    #[serde(default)]
+    pub inner_patch: Vec<f32>,
+    #[serde(default)]
+    pub inner_patch_rot180: Vec<f32>,
+    #[serde(default)]
+    pub ink_lab: Option<[f32; 3]>,
+    #[serde(default)]
+    pub face_lab: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -249,6 +273,10 @@ pub struct TemplateBank {
     pub asset_license: String,
     pub orientation: Orientation,
     pub entries: Vec<TemplateEntry>,
+    #[serde(default)]
+    pub skin_profile: Option<SkinProfile>,
+    #[serde(default)]
+    pub origin: TemplateOrigin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,11 +293,23 @@ impl Default for TemplateBank {
             asset_license: ASSET_LICENSE.to_string(),
             orientation: Orientation::RedBottom,
             entries: Vec::new(),
+            skin_profile: None,
+            origin: TemplateOrigin::Legacy,
         }
     }
 }
 
 impl TemplateBank {
+    pub fn is_fresh_cache(&self) -> bool {
+        self.schema_version >= TEMPLATE_BANK_SCHEMA_VERSION && self.is_usable()
+    }
+
+    pub fn is_high_trust(&self) -> bool {
+        matches!(
+            self.origin,
+            TemplateOrigin::StartposVerified | TemplateOrigin::UserCorrected
+        ) && self.is_complete()
+    }
     pub fn is_complete(&self) -> bool {
         let mut seen = [false; 15];
         for e in &self.entries {
@@ -278,14 +318,48 @@ impl TemplateBank {
         seen.iter().all(|&x| x)
     }
 
+    pub fn is_usable(&self) -> bool {
+        let mut seen = [false; 15];
+        for e in &self.entries {
+            seen[e.class.index()] = true;
+        }
+        seen[CellClass::Empty.index()]
+            && seen[CellClass::RedKing.index()]
+            && seen[CellClass::BlackKing.index()]
+            && self.is_sane_partial()
+    }
+
+    pub fn covers_position(&self, pos: &Position) -> bool {
+        let mut seen = [false; 15];
+        for e in &self.entries {
+            seen[e.class.index()] = true;
+        }
+        if !seen[CellClass::Empty.index()] {
+            return false;
+        }
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).expect("valid");
+                let cls = CellClass::from_piece(pos.get(sq));
+                if !seen[cls.index()] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn has_any(&self) -> bool {
         !self.entries.is_empty()
     }
 
     /// Reject poisoned template banks (e.g. an empty intersection sampled as a piece)
-    /// by checking same-class twin coherence and camp-vs-empty chroma separation.
-    pub fn is_sane(&self) -> bool {
-        if !self.is_complete() {
+    /// while supporting partial mid-game banks that omit already-captured piece classes.
+    pub fn is_sane_partial(&self) -> bool {
+        let has_empty = self.entries.iter().any(|e| e.class == CellClass::Empty);
+        let has_r_king = self.entries.iter().any(|e| e.class == CellClass::RedKing);
+        let has_b_king = self.entries.iter().any(|e| e.class == CellClass::BlackKing);
+        if !has_empty || !has_r_king || !has_b_king {
             return false;
         }
         for cls in CellClass::ALL {
@@ -328,6 +402,8 @@ impl TemplateBank {
         let red_med = median_chroma(&red_chromas);
         let black_med = median_chroma(&black_chromas);
         let empty_med = median_chroma(&empty_chromas);
+        let mut empty_total = 0usize;
+        let mut empty_bad = 0usize;
         for e in &self.entries {
             match e.class.color() {
                 Some(Color::Red) => {
@@ -341,16 +417,80 @@ impl TemplateBank {
                     }
                 }
                 None => {
+                    empty_total += 1;
                     let d_emp = chroma_dist(&e.chroma, &empty_med);
                     if d_emp >= chroma_dist(&e.chroma, &red_med)
                         || d_emp >= chroma_dist(&e.chroma, &black_med)
                     {
-                        return false;
+                        empty_bad += 1;
+                    }
+                }
+            }
+        }
+        // Tolerate 1..2 heavy-stroke empty intersections (e.g. thick palace X-diagonals
+        // next to a single dark piece), while rejecting wholesale empty/piece collapse.
+        if !(empty_total > 0 && empty_bad * 4 <= empty_total) {
+            return false;
+        }
+
+        if self.schema_version >= TEMPLATE_BANK_SCHEMA_VERSION {
+            if let Some((red_ink, black_ink, _, _, camp_sep)) = bank_camp_prototypes(self) {
+                if camp_sep >= 14.0 {
+                    for e in &self.entries {
+                        let Some(ink) = e.ink_lab else {
+                            continue;
+                        };
+                        match e.class.color() {
+                            Some(Color::Red)
+                                if lab_dist(ink, red_ink) > lab_dist(ink, black_ink) + 6.0 =>
+                            {
+                                return false;
+                            }
+                            Some(Color::Black)
+                                if lab_dist(ink, black_ink) > lab_dist(ink, red_ink) + 6.0 =>
+                            {
+                                return false;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            for cls in CellClass::ALL {
+                if cls == CellClass::Empty {
+                    continue;
+                }
+                let group: Vec<&TemplateEntry> =
+                    self.entries.iter().filter(|e| e.class == cls).collect();
+                if group.len() >= 2 {
+                    for i in 0..group.len() {
+                        for j in (i + 1)..group.len() {
+                            if !group[i].inner_patch.is_empty() && !group[j].inner_patch.is_empty()
+                            {
+                                let z_dir = max_shifted_patch_zncc(
+                                    &group[i].inner_patch,
+                                    &group[j].inner_patch,
+                                    3,
+                                );
+                                let z_rot = max_shifted_patch_zncc(
+                                    &group[i].inner_patch,
+                                    &group[j].inner_patch_rot180,
+                                    3,
+                                );
+                                if z_dir.max(z_rot) < 0.50 {
+                                    return false;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         true
+    }
+
+    pub fn is_sane(&self) -> bool {
+        self.is_complete() && self.is_sane_partial()
     }
 
     /// Infer orientation from the distribution of high-contrast red ink across top vs bottom halves.
@@ -379,157 +519,71 @@ impl TemplateBank {
         orientation_hint: Option<Orientation>,
         allow_ply1: bool,
     ) -> Result<Self, VisionError> {
-        let top_piece_coords: &[(u8, u8)] = &[
-            (0, 0),
-            (1, 0),
-            (2, 0),
-            (3, 0),
-            (4, 0),
-            (5, 0),
-            (6, 0),
-            (7, 0),
-            (8, 0),
-            (1, 2),
-            (7, 2),
-            (0, 3),
-            (2, 3),
-            (4, 3),
-            (6, 3),
-            (8, 3),
-        ];
-        let bot_piece_coords: &[(u8, u8)] = &[
-            (0, 9),
-            (1, 9),
-            (2, 9),
-            (3, 9),
-            (4, 9),
-            (5, 9),
-            (6, 9),
-            (7, 9),
-            (8, 9),
-            (1, 7),
-            (7, 7),
-            (0, 6),
-            (2, 6),
-            (4, 6),
-            (6, 6),
-            (8, 6),
-        ];
-        let mut top_red = 0.0f32;
-        let mut bot_red = 0.0f32;
-        for &(f, r_img) in top_piece_coords {
-            if let Some((x, y)) = geom.board_point_to_image(f as f64, r_img as f64) {
-                let (_, chroma) = extract_cell_patch(frame, geom, x, y);
-                top_red += chroma.red_ratio;
-            }
-        }
-        for &(f, r_img) in bot_piece_coords {
-            if let Some((x, y)) = geom.board_point_to_image(f as f64, r_img as f64) {
-                let (_, chroma) = extract_cell_patch(frame, geom, x, y);
-                bot_red += chroma.red_ratio;
-            }
-        }
-        let inferred_primary = if bot_red >= top_red {
-            Orientation::RedBottom
-        } else {
-            Orientation::BlackBottom
-        };
-        let primary = orientation_hint.unwrap_or(inferred_primary);
-        let red_close = (bot_red - top_red).abs() < 0.05;
+        let skin = analyze_board_skin(frame, geom);
+        let inferred_primary = orientation_hint
+            .or(skin.inferred_orientation)
+            .or_else(|| infer_orientation_from_chroma(frame, geom))
+            .unwrap_or(Orientation::RedBottom);
 
         let start = Position::start();
-        let sym_pairs: [(u8, u8, u8); 14] = [
-            (0, 8, 0),
-            (1, 7, 0),
-            (2, 6, 0),
-            (3, 5, 0),
-            (1, 7, 2),
-            (0, 8, 3),
-            (2, 6, 3),
-            (0, 8, 6),
-            (2, 6, 6),
-            (1, 7, 7),
-            (0, 8, 9),
-            (1, 7, 9),
-            (2, 6, 9),
-            (3, 5, 9),
-        ];
-        let mut sym_ok = 0usize;
-        let mut sym_missing = false;
-        let (max_red_diff, max_val_diff, min_sym_ok, min_start_matches) = if allow_ply1 {
-            (0.11f32, 0.14f32, 12usize, 89usize)
-        } else {
-            (0.09f32, 0.11f32, 14usize, 89usize)
-        };
-        for (f1, f2, r) in sym_pairs {
-            let sq1 = Square::new(f1, r).expect("valid");
-            let sq2 = Square::new(f2, r).expect("valid");
-            let (Some((x1, y1)), Some((x2, y2))) = (
-                geom.square_to_image(sq1, primary),
-                geom.square_to_image(sq2, primary),
-            ) else {
-                sym_missing = true;
-                break;
-            };
-            let (_, ch1) = extract_cell_patch(frame, geom, x1, y1);
-            let (_, ch2) = extract_cell_patch(frame, geom, x2, y2);
-            if (ch1.red_ratio - ch2.red_ratio).abs() <= max_red_diff
-                && (ch1.mean_val - ch2.mean_val).abs() <= max_val_diff
-            {
-                sym_ok += 1;
+        let try_orient_start = |orient: Orientation| -> Result<(Self, usize), VisionError> {
+            let mut bank =
+                Self::sample_from_fen_with_skin(frame, geom, orient, &start, Some(&skin))?;
+            bank.origin = TemplateOrigin::StartposVerified;
+            if !bank.is_sane() {
+                return Err(VisionError::MissingTemplates);
             }
-        }
-
-        if !sym_missing && sym_ok >= min_sym_ok {
-            let try_orient = |orient: Orientation| -> Result<(Self, usize), VisionError> {
-                let bank = Self::sample_from_fen(frame, geom, orient, &start)?;
-                if !bank.is_sane() {
-                    return Err(VisionError::MissingTemplates);
-                }
-                let (cells, _) = TemplateClassifier::classify(frame, geom, orient, &bank);
-                let mut matches = 0usize;
-                let mut empty_false_positives = 0usize;
-                for rank in 0..RANKS {
-                    for file in 0..FILES {
-                        let sq = Square::new(file, rank).expect("valid");
-                        let (got, _) = cells[rank as usize][file as usize].argmax();
-                        let exp = start.get(sq);
-                        if got == CellClass::from_piece(exp) {
-                            matches += 1;
-                        } else if exp.is_none() {
-                            empty_false_positives += 1;
-                        }
+            let (cells, stats) = TemplateClassifier::classify(frame, geom, orient, &bank);
+            let mut matches = 0usize;
+            let mut empty_false_positives = 0usize;
+            for rank in 0..RANKS {
+                for file in 0..FILES {
+                    let sq = Square::new(file, rank).expect("valid");
+                    let (got, _) = cells[rank as usize][file as usize].argmax();
+                    let exp = start.get(sq);
+                    if got == CellClass::from_piece(exp) {
+                        matches += 1;
+                    } else if exp.is_none() {
+                        empty_false_positives += 1;
                     }
                 }
-                if empty_false_positives > 0 {
-                    return Err(VisionError::MissingTemplates);
-                }
-                Ok((bank, matches))
-            };
+            }
+            // Tolerate up to 1-2 highlighted/decorative empty cells (e.g. hover/river artifact)
+            if empty_false_positives > 2 || stats.mean_confidence < 0.55 {
+                return Err(VisionError::MissingTemplates);
+            }
+            Ok((bank, matches))
+        };
 
-            let first = try_orient(primary);
-            if orientation_hint.is_none()
-                && (red_close || first.as_ref().map_or(true, |(_, m)| *m < min_start_matches))
-            {
-                if let Ok((fb_bank, fb_matches)) = try_orient(primary.flipped()) {
+        // Check if Stage B sees ~32 pieces (or 14-pair symmetry holds for synthetic test boards)
+        let sym_ok = count_start_symmetry_pairs(frame, geom, inferred_primary, allow_ply1);
+        let stage_b_looks_start =
+            skin.occupied_count >= 30 && skin.red_count >= 14 && skin.black_count >= 14;
+        if stage_b_looks_start || sym_ok >= if allow_ply1 { 12 } else { 14 } {
+            let first = try_orient_start(inferred_primary);
+            if orientation_hint.is_none() && first.as_ref().map_or(true, |(_, m)| *m < 89) {
+                if let Ok((fb_bank, fb_matches)) = try_orient_start(inferred_primary.flipped()) {
                     let first_matches = first.as_ref().map_or(0, |(_, m)| *m);
-                    if fb_matches >= min_start_matches && fb_matches > first_matches {
+                    if fb_matches >= 88 && fb_matches > first_matches {
                         return Ok(fb_bank);
                     }
                 }
             }
-
             if let Ok((bank, matches)) = first {
-                if matches >= min_start_matches {
+                if matches >= 88 {
                     return Ok(bank);
                 }
             }
         }
 
         if allow_ply1 {
-            if let Ok(bank) =
-                Self::sample_from_ply1_start_position(frame, geom, orientation_hint, primary)
-            {
+            if let Ok(bank) = Self::sample_from_ply1_start_position(
+                frame,
+                geom,
+                orientation_hint,
+                inferred_primary,
+                &skin,
+            ) {
                 return Ok(bank);
             }
         }
@@ -542,6 +596,7 @@ impl TemplateBank {
         geom: &BoardGeometry,
         orientation_hint: Option<Orientation>,
         primary: Orientation,
+        skin: &SkinAnalysis,
     ) -> Result<Self, VisionError> {
         let start = Position::start();
         let legal_ply1 = start.legal_moves();
@@ -553,6 +608,7 @@ impl TemplateBank {
 
         let mut best_overall: Option<(usize, f32, Self)> = None;
         for orient in candidates {
+            let skin_cells = reorient_skin_cells(skin, orient);
             let mut patches: Vec<Vec<f32>> = Vec::with_capacity(90);
             let mut chromas: Vec<ChromaStats> = Vec::with_capacity(90);
             let mut ok = true;
@@ -581,7 +637,6 @@ impl TemplateBank {
             let mut red_sqs = Vec::with_capacity(16);
             let mut black_sqs = Vec::with_capacity(16);
             let mut empty_sqs = Vec::with_capacity(58);
-
             for rank in 0..RANKS {
                 for file in 0..FILES {
                     let sq = Square::new(file, rank).expect("valid");
@@ -603,24 +658,22 @@ impl TemplateBank {
             let black_med = median_chroma(&black_refs);
             let empty_med = median_chroma(&empty_refs);
 
-            if chroma_dist(&red_med, &empty_med) < 0.14
-                || chroma_dist(&black_med, &empty_med) < 0.14
-            {
-                continue;
-            }
-
             let red_occ = red_sqs
                 .iter()
                 .filter(|&&sq| {
+                    let sf = &skin_cells[sq.rank as usize][sq.file as usize];
                     let c = &chromas[idx_of(sq)];
-                    chroma_dist(c, &red_med) < chroma_dist(c, &empty_med)
+                    sf.camp == CampHint::Red
+                        || chroma_dist(c, &red_med) < chroma_dist(c, &empty_med)
                 })
                 .count();
             let blk_occ = black_sqs
                 .iter()
                 .filter(|&&sq| {
+                    let sf = &skin_cells[sq.rank as usize][sq.file as usize];
                     let c = &chromas[idx_of(sq)];
-                    chroma_dist(c, &black_med) < chroma_dist(c, &empty_med)
+                    sf.camp == CampHint::Black
+                        || chroma_dist(c, &black_med) < chroma_dist(c, &empty_med)
                 })
                 .count();
             if red_occ < 14 || blk_occ < 14 {
@@ -630,10 +683,14 @@ impl TemplateBank {
             let mut red_vacated: Vec<(Square, f32)> = red_sqs
                 .iter()
                 .filter_map(|&sq| {
+                    let sf = &skin_cells[sq.rank as usize][sq.file as usize];
                     let c = &chromas[idx_of(sq)];
                     let d_red = chroma_dist(c, &red_med);
-                    if d_red >= 0.12 {
-                        Some((sq, d_red - chroma_dist(c, &empty_med)))
+                    if sf.camp == CampHint::Empty || d_red >= 0.12 {
+                        Some((
+                            sq,
+                            (1.0 - sf.occupied_prob) + d_red - chroma_dist(c, &empty_med),
+                        ))
                     } else {
                         None
                     }
@@ -649,11 +706,12 @@ impl TemplateBank {
             let mut empty_occupied: Vec<(Square, f32)> = empty_sqs
                 .iter()
                 .filter_map(|&sq| {
+                    let sf = &skin_cells[sq.rank as usize][sq.file as usize];
                     let c = &chromas[idx_of(sq)];
                     let d_emp = chroma_dist(c, &empty_med);
                     let d_red = chroma_dist(c, &red_med);
-                    if d_emp >= 0.12 && d_red < d_emp + 0.15 {
-                        Some((sq, d_emp - d_red))
+                    if sf.camp == CampHint::Red || (d_emp >= 0.12 && d_red < d_emp + 0.15) {
+                        Some((sq, sf.occupied_prob + d_emp - d_red))
                     } else {
                         None
                     }
@@ -673,20 +731,16 @@ impl TemplateBank {
                 if !vacated_cands.contains(&mv.from) || !occupied_cands.contains(&mv.to) {
                     continue;
                 }
-                let moving_piece = start.get(mv.from);
-                if let Some(mp) = moving_piece {
-                    let twin_sq = red_sqs
+                if let Some(mp) = start.get(mv.from) {
+                    if let Some(twin) = red_sqs
                         .iter()
                         .copied()
-                        .find(|&sq| sq != mv.from && start.get(sq) == Some(mp));
-                    if let Some(twin) = twin_sq {
+                        .find(|&sq| sq != mv.from && start.get(sq) == Some(mp))
+                    {
                         let p_to = &patches[idx_of(mv.to)];
                         let p_twin = &patches[idx_of(twin)];
                         let z = zncc(p_to, p_twin).max(zncc(p_to, &rotate_patch_180(p_twin)));
-                        let red_diff = (chromas[idx_of(mv.to)].red_ratio
-                            - chromas[idx_of(twin)].red_ratio)
-                            .abs();
-                        if z < 0.45 || red_diff > 0.22 {
+                        if z < 0.40 {
                             continue;
                         }
                     }
@@ -696,9 +750,12 @@ impl TemplateBank {
                 if pos.apply(mv).is_err() {
                     continue;
                 }
-                let Ok(bank) = Self::sample_from_fen(frame, geom, orient, &pos) else {
+                let Ok(mut bank) =
+                    Self::sample_from_fen_with_skin(frame, geom, orient, &pos, Some(skin))
+                else {
                     continue;
                 };
+                bank.origin = TemplateOrigin::StartposVerified;
                 if !bank.is_sane() {
                     continue;
                 }
@@ -713,7 +770,7 @@ impl TemplateBank {
                         }
                     }
                 }
-                if matches >= 88 && stats.mean_confidence >= 0.65 {
+                if matches >= 88 && stats.mean_confidence >= 0.62 {
                     let better = match &best_overall {
                         None => true,
                         Some((bm, bc, _)) => {
@@ -735,20 +792,106 @@ impl TemplateBank {
             .ok_or(VisionError::MissingTemplates)
     }
 
-    /// Sample templates for all pieces present in `pos` plus varied empty intersections across board regions.
+    /// Sample templates for all pieces present in `pos` (requiring all 15 classes).
     pub fn sample_from_fen(
         frame: &RgbaFrame,
         geom: &BoardGeometry,
         orientation: Orientation,
         pos: &Position,
     ) -> Result<Self, VisionError> {
+        let skin = analyze_board_skin(frame, geom);
+        let bank = Self::sample_from_fen_with_skin(frame, geom, orientation, pos, Some(&skin))?;
+        if !bank.is_complete() {
+            return Err(VisionError::MissingTemplates);
+        }
+        Ok(bank)
+    }
+
+    /// Sample templates for all piece classes actually present on `pos` (supports mid-game boards
+    /// where captured piece types are absent, since Xiangqi pieces never promote).
+    pub fn sample_from_fen_partial(
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        pos: &Position,
+    ) -> Result<Self, VisionError> {
+        let skin = analyze_board_skin(frame, geom);
+        let bank = Self::sample_from_fen_with_skin(frame, geom, orientation, pos, Some(&skin))?;
+        if !bank.is_usable() {
+            return Err(VisionError::MissingTemplates);
+        }
+        Ok(bank)
+    }
+
+    /// Incrementally learn/replace one class sample from a user-corrected square.
+    pub fn merge_entry_from_square(
+        &mut self,
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        sq: Square,
+        cls: CellClass,
+    ) {
+        let Some((ix, iy)) = geom.square_to_image(sq, orientation) else {
+            return;
+        };
+        let (patch, chroma) = extract_cell_patch(frame, geom, ix, iy);
+        let inner_patch = extract_inner_glyph_patch(frame, geom, ix, iy);
+        let (face_lab, ink_lab) = extract_cell_labs(frame, geom, ix, iy);
+        let entry = TemplateEntry {
+            class: cls,
+            patch_rot180: rotate_patch_180(&patch),
+            patch,
+            chroma,
+            inner_patch_rot180: rotate_patch_180(&inner_patch),
+            inner_patch,
+            ink_lab: Some(ink_lab),
+            face_lab: Some(face_lab),
+        };
+        // Keep up to 2 samples for piece classes (or 14 for empty)
+        let cap = if cls == CellClass::Empty { 14 } else { 2 };
+        let existing: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (e.class == cls).then_some(i))
+            .collect();
+        if existing.len() >= cap {
+            if let Some(&drop_idx) = existing.first() {
+                self.entries.remove(drop_idx);
+            }
+        }
+        self.entries.push(entry);
+        self.schema_version = TEMPLATE_BANK_SCHEMA_VERSION;
+        if matches!(
+            self.origin,
+            TemplateOrigin::Legacy | TemplateOrigin::PartialZeroShot
+        ) {
+            self.origin = TemplateOrigin::UserCorrected;
+        }
+    }
+
+    fn sample_from_fen_with_skin(
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        pos: &Position,
+        skin: Option<&SkinAnalysis>,
+    ) -> Result<Self, VisionError> {
+        let owned_skin;
+        let skin = match skin {
+            Some(s) => s,
+            None => {
+                owned_skin = analyze_board_skin(frame, geom);
+                &owned_skin
+            }
+        };
         let mut bank = Self {
             orientation,
+            skin_profile: Some(skin.profile.clone()),
             ..Self::default()
         };
         let mut empty_count = 0usize;
-        // Partition empty samples across border, edge, river, palace, and south/north interiors
-        // so lighting gradients & border aesthetics are covered on both halves of the board.
         let mut empty_buckets = [0usize; 8];
         let mut count_per_class = [0usize; 15];
 
@@ -760,6 +903,8 @@ impl TemplateBank {
                     continue;
                 };
                 let (patch, chroma) = extract_cell_patch(frame, geom, ix, iy);
+                let inner_patch = extract_inner_glyph_patch(frame, geom, ix, iy);
+                let (face_lab, ink_lab) = extract_cell_labs(frame, geom, ix, iy);
                 if cls == CellClass::Empty {
                     let bucket = if rank == 0 || rank == 9 {
                         if rank == 0 {
@@ -784,32 +929,151 @@ impl TemplateBank {
                     };
                     if empty_count < 14 && empty_buckets[bucket] < 2 {
                         let rot = rotate_patch_180(&patch);
+                        let irot = rotate_patch_180(&inner_patch);
                         bank.entries.push(TemplateEntry {
                             class: cls,
                             patch,
                             patch_rot180: rot,
                             chroma,
+                            inner_patch,
+                            inner_patch_rot180: irot,
+                            ink_lab: Some(ink_lab),
+                            face_lab: Some(face_lab),
                         });
                         empty_buckets[bucket] += 1;
                         empty_count += 1;
                     }
                 } else if count_per_class[cls.index()] < 2 {
                     let rot = rotate_patch_180(&patch);
+                    let irot = rotate_patch_180(&inner_patch);
                     bank.entries.push(TemplateEntry {
                         class: cls,
                         patch,
                         patch_rot180: rot,
                         chroma,
+                        inner_patch,
+                        inner_patch_rot180: irot,
+                        ink_lab: Some(ink_lab),
+                        face_lab: Some(face_lab),
                     });
                     count_per_class[cls.index()] += 1;
                 }
             }
         }
 
-        if !bank.is_complete() {
+        if !bank.covers_position(pos) {
             return Err(VisionError::MissingTemplates);
         }
         Ok(bank)
+    }
+
+    /// Online learn a vacated L-corner Empty intersection (`a0/i0/a9/i9`) once a corner
+    /// Rook moves away, since Startpos has pieces on all 4 corners and initial empty
+    /// buckets contain zero L-border intersections.
+    pub fn learn_vacated_corner_empty(
+        &mut self,
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        sq: Square,
+    ) -> bool {
+        let is_corner = (sq.file == 0 || sq.file == 8) && (sq.rank == 0 || sq.rank == 9);
+        if !is_corner {
+            return false;
+        }
+        const MAX_EMPTY_ENTRIES: usize = 18;
+        let empty_count = self
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .count();
+        if empty_count >= MAX_EMPTY_ENTRIES {
+            return false;
+        }
+        let Some((ix, iy)) = geom.square_to_image(sq, orientation) else {
+            return false;
+        };
+        let (patch, chroma) = extract_cell_patch(frame, geom, ix, iy);
+        let inner_patch = extract_inner_glyph_patch(frame, geom, ix, iy);
+        let (face_lab, ink_lab) = extract_cell_labs(frame, geom, ix, iy);
+
+        // Guard against poisoning: compute inner-zone chroma (immune to outer board bezel)
+        // and check that the corner does not score strongly as any existing piece template
+        // under the same penalized scoring used by the classifier.
+        let (_, inner_chroma) = extract_patch_with_radius_ratio(frame, geom, ix, iy, 0.25);
+        let use_lab = self.schema_version >= 3;
+        let cell_labs = (face_lab, ink_lab);
+        let mut max_empty_red = 0.0f32;
+        let mut best_piece_match = -1.0f32;
+        for e in &self.entries {
+            if e.class == CellClass::Empty {
+                max_empty_red = max_empty_red.max(e.chroma.red_ratio);
+            } else {
+                let oz = zncc(&patch, &e.patch).max(zncc(&patch, &e.patch_rot180));
+                let raw_s = if !e.inner_patch.is_empty() {
+                    let iz = zncc(&inner_patch, &e.inner_patch)
+                        .max(zncc(&inner_patch, &e.inner_patch_rot180));
+                    iz * 0.72 + oz * 0.28
+                } else {
+                    oz
+                };
+                let pen = (chroma.ink_ratio - e.chroma.ink_ratio).abs() * 0.7
+                    + (chroma.mean_val - e.chroma.mean_val).abs() * 0.45
+                    + (chroma.mean_sat - e.chroma.mean_sat).abs() * 0.45
+                    + (chroma.contrast_std - e.chroma.contrast_std).abs() * 0.35
+                    + (chroma.red_ratio - e.chroma.red_ratio).abs() * 0.45
+                    + entry_lab_pen(use_lab, cell_labs, e);
+                let s = raw_s - pen;
+                if s > best_piece_match {
+                    best_piece_match = s;
+                }
+            }
+        }
+        if inner_chroma.red_ratio > max_empty_red + 0.06 || best_piece_match >= 0.65 {
+            return false;
+        }
+
+        // Skip if an existing Empty template already achieves a strong *penalized* Pass-1
+        // score on this corner (matching `score_against_bank_sliding_prepared` so chroma/Lab
+        // differences from an outer bezel trigger learning whenever Empty confidence drops).
+        let best_empty_match = self
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .map(|e| {
+                let oz = zncc(&patch, &e.patch);
+                let mut s = if !e.inner_patch.is_empty() {
+                    let iz = zncc(&inner_patch, &e.inner_patch);
+                    iz * 0.72 + oz * 0.28
+                } else {
+                    oz
+                };
+                let ink_diff = (chroma.ink_ratio - e.chroma.ink_ratio).abs();
+                let val_diff = (chroma.mean_val - e.chroma.mean_val).abs();
+                let sat_diff = (chroma.mean_sat - e.chroma.mean_sat).abs();
+                let std_diff = (chroma.contrast_std - e.chroma.contrast_std).abs();
+                let lab_pen = entry_lab_pen(use_lab, cell_labs, e);
+                s -= std_diff * 0.5 + ink_diff * 0.8 + val_diff * 0.4 + sat_diff * 0.4 + lab_pen;
+                s
+            })
+            .fold(-1.0f32, f32::max);
+        if best_empty_match >= 0.78 {
+            return false;
+        }
+
+        let rot = rotate_patch_180(&patch);
+        let irot = rotate_patch_180(&inner_patch);
+        self.entries.push(TemplateEntry {
+            class: CellClass::Empty,
+            patch,
+            patch_rot180: rot,
+            chroma,
+            inner_patch,
+            inner_patch_rot180: irot,
+            ink_lab: Some(ink_lab),
+            face_lab: Some(face_lab),
+        });
+        true
     }
 
     pub fn save_dir(&self, dir: &Path) -> Result<(), VisionError> {
@@ -877,6 +1141,9 @@ impl TemplateClassifier {
         let mut cells = [[CellDist::uniform(); 9]; 10];
         let mut conf_sum = 0.0f32;
         let mut conf_min = 1.0f32;
+        let same_orientation = orientation == bank.orientation;
+        let camp_proto = bank_camp_prototypes(bank);
+        let prepared = PreparedBank::new(bank, same_orientation);
 
         for rank in 0..RANKS {
             for file in 0..FILES {
@@ -884,7 +1151,16 @@ impl TemplateClassifier {
                 let Some((cx, cy)) = geom.square_to_image(sq, orientation) else {
                     continue;
                 };
-                let (dist, top_conf) = classify_cell(frame, geom, bank, cx, cy);
+                let (dist, top_conf) = classify_cell_prepared(
+                    frame,
+                    geom,
+                    bank,
+                    &prepared,
+                    cx,
+                    cy,
+                    same_orientation,
+                    camp_proto.as_ref(),
+                );
                 cells[rank as usize][file as usize] = dist;
                 conf_sum += top_conf;
                 if top_conf < conf_min {
@@ -900,32 +1176,266 @@ impl TemplateClassifier {
             },
         )
     }
+
+    pub fn classify_cell_at(
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        bank: &TemplateBank,
+        sq: Square,
+    ) -> Option<(CellDist, f32)> {
+        let (cx, cy) = geom.square_to_image(sq, orientation)?;
+        let same_orientation = orientation == bank.orientation;
+        let camp_proto = bank_camp_prototypes(bank);
+        let prepared = PreparedBank::new(bank, same_orientation);
+        Some(classify_cell_prepared(
+            frame,
+            geom,
+            bank,
+            &prepared,
+            cx,
+            cy,
+            same_orientation,
+            camp_proto.as_ref(),
+        ))
+    }
 }
 
-fn classify_cell(
+struct PreparedInner {
+    /// Zero-mean, unit-L2-norm values gathered in `inner_mask_coords()` order.
+    unit_masked: Vec<f32>,
+    is_flat: bool,
+}
+
+impl PreparedInner {
+    fn from_patch(patch: &[f32]) -> Option<Self> {
+        if patch.len() != PATCH_LEN {
+            return None;
+        }
+        let mask = inner_mask_coords();
+        let n = mask.len() as f32;
+        let mut vals = Vec::with_capacity(mask.len());
+        let mut sum = 0.0f32;
+        for &(py, px) in mask {
+            let v = patch[py * PATCH_DIM + px];
+            sum += v;
+            vals.push(v);
+        }
+        let mean = sum / n;
+        let mut norm_sq = 0.0f32;
+        for v in &mut vals {
+            *v -= mean;
+            norm_sq += *v * *v;
+        }
+        if norm_sq <= 1e-4 {
+            vals.fill(0.0);
+            return Some(Self {
+                unit_masked: vals,
+                is_flat: true,
+            });
+        }
+        let inv = 1.0 / norm_sq.sqrt();
+        for v in &mut vals {
+            *v *= inv;
+        }
+        Some(Self {
+            unit_masked: vals,
+            is_flat: false,
+        })
+    }
+}
+
+struct PreparedEntry {
+    inner: Option<PreparedInner>,
+    inner_rot180: Option<PreparedInner>,
+}
+
+struct PreparedBank {
+    has_v3_inner: bool,
+    entries: Vec<PreparedEntry>,
+}
+
+impl PreparedBank {
+    fn new(bank: &TemplateBank, same_orientation: bool) -> Self {
+        let mut has_v3_inner = false;
+        let mut entries = Vec::with_capacity(bank.entries.len());
+        for entry in &bank.entries {
+            let inner = if entry.inner_patch.is_empty() {
+                None
+            } else {
+                has_v3_inner = true;
+                PreparedInner::from_patch(&entry.inner_patch)
+            };
+            let inner_rot180 = if !same_orientation && !entry.inner_patch_rot180.is_empty() {
+                PreparedInner::from_patch(&entry.inner_patch_rot180)
+            } else {
+                None
+            };
+            entries.push(PreparedEntry {
+                inner,
+                inner_rot180,
+            });
+        }
+        Self {
+            has_v3_inner,
+            entries,
+        }
+    }
+}
+
+const SLIDE_PAD: usize = 4;
+const PADDED_DIM: usize = PATCH_DIM + 2 * SLIDE_PAD;
+const PADDED_LEN: usize = PADDED_DIM * PADDED_DIM;
+
+type CampPrototypes = ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32);
+
+fn inner_mask_coords() -> &'static [(usize, usize)] {
+    static MASK: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+    MASK.get_or_init(|| {
+        let mut pts = Vec::with_capacity(PATCH_LEN);
+        for py in 0..PATCH_DIM {
+            let ny = (py as f64 + 0.5) / PATCH_DIM as f64 * 2.0 - 1.0;
+            for px in 0..PATCH_DIM {
+                let nx = (px as f64 + 0.5) / PATCH_DIM as f64 * 2.0 - 1.0;
+                if nx * nx + ny * ny <= 1.0 {
+                    pts.push((py, px));
+                }
+            }
+        }
+        pts
+    })
+}
+
+fn bank_camp_prototypes(bank: &TemplateBank) -> Option<CampPrototypes> {
+    if let Some(ref sp) = bank.skin_profile {
+        let sep = lab_dist(sp.red_ink_lab, sp.black_ink_lab)
+            + 0.5 * lab_dist(sp.red_face_lab, sp.black_face_lab);
+        return Some((
+            sp.red_ink_lab,
+            sp.black_ink_lab,
+            sp.red_face_lab,
+            sp.black_face_lab,
+            sep,
+        ));
+    }
+    let mut r_inks = Vec::new();
+    let mut b_inks = Vec::new();
+    let mut r_faces = Vec::new();
+    let mut b_faces = Vec::new();
+    for e in &bank.entries {
+        match e.class.color() {
+            Some(Color::Red) => {
+                if let Some(v) = e.ink_lab {
+                    r_inks.push(v);
+                }
+                if let Some(v) = e.face_lab {
+                    r_faces.push(v);
+                }
+            }
+            Some(Color::Black) => {
+                if let Some(v) = e.ink_lab {
+                    b_inks.push(v);
+                }
+                if let Some(v) = e.face_lab {
+                    b_faces.push(v);
+                }
+            }
+            None => {}
+        }
+    }
+    if r_inks.is_empty() || b_inks.is_empty() {
+        return None;
+    }
+    let median3 = |items: &[[f32; 3]]| -> [f32; 3] {
+        let mut ls: Vec<f32> = items.iter().map(|c| c[0]).collect();
+        let mut as_: Vec<f32> = items.iter().map(|c| c[1]).collect();
+        let mut bs: Vec<f32> = items.iter().map(|c| c[2]).collect();
+        let m = items.len() / 2;
+        ls.sort_by(f32::total_cmp);
+        as_.sort_by(f32::total_cmp);
+        bs.sort_by(f32::total_cmp);
+        [ls[m], as_[m], bs[m]]
+    };
+    let ri = median3(&r_inks);
+    let bi = median3(&b_inks);
+    let rf = if r_faces.is_empty() {
+        ri
+    } else {
+        median3(&r_faces)
+    };
+    let bf = if b_faces.is_empty() {
+        bi
+    } else {
+        median3(&b_faces)
+    };
+    let sep = lab_dist(ri, bi) + 0.5 * lab_dist(rf, bf);
+    Some((ri, bi, rf, bf, sep))
+}
+
+fn inner_mask_offsets() -> &'static [usize] {
+    static OFFSETS: OnceLock<Vec<usize>> = OnceLock::new();
+    OFFSETS.get_or_init(|| {
+        let mask = inner_mask_coords();
+        let pad = SLIDE_PAD;
+        mask.iter()
+            .map(|&(py, px)| (py + pad) * PADDED_DIM + (px + pad))
+            .collect()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_cell_prepared(
     frame: &RgbaFrame,
     geom: &BoardGeometry,
     bank: &TemplateBank,
+    prepared: &PreparedBank,
     cx: f64,
     cy: f64,
+    same_orientation: bool,
+    camp_proto: Option<&CampPrototypes>,
 ) -> (CellDist, f32) {
     let mut best_scores = [-1.0f32; 15];
-    let mut best_overall = -1.0f32;
 
-    // Initial center sample
-    let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
-    score_against_bank(&patch0, &chroma0, bank, &mut best_scores);
-    for &s in &best_scores {
-        if s > best_overall {
-            best_overall = s;
+    if prepared.has_v3_inner {
+        let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
+        let padded = extract_padded_inner_luma(frame, geom, cx, cy);
+        let labs0 = extract_cell_labs(frame, geom, cx, cy);
+        score_against_bank_sliding_prepared(
+            &patch0,
+            &padded,
+            &chroma0,
+            labs0,
+            bank,
+            prepared,
+            same_orientation,
+            camp_proto,
+            &mut best_scores,
+        );
+    } else {
+        let mut best_overall = -1.0f32;
+        let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
+        let inner0 = extract_inner_glyph_patch(frame, geom, cx, cy);
+        let labs0 = extract_cell_labs(frame, geom, cx, cy);
+        score_against_bank(
+            &patch0,
+            Some(&inner0),
+            &chroma0,
+            Some(labs0),
+            bank,
+            &mut best_scores,
+        );
+        for &s in &best_scores {
+            if s > best_overall {
+                best_overall = s;
+            }
         }
-    }
-
-    // Sub-pixel ±1px refinement when initial score is modest
-    if best_overall < 0.86 {
-        for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            let (p, ch) = extract_cell_patch(frame, geom, cx + ox, cy + oy);
-            score_against_bank(&p, &ch, bank, &mut best_scores);
+        if best_overall < 0.86 {
+            for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let (p, ch) = extract_cell_patch(frame, geom, cx + ox, cy + oy);
+                let ip = extract_inner_glyph_patch(frame, geom, cx + ox, cy + oy);
+                let labs = extract_cell_labs(frame, geom, cx + ox, cy + oy);
+                score_against_bank(&p, Some(&ip), &ch, Some(labs), bank, &mut best_scores);
+            }
         }
     }
 
@@ -934,15 +1444,160 @@ fn classify_cell(
     (dist, top_p)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn score_against_bank_sliding_prepared(
+    patch0: &[f32],
+    padded_inner: &[f32; PADDED_LEN],
+    chroma: &ChromaStats,
+    cell_labs: ([f32; 3], [f32; 3]),
+    bank: &TemplateBank,
+    prepared: &PreparedBank,
+    same_orientation: bool,
+    camp_proto: Option<&CampPrototypes>,
+    best_scores: &mut [f32; 15],
+) {
+    let use_lab = bank.schema_version >= 3;
+    let camp_bias: Option<Color> = camp_proto.and_then(|&(ri, bi, rf, bf, sep)| {
+        if sep < 14.0 {
+            return None;
+        }
+        let d_red = lab_dist(cell_labs.1, ri) + 0.4 * lab_dist(cell_labs.0, rf);
+        let d_blk = lab_dist(cell_labs.1, bi) + 0.4 * lab_dist(cell_labs.0, bf);
+        if d_red - d_blk >= 12.0 {
+            Some(Color::Black)
+        } else if d_blk - d_red >= 12.0 {
+            Some(Color::Red)
+        } else {
+            None
+        }
+    });
+
+    // Pass 1: score Empty entries at center (0, 0) so pieces never match empty borders by sliding.
+    for (entry, prep) in bank.entries.iter().zip(prepared.entries.iter()) {
+        if entry.class != CellClass::Empty {
+            continue;
+        }
+        let outer_z = zncc(patch0, &entry.patch);
+        let mut s = if let Some(ref p_in) = prep.inner {
+            let iz0 = subpatch_zncc_prepared(padded_inner, 0, 0, p_in);
+            iz0 * 0.72 + outer_z * 0.28
+        } else {
+            outer_z
+        };
+        let ink_diff = (chroma.ink_ratio - entry.chroma.ink_ratio).abs();
+        let val_diff = (chroma.mean_val - entry.chroma.mean_val).abs();
+        let sat_diff = (chroma.mean_sat - entry.chroma.mean_sat).abs();
+        let std_diff = (chroma.contrast_std - entry.chroma.contrast_std).abs();
+        let lab_pen = entry_lab_pen(use_lab, cell_labs, entry);
+        s -= std_diff * 0.5 + ink_diff * 0.8 + val_diff * 0.4 + sat_diff * 0.4 + lab_pen;
+        let idx = entry.class.index();
+        if s > best_scores[idx] {
+            best_scores[idx] = s;
+        }
+    }
+
+    let clearly_empty = best_scores[CellClass::Empty.index()] >= 0.80
+        && chroma.contrast_std < 0.12
+        && chroma.ink_ratio < 0.08;
+    let mut global_best = best_scores[CellClass::Empty.index()];
+
+    // Pass 2: score non-Empty piece entries with pre-normalized sliding ZNCC, camp gate, and
+    // scalar-penalty upper-bound pruning so mismatched/same-class duplicates skip 2D search.
+    for (entry, prep) in bank.entries.iter().zip(prepared.entries.iter()) {
+        if entry.class == CellClass::Empty {
+            continue;
+        }
+        let idx = entry.class.index();
+        let camp_mismatch = camp_bias.is_some_and(|c| Some(c) != entry.class.color());
+        let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
+        let ink_diff = (chroma.ink_ratio - entry.chroma.ink_ratio).abs();
+        let val_diff = (chroma.mean_val - entry.chroma.mean_val).abs();
+        let sat_diff = (chroma.mean_sat - entry.chroma.mean_sat).abs();
+        let std_diff = (chroma.contrast_std - entry.chroma.contrast_std).abs();
+        let lab_pen = entry_lab_pen(use_lab, cell_labs, entry);
+        let pen = ink_diff * 0.7
+            + val_diff * 0.45
+            + sat_diff * 0.45
+            + std_diff * 0.35
+            + red_diff * 0.45
+            + lab_pen
+            + if camp_mismatch { 0.65 } else { 0.0 };
+
+        // Upper-bound prune: even with ZNCC = 1.0, this entry cannot improve its class score.
+        if 1.0 - pen <= best_scores[idx] - 0.01 {
+            continue;
+        }
+
+        let outer_z = if same_orientation {
+            zncc(patch0, &entry.patch)
+        } else {
+            zncc(patch0, &entry.patch).max(zncc(patch0, &entry.patch_rot180))
+        };
+
+        let raw_s = if let Some(ref p_in) = prep.inner {
+            let skip_slide = clearly_empty || camp_mismatch || (1.0 - pen < global_best - 0.45);
+            if skip_slide {
+                let iz0 = subpatch_zncc_prepared(padded_inner, 0, 0, p_in);
+                let iz_best = if let Some(ref p_rot) = prep.inner_rot180 {
+                    iz0.max(subpatch_zncc_prepared(padded_inner, 0, 0, p_rot))
+                } else {
+                    iz0
+                };
+                iz_best * 0.72 + outer_z * 0.28
+            } else {
+                let (mut best_iz, best_ox, best_oy) =
+                    sliding_inner_zncc_prepared(padded_inner, p_in);
+                let mut shift_mag = best_ox.abs().max(best_oy.abs());
+                if let Some(ref p_rot) = prep.inner_rot180 {
+                    let (rz, rox, roy) = sliding_inner_zncc_prepared(padded_inner, p_rot);
+                    if rz > best_iz {
+                        best_iz = rz;
+                        shift_mag = rox.abs().max(roy.abs());
+                    }
+                }
+                let outer_w = if shift_mag <= 1 { 0.20 } else { 0.0 };
+                best_iz * (1.0 - outer_w) + outer_z * outer_w
+            }
+        } else {
+            outer_z
+        };
+
+        let s = raw_s - pen;
+        if s > best_scores[idx] {
+            best_scores[idx] = s;
+        }
+        if s > global_best {
+            global_best = s;
+        }
+    }
+}
+
+#[inline]
+fn entry_lab_pen(use_lab: bool, cell_labs: ([f32; 3], [f32; 3]), entry: &TemplateEntry) -> f32 {
+    if !use_lab {
+        return 0.0;
+    }
+    if let (Some(e_face), Some(e_ink)) = (entry.face_lab, entry.ink_lab) {
+        let d_ink = lab_dist(cell_labs.1, e_ink) * 0.008;
+        let d_face = lab_dist(cell_labs.0, e_face) * 0.005;
+        (d_ink + d_face).min(0.85)
+    } else {
+        0.0
+    }
+}
+
 fn score_against_bank(
     patch: &[f32],
+    inner_patch: Option<&[f32]>,
     chroma: &ChromaStats,
+    cell_labs: Option<([f32; 3], [f32; 3])>,
     bank: &TemplateBank,
     best_scores: &mut [f32; 15],
 ) {
     // Legacy v1 banks computed `red_ratio` with a wider hue cutoff (35°..=325°) that
     // treated warm wooden boards as red; soften red_ratio checks for them.
-    let use_strict_red = bank.schema_version >= TEMPLATE_BANK_SCHEMA_VERSION;
+    let use_strict_red = bank.schema_version == 2;
+    let use_lab = bank.schema_version >= 3;
     for entry in &bank.entries {
         let z0 = zncc(patch, &entry.patch);
         let z180 = if entry.class == CellClass::Empty {
@@ -950,7 +1605,21 @@ fn score_against_bank(
         } else {
             zncc(patch, &entry.patch_rot180)
         };
-        let mut s = z0.max(z180);
+        let outer_z = z0.max(z180);
+
+        // When inner-glyph templates exist (v3), prioritize the inner r <= 0.28*pitch
+        // glyph ZNCC (0.72 weight) so outer selection/move-halo rings never flip piece identity.
+        let mut s = if let (Some(ip), false) = (inner_patch, entry.inner_patch.is_empty()) {
+            let iz0 = zncc(ip, &entry.inner_patch);
+            let iz180 = if entry.class == CellClass::Empty {
+                iz0
+            } else {
+                zncc(ip, &entry.inner_patch_rot180)
+            };
+            iz0.max(iz180) * 0.72 + outer_z * 0.28
+        } else {
+            outer_z
+        };
 
         let red_diff = (chroma.red_ratio - entry.chroma.red_ratio).abs();
         let ink_diff = (chroma.ink_ratio - entry.chroma.ink_ratio).abs();
@@ -958,65 +1627,103 @@ fn score_against_bank(
         let sat_diff = (chroma.mean_sat - entry.chroma.mean_sat).abs();
         let std_diff = (chroma.contrast_std - entry.chroma.contrast_std).abs();
 
-        let outer_pen = match (
-            chroma.outer_mean_val,
-            entry.chroma.outer_mean_val,
-            chroma.outer_mean_sat,
-            entry.chroma.outer_mean_sat,
-            chroma.outer_ink_ratio,
-            entry.chroma.outer_ink_ratio,
-            chroma.outer_red_ratio,
-            entry.chroma.outer_red_ratio,
-        ) {
-            (
-                Some(ov),
-                Some(e_ov),
-                Some(os),
-                Some(e_os),
-                Some(oi),
-                Some(e_oi),
-                Some(or_),
-                Some(e_or),
-            ) => {
-                let red_pen = if use_strict_red {
-                    (or_ - e_or).abs() * 0.8
-                } else {
-                    0.0
-                };
-                (ov - e_ov).abs() * 0.9
-                    + (os - e_os).abs() * 0.5
-                    + (oi - e_oi).abs() * 0.9
-                    + red_pen
+        let outer_pen = if !entry.inner_patch.is_empty() {
+            0.0 // v3 inner-glyph scoring ignores outer ring glow artifacts
+        } else {
+            match (
+                chroma.outer_mean_val,
+                entry.chroma.outer_mean_val,
+                chroma.outer_mean_sat,
+                entry.chroma.outer_mean_sat,
+                chroma.outer_ink_ratio,
+                entry.chroma.outer_ink_ratio,
+                chroma.outer_red_ratio,
+                entry.chroma.outer_red_ratio,
+            ) {
+                (
+                    Some(ov),
+                    Some(e_ov),
+                    Some(os),
+                    Some(e_os),
+                    Some(oi),
+                    Some(e_oi),
+                    Some(or_),
+                    Some(e_or),
+                ) => {
+                    let red_pen = if use_strict_red {
+                        (or_ - e_or).abs() * 0.8
+                    } else {
+                        0.0
+                    };
+                    (ov - e_ov).abs() * 0.9
+                        + (os - e_os).abs() * 0.5
+                        + (oi - e_oi).abs() * 0.9
+                        + red_pen
+                }
+                _ => 0.0,
             }
-            _ => 0.0,
         };
 
-        // Penalize chroma/camp/annulus mismatches and bright-empty vs full-disc pieces
+        // Adaptive Lab ink/face penalty for v3 banks (handles vermilion/low-sat crimson/3D discs)
+        let lab_pen = if use_lab {
+            if let (Some((face, ink)), Some(e_face), Some(e_ink)) =
+                (cell_labs, entry.face_lab, entry.ink_lab)
+            {
+                let d_ink = lab_dist(ink, e_ink) * 0.008;
+                let d_face = lab_dist(face, e_face) * 0.005;
+                (d_ink + d_face).min(0.85)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        // Penalize chroma/camp mismatches
         match entry.class.color() {
             Some(Color::Red) => {
-                s -= ink_diff * 1.0 + val_diff * 0.6 + sat_diff * 0.6 + std_diff * 0.4 + outer_pen;
+                s -= ink_diff * 0.8
+                    + val_diff * 0.5
+                    + sat_diff * 0.5
+                    + std_diff * 0.4
+                    + outer_pen
+                    + lab_pen;
                 if use_strict_red {
                     s -= red_diff * 1.1;
                     if chroma.red_ratio < 0.03 && entry.chroma.red_ratio > 0.08 {
                         s -= 0.45;
                     }
+                } else if use_lab {
+                    s -= red_diff * 0.5;
                 } else {
                     s -= red_diff * 0.3;
                 }
             }
             Some(Color::Black) => {
-                s -= ink_diff * 1.0 + val_diff * 0.6 + sat_diff * 0.6 + std_diff * 0.4 + outer_pen;
+                s -= ink_diff * 0.8
+                    + val_diff * 0.5
+                    + sat_diff * 0.5
+                    + std_diff * 0.4
+                    + outer_pen
+                    + lab_pen;
                 if use_strict_red {
                     s -= red_diff * 1.1;
                     if chroma.red_ratio > entry.chroma.red_ratio + 0.09 {
                         s -= 0.45;
                     }
+                } else if use_lab {
+                    s -= red_diff * 0.5;
                 } else {
                     s -= red_diff * 0.3;
                 }
             }
             None => {
-                s -= std_diff * 0.5 + ink_diff * 0.9 + val_diff * 0.4 + sat_diff * 0.4 + outer_pen;
+                s -= std_diff * 0.5
+                    + ink_diff * 0.8
+                    + val_diff * 0.4
+                    + sat_diff * 0.4
+                    + outer_pen
+                    + lab_pen;
                 if use_strict_red {
                     s -= red_diff * 0.8;
                 }
@@ -1030,6 +1737,311 @@ fn score_against_bank(
     }
 }
 
+fn count_start_symmetry_pairs(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    primary: Orientation,
+    allow_ply1: bool,
+) -> usize {
+    let sym_pairs: [(u8, u8, u8); 14] = [
+        (0, 8, 0),
+        (1, 7, 0),
+        (2, 6, 0),
+        (3, 5, 0),
+        (1, 7, 2),
+        (0, 8, 3),
+        (2, 6, 3),
+        (0, 8, 6),
+        (2, 6, 6),
+        (1, 7, 7),
+        (0, 8, 9),
+        (1, 7, 9),
+        (2, 6, 9),
+        (3, 5, 9),
+    ];
+    let (max_red_diff, max_val_diff) = if allow_ply1 {
+        (0.11f32, 0.14f32)
+    } else {
+        (0.09f32, 0.11f32)
+    };
+    let mut sym_ok = 0usize;
+    for (f1, f2, r) in sym_pairs {
+        let sq1 = Square::new(f1, r).expect("valid");
+        let sq2 = Square::new(f2, r).expect("valid");
+        let (Some((x1, y1)), Some((x2, y2))) = (
+            geom.square_to_image(sq1, primary),
+            geom.square_to_image(sq2, primary),
+        ) else {
+            return 0;
+        };
+        let (_, ch1) = extract_cell_patch(frame, geom, x1, y1);
+        let (_, ch2) = extract_cell_patch(frame, geom, x2, y2);
+        if (ch1.red_ratio - ch2.red_ratio).abs() <= max_red_diff
+            && (ch1.mean_val - ch2.mean_val).abs() <= max_val_diff
+        {
+            sym_ok += 1;
+        }
+    }
+    sym_ok
+}
+
+fn extract_padded_inner_luma(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    cx: f64,
+    cy: f64,
+) -> [f32; PADDED_LEN] {
+    let step_x = (geom.cell_pitch_x * 0.56).max(7.0) / PATCH_DIM as f64;
+    let step_y = (geom.cell_pitch_y * 0.56).max(7.0) / PATCH_DIM as f64;
+    let half = (PADDED_DIM as f64 - 1.0) * 0.5;
+    let mut grid = [0.0f32; PADDED_LEN];
+    for y in 0..PADDED_DIM {
+        let sy = cy + (y as f64 - half) * step_y;
+        let row = y * PADDED_DIM;
+        for x in 0..PADDED_DIM {
+            let sx = cx + (x as f64 - half) * step_x;
+            let rgba = frame.bilinear_sample_rgba(sx, sy);
+            grid[row + x] = (0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]) / 255.0;
+        }
+    }
+    grid
+}
+
+fn subpatch_zncc_prepared(grid: &[f32; PADDED_LEN], ox: i32, oy: i32, prep: &PreparedInner) -> f32 {
+    let offsets = inner_mask_offsets();
+    let shift = oy * (PADDED_DIM as i32) + ox;
+    let first_idx = (offsets[0] as i32 + shift) as usize;
+    let a0 = grid[first_idx];
+    let n = offsets.len() as f32;
+
+    let mut sum_d = 0.0f32;
+    let mut sum_d2 = 0.0f32;
+    let mut dot = 0.0f32;
+    for (&base, &tv) in offsets.iter().zip(prep.unit_masked.iter()) {
+        let d = grid[(base as i32 + shift) as usize] - a0;
+        sum_d += d;
+        sum_d2 += d * d;
+        dot += d * tv;
+    }
+    let na = (sum_d2 - sum_d * sum_d / n).max(0.0);
+    if prep.is_flat {
+        return if na <= 1e-4 { 0.9 } else { -0.5 };
+    }
+    if na > 1e-8 {
+        (dot / na.sqrt()).clamp(-1.0, 1.0)
+    } else {
+        -0.5
+    }
+}
+
+fn sliding_inner_zncc_prepared(grid: &[f32; PADDED_LEN], prep: &PreparedInner) -> (f32, i32, i32) {
+    let mut best_z = f32::NEG_INFINITY;
+    let mut best_ox = 0i32;
+    let mut best_oy = 0i32;
+    for oy in [-4, -2, 0, 2, 4] {
+        for ox in [-3, -1, 0, 1, 3] {
+            let z = subpatch_zncc_prepared(grid, ox, oy, prep);
+            if z > best_z {
+                best_z = z;
+                best_ox = ox;
+                best_oy = oy;
+            }
+        }
+    }
+    let (bx, by) = (best_ox, best_oy);
+    for oy in (by - 1).max(-(SLIDE_PAD as i32))..=(by + 1).min(SLIDE_PAD as i32) {
+        for ox in (bx - 1).max(-(SLIDE_PAD as i32))..=(bx + 1).min(SLIDE_PAD as i32) {
+            if ox == bx && oy == by {
+                continue;
+            }
+            let z = subpatch_zncc_prepared(grid, ox, oy, prep);
+            if z > best_z {
+                best_z = z;
+                best_ox = ox;
+                best_oy = oy;
+            }
+        }
+    }
+    (best_z, best_ox, best_oy)
+}
+
+#[cfg(test)]
+fn subpatch_zncc(grid: &[f32; PADDED_LEN], ox: i32, oy: i32, tmpl: &[f32]) -> f32 {
+    if tmpl.len() != PATCH_LEN {
+        return 0.0;
+    }
+    let mask = inner_mask_coords();
+    let n = mask.len() as f32;
+    let pad = SLIDE_PAD as i32;
+    let mut sum = 0.0f32;
+    for &(py, px) in mask {
+        let gy = (py as i32 + pad + oy) as usize;
+        let gx = (px as i32 + pad + ox) as usize;
+        sum += grid[gy * PADDED_DIM + gx];
+    }
+    let mean = sum / n;
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for &(py, px) in mask {
+        let gy = (py as i32 + pad + oy) as usize;
+        let gx = (px as i32 + pad + ox) as usize;
+        let da = grid[gy * PADDED_DIM + gx] - mean;
+        let tv = tmpl[py * PATCH_DIM + px];
+        dot += da * tv;
+        na += da * da;
+        nb += tv * tv;
+    }
+    let denom = (na * nb).sqrt();
+    if denom > 1e-6 {
+        (dot / denom).clamp(-1.0, 1.0)
+    } else if na <= 1e-4 && nb <= 1e-4 {
+        0.9
+    } else {
+        -0.5
+    }
+}
+
+#[cfg(test)]
+fn sliding_inner_zncc(grid: &[f32; PADDED_LEN], tmpl: &[f32]) -> (f32, i32, i32) {
+    let mut best_z = f32::NEG_INFINITY;
+    let mut best_ox = 0i32;
+    let mut best_oy = 0i32;
+    for oy in [-4, -2, 0, 2, 4] {
+        for ox in [-3, -1, 0, 1, 3] {
+            let z = subpatch_zncc(grid, ox, oy, tmpl);
+            if z > best_z {
+                best_z = z;
+                best_ox = ox;
+                best_oy = oy;
+            }
+        }
+    }
+    let (bx, by) = (best_ox, best_oy);
+    for oy in (by - 1).max(-(SLIDE_PAD as i32))..=(by + 1).min(SLIDE_PAD as i32) {
+        for ox in (bx - 1).max(-(SLIDE_PAD as i32))..=(bx + 1).min(SLIDE_PAD as i32) {
+            let z = subpatch_zncc(grid, ox, oy, tmpl);
+            if z > best_z {
+                best_z = z;
+                best_ox = ox;
+                best_oy = oy;
+            }
+        }
+    }
+    (best_z, best_ox, best_oy)
+}
+
+fn max_shifted_patch_zncc(a: &[f32], b: &[f32], max_shift: i32) -> f32 {
+    if a.len() != PATCH_LEN || b.len() != PATCH_LEN {
+        return 0.0;
+    }
+    let mask = inner_mask_coords();
+    let mut best = zncc(a, b);
+    for oy in -max_shift..=max_shift {
+        for ox in -max_shift..=max_shift {
+            if ox == 0 && oy == 0 {
+                continue;
+            }
+            let mut dot = 0.0f32;
+            let mut na = 0.0f32;
+            let mut nb = 0.0f32;
+            for &(py, px) in mask {
+                let qy = py as i32 + oy;
+                let qx = px as i32 + ox;
+                if qy < 0 || qx < 0 || qy >= PATCH_DIM as i32 || qx >= PATCH_DIM as i32 {
+                    continue;
+                }
+                let va = a[py * PATCH_DIM + px];
+                let vb = b[(qy as usize) * PATCH_DIM + (qx as usize)];
+                dot += va * vb;
+                na += va * va;
+                nb += vb * vb;
+            }
+            let denom = (na * nb).sqrt();
+            if denom > 1e-6 {
+                best = best.max((dot / denom).clamp(-1.0, 1.0));
+            }
+        }
+    }
+    best
+}
+
+fn extract_inner_glyph_patch(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    cx: f64,
+    cy: f64,
+) -> Vec<f32> {
+    extract_patch_with_radius_ratio(frame, geom, cx, cy, 0.28).0
+}
+
+fn extract_cell_labs(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    cx: f64,
+    cy: f64,
+) -> ([f32; 3], [f32; 3]) {
+    let rx = (geom.cell_pitch_x * 0.34).max(4.5);
+    let ry = (geom.cell_pitch_y * 0.34).max(4.5);
+    let mut face_labs = Vec::with_capacity(96);
+    let mut inner_labs = Vec::with_capacity(144);
+    const GRID: i32 = 14;
+    for py in 0..GRID {
+        let ny = (py as f64 + 0.5) / GRID as f64 * 2.0 - 1.0;
+        let sy = cy + ny * ry;
+        for px in 0..GRID {
+            let nx = (px as f64 + 0.5) / GRID as f64 * 2.0 - 1.0;
+            let r = (nx * nx + ny * ny).sqrt();
+            if r > 1.0 {
+                continue;
+            }
+            let sx = cx + nx * rx;
+            let rgba = frame.bilinear_sample_rgba(sx, sy);
+            let lab = rgb_to_lab(rgba[0] / 255.0, rgba[1] / 255.0, rgba[2] / 255.0);
+            // Outer disc-face annulus r in [0.22, 0.34]*pitch (norm 0.65..=1.0) stays clear of dense strokes.
+            if r >= 0.65 {
+                face_labs.push(lab);
+            }
+            // Inner glyph region r <= 0.28*pitch (norm <= 0.82).
+            if r <= 0.82 {
+                inner_labs.push(lab);
+            }
+        }
+    }
+    let face_src = if face_labs.is_empty() {
+        &inner_labs
+    } else {
+        &face_labs
+    };
+    if face_src.is_empty() || inner_labs.is_empty() {
+        return ([50.0, 0.0, 0.0], [50.0, 0.0, 0.0]);
+    }
+    let mut ls: Vec<f32> = face_src.iter().map(|c| c[0]).collect();
+    let mut as_: Vec<f32> = face_src.iter().map(|c| c[1]).collect();
+    let mut bs: Vec<f32> = face_src.iter().map(|c| c[2]).collect();
+    ls.sort_by(f32::total_cmp);
+    as_.sort_by(f32::total_cmp);
+    bs.sort_by(f32::total_cmp);
+    let m = face_src.len() / 2;
+    let face_lab = [ls[m], as_[m], bs[m]];
+    let mut ranked: Vec<(f32, [f32; 3])> = inner_labs
+        .into_iter()
+        .map(|l| (lab_dist(l, face_lab), l))
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let k = (ranked.len() / 6).max(3).min(ranked.len());
+    let mut ink = [0.0f32; 3];
+    for &(_, l) in ranked.iter().take(k) {
+        ink[0] += l[0];
+        ink[1] += l[1];
+        ink[2] += l[2];
+    }
+    ink[0] /= k as f32;
+    ink[1] /= k as f32;
+    ink[2] /= k as f32;
+    (face_lab, ink)
+}
+
 /// Extract circular-masked normalized grayscale patch (`PATCH_DIM x PATCH_DIM`) and chroma summary.
 pub fn extract_cell_patch(
     frame: &RgbaFrame,
@@ -1037,8 +2049,18 @@ pub fn extract_cell_patch(
     cx: f64,
     cy: f64,
 ) -> (Vec<f32>, ChromaStats) {
-    let radius_x = (geom.cell_pitch_x * 0.40).max(4.0);
-    let radius_y = (geom.cell_pitch_y * 0.40).max(4.0);
+    extract_patch_with_radius_ratio(frame, geom, cx, cy, 0.40)
+}
+
+fn extract_patch_with_radius_ratio(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    cx: f64,
+    cy: f64,
+    radius_ratio: f64,
+) -> (Vec<f32>, ChromaStats) {
+    let radius_x = (geom.cell_pitch_x * radius_ratio).max(3.5);
+    let radius_y = (geom.cell_pitch_y * radius_ratio).max(3.5);
     let mut luma = vec![0.0f32; PATCH_LEN];
     let mut mask = [false; PATCH_LEN];
     let mut red_hits = 0u32;
@@ -1528,5 +2550,427 @@ mod tests {
         }
         assert_eq!(red_cannons, 2);
         assert!(pos_check.validate_setup().is_ok());
+    }
+
+    /// Paint a 2.5D-like board where row-by-row glyph y-offset varies from `-8% pitch` (top row)
+    /// to `-3% pitch` (bottom row) and river gap is `+5% pitch` wider.
+    fn paint_25d_shifted_board(pos: &Position, orient: Orientation) -> (RgbaFrame, BoardGeometry) {
+        let (w, h, x0, y0, dx, dy) = (1000u32, 1080u32, 140.0f64, 120.0f64, 88.0f64, 88.0f64);
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in data.chunks_exact_mut(4) {
+            px[0] = 220;
+            px[1] = 185;
+            px[2] = 132;
+            px[3] = 255;
+        }
+        let draw_line = |buf: &mut [u8], lx0: i32, ly0: i32, lx1: i32, ly1: i32, col: [u8; 3]| {
+            let steps = (lx1 - lx0).abs().max((ly1 - ly0).abs()).max(1);
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                let x = (lx0 as f64 + (lx1 - lx0) as f64 * t).round() as i32;
+                let y = (ly0 as f64 + (ly1 - ly0) as f64 * t).round() as i32;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        let px = x + ox;
+                        let py = y + oy;
+                        if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                            let idx = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                            buf[idx] = col[0];
+                            buf[idx + 1] = col[1];
+                            buf[idx + 2] = col[2];
+                        }
+                    }
+                }
+            }
+        };
+        let row_y = |r_img: f64| -> f64 {
+            let river_extra = if r_img >= 5.0 { dy * 0.05 } else { 0.0 };
+            y0 + r_img * dy + river_extra
+        };
+        for r in 0..10 {
+            let py = row_y(r as f64).round() as i32;
+            draw_line(
+                &mut data,
+                x0.round() as i32,
+                py,
+                (x0 + 8.0 * dx).round() as i32,
+                py,
+                [60, 40, 24],
+            );
+        }
+        for f in 0..9 {
+            let px = (x0 + f as f64 * dx).round() as i32;
+            if f == 0 || f == 8 {
+                draw_line(
+                    &mut data,
+                    px,
+                    row_y(0.0).round() as i32,
+                    px,
+                    row_y(9.0).round() as i32,
+                    [60, 40, 24],
+                );
+            } else {
+                draw_line(
+                    &mut data,
+                    px,
+                    row_y(0.0).round() as i32,
+                    px,
+                    row_y(4.0).round() as i32,
+                    [60, 40, 24],
+                );
+                draw_line(
+                    &mut data,
+                    px,
+                    row_y(5.0).round() as i32,
+                    px,
+                    row_y(9.0).round() as i32,
+                    [60, 40, 24],
+                );
+            }
+        }
+        let geom = BoardGeometry::from_affine(x0, y0, dx, dy);
+        let r_disc = (dx * 0.40).round() as i32;
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let Some(piece) = pos.get(sq) else {
+                    continue;
+                };
+                let (bf, br) = match orient {
+                    Orientation::RedBottom => (file as f64, (RANKS - 1 - rank) as f64),
+                    Orientation::BlackBottom => ((FILES - 1 - file) as f64, rank as f64),
+                };
+                // Perspective 2.5D glyph shift: -8% pitch at top row -> -3% pitch at bottom row
+                let shift_y = dy * (-0.08 + 0.05 * (br / 9.0));
+                let cx = x0 + bf * dx;
+                let cy = row_y(br) + shift_y;
+                let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+                let ink = match piece.color {
+                    Color::Red => [200, 28, 28],
+                    Color::Black => [24, 26, 30],
+                };
+                for dy_i in -r_disc..=r_disc {
+                    for dx_i in -r_disc..=r_disc {
+                        if dx_i * dx_i + dy_i * dy_i <= r_disc * r_disc {
+                            let idx = (((icy + dy_i) as usize) * (w as usize)
+                                + ((icx + dx_i) as usize))
+                                * 4;
+                            data[idx] = 246;
+                            data[idx + 1] = 234;
+                            data[idx + 2] = 206;
+                        }
+                    }
+                }
+                let s = 15i32;
+                match piece.kind {
+                    PieceKind::King => {
+                        draw_line(&mut data, icx - s, icy, icx + s, icy, ink);
+                        draw_line(&mut data, icx, icy - s, icx, icy + s, ink);
+                    }
+                    PieceKind::Advisor => {
+                        draw_line(&mut data, icx - s, icy - s, icx + s, icy + s, ink);
+                        draw_line(&mut data, icx + s, icy - s, icx - s, icy + s, ink);
+                    }
+                    PieceKind::Elephant => {
+                        draw_line(&mut data, icx, icy - s, icx + s, icy, ink);
+                        draw_line(&mut data, icx + s, icy, icx, icy + s, ink);
+                        draw_line(&mut data, icx, icy + s, icx - s, icy, ink);
+                        draw_line(&mut data, icx - s, icy, icx, icy - s, ink);
+                    }
+                    PieceKind::Knight => {
+                        draw_line(&mut data, icx - s / 2, icy - s, icx - s / 2, icy + s, ink);
+                        draw_line(&mut data, icx - s / 2, icy, icx + s, icy + s, ink);
+                    }
+                    PieceKind::Rook => {
+                        draw_line(&mut data, icx - s, icy - s, icx + s, icy - s, ink);
+                        draw_line(&mut data, icx - s, icy + s, icx + s, icy + s, ink);
+                        draw_line(&mut data, icx - s, icy - s, icx - s, icy + s, ink);
+                        draw_line(&mut data, icx + s, icy - s, icx + s, icy + s, ink);
+                    }
+                    PieceKind::Cannon => {
+                        draw_line(&mut data, icx - s, icy - s / 2, icx + s, icy - s / 2, ink);
+                        draw_line(&mut data, icx - s, icy + s / 2, icx + s, icy + s / 2, ink);
+                    }
+                    PieceKind::Pawn => {
+                        draw_line(&mut data, icx, icy - s, icx + s, icy + s, ink);
+                        draw_line(&mut data, icx + s, icy + s, icx - s, icy + s, ink);
+                    }
+                }
+            }
+        }
+        (RgbaFrame::new(w, h, data).unwrap(), geom)
+    }
+
+    #[test]
+    fn sliding_zncc_handles_3d_row_offset_and_cross_river_moves() {
+        let start = Position::start();
+        let (start_frame, start_geom) = paint_25d_shifted_board(&start, Orientation::BlackBottom);
+        let bank = TemplateBank::sample_from_start_position_with_hint(
+            &start_frame,
+            &start_geom,
+            Some(Orientation::BlackBottom),
+        )
+        .expect("startpos 2.5D bank");
+        assert_eq!(bank.origin, TemplateOrigin::StartposVerified);
+        assert!(bank.is_sane());
+
+        // Move Black Rook, Cannon, and Knight all the way across the river to Red's back rank/half,
+        // and move Red Rook to Black's bottom half.
+        let mut cross =
+            Position::from_fen("2bak4/4a4/4b4/3R5/2p1P1p2/8P/P1r3P2/3R5/4A4/c1nAKNr2 b - - 0 1")
+                .unwrap();
+        cross.side_to_move = Color::Black;
+        let (mid_frame, _) = paint_25d_shifted_board(&cross, Orientation::BlackBottom);
+        let (cells, _) =
+            TemplateClassifier::classify(&mid_frame, &start_geom, Orientation::BlackBottom, &bank);
+
+        let mut occ_min = 1.0f32;
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let (got, p) = cells[rank as usize][file as usize].argmax();
+                let exp = CellClass::from_piece(cross.get(sq));
+                assert_eq!(got, exp, "mismatch at {}", sq.to_uci());
+                if exp != CellClass::Empty {
+                    occ_min = occ_min.min(p);
+                }
+            }
+        }
+        assert!(
+            occ_min >= 0.85,
+            "expected occupied min_conf >= 0.85 across 2.5D river shift, got {occ_min}"
+        );
+    }
+
+    #[test]
+    fn dense_glyph_lab_does_not_invert_and_camp_gate_blocks_cross_color() {
+        // Dense black glyph filling > 55% of center r <= 0.25*pitch
+        let (w, h, x0, y0, dx, dy) = (320u32, 320u32, 160.0f64, 160.0f64, 150.0f64, 150.0f64);
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in data.chunks_exact_mut(4) {
+            px[0] = 235;
+            px[1] = 205;
+            px[2] = 148;
+            px[3] = 255;
+        }
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let dist_c = ((x as f64 - x0).powi(2) + (y as f64 - y0).powi(2)).sqrt();
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                if dist_c <= 34.0 {
+                    // Dense dark stroke blob in inner zone
+                    data[idx] = 24;
+                    data[idx + 1] = 24;
+                    data[idx + 2] = 26;
+                } else if dist_c <= 60.0 {
+                    // Bright ivory/wood disc face in outer ring
+                    data[idx] = 244;
+                    data[idx + 1] = 228;
+                    data[idx + 2] = 192;
+                }
+            }
+        }
+        let frame = RgbaFrame::new(w, h, data).unwrap();
+        let geom = BoardGeometry::from_affine(x0, y0, dx, dy);
+        let (face_lab, ink_lab) = extract_cell_labs(&frame, &geom, x0, y0);
+        assert!(
+            face_lab[0] > 75.0,
+            "face_lab must anchor on outer wood disc (L* > 75), got {:?}",
+            face_lab
+        );
+        assert!(
+            ink_lab[0] < 30.0,
+            "ink_lab must recover dark ink (L* < 30) without inversion, got {:?}",
+            ink_lab
+        );
+    }
+
+    #[test]
+    fn sane_partial_rejects_inverted_ink_lab_and_misaligned_duplicates() {
+        let start = Position::start();
+        let (frame, geom) = paint_test_board(&start, Orientation::BlackBottom);
+        let base = TemplateBank::sample_from_fen(&frame, &geom, Orientation::BlackBottom, &start)
+            .expect("valid start bank");
+        assert_eq!(base.schema_version, TEMPLATE_BANK_SCHEMA_VERSION);
+        assert!(base.is_sane());
+
+        // 1) Poison one BlackElephant's ink_lab to look bright/reddish (inverted wood face).
+        let mut bad_ink = base.clone();
+        let red_ink = bad_ink
+            .entries
+            .iter()
+            .find(|e| e.class == CellClass::RedRook)
+            .unwrap()
+            .ink_lab;
+        let be = bad_ink
+            .entries
+            .iter_mut()
+            .find(|e| e.class == CellClass::BlackElephant)
+            .unwrap();
+        be.ink_lab = red_ink;
+        assert!(
+            !bad_ink.is_sane_partial(),
+            "must reject inverted/cross-camp ink_lab in v4 bank"
+        );
+
+        // 2) Poison one BlackKnight's inner_patch with a completely unrelated glyph (BlackAdvisor).
+        let mut bad_patch = base.clone();
+        let adv = bad_patch
+            .entries
+            .iter()
+            .find(|e| e.class == CellClass::BlackAdvisor)
+            .unwrap()
+            .inner_patch
+            .clone();
+        let bk = bad_patch
+            .entries
+            .iter_mut()
+            .find(|e| e.class == CellClass::BlackKnight)
+            .unwrap();
+        bk.inner_patch = adv.clone();
+        bk.inner_patch_rot180 = adv;
+        assert!(
+            !bad_patch.is_sane_partial(),
+            "must reject mismatched duplicate inner_patch within same class"
+        );
+    }
+
+    #[test]
+    fn prepared_subpatch_zncc_matches_reference_implementation() {
+        let start = Position::start();
+        let (frame, geom) = paint_test_board(&start, Orientation::RedBottom);
+        let bank = TemplateBank::sample_from_fen(&frame, &geom, Orientation::RedBottom, &start)
+            .expect("bank");
+
+        let mut max_single_diff = 0.0f32;
+        let mut max_slide_diff = 0.0f32;
+        for sq_uci in ["h2", "e0", "a9", "e4", "b7"] {
+            let sq = Square::from_uci(sq_uci).unwrap();
+            let (cx, cy) = geom.square_to_image(sq, Orientation::RedBottom).unwrap();
+            let padded = extract_padded_inner_luma(&frame, &geom, cx, cy);
+            for entry in bank.entries.iter().take(10) {
+                let prep = PreparedInner::from_patch(&entry.inner_patch).expect("prepared");
+                for (ox, oy) in [(0, 0), (-2, 1), (3, -2)] {
+                    let ref_z = subpatch_zncc(&padded, ox, oy, &entry.inner_patch);
+                    let fast_z = subpatch_zncc_prepared(&padded, ox, oy, &prep);
+                    max_single_diff = max_single_diff.max((ref_z - fast_z).abs());
+                }
+                let (ref_best, _, _) = sliding_inner_zncc(&padded, &entry.inner_patch);
+                let (fast_best, _, _) = sliding_inner_zncc_prepared(&padded, &prep);
+                max_slide_diff = max_slide_diff.max((ref_best - fast_best).abs());
+            }
+        }
+        assert!(
+            max_single_diff < 1e-4,
+            "prepared subpatch ZNCC drifted from reference by {max_single_diff}"
+        );
+        assert!(
+            max_slide_diff < 1e-4,
+            "prepared sliding best drifted by {max_slide_diff}"
+        );
+
+        // Flat patch corner case
+        let flat_grid = [0.42f32; PADDED_LEN];
+        let flat_prep = PreparedInner {
+            unit_masked: vec![0.0; inner_mask_coords().len()],
+            is_flat: true,
+        };
+        let flat_tmpl = vec![0.0f32; PATCH_LEN];
+        assert!(
+            (subpatch_zncc(&flat_grid, 0, 0, &flat_tmpl)
+                - subpatch_zncc_prepared(&flat_grid, 0, 0, &flat_prep))
+            .abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn learn_vacated_corner_empty_boosts_confidence_and_rejects_pieces() {
+        let start = Position::start();
+        let (mut start_frame, geom) = paint_test_board(&start, Orientation::RedBottom);
+        let paint_outer_bezel = |f: &mut RgbaFrame| {
+            let b = geom.outer_bounds(f.width, f.height);
+            let x_min = (geom.h_img_from_board.0[0][2] - 0.12 * geom.cell_pitch_x).round() as i32;
+            let x_max = (geom.h_img_from_board.0[0][2] + 8.12 * geom.cell_pitch_x).round() as i32;
+            let y_min = (geom.h_img_from_board.0[1][2] - 0.12 * geom.cell_pitch_y).round() as i32;
+            let y_max = (geom.h_img_from_board.0[1][2] + 9.12 * geom.cell_pitch_y).round() as i32;
+            let _ = b;
+            for y in 0..f.height as i32 {
+                for x in 0..f.width as i32 {
+                    if x < x_min || x > x_max || y < y_min || y > y_max {
+                        let idx = (y as usize * f.width as usize + x as usize) * 4;
+                        f.data[idx] = 28;
+                        f.data[idx + 1] = 22;
+                        f.data[idx + 2] = 18;
+                    }
+                }
+            }
+        };
+        paint_outer_bezel(&mut start_frame);
+
+        let mut bank =
+            TemplateBank::sample_from_fen(&start_frame, &geom, Orientation::RedBottom, &start)
+                .expect("startpos bank");
+
+        // Must refuse to learn an occupied corner Rook as Empty.
+        let corner_a0 = Square::from_uci("a0").unwrap();
+        assert!(
+            !bank.learn_vacated_corner_empty(
+                &start_frame,
+                &geom,
+                Orientation::RedBottom,
+                corner_a0
+            ),
+            "must never learn occupied corner Rook as Empty"
+        );
+
+        // Move Red's i0 Rook away cleanly: vacate i0 by playing i0i1.
+        let mut mid = start.clone();
+        mid.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        mid.apply(Move::from_uci("b9c7").unwrap()).unwrap();
+        mid.apply(Move::from_uci("i0i1").unwrap()).unwrap();
+        let (mut mid_frame, _) = paint_test_board(&mid, Orientation::RedBottom);
+        paint_outer_bezel(&mut mid_frame);
+
+        let corner_i0 = Square::from_uci("i0").unwrap();
+        let (before_dist, _) = TemplateClassifier::classify_cell_at(
+            &mid_frame,
+            &geom,
+            Orientation::RedBottom,
+            &bank,
+            corner_i0,
+        )
+        .unwrap();
+        let before_empty = before_dist.prob(None);
+
+        let learned =
+            bank.learn_vacated_corner_empty(&mid_frame, &geom, Orientation::RedBottom, corner_i0);
+        if before_empty < 0.78 {
+            assert!(
+                learned,
+                "distinct dark-bezel vacated corner should be learned (before_empty={before_empty})"
+            );
+            let (after_dist, _) = TemplateClassifier::classify_cell_at(
+                &mid_frame,
+                &geom,
+                Orientation::RedBottom,
+                &bank,
+                corner_i0,
+            )
+            .unwrap();
+            assert!(
+                after_dist.prob(None) > before_empty && after_dist.prob(None) >= 0.80,
+                "learned corner empty must boost prob(None) from {before_empty} -> {}",
+                after_dist.prob(None)
+            );
+        }
+
+        // Empty entry cap stays bounded at <= 18 even under repeated calls.
+        let empty_cnt = bank
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .count();
+        assert!(empty_cnt <= 18, "empty templates exceeded cap: {empty_cnt}");
     }
 }

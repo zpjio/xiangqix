@@ -1,5 +1,6 @@
 //! Cross-platform pointer actuation abstraction, smooth trajectory builder, and safety guards.
 
+pub mod engine;
 pub mod motion;
 
 #[cfg(target_os = "linux")]
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-pub use motion::{build_move_plan, MotionProfile};
+pub use motion::{build_move_plan, build_target_only_click_plan, MotionProfile};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
@@ -150,18 +151,18 @@ impl PointerDriver for DryRunDriver {
 pub fn default_driver() -> Box<dyn PointerDriver> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(mac::MacPointerDriver::new())
+        Box::new(engine::ActuatorEngine::new(mac::MacBackend::new()))
     }
     #[cfg(target_os = "windows")]
     {
-        Box::new(win::WinPointerDriver::new())
+        Box::new(engine::ActuatorEngine::new(win::WinBackend::new()))
     }
     #[cfg(target_os = "linux")]
     {
         // Prefer X11/XWayland whenever DISPLAY is available. Pure Wayland
         // (no DISPLAY) falls back to the Portal stub which refuses injection.
         if std::env::var_os("DISPLAY").is_some() {
-            Box::new(linux_x11::X11PointerDriver::new())
+            Box::new(engine::ActuatorEngine::new(linux_x11::X11Backend::new()))
         } else {
             Box::new(linux_portal::WaylandPortalDriver)
         }
@@ -180,6 +181,39 @@ pub fn check_input_permission() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         default_driver().capabilities().permission_granted
+    }
+}
+
+/// Bring the target external window to the foreground (switching macOS Spaces if needed).
+pub fn activate_window(window_id: u64) -> Result<(), InputError> {
+    use engine::PlatformBackend;
+    #[cfg(target_os = "macos")]
+    {
+        let mut backend = mac::MacBackend::new();
+        backend.activate_window(window_id)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut backend = win::WinBackend::new();
+        backend.activate_window(window_id)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("DISPLAY").is_some() {
+            let mut backend = linux_x11::X11Backend::new();
+            backend.activate_window(window_id)
+        } else {
+            Err(InputError::Unsupported(
+                "当前 Wayland 环境不支持自动置前外部窗口".into(),
+            ))
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = window_id;
+        Err(InputError::Unsupported(
+            "当前平台不支持自动激活外部窗口".into(),
+        ))
     }
 }
 

@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   BookSummaryDto,
+  CorrectPreviewSquaresArgs,
   LinkConfig,
   LinkEventDto,
   LinkMode,
@@ -131,6 +132,18 @@ export async function linkPreviewTarget(
     profileId: profileId ?? null,
     orientationOverride: orientationOverride ?? null,
   });
+}
+
+export async function linkActivateTargetWindow(windowId: number): Promise<void> {
+  requireTauri('切换外部窗口');
+  await invoke('link_activate_target_window', { windowId });
+}
+
+export async function linkCorrectPreviewSquares(
+  args: CorrectPreviewSquaresArgs,
+): Promise<TargetPreviewDto> {
+  requireTauri('纠错预览棋子');
+  return invoke<TargetPreviewDto>('link_correct_preview_squares', { args });
 }
 
 export async function linkStart(

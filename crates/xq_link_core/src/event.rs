@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use xq_link_input::{InputPlan, ScreenPx};
-use xq_link_vision::{BoardGeometry, Observation, Orientation, ScreenMap};
+use xq_link_vision::{
+    BoardGeometry, CellClass, Observation, Orientation, RecognitionReport, RecognitionStage,
+    ScreenMap,
+};
 
 use crate::config::{LinkConfig, LinkMode};
 use crate::schedule::FrameRate;
@@ -36,6 +39,55 @@ pub enum PauseReason {
     TargetLost,
     NewGameReady,
     BoardOccluded,
+    BoardSwitched,
+    MoveRejectedByClient,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemSquareDto {
+    pub square: String,
+    pub top1: CellClass,
+    pub top2: Option<CellClass>,
+    pub conf_pct: u8,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecognitionDiagnosisDto {
+    pub stage: RecognitionStage,
+    pub stage_message: String,
+    pub raw_fen: Option<String>,
+    pub red_count: u8,
+    pub black_count: u8,
+    pub problem_squares: Vec<ProblemSquareDto>,
+    #[serde(default)]
+    pub capture_suspended: bool,
+}
+
+impl From<&RecognitionReport> for RecognitionDiagnosisDto {
+    fn from(r: &RecognitionReport) -> Self {
+        Self {
+            stage: r.stage,
+            stage_message: r.stage_message.clone(),
+            raw_fen: r.raw_fen.clone(),
+            red_count: r.red_count,
+            black_count: r.black_count,
+            problem_squares: r
+                .problem_squares
+                .iter()
+                .map(|c| ProblemSquareDto {
+                    square: c.square.clone(),
+                    top1: c.top1_class,
+                    top2: c.top2_class,
+                    conf_pct: c.conf_pct,
+                    reason: c.reason.clone(),
+                })
+                .collect(),
+            capture_suspended: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +138,14 @@ pub enum Command {
         confirmed: bool,
     },
     ResyncWithFen {
+        fen: String,
+        our_side: Option<String>,
+        #[serde(default)]
+        orientation: Option<Orientation>,
+    },
+    /// User-triggered vision reidentify that prefers legal soft-reconciliation against
+    /// existing game history before falling back to a full FEN reset.
+    ReconcileVision {
         fen: String,
         our_side: Option<String>,
         #[serde(default)]
@@ -175,6 +235,10 @@ pub enum Input {
 pub struct SearchReq {
     pub epoch: u64,
     pub fen: String,
+    #[serde(default)]
+    pub start_fen: String,
+    #[serde(default)]
+    pub moves_uci: Vec<String>,
     pub budget: SearchBudget,
 }
 
@@ -301,6 +365,9 @@ pub enum LinkEvent {
         /// Piece count parsed from `recognized_fen`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recognized_piece_count: Option<u8>,
+        /// Structured 5-stage calibration diagnosis (capture/grid/skin/glyph/rules).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnosis: Option<RecognitionDiagnosisDto>,
     },
     Preview {
         jpeg_base64: String,

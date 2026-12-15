@@ -81,7 +81,13 @@ fn engine_loop(
                     continue;
                 }
                 if let Some(h) = host.as_mut() {
-                    if let Err(e) = h.position_fen(&req.fen, &[]) {
+                    let base_fen = if req.start_fen.is_empty() {
+                        req.fen.as_str()
+                    } else {
+                        req.start_fen.as_str()
+                    };
+                    let move_refs: Vec<&str> = req.moves_uci.iter().map(String::as_str).collect();
+                    if let Err(e) = h.position_fen(base_fen, &move_refs) {
                         let _ = input_tx.send(Input::Engine {
                             epoch: req.epoch,
                             ev: EngineEvent::Error {

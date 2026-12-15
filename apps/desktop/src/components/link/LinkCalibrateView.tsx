@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   ChevronDown,
   Crosshair,
   Database,
@@ -8,10 +9,13 @@ import {
   EyeOff,
   RefreshCw,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import { PIECE_LABELS } from '../../constants/xiangqiConstants';
 import {
+  linkActivateTargetWindow,
   linkCaptureTemplatesFromFen,
+  linkCorrectPreviewSquares,
   linkExportDataset,
   linkPreviewTarget,
   linkResyncFen,
@@ -25,7 +29,9 @@ import type {
   Orientation,
   OrientationMode,
   OurSideChoice,
+  ProblemSquareDto,
   ProfileSummaryDto,
+  RecognitionStage,
   SourceSpecDto,
   TargetPreviewDto,
 } from '../../types/link';
@@ -81,6 +87,75 @@ function buildGridLines(geom: BoardGeometryDto | null) {
   return lines;
 }
 
+function solveHomographyFrom4Corners(
+  corners: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }],
+): BoardGeometryDto | null {
+  const boardPts: [number, number][] = [
+    [0, 0],
+    [8, 0],
+    [8, 9],
+    [0, 9],
+  ];
+  const a: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [bf, br] = boardPts[i]!;
+    const { x, y } = corners[i]!;
+    a.push([bf, br, 1, 0, 0, 0, -bf * x, -br * x]);
+    b.push(x);
+    a.push([0, 0, 0, bf, br, 1, -bf * y, -br * y]);
+    b.push(y);
+  }
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(a[r]![col]!) > Math.abs(a[pivot]![col]!)) pivot = r;
+    }
+    if (Math.abs(a[pivot]![col]!) < 1e-8) return null;
+    [a[col], a[pivot]] = [a[pivot]!, a[col]!];
+    [b[col], b[pivot]] = [b[pivot]!, b[col]!];
+    const div = a[col]![col]!;
+    for (let j = col; j < n; j++) a[col]![j]! /= div;
+    b[col]! /= div;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = a[r]![col]!;
+      for (let j = col; j < n; j++) a[r]![j]! -= factor * a[col]![j]!;
+      b[r]! -= factor * b[col]!;
+    }
+  }
+  const pitchX = (Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y) + Math.hypot(corners[2].x - corners[3].x, corners[2].y - corners[3].y)) / 16;
+  const pitchY = (Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) + Math.hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y)) / 18;
+  return {
+    h_img_from_board: [
+      [b[0]!, b[1]!, b[2]!],
+      [b[3]!, b[4]!, b[5]!],
+      [b[6]!, b[7]!, 1],
+    ],
+    cell_pitch_x: Math.max(8, pitchX),
+    cell_pitch_y: Math.max(8, pitchY),
+  };
+}
+
+const PIECE_PICK_OPTIONS: { code: string | null; label: string; camp: 'empty' | 'red' | 'black' }[] = [
+  { code: null, label: '空', camp: 'empty' },
+  { code: 'K', label: '帅', camp: 'red' },
+  { code: 'A', label: '仕', camp: 'red' },
+  { code: 'B', label: '相', camp: 'red' },
+  { code: 'N', label: '马', camp: 'red' },
+  { code: 'R', label: '车', camp: 'red' },
+  { code: 'C', label: '炮', camp: 'red' },
+  { code: 'P', label: '兵', camp: 'red' },
+  { code: 'k', label: '将', camp: 'black' },
+  { code: 'a', label: '士', camp: 'black' },
+  { code: 'b', label: '象', camp: 'black' },
+  { code: 'n', label: '马', camp: 'black' },
+  { code: 'r', label: '车', camp: 'black' },
+  { code: 'c', label: '炮', camp: 'black' },
+  { code: 'p', label: '卒', camp: 'black' },
+];
+
 export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   uiState,
   profiles,
@@ -110,6 +185,16 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const [profileName, setProfileName] = useState(selectedProfileId ?? 'default');
   const [busy, setBusy] = useState(false);
   const [showPiecesOverlay, setShowPiecesOverlay] = useState(false);
+  const autoOpenedOverlayRef = useRef(false);
+  const [editingSquare, setEditingSquare] = useState<{ square: string; reason?: string } | null>(
+    null,
+  );
+  const [adjustingGrid, setAdjustingGrid] = useState(false);
+  const [cornerPts, setCornerPts] = useState<
+    [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }] | null
+  >(null);
+  const draggingCornerRef = useRef<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -166,10 +251,14 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   }, [uiState.active, selectedSpec, fetchStaticPreview]);
 
   const activePreview = uiState.active ? uiState.preview : staticPreview;
+  const targetWindowId = selectedSpec?.kind === 'window' ? selectedSpec.value : null;
   const gridLocked = Boolean(activePreview?.geometry);
   const activePiecesReady = uiState.active
     ? Boolean(uiState.diagnostics?.piecesReady)
     : Boolean(staticPreview?.piecesReady);
+  const diagnosis = uiState.active
+    ? (uiState.diagnostics?.diagnosis ?? null)
+    : (staticPreview?.diagnosis ?? null);
   const liveOrientation: Orientation =
     orientMode === 'auto'
       ? uiState.active
@@ -182,6 +271,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const recognizedFen = uiState.active
     ? (uiState.diagnostics?.recognizedFen ?? null)
     : (staticPreview?.recognizedFen ?? null);
+  const displayFen = recognizedFen ?? diagnosis?.rawFen ?? null;
   const recognizedPieceCount = uiState.active
     ? (uiState.diagnostics?.recognizedPieceCount ?? null)
     : (staticPreview?.recognizedPieceCount ?? null);
@@ -195,6 +285,16 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           uiState.diagnostics.recognizer !== 'none',
       )
     : Boolean(staticPreview?.hasDetector);
+
+  useEffect(() => {
+    if (gridLocked && !activePiecesReady && displayFen && !autoOpenedOverlayRef.current) {
+      autoOpenedOverlayRef.current = true;
+      setShowPiecesOverlay(true);
+    }
+    if (activePiecesReady) {
+      autoOpenedOverlayRef.current = false;
+    }
+  }, [gridLocked, activePiecesReady, displayFen]);
 
   const effectiveOurSide: 'red' | 'black' =
     ourSideChoice === 'auto'
@@ -240,41 +340,170 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     }
   })();
 
-  const gridLines = useMemo(
-    () => buildGridLines(activePreview?.geometry ?? null),
-    [activePreview?.geometry],
-  );
+  const activeGeometry = useMemo(() => {
+    if (adjustingGrid && cornerPts) {
+      return solveHomographyFrom4Corners(cornerPts) ?? activePreview?.geometry ?? null;
+    }
+    return activePreview?.geometry ?? null;
+  }, [adjustingGrid, cornerPts, activePreview?.geometry]);
 
-  const overlayPieces = useMemo(() => {
-    if (!showPiecesOverlay || !activePreview?.geometry || !recognizedFen) return [];
-    const parsed = parseFenToPieces(recognizedFen);
-    if (!parsed) return [];
-    const geom = activePreview.geometry;
-    const radius = Math.max(8, Math.min(geom.cell_pitch_x, geom.cell_pitch_y) * 0.34);
+  const gridLines = useMemo(() => buildGridLines(activeGeometry), [activeGeometry]);
+
+  const problemMap = useMemo(() => {
+    const map = new Map<string, ProblemSquareDto>();
+    for (const p of diagnosis?.problemSquares ?? []) {
+      map.set(p.square, p);
+    }
+    return map;
+  }, [diagnosis?.problemSquares]);
+
+  const intersections = useMemo(() => {
+    if (!activeGeometry || !showPiecesOverlay) return [];
+    const pieceAtSq = new Map<string, { camp: 'red' | 'black'; label: string }>();
+    if (displayFen) {
+      const parsed = parseFenToPieces(displayFen);
+      if (parsed) {
+        for (const pc of parsed.pieces) {
+          const sq = `${'abcdefghi'[pc.col]!}${9 - pc.row}`;
+          pieceAtSq.set(sq, {
+            camp: pc.camp,
+            label: PIECE_LABELS[pc.camp][pc.type].simplified,
+          });
+        }
+      }
+    }
+    const radius = Math.max(
+      8,
+      Math.min(activeGeometry.cell_pitch_x, activeGeometry.cell_pitch_y) * 0.34,
+    );
     const items: {
-      key: string;
+      square: string;
       x: number;
       y: number;
       r: number;
-      label: string;
-      camp: 'red' | 'black';
+      piece?: { camp: 'red' | 'black'; label: string };
+      problem?: ProblemSquareDto;
     }[] = [];
-    for (const pc of parsed.pieces) {
-      const bf = liveOrientation === 'red_bottom' ? pc.col : 8 - pc.col;
-      const br = liveOrientation === 'red_bottom' ? pc.row : 9 - pc.row;
-      const pt = projectBoardPoint(geom.h_img_from_board, bf, br);
-      if (!pt) continue;
-      items.push({
-        key: `${pc.row}-${pc.col}`,
-        x: pt.x,
-        y: pt.y,
-        r: radius,
-        label: PIECE_LABELS[pc.camp][pc.type].simplified,
-        camp: pc.camp,
-      });
+    for (let row = 0; row < 10; row++) {
+      for (let col = 0; col < 9; col++) {
+        const bf = liveOrientation === 'red_bottom' ? col : 8 - col;
+        const br = liveOrientation === 'red_bottom' ? row : 9 - row;
+        const pt = projectBoardPoint(activeGeometry.h_img_from_board, bf, br);
+        if (!pt) continue;
+        const square = `${'abcdefghi'[col]!}${9 - row}`;
+        items.push({
+          square,
+          x: pt.x,
+          y: pt.y,
+          r: radius,
+          piece: pieceAtSq.get(square),
+          problem: problemMap.get(square),
+        });
+      }
     }
     return items;
-  }, [showPiecesOverlay, activePreview?.geometry, recognizedFen, liveOrientation]);
+  }, [activeGeometry, showPiecesOverlay, displayFen, liveOrientation, problemMap]);
+
+  const toggleAdjustGrid = () => {
+    if (adjustingGrid) {
+      setAdjustingGrid(false);
+      setCornerPts(null);
+      return;
+    }
+    const w = activePreview?.width ?? 640;
+    const h = activePreview?.height ?? 480;
+    const g = activePreview?.geometry;
+    const p0 = g ? projectBoardPoint(g.h_img_from_board, 0, 0) : null;
+    const p1 = g ? projectBoardPoint(g.h_img_from_board, 8, 0) : null;
+    const p2 = g ? projectBoardPoint(g.h_img_from_board, 8, 9) : null;
+    const p3 = g ? projectBoardPoint(g.h_img_from_board, 0, 9) : null;
+    setCornerPts([
+      p0 ?? { x: w * 0.15, y: h * 0.1 },
+      p1 ?? { x: w * 0.85, y: h * 0.1 },
+      p2 ?? { x: w * 0.85, y: h * 0.9 },
+      p3 ?? { x: w * 0.15, y: h * 0.9 },
+    ]);
+    setEditingSquare(null);
+    setAdjustingGrid(true);
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const idx = draggingCornerRef.current;
+    if (idx === null || !svgRef.current || !activePreview) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.max(0, Math.min(activePreview.width, ((e.clientX - rect.left) / rect.width) * activePreview.width));
+    const y = Math.max(0, Math.min(activePreview.height, ((e.clientY - rect.top) / rect.height) * activePreview.height));
+    setCornerPts((prev) => {
+      if (!prev) return prev;
+      const next: typeof prev = [{ ...prev[0] }, { ...prev[1] }, { ...prev[2] }, { ...prev[3] }];
+      next[idx] = { x, y };
+      return next;
+    });
+  };
+
+  const applySquareCorrection = async (square: string, pieceCode: string | null) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await linkCorrectPreviewSquares({
+        spec: uiState.active ? null : selectedSpec,
+        profileId: selectedProfileId,
+        orientation: liveOrientation,
+        corrections: [{ square, piece: pieceCode }],
+        geometryOverride: adjustingGrid ? activeGeometry : null,
+        preferredStm: showOurSideSelector ? effectiveOurSide : null,
+      });
+      if (!uiState.active) {
+        setStaticPreview(res);
+      }
+      if (res.recognizedFen) {
+        setFenInput(res.recognizedFen);
+      }
+      setEditingSquare(null);
+      setNotice(
+        'ok',
+        res.piecesReady
+          ? `已修正 ${square}，识别已就绪（当前皮肤已自动记住）`
+          : `已记录 ${square} 样本${res.diagnosis?.stageMessage ? ` · ${res.diagnosis.stageMessage}` : ''}`,
+      );
+    } catch (e) {
+      setNotice('err', `应用棋子修正失败：${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyManualGrid = async () => {
+    if (!cornerPts) return;
+    const geom = solveHomographyFrom4Corners(cornerPts);
+    if (!geom) {
+      setNotice('err', '四角坐标共线，请重新拖动角点');
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await linkCorrectPreviewSquares({
+        spec: uiState.active ? null : selectedSpec,
+        profileId: selectedProfileId,
+        orientation: liveOrientation,
+        corrections: [],
+        geometryOverride: geom,
+        preferredStm: showOurSideSelector ? effectiveOurSide : null,
+      });
+      if (!uiState.active) {
+        setStaticPreview(res);
+      }
+      setAdjustingGrid(false);
+      setCornerPts(null);
+      setNotice('ok', '已按手动四角对齐棋盘网格');
+    } catch (e) {
+      setNotice('err', `应用手动网格失败：${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const setNotice = (kind: 'ok' | 'err', text: string) => {
     setFeedback({ kind, text });
@@ -348,6 +577,25 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       onSynced?.();
     } catch (e) {
       setNotice('err', `${resetTemplates ? '重置模板' : '重新识别'}失败：${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActivateTargetWindow = async () => {
+    if (targetWindowId == null) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await linkActivateTargetWindow(targetWindowId);
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      if (uiState.active) {
+        await reidentify(false);
+      } else {
+        await fetchStaticPreview();
+      }
+    } catch (e) {
+      setNotice('err', `无法切到外部窗口：${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -428,34 +676,77 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                   预览：{selectedLabel}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => setShowPiecesOverlay((v) => !v)}
-                disabled={!recognizedFen || !gridLocked}
-                title="在预览网格上显示当前识别出的棋子，便于核对是否认准"
-                className={`px-2 py-0.5 rounded border text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                  showPiecesOverlay ? 'xq-btn-option-active' : 'xq-btn-secondary'
-                }`}
-              >
-                {showPiecesOverlay ? (
-                  <EyeOff className="w-3 h-3" />
-                ) : (
-                  <Eye className="w-3 h-3" />
-                )}
-                <span>核对棋子</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleAdjustGrid}
+                  disabled={!activePreview || busy}
+                  title="当网格四角未精确对齐交点时，可手动拖动四角校准"
+                  className={`px-2 py-0.5 rounded border text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                    adjustingGrid ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                  }`}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  <span>{adjustingGrid ? '取消微调' : '微调网格'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPiecesOverlay((v) => !v);
+                    setEditingSquare(null);
+                  }}
+                  disabled={!displayFen || !gridLocked}
+                  title="显示识别出的棋子并支持点击单个交点直接纠错"
+                  className={`px-2 py-0.5 rounded border text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                    showPiecesOverlay ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                  }`}
+                >
+                  {showPiecesOverlay ? (
+                    <EyeOff className="w-3 h-3" />
+                  ) : (
+                    <Eye className="w-3 h-3" />
+                  )}
+                  <span>核对棋子</span>
+                </button>
+              </div>
             </div>
+
+            {adjustingGrid && (
+              <div className="w-full flex items-center justify-between gap-2 text-[0.68rem] px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)]">
+                <span className="xq-text-secondary">拖动四角圆点分别对齐棋盘四个角交点</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void applyManualGrid()}
+                  className="px-2 py-0.5 rounded xq-btn-primary text-[0.68rem] flex items-center gap-1 cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>应用网格</span>
+                </button>
+              </div>
+            )}
 
             <div className="relative inline-block max-w-full">
               <img
                 src={`data:image/jpeg;base64,${activePreview.jpegBase64}`}
                 alt="连线画面预览"
-                className="max-h-60 w-auto rounded block"
+                className="max-h-60 w-auto rounded block select-none"
+                draggable={false}
               />
-              {gridLines.length > 0 && (
+              {(gridLines.length > 0 || adjustingGrid) && (
                 <svg
+                  ref={svgRef}
                   viewBox={`0 0 ${activePreview.width} ${activePreview.height}`}
-                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  onPointerMove={handleSvgPointerMove}
+                  onPointerUp={() => {
+                    draggingCornerRef.current = null;
+                  }}
+                  onPointerLeave={() => {
+                    draggingCornerRef.current = null;
+                  }}
+                  className={`absolute inset-0 w-full h-full ${
+                    showPiecesOverlay || adjustingGrid ? 'pointer-events-auto' : 'pointer-events-none'
+                  }`}
                 >
                   {gridLines.map((ln, idx) => (
                     <line
@@ -467,43 +758,152 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                       stroke="var(--xq-accent-jade)"
                       strokeWidth={Math.max(1.5, activePreview.width / 280)}
                       strokeOpacity={0.8}
+                      className="pointer-events-none"
                     />
                   ))}
-                  {overlayPieces.map((pc) => (
-                    <g key={pc.key}>
+                  {!adjustingGrid &&
+                    intersections.map((cell) => {
+                      const isEditing = editingSquare?.square === cell.square;
+                      const strokeW = Math.max(1.5, activePreview.width / 320);
+                      return (
+                        <g
+                          key={cell.square}
+                          onClick={() =>
+                            setEditingSquare(
+                              isEditing
+                                ? null
+                                : { square: cell.square, reason: cell.problem?.reason },
+                            )
+                          }
+                          className="cursor-pointer"
+                        >
+                          <title>
+                            {cell.square}
+                            {cell.problem ? `：${cell.problem.reason} (${cell.problem.confPct}%)` : '（点击纠错）'}
+                          </title>
+                          <circle
+                            cx={cell.x}
+                            cy={cell.y}
+                            r={cell.r * 1.05}
+                            fill="transparent"
+                          />
+                          {cell.problem && (
+                            <circle
+                              cx={cell.x}
+                              cy={cell.y}
+                              r={cell.r * 1.18}
+                              fill="none"
+                              stroke={
+                                cell.problem.confPct < 45
+                                  ? 'var(--xq-accent-crimson)'
+                                  : 'var(--xq-accent-gold)'
+                              }
+                              strokeWidth={strokeW * 1.3}
+                            />
+                          )}
+                          {isEditing && (
+                            <circle
+                              cx={cell.x}
+                              cy={cell.y}
+                              r={cell.r * 1.28}
+                              fill="none"
+                              stroke="var(--xq-accent-jade)"
+                              strokeWidth={strokeW * 1.4}
+                            />
+                          )}
+                          {cell.piece && (
+                            <>
+                              <circle
+                                cx={cell.x}
+                                cy={cell.y}
+                                r={cell.r}
+                                fill="var(--xq-bg-surface)"
+                                fillOpacity={0.9}
+                                stroke={
+                                  cell.piece.camp === 'red'
+                                    ? 'var(--xq-accent-crimson)'
+                                    : 'var(--xq-text-primary)'
+                                }
+                                strokeWidth={strokeW}
+                              />
+                              <text
+                                x={cell.x}
+                                y={cell.y}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={cell.r * 1.15}
+                                fontWeight="bold"
+                                fill={
+                                  cell.piece.camp === 'red'
+                                    ? 'var(--xq-accent-crimson)'
+                                    : 'var(--xq-text-primary)'
+                                }
+                              >
+                                {cell.piece.label}
+                              </text>
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                  {adjustingGrid &&
+                    cornerPts?.map((pt, idx) => (
                       <circle
-                        cx={pc.x}
-                        cy={pc.y}
-                        r={pc.r}
-                        fill="var(--xq-bg-surface)"
-                        fillOpacity={0.9}
-                        stroke={
-                          pc.camp === 'red'
-                            ? 'var(--xq-accent-crimson)'
-                            : 'var(--xq-text-primary)'
-                        }
-                        strokeWidth={Math.max(1.5, activePreview.width / 320)}
+                        key={idx}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={Math.max(8, activePreview.width / 48)}
+                        fill="var(--xq-accent-gold)"
+                        fillOpacity={0.85}
+                        stroke="var(--xq-bg-canvas)"
+                        strokeWidth={Math.max(2, activePreview.width / 240)}
+                        className="cursor-grab active:cursor-grabbing"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          draggingCornerRef.current = idx;
+                        }}
                       />
-                      <text
-                        x={pc.x}
-                        y={pc.y}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fontSize={pc.r * 1.15}
-                        fontWeight="bold"
-                        fill={
-                          pc.camp === 'red'
-                            ? 'var(--xq-accent-crimson)'
-                            : 'var(--xq-text-primary)'
-                        }
-                      >
-                        {pc.label}
-                      </text>
-                    </g>
-                  ))}
+                    ))}
                 </svg>
               )}
             </div>
+
+            {editingSquare && showPiecesOverlay && !adjustingGrid && (
+              <div className="w-full rounded border xq-border bg-[var(--xq-bg-surface)] px-2 py-1.5 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[0.68rem]">
+                  <span className="xq-text-primary font-medium">
+                    修正交点 {editingSquare.square}
+                    {editingSquare.reason ? ` · ${editingSquare.reason}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSquare(null)}
+                    className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {PIECE_PICK_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code ?? 'empty'}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
+                      className={`px-1.5 py-0.5 rounded border xq-border text-[0.68rem] cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
+                        opt.camp === 'red'
+                          ? 'text-[var(--xq-accent-crimson)] font-semibold'
+                          : opt.camp === 'black'
+                            ? 'xq-text-primary font-semibold'
+                            : 'xq-text-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="w-full flex items-center justify-between gap-2 text-[0.68rem]">
               <span
@@ -549,41 +949,105 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs xq-text-muted">
-        <span>
-          网格：
-          <span className={gridLocked ? 'text-[var(--xq-accent-jade)]' : ''}>
-            {gridLocked ? '已锁定' : '未找到'}
-          </span>
-        </span>
-        <span>
-          朝向：
-          <span className="xq-text-primary">
-            {liveOrientation === 'black_bottom' ? '黑方在下' : '红方在下'}
-          </span>
-          <span className="ml-0.5">({orientMode === 'auto' ? '自动' : '锁定'})</span>
-        </span>
-        <span>
-          识别：
-          <span
-            className={
-              activePiecesReady ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-gold)]'
-            }
-          >
-            {activePiecesReady
-              ? `就绪${confPct != null ? ` ${confPct}%` : ''}${recognizedPieceCount != null ? ` · ${recognizedPieceCount}子` : ''}`
-              : '未就绪'}
-          </span>
-        </span>
-      </div>
+      {(() => {
+        const stage: RecognitionStage =
+          diagnosis?.stage ??
+          (activePiecesReady ? 'ready' : gridLocked ? 'learning_skin' : activePreview ? 'grid_not_found' : 'capture_error');
+        const step1Ok = Boolean(activePreview) && stage !== 'capture_error';
+        const step2Ok = gridLocked && stage !== 'grid_not_found';
+        const step3Ok = step2Ok && (stage === 'ready' || stage === 'rule_invalid');
+        const step4Ok = stage === 'ready';
+        return (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs xq-text-muted">
+              <div className="flex items-center gap-1.5">
+                <span className={step1Ok ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-crimson)]'}>
+                  ① 画面
+                </span>
+                <span>·</span>
+                <span className={step2Ok ? 'text-[var(--xq-accent-jade)]' : step1Ok ? 'text-[var(--xq-accent-crimson)]' : ''}>
+                  ② 网格
+                </span>
+                <span>·</span>
+                <span className={step3Ok ? 'text-[var(--xq-accent-jade)]' : step2Ok ? 'text-[var(--xq-accent-gold)]' : ''}>
+                  ③ 棋子{diagnosis && step2Ok ? `(红${diagnosis.redCount}/黑${diagnosis.blackCount})` : ''}
+                </span>
+                <span>·</span>
+                <span
+                  className={
+                    step4Ok
+                      ? 'text-[var(--xq-accent-jade)]'
+                      : stage === 'rule_invalid'
+                        ? 'text-[var(--xq-accent-crimson)]'
+                        : ''
+                  }
+                >
+                  ④ 校验{diagnosis && !step4Ok && diagnosis.problemSquares.length > 0 ? `(${diagnosis.problemSquares.length}格待确认)` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span>
+                  朝向：
+                  <span className="xq-text-primary">
+                    {liveOrientation === 'black_bottom' ? '黑方在下' : '红方在下'}
+                  </span>
+                  <span className="ml-0.5">({orientMode === 'auto' ? '自动' : '锁定'})</span>
+                </span>
+                <span>
+                  状态：
+                  <span
+                    className={
+                      activePiecesReady
+                        ? 'text-[var(--xq-accent-jade)]'
+                        : 'text-[var(--xq-accent-gold)]'
+                    }
+                  >
+                    {activePiecesReady
+                      ? `就绪${confPct != null ? ` ${confPct}%` : ''}${recognizedPieceCount != null ? ` · ${recognizedPieceCount}子` : ''}`
+                      : diagnosis
+                        ? `红${diagnosis.redCount}/黑${diagnosis.blackCount}`
+                        : '未就绪'}
+                  </span>
+                </span>
+              </div>
+            </div>
 
-      {gridLocked && !activePiecesReady && (
-        <div className="rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 px-2.5 py-1.5 text-[0.72rem] text-[var(--xq-accent-gold)]">
-          {!activeHasTemplates && !activeHasDetector
-            ? `尚未学习该棋盘棋子：请在开局（或刚走第一手）时点「${uiState.active ? '重新识别' : '刷新预览'}」，或${uiState.active ? '' : '连线后'}展开「高级纠错」按当前盘面校准一次（学会后自动记住）`
-            : `棋子识别置信度不足，请确认棋盘静止且无弹窗遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`}
-        </div>
-      )}
+            {!activePiecesReady && activePreview && (
+              <div
+                className={`rounded-md border px-2.5 py-1.5 text-[0.72rem] space-y-0.5 ${
+                  stage === 'grid_not_found' || stage === 'rule_invalid' || stage === 'capture_error'
+                    ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
+                    : 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
+                }`}
+              >
+                <div>
+                  {diagnosis?.stageMessage ??
+                    (!activeHasTemplates && !activeHasDetector
+                      ? `尚未学习该棋盘皮肤：请在开局时点「${uiState.active ? '重新识别' : '刷新预览'}」，或点击预览网格中的棋子直接修正`
+                      : `棋子识别置信度不足，请确认棋盘静止且无遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`)}
+                </div>
+                {diagnosis?.captureSuspended && targetWindowId != null && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={busy || previewLoading}
+                      onClick={() => void handleActivateTargetWindow()}
+                      className="px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary hover:bg-[var(--xq-bg-canvas)] text-[0.72rem] cursor-pointer disabled:opacity-45"
+                    >
+                      切到外部窗口唤醒画面
+                    </button>
+                  </div>
+                )}
+                {gridLocked && displayFen && (
+                  <div className="opacity-85">
+                    提示：已在上方开启「核对棋子」，直接点击红/黄标出的交点即可修正对应棋子并记住此皮肤。
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <div className="space-y-2.5 rounded-lg border xq-border p-3 bg-[var(--xq-bg-surface)]">
         <div className="flex flex-wrap items-center justify-between gap-2">

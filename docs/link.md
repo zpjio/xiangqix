@@ -66,3 +66,17 @@
 1. **纯核确定性**：`xq_link_core` 回放测试覆盖单格噪声纠偏、动画帧过滤、漏帧两步恢复、悔棋、新局、epoch 丢弃及 `Observe` 永不产出 `Effect::Act` 不变量。
 2. **视觉基准**：合成浅色/深色棋盘定位 100% 通过、逐格分类准确率 ≥ 99.5%，单应性透视往返精度满足摄像头几何要求。
 3. **端到端观棋**：Windows / macOS / Linux X11 对真实棋盘窗口连线观棋 20 手以上无错手，对局结束可入库 `games.sqlite` 并进入复盘。
+
+## 6. 跨平台强化架构与校准诊断
+
+1. **统一采集坐标契约 (`xq_link_capture`)**：`CapturedFrame` 携带 `input_map: ScreenMap` 与 `CaptureHealth`，消除各平台帧图像素空间与输入屏幕坐标系换算分歧；Windows 端启用 RAII `PER_MONITOR_AWARE_V2` DPI 感知、DWM 真实窗口边框裁剪、`BitBlt` 前台直采与 `PrintWindow` DPI 虚拟化兜底；Linux 端补齐 `WM_CLASS` 进程名与 `MapState::VIEWABLE` 检测。
+2. **统一物理输入引擎 (`xq_link_input`)**：三端统一收敛至 `ActuatorEngine<B>`（`PlatformBackend`），内置前台激活轮询等待（900ms + 160ms 窗口落稳）、首击安全焦点唤醒、单调时钟节拍、光标回收以及仅点目标格 `build_target_only_click_plan`。
+3. **三层自适应免模板识别 (`xq_link_vision`)**：
+   - Stage A：9×10 网格透视定位 + 逐行/逐列脊线偏移微调（吸收非均匀河界宽窄差），静态窗口下 `RoiTracker` 保持锁定不重拟合漂移；
+   - Stage B（`skin.rs`）：基于「>=58 空交点」不变式与外环底色（`r ∈ [0.22, 0.34] * pitch`）+ 内区对比墨色 Lab 提取，聚类棋盘与红黑阵营，生成基于原型的跨阵营硬门控并按 `<app_key>/<skin_fingerprint>` LRU 缓存；
+   - Stage C（`template.rs` / `glyph_prior.rs`）：单次 `32×32` 扩窗粗到细二维滑窗平移不变 ZNCC（自适应 `±9.3% pitch` 吸收 2.5D 透视与落子微偏）+ Schema v4 模板库（`TemplateOrigin` 分级防止零样本或残缺样本覆盖已验证开局 15 类黄金模板）+ 占格独立置信度（去空位稀释）；
+   - 五阶段结构化诊断 `RecognitionReport`（`CaptureError` / `GridNotFound` / `LearningSkin` / `PieceUncertain` / `RuleInvalid` / `Ready`）透传至「校准与预览」四步状态条与高亮问题格，支持点击任意交点实时纠错与四角网格微调（`link_correct_preview_squares`）。
+4. **遮挡/特效分级与智能回验 (`xq_link_core`)**：
+   - `BoardVisibility` 区分 `Clear`、`TransientEffect`（吃子/将军特效静默顺延 <=2.5s，不误报遮挡、不触发 30s 暂停）与 `Occluded`（静态持续 >=1.5s 才告警，30s 超时暂停 `BoardOccluded`）。
+   - 解码与追踪加入「棋子材质守恒」校验与原地变异噪声抑制；`<10` 格变更不再误触发 `ForeignBoardDetected`，`AutoPlay` 切桌同步后默认暂停 `BoardSwitched`。
+   - `SmartVerify` 内置定向 1-ply / 全量合法对手秒应 2-ply 校验；`MoveRejectedByClient` 严格要求源格棋子尚未离开（避免已成功落子后误报）；非重置型「重新识别」（`Command::ReconcileVision`）优先按占格与合法路径软对齐，保护已追踪残局身份与走法历史。

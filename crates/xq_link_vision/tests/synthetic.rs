@@ -792,3 +792,301 @@ fn roi_tracker_periodic_refine_does_not_jump_grid() {
         );
     }
 }
+
+#[test]
+fn vermilion_low_sat_crimson_boards_and_halo_ring_classify_cleanly() {
+    // 1) Vermilion board (hue ~28°) + low-sat crimson Red discs (sat ~0.24) + dark 3D discs with
+    //    bright white move halo at ~0.38 * pitch (outside inner glyph radius 0.28 * pitch).
+    const VERMILION_LOW_SAT: Theme = Theme {
+        bg: [34, 28, 26],
+        board: [215, 118, 66], // vermilion ~28°
+        line: [96, 46, 24],
+        disc: [192, 146, 142], // low-sat crimson (~0.24)
+        disc_rim: [232, 206, 202],
+        red_ink: [170, 56, 52],
+        black_ink: [28, 30, 34],
+    };
+
+    let render_styled = |pos: &Position, halo_sq: Option<(u8, u8)>| -> RgbaFrame {
+        let (w, h, x0, y0, dx, dy) = (760u32, 740u32, 130.0, 90.0, 62.0, 62.0);
+        let mut frame = render_board(
+            pos,
+            Orientation::RedBottom,
+            VERMILION_LOW_SAT,
+            w,
+            h,
+            x0,
+            y0,
+            dx,
+            dy,
+            0,
+        );
+        let geom = BoardGeometry::from_affine(x0, y0, dx, dy);
+        let r_disc = (dx * 0.42).round() as i32;
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let Some(piece) = pos.get(sq) else {
+                    continue;
+                };
+                let (cx, cy) = geom.square_to_image(sq, Orientation::RedBottom).unwrap();
+                let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+                let (disc_col, ink_col) = match piece.color {
+                    Color::Red => ([192, 146, 142], [164, 48, 44]),
+                    Color::Black => ([42, 46, 54], [238, 240, 244]),
+                };
+                fill_circle(&mut frame.data, w, h, icx, icy, r_disc, disc_col);
+                if halo_sq == Some((file, rank)) {
+                    // Paint thick bright white selection/move halo at r ≈ 0.37*pitch
+                    let r_halo = (dx * 0.37).round() as i32;
+                    stroke_circle(&mut frame.data, w, h, icx, icy, r_halo, [252, 252, 252]);
+                    stroke_circle(&mut frame.data, w, h, icx, icy, r_halo - 1, [252, 252, 252]);
+                }
+                draw_piece_glyph(&mut frame.data, w, h, icx, icy, r_disc, piece.kind, ink_col);
+            }
+        }
+        frame
+    };
+
+    let start = Position::start();
+    let start_frame = render_styled(&start, None);
+    let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+    let obs0 = rec.process_frame(&start_frame, 1000).expect("start frame");
+    assert!(obs0.skin_fingerprint.is_some());
+    assert!(
+        rec.templates().is_some_and(|b| b.is_usable()),
+        "start board should bootstrap usable template bank on vermilion/low-sat skin"
+    );
+
+    // Move h2e2 / b9c7 / b0c2 / c6c5 (Black Knight moves to c7, pawn advances to c5)
+    let mut mid = Position::start();
+    for uci in ["h2e2", "b9c7", "b0c2", "c6c5"] {
+        mid.apply(Move::from_uci(uci).unwrap()).unwrap();
+    }
+    let halo_frame = render_styled(&mid, Some((2, 7)));
+    let obs1 = rec.process_frame(&halo_frame, 1500).expect("halo frame");
+    let decoded = obs1
+        .argmax_position(Color::Red)
+        .expect("halo frame should still decode to valid position");
+    assert_eq!(
+        decoded.to_fen().split(' ').next(),
+        mid.to_fen().split(' ').next(),
+        "outer move halo on dark 3D disc must not misclassify piece"
+    );
+}
+
+#[test]
+fn midgame_partial_template_bank_and_five_stage_diagnosis_work() {
+    use xq_link_vision::RecognitionStage;
+    use xq_rules::Piece;
+
+    // Endgame position missing both Advisors & Elephants -> partial bank (Kings not facing)
+    let endgame = Position::from_fen("4k4/9/9/9/9/9/4P4/9/9/3K1R3 w - - 0 1").unwrap();
+    let frame = render_board(
+        &endgame,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        760,
+        740,
+        130.0,
+        90.0,
+        62.0,
+        62.0,
+        0,
+    );
+    let loc = BoardLocator::locate(&frame).expect("locate endgame board");
+    let partial = TemplateBank::sample_from_fen_partial(
+        &frame,
+        &loc.geometry,
+        Orientation::RedBottom,
+        &endgame,
+    )
+    .expect("partial bank from endgame");
+    assert!(partial.is_usable());
+    assert!(partial.covers_position(&endgame));
+
+    // Also verify missing class returns covers_position = false
+    let with_cannon = Position::from_fen("4k4/9/9/9/9/9/4P4/1C7/9/3K1R3 w - - 0 1").unwrap();
+    assert!(!partial.covers_position(&with_cannon));
+
+    // 5-stage diagnostics on blank frame -> GridNotFound
+    let rec_blank = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+    let blank = RgbaFrame::new(640, 480, vec![25u8; 640 * 480 * 4]).unwrap();
+    let mut rec_mut = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+    let blank_res = rec_mut.process_frame(&blank, 100);
+    let rep_blank = rec_blank.diagnose_observation(&blank_res, Some(Color::Red));
+    assert_eq!(rep_blank.stage, RecognitionStage::GridNotFound);
+
+    // Interactive square correction upgrades partial/unknown recognizer and reaches Ready
+    let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+    rec.set_templates(partial);
+    let obs = rec.process_frame(&frame, 1000).expect("endgame process");
+    let rep = rec.diagnose_observation(&Ok(obs), Some(Color::Red));
+    assert_eq!(rep.stage, RecognitionStage::Ready);
+    assert_eq!(rep.piece_count, 4);
+
+    // Apply square correction onto missing RedCannon at b2 -> bank learns RedCannon and stays valid
+    let cannon_frame = render_board(
+        &with_cannon,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        760,
+        740,
+        130.0,
+        90.0,
+        62.0,
+        62.0,
+        0,
+    );
+    let b2 = Square::new(1, 2).unwrap();
+    let obs_corr = rec
+        .apply_square_corrections(
+            &cannon_frame,
+            Some(loc.geometry),
+            Orientation::RedBottom,
+            &[(
+                b2,
+                Some(Piece {
+                    color: Color::Red,
+                    kind: PieceKind::Cannon,
+                }),
+            )],
+            1200,
+        )
+        .expect("apply square correction");
+    assert!(rec
+        .templates()
+        .is_some_and(|b| b.covers_position(&with_cannon)));
+    assert_eq!(
+        obs_corr
+            .argmax_position(Color::Red)
+            .expect("valid after correction")
+            .to_fen(),
+        with_cannon.to_fen()
+    );
+}
+
+#[test]
+fn zero_shot_stage_bc_recognizes_chinese_stroke_board_without_templates() {
+    // Draw authentic simplified Xiangqi Chinese stroke shapes matching glyph_prior so Stage B+C
+    // decodes a non-start board with zero prior TemplateBank!
+    #[allow(clippy::too_many_arguments)]
+    fn draw_hanzi_segments(
+        data: &mut [u8],
+        w: u32,
+        h: u32,
+        cx: i32,
+        cy: i32,
+        r_disc: i32,
+        piece: xq_rules::Piece,
+        ink: [u8; 3],
+    ) {
+        let segs: &[(f32, f32, f32, f32)] = match (piece.color, piece.kind) {
+            (Color::Red, PieceKind::King) => &[
+                // 帅
+                (0.28, 0.25, 0.28, 0.72),
+                (0.42, 0.16, 0.42, 0.84),
+                (0.54, 0.34, 0.84, 0.34),
+                (0.54, 0.34, 0.54, 0.68),
+                (0.84, 0.34, 0.84, 0.68),
+                (0.69, 0.16, 0.69, 0.88),
+            ],
+            (Color::Black, PieceKind::King) => &[
+                // 将
+                (0.28, 0.18, 0.28, 0.86),
+                (0.16, 0.30, 0.28, 0.44),
+                (0.48, 0.22, 0.84, 0.22),
+                (0.44, 0.56, 0.88, 0.56),
+                (0.74, 0.44, 0.74, 0.86),
+            ],
+            (Color::Red, PieceKind::Pawn) => &[
+                // 兵
+                (0.32, 0.22, 0.74, 0.18),
+                (0.30, 0.24, 0.30, 0.62),
+                (0.28, 0.42, 0.78, 0.42),
+                (0.20, 0.62, 0.84, 0.62),
+                (0.18, 0.84, 0.42, 0.70),
+                (0.62, 0.70, 0.84, 0.84),
+            ],
+            (Color::Black, PieceKind::Pawn) => &[
+                // 卒 (with double 人 strokes so Stage C separates 卒 from 车 cleanly)
+                (0.50, 0.12, 0.50, 0.24),
+                (0.18, 0.26, 0.82, 0.26),
+                (0.34, 0.34, 0.20, 0.56),
+                (0.30, 0.44, 0.44, 0.56),
+                (0.68, 0.34, 0.56, 0.56),
+                (0.64, 0.44, 0.80, 0.56),
+                (0.16, 0.66, 0.84, 0.66),
+                (0.50, 0.54, 0.50, 0.90),
+            ],
+            (_, PieceKind::Rook) => &[
+                // 车
+                (0.24, 0.22, 0.78, 0.22),
+                (0.34, 0.48, 0.74, 0.48),
+                (0.18, 0.70, 0.84, 0.70),
+                (0.52, 0.14, 0.52, 0.88),
+            ],
+            _ => &[],
+        };
+        let span = r_disc as f32 * 1.15;
+        for &(x0, y0, x1, y1) in segs {
+            let ax = cx + ((x0 - 0.5) * span).round() as i32;
+            let ay = cy + ((y0 - 0.5) * span).round() as i32;
+            let bx = cx + ((x1 - 0.5) * span).round() as i32;
+            let by = cy + ((y1 - 0.5) * span).round() as i32;
+            draw_thick_line(data, w, h, ax, ay, bx, by, 1, ink);
+        }
+    }
+
+    let pos = Position::from_fen("4k4/9/9/4p4/9/4P4/9/9/9/3K1R3 w - - 0 1").unwrap();
+    let (w, h, x0, y0, dx, dy) = (760u32, 740u32, 130.0, 90.0, 62.0, 62.0);
+    let mut frame = render_board(
+        &pos,
+        Orientation::RedBottom,
+        LIGHT_THEME,
+        w,
+        h,
+        x0,
+        y0,
+        dx,
+        dy,
+        0,
+    );
+    let geom = BoardGeometry::from_affine(x0, y0, dx, dy);
+    let r_disc = (dx * 0.42).round() as i32;
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).unwrap();
+            let Some(piece) = pos.get(sq) else {
+                continue;
+            };
+            let (cx, cy) = geom.square_to_image(sq, Orientation::RedBottom).unwrap();
+            let (icx, icy) = (cx.round() as i32, cy.round() as i32);
+            fill_circle(&mut frame.data, w, h, icx, icy, r_disc, LIGHT_THEME.disc);
+            stroke_circle(
+                &mut frame.data,
+                w,
+                h,
+                icx,
+                icy,
+                r_disc,
+                LIGHT_THEME.disc_rim,
+            );
+            let ink = if piece.color == Color::Red {
+                LIGHT_THEME.red_ink
+            } else {
+                LIGHT_THEME.black_ink
+            };
+            draw_hanzi_segments(&mut frame.data, w, h, icx, icy, r_disc, piece, ink);
+        }
+    }
+
+    let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+    let obs = rec
+        .process_frame(&frame, 1000)
+        .expect("stage B+C zero-shot process");
+    let decoded = obs
+        .argmax_position(Color::Red)
+        .expect("stage B+C zero-shot valid setup");
+    assert_eq!(decoded.to_fen(), pos.to_fen());
+}

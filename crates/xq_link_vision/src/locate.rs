@@ -172,7 +172,13 @@ fn locate_on_gray(gray: &GrayImage, pitch_hint: Option<(f64, f64)>) -> Option<Lo
     }
 
     let refined = refine_coords(w, h, &gx, &gy, x0, y0, dx, dy);
-    let geom = BoardGeometry::from_affine(refined.0, refined.1, refined.2, refined.3);
+    let mut geom = BoardGeometry::from_affine(refined.0, refined.1, refined.2, refined.3);
+    if pitch_hint.is_none() {
+        let (col_off, row_off) =
+            refine_line_offsets(w, h, &gx, &gy, refined.0, refined.1, refined.2, refined.3);
+        geom.col_x_offsets = col_off;
+        geom.row_y_offsets = row_off;
+    }
     let bounds = geom.outer_bounds(gray.width, gray.height);
     Some(LocateResult {
         geometry: geom,
@@ -205,12 +211,125 @@ fn refine_on_full(gray: &GrayImage, x0: f64, y0: f64, dx: f64, dy: f64) -> Optio
         dx,
         dy,
     );
-    Some(BoardGeometry::from_affine(
-        local.0 + rx0 as f64,
-        local.1 + ry0 as f64,
+    let (col_off, row_off) = refine_line_offsets(
+        rw as usize,
+        rh as usize,
+        &gx,
+        &gy,
+        local.0,
+        local.1,
         local.2,
         local.3,
-    ))
+    );
+    let mut geom =
+        BoardGeometry::from_affine(local.0 + rx0 as f64, local.1 + ry0 as f64, local.2, local.3);
+    geom.col_x_offsets = col_off;
+    geom.row_y_offsets = row_off;
+    Some(geom)
+}
+
+type AxisOffsets = (Option<Box<[f64; 9]>>, Option<Box<[f64; 10]>>);
+
+#[allow(clippy::too_many_arguments)]
+fn refine_line_offsets(
+    w: usize,
+    h: usize,
+    gx: &[u16],
+    gy: &[u16],
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    dy: f64,
+) -> AxisOffsets {
+    let x_start = (x0.round() as usize).clamp(1, w.saturating_sub(2));
+    let x_end = ((x0 + 8.0 * dx).round() as usize).clamp(x_start, w.saturating_sub(2));
+    let y_start = (y0.round() as usize).clamp(1, h.saturating_sub(2));
+    let y_end = ((y0 + 9.0 * dy).round() as usize).clamp(y_start, h.saturating_sub(2));
+    let step_x = ((dx * 8.0) / 72.0).max(1.0) as usize;
+    let step_y = ((dy * 4.0) / 36.0).max(1.0) as usize;
+
+    let max_shift_y = (dy * 0.065).round().clamp(1.0, 14.0) as i32;
+    let mut row_off = [0.0f64; 10];
+    let mut max_row_abs = 0.0f64;
+    for (r, slot) in row_off.iter_mut().enumerate() {
+        let base_y = y0 + r as f64 * dy;
+        let eval_row = |cy: i32| -> f64 {
+            if cy < 1 || cy >= h as i32 - 1 {
+                return -1.0;
+            }
+            let py = cy as usize;
+            let mut sum = 0.0;
+            let mut x = x_start;
+            while x <= x_end {
+                sum += 0.5 * gy[py * w + x] as f64
+                    + 0.25 * gy[(py - 1) * w + x] as f64
+                    + 0.25 * gy[(py + 1) * w + x] as f64;
+                x += step_x;
+            }
+            sum
+        };
+        let base_e = eval_row(base_y.round() as i32);
+        let mut best_d = 0;
+        let mut best_e = base_e;
+        for d in -max_shift_y..=max_shift_y {
+            if d == 0 {
+                continue;
+            }
+            let e = eval_row(base_y.round() as i32 + d);
+            if e > best_e && e >= base_e * 1.03 {
+                best_e = e;
+                best_d = d;
+            }
+        }
+        *slot = best_d as f64;
+        max_row_abs = max_row_abs.max((*slot).abs());
+    }
+
+    let max_shift_x = (dx * 0.065).round().clamp(1.0, 14.0) as i32;
+    let y_river_top = (y0 + 4.15 * dy).round() as usize;
+    let y_river_bot = (y0 + 4.85 * dy).round() as usize;
+    let mut col_off = [0.0f64; 9];
+    let mut max_col_abs = 0.0f64;
+    for (f, slot) in col_off.iter_mut().enumerate() {
+        let base_x = x0 + f as f64 * dx;
+        let eval_col = |cx: i32| -> f64 {
+            if cx < 1 || cx >= w as i32 - 1 {
+                return -1.0;
+            }
+            let px = cx as usize;
+            let mut sum = 0.0;
+            let mut y = y_start;
+            while y <= y_end {
+                if !(y > y_river_top && y < y_river_bot && (1..=7).contains(&f)) {
+                    sum += 0.5 * gx[y * w + px] as f64
+                        + 0.25 * gx[y * w + px - 1] as f64
+                        + 0.25 * gx[y * w + px + 1] as f64;
+                }
+                y += step_y;
+            }
+            sum
+        };
+        let base_e = eval_col(base_x.round() as i32);
+        let mut best_d = 0;
+        let mut best_e = base_e;
+        for d in -max_shift_x..=max_shift_x {
+            if d == 0 {
+                continue;
+            }
+            let e = eval_col(base_x.round() as i32 + d);
+            if e > best_e && e >= base_e * 1.03 {
+                best_e = e;
+                best_d = d;
+            }
+        }
+        *slot = best_d as f64;
+        max_col_abs = max_col_abs.max((*slot).abs());
+    }
+
+    (
+        (max_col_abs >= 0.75).then(|| Box::new(col_off)),
+        (max_row_abs >= 0.75).then(|| Box::new(row_off)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,7 +590,6 @@ pub struct RoiTracker {
     consecutive_misses: u32,
     max_misses: u32,
     pub(crate) locked_score: f64,
-    frames_since_refine: u32,
     last_frame_dims: Option<(u32, u32)>,
 }
 
@@ -488,7 +606,6 @@ impl RoiTracker {
             consecutive_misses: 0,
             max_misses: max_misses.max(1),
             locked_score: 0.0,
-            frames_since_refine: 0,
             last_frame_dims: None,
         }
     }
@@ -501,14 +618,12 @@ impl RoiTracker {
         self.last_geometry = None;
         self.consecutive_misses = 0;
         self.locked_score = 0.0;
-        self.frames_since_refine = 0;
         self.last_frame_dims = None;
     }
 
     pub fn restore_geometry(&mut self, geom: BoardGeometry) {
         self.last_geometry = Some(geom);
         self.locked_score = 0.0;
-        self.frames_since_refine = 0;
         self.consecutive_misses = 0;
     }
 
@@ -568,52 +683,16 @@ impl RoiTracker {
 
                 let min_keep = (self.locked_score * 0.65).max(22.0);
                 if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= min_keep) {
-                    if self.frames_since_refine < 30 {
-                        self.frames_since_refine = self.frames_since_refine.saturating_add(1);
-                        self.consecutive_misses = 0;
-                        return Some(LocateResult {
-                            geometry: prev.clone(),
-                            score: fast_score as f32,
-                            bounds: prev.outer_bounds(frame.width, frame.height),
-                        });
+                    // Window dimensions are unchanged and the locked grid still scores strongly:
+                    // keep `prev` anchored rather than re-fitting mid-game on sparse/occluded lines.
+                    if self.locked_score <= 0.0 {
+                        self.locked_score = fast_score;
                     }
-                    // Periodic 30-frame check: run bounded sub-pixel refinement around
-                    // the locked grid rather than an unanchored comb search that can
-                    // jump 1 cell onto the outer decorative frame.
-                    let local_refined = refine_on_full(
-                        &roi_gray,
-                        prev.h_img_from_board.0[0][2] - rx0 as f64,
-                        prev.h_img_from_board.0[1][2] - ry0 as f64,
-                        prev.cell_pitch_x,
-                        prev.cell_pitch_y,
-                    )
-                    .map(|g| g.offset_by(rx0 as f64, ry0 as f64));
-                    let chosen = match local_refined {
-                        Some(geom)
-                            if (geom.h_img_from_board.0[0][2] - prev.h_img_from_board.0[0][2])
-                                .abs()
-                                <= prev.cell_pitch_x * 0.12
-                                && (geom.h_img_from_board.0[1][2]
-                                    - prev.h_img_from_board.0[1][2])
-                                    .abs()
-                                    <= prev.cell_pitch_y * 0.12
-                                && (0.96..=1.04)
-                                    .contains(&(geom.cell_pitch_x / prev.cell_pitch_x))
-                                && (0.96..=1.04)
-                                    .contains(&(geom.cell_pitch_y / prev.cell_pitch_y)) =>
-                        {
-                            geom
-                        }
-                        _ => prev.clone(),
-                    };
-                    self.last_geometry = Some(chosen.clone());
-                    self.locked_score = fast_score;
-                    self.frames_since_refine = 0;
                     self.consecutive_misses = 0;
                     return Some(LocateResult {
-                        geometry: chosen.clone(),
+                        geometry: prev.clone(),
                         score: fast_score as f32,
-                        bounds: chosen.outer_bounds(frame.width, frame.height),
+                        bounds: prev.outer_bounds(frame.width, frame.height),
                     });
                 }
 
@@ -639,7 +718,6 @@ impl RoiTracker {
                     if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= 22.0) {
                         if big_jump && (local.score as f64) <= fast_score * 1.35 {
                             self.locked_score = fast_score;
-                            self.frames_since_refine = 0;
                             self.consecutive_misses = 0;
                             return Some(LocateResult {
                                 geometry: prev.clone(),
@@ -651,7 +729,6 @@ impl RoiTracker {
                     let full_bounds = geom.outer_bounds(frame.width, frame.height);
                     self.last_geometry = Some(geom.clone());
                     self.locked_score = local.score as f64;
-                    self.frames_since_refine = 0;
                     self.last_frame_dims = Some((frame.width, frame.height));
                     self.consecutive_misses = 0;
                     return Some(LocateResult {
@@ -676,7 +753,6 @@ impl RoiTracker {
             Some(res) => {
                 self.last_geometry = Some(res.geometry.clone());
                 self.locked_score = res.score as f64;
-                self.frames_since_refine = 0;
                 self.last_frame_dims = Some((frame.width, frame.height));
                 self.consecutive_misses = 0;
                 Some(res)
@@ -684,10 +760,133 @@ impl RoiTracker {
             None => {
                 self.last_geometry = None;
                 self.locked_score = 0.0;
-                self.frames_since_refine = 0;
                 self.last_frame_dims = None;
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paint_uniform_board(pieces: &[(f64, f64, [u8; 3])]) -> (RgbaFrame, BoardGeometry) {
+        let (w, h, x0, y0, dx, dy) = (640u32, 680u32, 110.0f64, 90.0f64, 50.0f64, 50.0f64);
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in data.chunks_exact_mut(4) {
+            px[0] = 220;
+            px[1] = 185;
+            px[2] = 132;
+            px[3] = 255;
+        }
+        let draw_line = |buf: &mut [u8], lx0: i32, ly0: i32, lx1: i32, ly1: i32, col: [u8; 3]| {
+            let steps = (lx1 - lx0).abs().max((ly1 - ly0).abs()).max(1);
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                let x = (lx0 as f64 + (lx1 - lx0) as f64 * t).round() as i32;
+                let y = (ly0 as f64 + (ly1 - ly0) as f64 * t).round() as i32;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        let px = x + ox;
+                        let py = y + oy;
+                        if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                            let idx = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                            buf[idx] = col[0];
+                            buf[idx + 1] = col[1];
+                            buf[idx + 2] = col[2];
+                        }
+                    }
+                }
+            }
+        };
+        for r in 0..10 {
+            let py = (y0 + r as f64 * dy).round() as i32;
+            draw_line(
+                &mut data,
+                x0.round() as i32,
+                py,
+                (x0 + 8.0 * dx).round() as i32,
+                py,
+                [60, 40, 24],
+            );
+        }
+        for f in 0..9 {
+            let px = (x0 + f as f64 * dx).round() as i32;
+            if f == 0 || f == 8 {
+                draw_line(
+                    &mut data,
+                    px,
+                    y0.round() as i32,
+                    px,
+                    (y0 + 9.0 * dy).round() as i32,
+                    [60, 40, 24],
+                );
+            } else {
+                draw_line(
+                    &mut data,
+                    px,
+                    y0.round() as i32,
+                    px,
+                    (y0 + 4.0 * dy).round() as i32,
+                    [60, 40, 24],
+                );
+                draw_line(
+                    &mut data,
+                    px,
+                    (y0 + 5.0 * dy).round() as i32,
+                    px,
+                    (y0 + 9.0 * dy).round() as i32,
+                    [60, 40, 24],
+                );
+            }
+        }
+        let r_disc = (dx * 0.40).round() as i32;
+        for &(fx, ry, col) in pieces {
+            let icx = (x0 + fx * dx).round() as i32;
+            let icy = (y0 + ry * dy).round() as i32;
+            for dy_i in -r_disc..=r_disc {
+                for dx_i in -r_disc..=r_disc {
+                    if dx_i * dx_i + dy_i * dy_i <= r_disc * r_disc {
+                        let idx =
+                            (((icy + dy_i) as usize) * (w as usize) + ((icx + dx_i) as usize)) * 4;
+                        data[idx] = col[0];
+                        data[idx + 1] = col[1];
+                        data[idx + 2] = col[2];
+                    }
+                }
+            }
+        }
+        (
+            RgbaFrame::new(w, h, data).unwrap(),
+            BoardGeometry::from_affine(x0, y0, dx, dy),
+        )
+    }
+
+    #[test]
+    fn roi_tracker_stays_locked_on_static_endgame_board() {
+        let mut tracker = RoiTracker::default();
+        // Startpos-like dense occlusion followed by sparse endgame with asymmetric heavy corner discs.
+        let mut dense = Vec::new();
+        for f in 0..9 {
+            dense.push((f as f64, 0.0, [245, 232, 200]));
+            dense.push((f as f64, 9.0, [245, 232, 200]));
+        }
+        let (frame0, _) = paint_uniform_board(&dense);
+        let locked = tracker.update(&frame0).expect("initial lock").geometry;
+
+        let sparse = [(0.0, 0.0, [245, 232, 200]), (4.0, 7.0, [245, 232, 200])];
+        let (frame_end, _) = paint_uniform_board(&sparse);
+        for _ in 0..40 {
+            let res = tracker.update(&frame_end).expect("static endgame lock");
+            assert!(
+                (res.geometry.h_img_from_board.0[0][2] - locked.h_img_from_board.0[0][2]).abs()
+                    <= 0.5
+                    && (res.geometry.h_img_from_board.0[1][2] - locked.h_img_from_board.0[1][2])
+                        .abs()
+                        <= 0.5,
+                "static window geometry must not drift across 40 frames"
+            );
         }
     }
 }

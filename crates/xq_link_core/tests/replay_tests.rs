@@ -4,13 +4,13 @@ use xq_link_core::config::{
 use xq_link_core::decode::{best_fit_one_ply, decode_observation, DecodeConfig, DecodeOutcome};
 use xq_link_core::event::{
     ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
-    SessionState, SourceKind, TurnPhase,
+    PauseReason, SessionState, SourceKind, TurnPhase,
 };
 use xq_link_core::session::Session;
 use xq_link_core::time::{ComplexityInputs, TimeControl, TimeManager};
 use xq_link_vision::{
-    BoardGeometry, CellClass, CellDist, FrameQuality, Observation, Orientation, RecognizerUsed,
-    ScreenMap,
+    BoardGeometry, BoardVisibility, CellClass, CellDist, FrameQuality, Observation, Orientation,
+    RecognizerUsed, ScreenMap,
 };
 use xq_rules::{Color, Move, Position, Square, FILES, RANKS};
 
@@ -53,6 +53,8 @@ fn obs_from_pos(
         min_confidence: 0.85,
         drifted_cells: 0,
         drifted_squares: 0,
+        visibility: BoardVisibility::Clear,
+        skin_fingerprint: None,
     }
 }
 
@@ -64,6 +66,18 @@ fn obs_with_drift(
 ) -> Observation {
     let mut obs = obs_from_pos(pos, orient, ts_ms, &[], false);
     obs.drifted_cells = drifted_cells;
+    obs
+}
+
+fn obs_occluded(
+    pos: &Position,
+    orient: Orientation,
+    ts_ms: u64,
+    unreadable_cells: u8,
+) -> Observation {
+    let mut obs = obs_from_pos(pos, orient, ts_ms, &[], false);
+    obs.drifted_cells = unreadable_cells;
+    obs.visibility = BoardVisibility::Occluded { unreadable_cells };
     obs
 }
 
@@ -952,7 +966,7 @@ fn external_switch_to_other_match_auto_syncs() {
 
     let foreign = |ts| obs_from_pos(&match_b, Orientation::RedBottom, ts, &[], false);
     let mut jumped = false;
-    for ts in [100u64, 450, 800, 1150, 1550] {
+    for ts in [100u64, 450, 800, 1150, 1550, 2150] {
         let jump = sess.handle(
             Input::Observation {
                 obs: Box::new(foreign(ts)),
@@ -2269,7 +2283,7 @@ fn autoplay_resync_corrects_side_to_move() {
     )
     .expect("landed fen");
     let mut jumped = false;
-    for ts in [2000u64, 2450, 2900, 3350, 3800] {
+    for ts in [2000u64, 2450, 2900, 3350, 3800, 4100] {
         let out = sess.handle(
             Input::Observation {
                 obs: Box::new(obs_from_pos(
@@ -2454,7 +2468,7 @@ fn autoplay_resync_keeps_opponent_stm_when_opponent_in_check() {
         Position::from_fen("4k4/4R4/9/9/9/9/9/9/9/3K5 b - - 0 1").expect("check fen");
     assert!(black_in_check.validate_setup().is_ok());
 
-    for ts in [2000u64, 2450, 2900, 3350, 3800] {
+    for ts in [2000u64, 2450, 2900, 3350, 3800, 4100] {
         sess.handle(
             Input::Observation {
                 obs: Box::new(obs_from_pos(
@@ -4246,7 +4260,7 @@ fn popup_occlusion_defers_act_and_auto_resumes_when_cleared() {
     // Popup appears over the board while deciding
     let occ_eff = sess.handle(
         Input::Observation {
-            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1100, 14)),
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1100, 14)),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
@@ -4254,7 +4268,7 @@ fn popup_occlusion_defers_act_and_auto_resumes_when_cleared() {
     );
     assert!(!occ_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
 
-    // Decision finishes while occluded -> must NOT emit Effect::Act, emits warning
+    // Decision finishes while occluded -> must NOT emit Effect::Act, waits 1500ms before warning
     let dec_eff = sess.handle(
         Input::Book {
             epoch: sess.epoch,
@@ -4268,7 +4282,29 @@ fn popup_occlusion_defers_act_and_auto_resumes_when_cleared() {
         1200,
     );
     assert!(!dec_eff.iter().any(|e| matches!(e, Effect::Act { .. })));
-    assert!(dec_eff.iter().any(|e| matches!(
+    // 2nd occluded frame before threshold -> still quiet
+    let second_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1800, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1800,
+    );
+    assert!(!second_eff.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+    )));
+    // 3rd consecutive occluded frame spanning >= 1500ms -> emits warning
+    let persist_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 2650, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2650,
+    );
+    assert!(persist_eff.iter().any(|e| matches!(
         e,
         Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
     )));
@@ -4347,18 +4383,34 @@ fn popup_occlusion_aborts_pre_click_act_and_resumes_cleanly() {
     // Before ActuatorEvent::Completed, an occluded frame arrives (modal popped up during think delay)
     let abort_eff = sess.handle(
         Input::Observation {
-            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1150, 12)),
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1150, 12)),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
         1150,
     );
     assert!(abort_eff.iter().any(|e| matches!(e, Effect::AbortActuator)));
-    assert!(abort_eff.iter().any(|e| matches!(
+    assert_ne!(sess.phase, Some(TurnPhase::Acting));
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1800, 12)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1800,
+    );
+    let persist_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 2700, 12)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2700,
+    );
+    assert!(persist_eff.iter().any(|e| matches!(
         e,
         Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
     )));
-    assert_ne!(sess.phase, Some(TurnPhase::Acting));
 
     // Two clean frames restore the board and re-dispatch Act
     let clean1 = sess.handle(
@@ -4366,14 +4418,14 @@ fn popup_occlusion_aborts_pre_click_act_and_resumes_cleanly() {
             obs: Box::new(obs_from_pos(
                 &start,
                 Orientation::RedBottom,
-                1300,
+                2850,
                 &[],
                 false,
             )),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
-        1300,
+        2850,
     );
     assert!(!clean1.iter().any(|e| matches!(e, Effect::Act { .. })));
     let clean2 = sess.handle(
@@ -4381,14 +4433,14 @@ fn popup_occlusion_aborts_pre_click_act_and_resumes_cleanly() {
             obs: Box::new(obs_from_pos(
                 &start,
                 Orientation::RedBottom,
-                1500,
+                3050,
                 &[],
                 false,
             )),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
-        1500,
+        3050,
     );
     assert!(clean2.iter().any(|e| matches!(
         e,
@@ -4416,7 +4468,7 @@ fn popup_occlusion_timeout_pauses_safely() {
     );
     sess.handle(
         Input::Observation {
-            obs: Box::new(obs_with_drift(&start, Orientation::RedBottom, 1100, 14)),
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1100, 14)),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
@@ -4592,12 +4644,7 @@ fn popup_occlusion_cleared_by_undo_cancels_stale_deferred_move() {
     // Opponent pops up an Undo request -> occluded before our decision finishes
     sess.handle(
         Input::Observation {
-            obs: Box::new(obs_with_drift(
-                &after_ply4,
-                Orientation::RedBottom,
-                2100,
-                14,
-            )),
+            obs: Box::new(obs_occluded(&after_ply4, Orientation::RedBottom, 2100, 14)),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
@@ -4689,7 +4736,7 @@ fn sustained_drift_with_high_cell_conf_does_not_bypass_occlusion_guard() {
     // First occlude with shifted dimmed-overlay argmax (`drifted_cells = 12`, `low_conf = 0`,
     // `mean_confidence = 0.78` — passes `note_sustained_foreign`'s 0.75 gate while still
     // triggering `is_board_occluded`) and deliver our engine move while occluded.
-    let mut popup_obs = obs_with_drift(&alt, Orientation::RedBottom, 300, 12);
+    let mut popup_obs = obs_occluded(&alt, Orientation::RedBottom, 300, 12);
     popup_obs.mean_confidence = 0.78;
     assert_eq!(popup_obs.low_conf_cells(0.60), 0);
     sess.handle(
@@ -5362,12 +5409,12 @@ fn rook_selection_legal_ray_dots_not_flagged_as_popup_while_2d_popup_still_block
         }),
         1_000,
     );
-    let mut popup_obs = obs_with_drift(&mid_pos, Orientation::RedBottom, 1_100, 16);
+    let mut popup_obs = obs_occluded(&mid_pos, Orientation::RedBottom, 1_100, 16);
     popup_obs.mean_confidence = 0.92;
     popup_obs.drifted_squares = popup_mask;
     sess_popup.handle(
         Input::Observation {
-            obs: Box::new(popup_obs),
+            obs: Box::new(popup_obs.clone()),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
@@ -5389,11 +5436,1321 @@ fn rook_selection_legal_ray_dots_not_flagged_as_popup_while_2d_popup_still_block
         !popup_act.iter().any(|e| matches!(e, Effect::Act { .. })),
         "2D popup box must defer Act: {popup_act:?}"
     );
+    popup_obs.frame_ts_ms = 1_800;
+    sess_popup.handle(
+        Input::Observation {
+            obs: Box::new(popup_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_800,
+    );
+    popup_obs.frame_ts_ms = 2_700;
+    let popup_persist = sess_popup.handle(
+        Input::Observation {
+            obs: Box::new(popup_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2_700,
+    );
     assert!(
-        popup_act.iter().any(|e| matches!(
+        popup_persist.iter().any(|e| matches!(
             e,
             Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
         )),
-        "2D popup box must emit popup-occlusion warning: {popup_act:?}"
+        "2D popup box must emit popup-occlusion warning after persistence: {popup_persist:?}"
+    );
+}
+
+#[test]
+fn transient_capture_banner_defers_silently_without_30s_pause() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let mut banner_obs = obs_with_drift(&start, Orientation::RedBottom, 1100, 14);
+    banner_obs.visibility = BoardVisibility::TransientEffect;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(banner_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1100,
+    );
+    let dec = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        1200,
+    );
+    assert!(!dec.iter().any(|e| matches!(e, Effect::Act { .. })));
+    assert!(
+        !dec.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+        )),
+        "TransientEffect must defer silently without popup warning"
+    );
+
+    // Even after 35s tick without BoardOccluded (suppose transient faded before 30s), never BoardOccluded pause;
+    // furthermore after >= 2500ms of TransientEffect it auto-releases instead of starving!
+    let auto_rel = sess.handle(Input::Tick, 3_650);
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        auto_rel
+            .iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "h2e2")),
+        "TransientEffect > 2.5s must auto-release deferred move cleanly: {auto_rel:?}"
+    );
+}
+
+#[test]
+fn in_place_knight_to_pawn_halo_absorbed_by_material_conservation() {
+    // Reproduces the `c1` BlackKnight with bright halo misclassified as BlackPawn (`err_0001_verify_failed`):
+    // no cell vacated to Empty, all 5 confirmed BlackPawns still present elsewhere -> DecodeOutcome::Unchanged!
+    let pos = Position::from_fen(
+        "2bakabnr/9/1cn4c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C1N2/9/R1BAKABR1 b - - 0 1",
+    )
+    .unwrap();
+    // Place BlackKnight at c1 (file=2, rank=1) and test in-place mutation to BlackPawn
+    let mut pos_with_c1_knight =
+        Position::from_fen("3akabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/2n6/R1BAKABNR b - - 0 1")
+            .unwrap();
+    let _ = pos;
+    let noisy = obs_from_pos(
+        &pos_with_c1_knight,
+        Orientation::RedBottom,
+        500,
+        &[(2, 1, CellClass::BlackPawn)],
+        false,
+    );
+    let out = decode_observation(&pos_with_c1_knight, &noisy, &DecodeConfig::default());
+    assert_eq!(
+        out,
+        DecodeOutcome::Unchanged,
+        "in-place Knight->Pawn halo mutation must be rejected as Unchanged"
+    );
+    // Also verify mutating Knight -> Empty on a legal Knight move still decodes normally
+    pos_with_c1_knight
+        .apply(Move::from_uci("c1d3").unwrap())
+        .unwrap();
+    let moved_obs = obs_from_pos(&pos_with_c1_knight, Orientation::RedBottom, 900, &[], false);
+    assert_ne!(
+        decode_observation(&pos_with_c1_knight, &moved_obs, &DecodeConfig::default()),
+        DecodeOutcome::Ambiguous
+    );
+}
+
+#[test]
+fn fewer_than_10_changed_cells_never_fire_foreign_board_detected() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 19);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        10,
+    );
+    let start = Position::start();
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: start.to_fen(),
+            our_side: Some("red".into()),
+            orientation: Some(Orientation::RedBottom),
+        }),
+        20,
+    );
+
+    // Mutate only 3 squares in-place (Knight -> Pawn etc., violating material conservation, dist=3 < 10)
+    // Even sustained for 5 seconds, must NEVER fire ForeignBoardDetected!
+    for ts in [100u64, 600, 1100, 1600, 2200, 2800] {
+        let noisy = obs_from_pos(
+            &start,
+            Orientation::RedBottom,
+            ts,
+            &[
+                (1, 0, CellClass::RedPawn),
+                (7, 9, CellClass::BlackPawn),
+                (0, 9, CellClass::BlackCannon),
+            ],
+            false,
+        );
+        let eff = sess.handle(
+            Input::Observation {
+                obs: Box::new(noisy),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        assert!(
+            !eff.iter()
+                .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. }))),
+            "3-cell noise must never trigger ForeignBoardDetected at ts={ts}: {eff:?}"
+        );
+    }
+}
+
+#[test]
+fn smart_verify_completes_target_only_and_pauses_on_client_rejection() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        200,
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    let timeout = sess.tracker.verify_timeout_ms;
+    let grace = sess.tracker.verify_grace_ms;
+
+    // Origin square h2 (7,2) shows selection ring (drifted square on `from`)!
+    let mut selected_obs = obs_from_pos(&start, Orientation::RedBottom, 300 + timeout, &[], false);
+    selected_obs.drifted_squares = Observation::square_bit(Square::new(7, 2).unwrap());
+    selected_obs.drifted_cells = 1;
+
+    // Trigger grace window
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(selected_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        300 + timeout,
+    );
+    // Grace exhausted -> SmartVerify emits a SINGLE-POINT target-only click!
+    let t_retry1 = 300 + timeout + grace + 50;
+    selected_obs.frame_ts_ms = t_retry1;
+    let eff1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(selected_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry1,
+    );
+    let target_only_act = eff1.iter().find_map(|e| match e {
+        Effect::Act { plan, .. } => Some(plan),
+        _ => None,
+    });
+    let plan = target_only_act.expect("SmartVerify must emit target-only click");
+    assert_eq!(
+        plan.actions
+            .iter()
+            .filter(|s| matches!(s, xq_link_input::InputAction::MouseDown(_)))
+            .count(),
+        1,
+        "target-only completion must perform a single click on destination"
+    );
+
+    // Next timeout still shows destination rejected -> Drag retry
+    let t_retry2 = t_retry1 + 1_500 + timeout + 50;
+    selected_obs.frame_ts_ms = t_retry2;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(selected_obs.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_retry2,
+    );
+
+    // After retries exhausted while clear and rejected -> VerifyMoveRejected pauses with MoveRejectedByClient
+    let t_rej = t_retry2 + 1_500 + timeout + 50;
+    selected_obs.frame_ts_ms = t_rej;
+    let eff_rej = sess.handle(
+        Input::Observation {
+            obs: Box::new(selected_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t_rej,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(
+        eff_rej.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("未接受着法")
+        )),
+        "expected client rejection pause warning: {eff_rej:?}"
+    );
+    // Keep reference to PauseReason::MoveRejectedByClient compiled & tested via command/reason path:
+    assert_ne!(
+        PauseReason::MoveRejectedByClient,
+        PauseReason::BoardSwitched
+    );
+}
+
+#[test]
+fn autoplay_foreign_board_pauses_with_board_switched_unless_auto_continue() {
+    let start = Position::start();
+    let match_b = Position::from_fen(
+        "r1ba1a3/4k4/2n1b4/p1p1p1p1p/4c4/4C4/P1P1P1P1P/2N1B4/4K4/R1BA1A1N1 w - - 0 1",
+    )
+    .unwrap();
+
+    // 1) auto_continue_new_game = false -> pauses safely after syncing foreign board
+    let mut sess_pause = setup_autoplay_session(false);
+    sess_pause.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    for ts in [400u64, 950, 1_550, 2_500] {
+        sess_pause.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(
+                    &match_b,
+                    Orientation::RedBottom,
+                    ts,
+                    &[],
+                    false,
+                )),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+    assert_eq!(
+        sess_pause.state,
+        SessionState::Paused,
+        "AutoPlay must pause when switching to a foreign table unless autoContinueNewGame is enabled"
+    );
+
+    // 2) auto_continue_new_game = true -> continues seamlessly
+    let mut sess_cont = setup_autoplay_session(true);
+    sess_cont.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    for ts in [400u64, 950, 1_550, 2_500] {
+        sess_cont.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(
+                    &match_b,
+                    Orientation::RedBottom,
+                    ts,
+                    &[],
+                    false,
+                )),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+    assert_ne!(sess_cont.state, SessionState::Paused);
+}
+
+#[test]
+fn smart_verify_early_900ms_target_only_on_selected_origin() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        200,
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    // At click_done + 950ms (well before the 4s verify_timeout_ms!), `from` (h2) has selection
+    // drift ring and `to` (e2) is still empty -> must immediately trigger single-click target-only
+    // completion!
+    let mut selected_obs = obs_from_pos(&start, Orientation::RedBottom, 1_250, &[], false);
+    selected_obs.drifted_squares = Observation::square_bit(Square::new(7, 2).unwrap());
+    selected_obs.drifted_cells = 1;
+
+    let early_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(selected_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_250,
+    );
+    let plan = early_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("900ms post-click must emit target-only click without waiting 4s");
+    assert_eq!(
+        plan.actions
+            .iter()
+            .filter(|a| matches!(a, xq_link_input::InputAction::MouseDown(_)))
+            .count(),
+        1,
+        "early completion must click only destination square"
+    );
+}
+
+#[test]
+fn move_landing_halo_knight_vs_pawn_resolved_by_quota_mask() {
+    // Reproduces s_1797247500980 d3c1 (BlackKnight moves to c1, landing white halo fools c1
+    // single-cell posterior into BlackPawn 0.52 vs BlackKnight 0.44) while all 5 confirmed
+    // BlackPawns stay untouched -> saturated BlackPawn quota masks c1 so d3c1 is decoded!
+    let before =
+        Position::from_fen("3akabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/R1BAKABNR b - - 0 1")
+            .unwrap();
+    // Place BlackKnight at d3 (file=3, rank=3) before its move to c1 (file=2, rank=1)
+    let mut pos_before =
+        Position::from_fen("3akabnr/9/1c5c1/p1p1p1p1p/9/9/P1PnP1P1P/1C5C1/9/R1BAKABNR b - - 0 1")
+            .unwrap();
+    let mv = Move::from_uci("d3c1").unwrap();
+    let mut pos_after = pos_before.clone();
+    pos_after.apply(mv).unwrap();
+    let _ = before;
+
+    let mut obs = obs_from_pos(&pos_after, Orientation::RedBottom, 1500, &[], false);
+    // Corrupt c1 (file=2, rank=1) with bright move-halo posterior: BlackPawn=0.52, BlackKnight=0.44
+    let mut c1_probs = [0.003f32; 15];
+    c1_probs[CellClass::BlackPawn.index()] = 0.52;
+    c1_probs[CellClass::BlackKnight.index()] = 0.44;
+    let rest: f32 = c1_probs.iter().sum();
+    let rem = (1.0 - rest).max(0.0) / 13.0;
+    for (i, p) in c1_probs.iter_mut().enumerate() {
+        if i != CellClass::BlackPawn.index() && i != CellClass::BlackKnight.index() {
+            *p = rem;
+        }
+    }
+    obs.cells[1][2] = CellDist { probs: c1_probs };
+
+    let decoded = decode_observation(&pos_before, &obs, &DecodeConfig::default());
+    match decoded {
+        DecodeOutcome::Moves {
+            moves, resulting, ..
+        } => {
+            assert_eq!(moves, vec![mv], "quota mask must recover d3c1 BlackKnight");
+            assert_eq!(resulting.get(mv.to), pos_after.get(mv.to));
+        }
+        other => panic!("expected d3c1 move, got {other:?}"),
+    }
+
+    let (bf_mv, _, _) =
+        best_fit_one_ply(&pos_before, &obs).expect("best_fit_one_ply must also resolve d3c1");
+    assert_eq!(bf_mv, mv);
+    pos_before.apply(bf_mv).unwrap();
+}
+
+#[test]
+fn verify_does_not_false_reject_when_origin_vacated() {
+    // Regression for s_1797323636882 err_0001: c7d5 actually landed (c7 Empty, d5 occupied
+    // by a Black piece with misclassified glyph/halo) — must NEVER fire VerifyMoveRejected.
+    let mut sess = setup_autoplay_session(false);
+    let pos = Position::from_fen(
+        "r1bakab1r/9/1cnc2n2/p3p3p/2p3p2/9/P1P1P1P1P/1CN1B1N1C/R8/2BAKA1R1 b - - 0 1",
+    )
+    .unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::BlackBottom, 50, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        50,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pos.to_fen(),
+            our_side: Some("black".to_string()),
+            orientation: Some(Orientation::BlackBottom),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("c7d5".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(15),
+                note: None,
+            },
+        },
+        200,
+    );
+    assert!(
+        sess.tracker.verifying.is_some(),
+        "session must enter Verifying after book hit"
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    let mut after = pos.clone();
+    after.apply(Move::from_uci("c7d5").unwrap()).unwrap();
+    // Add 3 unrelated noisy squares alongside d5 strong within-Black misclassification so
+    // targeted_ok doesn't short-circuit and verification reaches timeout + grace expiry.
+    let mut obs = obs_from_pos(
+        &after,
+        Orientation::BlackBottom,
+        4_500,
+        &[
+            (0, 6, CellClass::BlackPawn),
+            (2, 6, CellClass::BlackPawn),
+            (4, 6, CellClass::BlackPawn),
+        ],
+        false,
+    );
+    let mut d5 = [0.01f32; 15];
+    d5[CellClass::BlackCannon.index()] = 0.80;
+    d5[CellClass::BlackKnight.index()] = 0.04;
+    obs.cells[5][3] = CellDist { probs: d5 };
+    obs.drifted_squares = Observation::square_bit(Square::new(2, 7).unwrap())
+        | Observation::square_bit(Square::new(3, 5).unwrap());
+    obs.drifted_cells = 2;
+
+    for t in [4_500u64, 7_200] {
+        let mut o = obs.clone();
+        o.frame_ts_ms = t;
+        let eff = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            t,
+        );
+        for ev in &eff {
+            if let Effect::Emit(LinkEvent::StateChanged {
+                state: SessionState::Paused,
+                reason: Some(msg),
+                ..
+            }) = ev
+            {
+                assert!(
+                    !msg.contains("外部客户端未接受着法"),
+                    "must never false-trigger MoveRejectedByClient when c7 is already vacated: {msg}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn verify_accepts_instant_opponent_two_ply_reply_with_low_dest_conf() {
+    // Regression for err_0001 / err_0003 / err_0004: our move c0c3 + opponent's instant
+    // reply d0e1 arrived before the first post-click observation, with c3 misclassified as
+    // BlackPawn (0.80) vs BlackRook (0.04) — targeted 2-ply verify must accept immediately!
+    let mut sess = setup_autoplay_session(false);
+    let pos =
+        Position::from_fen("2bak4/4a4/4b4/3R5/2p1P1p2/8P/P5P2/3R5/9/c1rAKNr2 b - - 0 1").unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::BlackBottom, 50, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        50,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pos.to_fen(),
+            our_side: Some("black".to_string()),
+            orientation: Some(Orientation::BlackBottom),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("c0c3".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(30),
+                note: None,
+            },
+        },
+        200,
+    );
+    assert!(
+        sess.tracker.verifying.is_some(),
+        "session must enter Verifying after book hit"
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    let mut after2 = pos.clone();
+    after2.apply(Move::from_uci("c0c3").unwrap()).unwrap();
+    after2.apply(Move::from_uci("d0e1").unwrap()).unwrap();
+    let mut obs = obs_from_pos(&after2, Orientation::BlackBottom, 1_500, &[], false);
+    let mut c3 = [0.01f32; 15];
+    c3[CellClass::BlackPawn.index()] = 0.80;
+    c3[CellClass::BlackRook.index()] = 0.04;
+    obs.cells[3][2] = CellDist { probs: c3 };
+
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_500,
+    );
+    assert!(
+        eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                uci: Some(ref u),
+                by_us: true,
+                ..
+            }) if u == "c0c3"
+        )),
+        "targeted verify must confirm c0c3 immediately when opponent d0e1 instant-reply is present"
+    );
+}
+
+#[test]
+fn reconcile_vision_preserves_tracked_history_when_occupancy_matches() {
+    // Regression for [653]/[670]: clicking Reidentify mid-game with glyph misclassifications
+    // (same occupancy & camp colors) must preserve the tracked position & history!
+    let mut sess = Session::new(LinkConfig::default(), 1);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        0,
+    );
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::BlackBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    let mut p1 = start.clone();
+    p1.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&p1, Orientation::BlackBottom, 400, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        400,
+    );
+    assert_eq!(sess.tracker.history.len(), 1);
+
+    let mut noisy = obs_from_pos(&p1, Orientation::BlackBottom, 1_000, &[], false);
+    noisy.cells[9][1] = CellDist {
+        probs: {
+            let mut pr = [0.002f32; 15];
+            pr[CellClass::BlackPawn.index()] = 0.70;
+            pr[CellClass::BlackKnight.index()] = 0.25;
+            pr
+        },
+    };
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(noisy.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_000,
+    );
+
+    let noisy_fen = noisy.argmax_position_unchecked(Color::Black).to_fen();
+    sess.handle(
+        Input::Command(Command::ReconcileVision {
+            fen: noisy_fen,
+            our_side: Some("black".to_string()),
+            orientation: Some(Orientation::BlackBottom),
+        }),
+        1_100,
+    );
+    assert_eq!(
+        sess.tracker.history.len(),
+        1,
+        "ReconcileVision must preserve move history when occupancy matches"
+    );
+    assert_eq!(
+        sess.tracker.confirmed.get(Square::from_uci("b9").unwrap()),
+        p1.get(Square::from_uci("b9").unwrap()),
+        "ReconcileVision must preserve true BlackKnight at b9 instead of overwriting with BlackPawn"
+    );
+}
+
+#[test]
+fn engine_search_request_carries_start_fen_and_full_move_history() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.use_cloud_book = false;
+    let mut sess = Session::new(cfg, 501);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        100,
+    );
+
+    let mut pos = Position::start();
+    // Observe Opponent (Red) opening h2e2 then h9g7? Set our_side = Red and observe 2-ply jump
+    // or Observe start -> Resync isn't needed: startpos is RedBottom, our_side inferred Red.
+    // Let's advance 2 plies via Observe/Resync or play 2 moves cleanly:
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 100, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    // Play Red h2e2
+    let bm = sess.handle(
+        Input::Engine {
+            epoch: sess.epoch,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".to_string(),
+                ponder: None,
+            },
+        },
+        200,
+    );
+    let act_ep = bm
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+    sess.handle(
+        Input::Actuator {
+            epoch: act_ep,
+            ev: ActuatorEvent::Completed,
+        },
+        250,
+    );
+    pos.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 400, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        400,
+    );
+    // Opponent plays h9g7 -> triggers our next SearchReq
+    pos.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 800, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        800,
+    );
+    let req = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Search(req) => Some(req),
+            _ => None,
+        })
+        .expect("our turn must emit Effect::Search");
+    assert_eq!(req.start_fen, Position::start().to_fen());
+    assert_eq!(req.moves_uci, vec!["h2e2".to_string(), "h9g7".to_string()]);
+    assert_eq!(req.fen, pos.to_fen());
+}
+
+#[test]
+fn ponder_hit_avoiding_repetition_falls_back_to_history_aware_search() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.enable_ponder = true;
+    let mut sess = Session::new(cfg, 502);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        100,
+    );
+    let mut pos = Position::start();
+    let mut t = 100u64;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, t, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t,
+    );
+
+    // Helper to step a move through engine bestmove (for Red) or direct observation (for Black).
+    let step_red = |sess: &mut Session, pos: &mut Position, uci: &str, ts: &mut u64| {
+        *ts += 100;
+        let out = sess.handle(
+            Input::Engine {
+                epoch: sess.epoch,
+                ev: EngineEvent::BestMove {
+                    uci: uci.to_string(),
+                    ponder: None,
+                },
+            },
+            *ts,
+        );
+        let ep = out
+            .iter()
+            .find_map(|e| match e {
+                Effect::Act { epoch, .. } => Some(*epoch),
+                _ => None,
+            })
+            .expect("Act emitted");
+        *ts += 50;
+        sess.handle(
+            Input::Actuator {
+                epoch: ep,
+                ev: ActuatorEvent::Completed,
+            },
+            *ts,
+        );
+        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+        *ts += 300;
+        sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(pos, Orientation::RedBottom, *ts, &[], false)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            *ts,
+        );
+    };
+    let step_black =
+        |sess: &mut Session, pos: &mut Position, uci: &str, ts: &mut u64| -> Vec<Effect> {
+            pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+            *ts += 300;
+            sess.handle(
+                Input::Observation {
+                    obs: Box::new(obs_from_pos(pos, Orientation::RedBottom, *ts, &[], false)),
+                    screen_map: ScreenMap::default(),
+                    cursor: None,
+                },
+                *ts,
+            )
+        };
+
+    step_red(&mut sess, &mut pos, "h2e2", &mut t);
+    step_black(&mut sess, &mut pos, "h9g7", &mut t);
+    step_red(&mut sess, &mut pos, "h0g2", &mut t);
+    step_black(&mut sess, &mut pos, "i9h9", &mut t);
+    step_red(&mut sess, &mut pos, "i0h0", &mut t); // Pos A
+    step_black(&mut sess, &mut pos, "h9h8", &mut t);
+
+    // Record a winning ponder (+220 cp) suggesting h0h1 -> (opp h8h9) -> h1h0 (repeats Pos A!)
+    sess.record_ponder_move("h0h1", "h8h9", "h1h0", Some(220));
+    step_red(&mut sess, &mut pos, "h0h1", &mut t);
+    let reply_eff = step_black(&mut sess, &mut pos, "h8h9", &mut t);
+
+    // Must reject the repeating ponder_hit `h1h0` and issue a history-aware SearchReq instead of acting.
+    assert!(
+        !reply_eff
+            .iter()
+            .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "h1h0")),
+        "winning side must not blindly repeat via ponder_hit: {reply_eff:?}"
+    );
+    let req = reply_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Search(req) => Some(req),
+            _ => None,
+        })
+        .expect("discarded ponder_hit must fall back to Effect::Search");
+    assert_eq!(req.moves_uci.len(), 8);
+}
+
+#[test]
+fn threefold_repetition_does_not_terminate_or_spam_game_over() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 503);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    let mut pos = Position::start();
+    let mut ts = 100u64;
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        ts,
+    );
+
+    let seq = [
+        "h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "h9h8", "h0h1", "h8h9", "h1h0", "h9h8", "h0h1",
+        "h8h9", "h1h0", "b9c7", "a0a1",
+    ];
+    for uci in seq {
+        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+        ts += 250;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::Emit(LinkEvent::GameOver { .. }))),
+            "threefold repetition must not emit GameOver in Observe/Link: {out:?}"
+        );
+        assert_eq!(sess.state, SessionState::Tracking);
+    }
+    assert_eq!(sess.tracker.history.len(), seq.len());
+}
+
+#[test]
+fn verify_target_only_ignores_pre_click_and_mid_click_frames() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        200,
+    );
+    sess.handle(
+        Input::Actuator {
+            epoch: sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+
+    // Frame captured at t=250 (mid-click, BEFORE click_done_ms=300) arrives late at now_ms=1_300:
+    // even with drifted origin h2, must NOT trigger target-only retry!
+    let mut stale_obs = obs_from_pos(&start, Orientation::RedBottom, 250, &[], false);
+    stale_obs.drifted_squares = Observation::square_bit(Square::new(7, 2).unwrap());
+    stale_obs.drifted_cells = 1;
+    let stale_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(stale_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_300,
+    );
+    assert!(
+        !stale_eff.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "in-flight frame captured before click_done_ms must never trigger target-only retry: {stale_eff:?}"
+    );
+
+    // Genuine post-click frame captured at t=600 (>= 300 + 250) with selected origin h2 -> fires target-only!
+    let mut post_obs = obs_from_pos(&start, Orientation::RedBottom, 600, &[], false);
+    post_obs.drifted_squares = Observation::square_bit(Square::new(7, 2).unwrap());
+    post_obs.drifted_cells = 1;
+    let post_eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(post_obs),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_350,
+    );
+    let plan = post_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("genuine post-click frame with selected origin must emit target-only click");
+    assert_eq!(
+        plan.actions
+            .iter()
+            .filter(|a| matches!(a, xq_link_input::InputAction::MouseDown(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn budget_aware_watchdog_survives_deep_endgame_silence_but_catches_startup_hang() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        style: StylePreset::Calm,
+        use_opening_book: false,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.time_control = TimeControl {
+        base_ms: 600_000,
+        increment_ms: 5_000,
+        per_move_ms: None,
+        byoyomi_ms: None,
+    };
+
+    // Case A: zero Info received at startup -> caught around 6.5s
+    let mut sess_a = Session::new(cfg.clone(), 505);
+    sess_a.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess_a.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess_a.handle(
+        Input::Observation {
+            obs: Box::new(obs_start.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let startup_hang = sess_a.handle(Input::Tick, 7_500);
+    assert!(
+        startup_hang
+            .iter()
+            .any(|e| matches!(e, Effect::RestartEngine)),
+        "startup hang with zero Info lines must trigger RestartEngine: {startup_hang:?}"
+    );
+
+    // Case B: Info received -> 13s deep iteration silence under 14s budget must NOT kill engine!
+    let mut sess_b = Session::new(cfg, 506);
+    sess_b.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess_b.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess_b.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+    let ep = sess_b.epoch;
+    sess_b.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::Info {
+                depth: 20,
+                seldepth: 26,
+                score_cp: 120,
+                is_mate: false,
+                pv: vec!["h2e2".to_string()],
+                nps: Some(800_000),
+            },
+        },
+        1_500,
+    );
+    let deep_tick = sess_b.handle(Input::Tick, 14_500);
+    assert!(
+        !deep_tick.iter().any(|e| matches!(e, Effect::RestartEngine)),
+        "13s active deep search under 14s budget must not prematurely restart engine: {deep_tick:?}"
+    );
+}
+
+#[test]
+fn occlusion_warning_requires_three_consecutive_frames_and_emits_clear_reason() {
+    let mut sess = setup_autoplay_session(false);
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                1000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    // Frame 1 occluded at 1100ms
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 1100, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1100,
+    );
+    // Decision arrives at 1200ms -> defers without warning
+    let dec = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        1200,
+    );
+    assert!(!dec.iter().any(|e| matches!(e, Effect::Act { .. })));
+
+    // Only 2nd occluded frame, even >= 1500ms later, must NOT warn yet.
+    let f2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 2700, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2700,
+    );
+    assert!(
+        !f2.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+        )),
+        "2 occluded frames must not spam popup warning: {f2:?}"
+    );
+
+    // 3rd consecutive occluded frame spanning >= 1500ms -> warns!
+    let f3 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_occluded(&start, Orientation::RedBottom, 3100, 14)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3100,
+    );
+    assert!(
+        f3.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::Warning { message }) if message.contains("弹窗遮挡")
+        )),
+        "3+ consecutive occluded frames >= 1500ms must emit warning: {f3:?}"
+    );
+
+    // 2 clean frames clear occlusion and emit the "外部弹窗已关闭，继续自动走棋" state reason.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                3300,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3300,
+    );
+    let resumed = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                3500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3500,
+    );
+    assert!(resumed
+        .iter()
+        .any(|e| matches!(e, Effect::Act { uci, .. } if uci == "h2e2")));
+    assert!(
+        resumed.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::StateChanged { reason: Some(r), .. }) if r.contains("外部弹窗已关闭")
+        )),
+        "clearing after warning must emit resume reason: {resumed:?}"
     );
 }

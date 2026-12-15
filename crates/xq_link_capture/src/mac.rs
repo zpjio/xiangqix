@@ -5,8 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use xq_link_vision::RgbaFrame;
 
 use crate::{
-    CaptureError, CapturedFrame, FrameSource, MonitorInfo, PermissionState, ScreenRect, SourceInfo,
-    SourceKind, WindowEnumerator, WindowInfo,
+    frame_looks_blank, frame_looks_suspended_white, screen_map_for_rect, CaptureError,
+    CaptureHealth, CapturedFrame, FrameSource, MonitorInfo, PermissionState, ScreenRect,
+    SourceInfo, SourceKind, WindowEnumerator, WindowInfo,
 };
 
 #[repr(C)]
@@ -299,12 +300,15 @@ impl FrameSource for MacWindowSource {
         // Do NOT require OnScreenOnly: covered / other-Space windows must still capture
         // via CGWindowListCreateImage(IncludingWindow). Only fail hard if the window
         // disappeared entirely and we have no cached bounds.
-        if let Some(meta) = lookup_window(self.window_id, false) {
+        let mut is_onscreen = true;
+        if let Some((meta, onscreen)) = lookup_window_with_onscreen(self.window_id, false) {
+            is_onscreen = onscreen;
             self.last_bounds = meta.bounds;
             if !meta.title.is_empty() {
                 self.last_info.title = meta.title;
             }
-        } else if let Some(meta) = lookup_window(self.window_id, true) {
+        } else if let Some((meta, onscreen)) = lookup_window_with_onscreen(self.window_id, true) {
+            is_onscreen = onscreen;
             self.last_bounds = meta.bounds;
             if !meta.title.is_empty() {
                 self.last_info.title = meta.title;
@@ -326,11 +330,17 @@ impl FrameSource for MacWindowSource {
                 }
             }
         }
-        if frame_looks_blank(&frame) {
+        let is_blank = frame_looks_blank(&frame);
+        let is_suspended = frame_looks_suspended_white(&frame);
+        let health = if (!is_onscreen && (is_blank || is_suspended)) || is_suspended {
+            CaptureHealth::OffSpaceOrSuspended
+        } else if is_blank {
             return Err(CaptureError::PermissionDenied(
                 "截到的窗口画面为空。开发启动请在「屏幕录制」中勾选「xiangqix-desktop」（不是「象棋X」），勾选后完全退出再开；连线选外部象棋【窗口】即可，不必并排同屏".into(),
             ));
-        }
+        } else {
+            CaptureHealth::Healthy
+        };
         let win_rect = self.last_bounds;
         let scale = if win_rect.width > 1.0 {
             frame.width as f64 / win_rect.width
@@ -341,11 +351,14 @@ impl FrameSource for MacWindowSource {
         self.last_info.height = frame.height;
         self.last_info.dpi_scale = scale;
 
+        let input_map = screen_map_for_rect(win_rect, frame.width, frame.height);
         Ok(CapturedFrame {
             frame,
             ts_ms: now_ms(),
             screen_rect: win_rect,
             dpi_scale: scale,
+            input_map,
+            health,
         })
     }
 }
@@ -417,21 +430,32 @@ impl FrameSource for MacMonitorSource {
         self.last_info.height = frame.height;
         self.last_info.dpi_scale = scale;
 
+        let screen_rect = ScreenRect {
+            x: bounds.origin.x,
+            y: bounds.origin.y,
+            width: bounds.size.width,
+            height: bounds.size.height,
+        };
+        let input_map = screen_map_for_rect(screen_rect, frame.width, frame.height);
         Ok(CapturedFrame {
             frame,
             ts_ms: now_ms(),
-            screen_rect: ScreenRect {
-                x: bounds.origin.x,
-                y: bounds.origin.y,
-                width: bounds.size.width,
-                height: bounds.size.height,
-            },
+            screen_rect,
             dpi_scale: scale,
+            input_map,
+            health: CaptureHealth::Healthy,
         })
     }
 }
 
 fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
+    list_windows_with_onscreen(on_screen_only)
+        .into_iter()
+        .map(|(w, _)| w)
+        .collect()
+}
+
+fn list_windows_with_onscreen(on_screen_only: bool) -> Vec<(WindowInfo, bool)> {
     let mut opts = K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     if on_screen_only {
         opts |= K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY;
@@ -485,7 +509,8 @@ fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
             WindowInfo {
                 id: wid,
                 title,
-                app_name: owner,
+                app_name: owner.clone(),
+                exe_name: owner,
                 pid,
                 bounds: ScreenRect {
                     x: rect.origin.x,
@@ -507,7 +532,7 @@ fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
             .partial_cmp(&a.bounds.width)
             .unwrap_or(std::cmp::Ordering::Equal),
     });
-    out.into_iter().map(|(w, _)| w).collect()
+    out
 }
 
 fn capture_window_cgimage(window_id: u64) -> Result<RgbaFrame, CaptureError> {
@@ -551,34 +576,14 @@ fn capture_window_screencapture_cli(window_id: u64) -> Result<RgbaFrame, Capture
     Ok(frame)
 }
 
-fn lookup_window(window_id: u64, on_screen_only: bool) -> Option<WindowInfo> {
-    list_windows_filtered(on_screen_only)
+fn lookup_window_with_onscreen(window_id: u64, on_screen_only: bool) -> Option<(WindowInfo, bool)> {
+    list_windows_with_onscreen(on_screen_only)
         .into_iter()
-        .find(|w| w.id == window_id)
+        .find(|(w, _)| w.id == window_id)
 }
 
-/// Screen-recording denial / failed window capture often yields a near-black buffer.
-fn frame_looks_blank(frame: &RgbaFrame) -> bool {
-    let w = frame.width as usize;
-    let h = frame.height as usize;
-    if w < 8 || h < 8 || frame.data.len() < w * h * 4 {
-        return true;
-    }
-    let total = w * h;
-    let step = (total / 500).max(1);
-    let mut sum = 0u64;
-    let mut n = 0u64;
-    let mut max_v = 0u8;
-    let mut i = 0usize;
-    while i < total {
-        let o = i * 4;
-        let v = frame.data[o].max(frame.data[o + 1]).max(frame.data[o + 2]);
-        max_v = max_v.max(v);
-        sum += u64::from(v);
-        n += 1;
-        i += step;
-    }
-    n > 0 && max_v < 14 && (sum / n) < 5
+fn lookup_window(window_id: u64, on_screen_only: bool) -> Option<WindowInfo> {
+    lookup_window_with_onscreen(window_id, on_screen_only).map(|(w, _)| w)
 }
 
 fn cg_image_to_rgba(img: *const c_void) -> Result<RgbaFrame, CaptureError> {

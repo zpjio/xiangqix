@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use xq_link_vision::RgbaFrame;
 
 use crate::{
-    CaptureError, CapturedFrame, FrameSource, MonitorInfo, ScreenRect, SourceInfo, SourceKind,
+    frame_looks_blank, resolve_virtualized_client_crop, screen_map_for_rect, CaptureError,
+    CaptureHealth, CapturedFrame, FrameSource, MonitorInfo, ScreenRect, SourceInfo, SourceKind,
     WindowEnumerator, WindowInfo,
 };
 
@@ -13,6 +14,14 @@ const SRCCOPY: u32 = 0x00CC_0020;
 const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 const MONITORINFOF_PRIMARY: u32 = 1;
+const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+const GA_ROOT: u32 = 2;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+const SM_XVIRTUALSCREEN: i32 = 76;
+const SM_YVIRTUALSCREEN: i32 = 77;
+const SM_CXVIRTUALSCREEN: i32 = 78;
+const SM_CYVIRTUALSCREEN: i32 = 79;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -102,6 +111,32 @@ extern "system" {
     fn GetWindowRect(hwnd: isize, lp_rect: *mut RECT) -> i32;
     fn GetDpiForWindow(hwnd: isize) -> u32;
     fn GetSystemMetrics(n_index: i32) -> i32;
+    fn WindowFromPoint(point: POINT) -> isize;
+    fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmGetWindowAttribute(
+        hwnd: isize,
+        dw_attribute: u32,
+        pv_attribute: *mut c_void,
+        cb_attribute: u32,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn QueryFullProcessImageNameW(
+        h_process: isize,
+        dw_flags: u32,
+        lp_exe_name: *mut u16,
+        lpdw_size: *mut u32,
+    ) -> i32;
+    fn CloseHandle(h_object: isize) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -160,8 +195,195 @@ impl Drop for ObjGuard {
     }
 }
 
+struct DpiAwarenessGuard {
+    prev: isize,
+    setter: Option<unsafe extern "system" fn(isize) -> isize>,
+}
+
+impl DpiAwarenessGuard {
+    fn enter_per_monitor_v2() -> Self {
+        let mut user32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        let hmod = unsafe { GetModuleHandleW(user32_w.as_mut_ptr()) };
+        if hmod == 0 {
+            return Self {
+                prev: 0,
+                setter: None,
+            };
+        }
+        let proc = unsafe { GetProcAddress(hmod, b"SetThreadDpiAwarenessContext\0".as_ptr()) };
+        if proc == 0 {
+            return Self {
+                prev: 0,
+                setter: None,
+            };
+        }
+        let setter: unsafe extern "system" fn(isize) -> isize =
+            unsafe { std::mem::transmute(proc) };
+        let prev = unsafe { setter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self {
+            prev,
+            setter: Some(setter),
+        }
+    }
+}
+
+impl Drop for DpiAwarenessGuard {
+    fn drop(&mut self) {
+        if let (Some(setter), prev) = (self.setter, self.prev) {
+            if prev != 0 {
+                unsafe {
+                    let _ = setter(prev);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_process_exe_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle == 0 {
+        return None;
+    }
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let base = full
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(base.to_string())
+}
+
+fn window_dwm_bounds(hwnd: isize) -> RECT {
+    let mut rect = RECT::default();
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if hr == 0 && rect.right > rect.left && rect.bottom > rect.top {
+        rect
+    } else {
+        unsafe { GetWindowRect(hwnd, &mut rect) };
+        rect
+    }
+}
+
+fn is_client_region_topmost_and_on_screen(hwnd: isize, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if w < 16 || h < 16 {
+        return false;
+    }
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    if x < vx || y < vy || x + w > vx + vw || y + h > vy + vh {
+        return false;
+    }
+    let mut target_pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut target_pid) };
+    let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let inset_x = (w / 10).clamp(4, 24);
+    let inset_y = (h / 10).clamp(4, 24);
+    let pts = [
+        POINT {
+            x: x + w / 2,
+            y: y + h / 2,
+        },
+        POINT {
+            x: x + inset_x,
+            y: y + inset_y,
+        },
+        POINT {
+            x: x + w - inset_x,
+            y: y + inset_y,
+        },
+        POINT {
+            x: x + inset_x,
+            y: y + h - inset_y,
+        },
+        POINT {
+            x: x + w - inset_x,
+            y: y + h - inset_y,
+        },
+    ];
+    for pt in pts {
+        let hit = unsafe { WindowFromPoint(pt) };
+        if hit == 0 {
+            return false;
+        }
+        let hit_root = unsafe { GetAncestor(hit, GA_ROOT) };
+        if hit == hwnd || hit_root == hwnd || (target_root != 0 && hit_root == target_root) {
+            continue;
+        }
+        let mut hit_pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hit, &mut hit_pid) };
+        if target_pid != 0 && hit_pid == target_pid {
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+fn detect_dpi_virtualized_content_dims(
+    frame: &RgbaFrame,
+    cli_w: u32,
+    cli_h: u32,
+) -> Option<(u32, u32)> {
+    // When PrintWindow captures a DPI-unaware window on a scaled desktop (125%~250%),
+    // Windows renders the logical client into `[0..cli_w/scale, 0..cli_h/scale]` and leaves
+    // zeroed/black padding on the right and bottom margins.
+    if cli_w < 120 || cli_h < 120 || frame.width < cli_w || frame.height < cli_h {
+        return None;
+    }
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    for y in (0..h).step_by(4) {
+        let row = y * w;
+        for x in (0..w).step_by(4) {
+            let o = (row + x) * 4;
+            if frame.data[o] > 4 || frame.data[o + 1] > 4 || frame.data[o + 2] > 4 {
+                if x as u32 > max_x {
+                    max_x = x as u32;
+                }
+                if y as u32 > max_y {
+                    max_y = y as u32;
+                }
+            }
+        }
+    }
+    let used_w = (max_x + 4).min(cli_w);
+    let used_h = (max_y + 4).min(cli_h);
+    let rx = cli_w as f64 / used_w.max(1) as f64;
+    let ry = cli_h as f64 / used_h.max(1) as f64;
+    if rx >= 1.15 && ry >= 1.15 && (rx - ry).abs() <= 0.18 && used_w >= 80 && used_h >= 80 {
+        Some((used_w, used_h))
+    } else {
+        None
+    }
+}
+
 unsafe extern "system" fn enum_windows_cb(hwnd: isize, l_param: isize) -> i32 {
     if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return 1;
+    }
+    let dwm = window_dwm_bounds(hwnd);
+    if (dwm.right - dwm.left) < 160 || (dwm.bottom - dwm.top) < 160 {
         return 1;
     }
     let len = GetWindowTextLengthW(hwnd);
@@ -182,12 +404,14 @@ unsafe extern "system" fn enum_windows_cb(hwnd: isize, l_param: isize) -> i32 {
     GetWindowThreadProcessId(hwnd, &mut pid);
     let mut pt = POINT::default();
     ClientToScreen(hwnd, &mut pt);
+    let exe = resolve_process_exe_name(pid).unwrap_or_else(|| format!("pid:{pid}"));
 
     let list = &mut *(l_param as *mut Vec<WindowInfo>);
     list.push(WindowInfo {
         id: hwnd as u64,
         title,
-        app_name: format!("pid:{pid}"),
+        app_name: exe.clone(),
+        exe_name: exe,
         pid,
         bounds: ScreenRect {
             x: pt.x as f64,
@@ -233,6 +457,7 @@ pub struct WinEnumerator;
 
 impl WindowEnumerator for WinEnumerator {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let mut out: Vec<WindowInfo> = Vec::new();
         let ptr = (&mut out as *mut Vec<WindowInfo>) as isize;
         unsafe {
@@ -244,6 +469,7 @@ impl WindowEnumerator for WinEnumerator {
     }
 
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let raw = enumerate_monitors();
         if raw.is_empty() {
             let w = unsafe { GetSystemMetrics(0) }.max(1) as f64;
@@ -301,6 +527,7 @@ pub struct WinWindowSource {
 
 impl WinWindowSource {
     pub fn open(window_id: u64) -> Result<Self, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let hwnd = window_id as isize;
         if unsafe { IsWindow(hwnd) } == 0 {
             return Err(CaptureError::SourceUnavailable("目标窗口句柄无效".into()));
@@ -330,6 +557,7 @@ impl FrameSource for WinWindowSource {
     }
 
     fn grab(&mut self) -> Result<CapturedFrame, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         if unsafe { IsWindow(self.hwnd) } == 0 {
             return Err(CaptureError::SourceUnavailable("目标窗口已关闭".into()));
         }
@@ -339,43 +567,114 @@ impl FrameSource for WinWindowSource {
             ));
         }
 
-        let mut win_rect = RECT::default();
-        unsafe { GetWindowRect(self.hwnd, &mut win_rect) };
         let mut client_rect = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut client_rect) };
-        let full_w = (win_rect.right - win_rect.left).max(1);
-        let full_h = (win_rect.bottom - win_rect.top).max(1);
         let cli_w = client_rect.right.max(1);
         let cli_h = client_rect.bottom.max(1);
 
         let mut pt = POINT { x: 0, y: 0 };
         unsafe { ClientToScreen(self.hwnd, &mut pt) };
 
-        let src_dc = DcGuard(self.hwnd, unsafe { GetDC(self.hwnd) });
-        let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(src_dc.1) });
-        let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(src_dc.1, full_w, full_h) });
-        if src_dc.1 == 0 || mem_dc.0 == 0 || bmp.0 == 0 {
-            return Err(CaptureError::Platform("Win32 DC/Bitmap 创建失败".into()));
-        }
-        let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
-        let ok = unsafe { PrintWindow(self.hwnd, mem_dc.0, PW_RENDERFULLCONTENT) };
-        if ok == 0 {
-            let _ = unsafe { BitBlt(mem_dc.0, 0, 0, cli_w, cli_h, src_dc.1, 0, 0, SRCCOPY) };
-        }
-        unsafe { SelectObject(mem_dc.0, old) };
-
-        let frame_full = read_bitmap_rgba(mem_dc.0, bmp.0, full_w, full_h)?;
-        let off_x = (pt.x - win_rect.left).max(0) as u32;
-        let off_y = (pt.y - win_rect.top).max(0) as u32;
-        let frame = if ok != 0
-            && off_x + cli_w as u32 <= full_w as u32
-            && off_y + cli_h as u32 <= full_h as u32
-        {
-            frame_full.crop(off_x, off_y, cli_w as u32, cli_h as u32)
-        } else {
-            frame_full.crop(0, 0, cli_w as u32, cli_h as u32)
+        let screen_rect = ScreenRect {
+            x: pt.x as f64,
+            y: pt.y as f64,
+            width: cli_w as f64,
+            height: cli_h as f64,
         };
 
+        let mut frame_opt: Option<RgbaFrame> = None;
+        let mut used_screen_bitblt = false;
+
+        // Path A: Foreground & unoccluded fast path using desktop DC BitBlt.
+        // Immune to Chromium/Electron/DirectX PrintWindow black frames and avoids
+        // sending WM_PRINT into the target UI thread.
+        if is_client_region_topmost_and_on_screen(self.hwnd, pt.x, pt.y, cli_w, cli_h) {
+            let scr_dc = DcGuard(0, unsafe { GetDC(0) });
+            let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(scr_dc.1) });
+            let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(scr_dc.1, cli_w, cli_h) });
+            if scr_dc.1 != 0 && mem_dc.0 != 0 && bmp.0 != 0 {
+                let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
+                let blt_ok =
+                    unsafe { BitBlt(mem_dc.0, 0, 0, cli_w, cli_h, scr_dc.1, pt.x, pt.y, SRCCOPY) };
+                unsafe { SelectObject(mem_dc.0, old) };
+                if blt_ok != 0 {
+                    if let Ok(f) = read_bitmap_rgba(mem_dc.0, bmp.0, cli_w, cli_h) {
+                        if !frame_looks_blank(&f) {
+                            frame_opt = Some(f);
+                            used_screen_bitblt = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Path B: Occluded / background fallback via PrintWindow.
+        // Note: PrintWindow renders starting at GetWindowRect's origin (which includes the
+        // invisible DWM shadow margin), NOT DWMWA_EXTENDED_FRAME_BOUNDS! Using win_rect here
+        // aligns (pt.x - win_rect.left, pt.y - win_rect.top) accurately to the client area.
+        let mut input_map = screen_map_for_rect(screen_rect, cli_w as u32, cli_h as u32);
+        let frame = if let Some(f) = frame_opt {
+            input_map = screen_map_for_rect(screen_rect, f.width, f.height);
+            f
+        } else {
+            let mut win_rect = RECT::default();
+            unsafe { GetWindowRect(self.hwnd, &mut win_rect) };
+            let full_w = (win_rect.right - win_rect.left).max(cli_w);
+            let full_h = (win_rect.bottom - win_rect.top).max(cli_h);
+
+            let src_dc = DcGuard(self.hwnd, unsafe { GetDC(self.hwnd) });
+            let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(src_dc.1) });
+            let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(src_dc.1, full_w, full_h) });
+            if src_dc.1 == 0 || mem_dc.0 == 0 || bmp.0 == 0 {
+                return Err(CaptureError::Platform("Win32 DC/Bitmap 创建失败".into()));
+            }
+            let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
+            let ok = unsafe { PrintWindow(self.hwnd, mem_dc.0, PW_RENDERFULLCONTENT) };
+            if ok == 0 {
+                let _ = unsafe { BitBlt(mem_dc.0, 0, 0, cli_w, cli_h, src_dc.1, 0, 0, SRCCOPY) };
+            }
+            unsafe { SelectObject(mem_dc.0, old) };
+
+            let frame_full = read_bitmap_rgba(mem_dc.0, bmp.0, full_w, full_h)?;
+            let off_x = (pt.x - win_rect.left).max(0) as u32;
+            let off_y = (pt.y - win_rect.top).max(0) as u32;
+            let raw_client = if ok != 0
+                && off_x + cli_w as u32 <= full_w as u32
+                && off_y + cli_h as u32 <= full_h as u32
+            {
+                frame_full.crop(off_x, off_y, cli_w as u32, cli_h as u32)
+            } else {
+                frame_full.crop(0, 0, cli_w as u32, cli_h as u32)
+            };
+
+            let final_frame = if let Some((cw, ch)) =
+                detect_dpi_virtualized_content_dims(&raw_client, cli_w as u32, cli_h as u32)
+            {
+                let (crop_w, crop_h, virt_map) = resolve_virtualized_client_crop(
+                    pt.x as f64,
+                    pt.y as f64,
+                    cli_w as u32,
+                    cli_h as u32,
+                    cw,
+                    ch,
+                );
+                input_map = virt_map;
+                raw_client.crop(0, 0, crop_w, crop_h)
+            } else {
+                input_map = screen_map_for_rect(screen_rect, raw_client.width, raw_client.height);
+                raw_client
+            };
+
+            if frame_looks_blank(&final_frame) {
+                return Err(CaptureError::Platform(
+                    "目标窗口为硬件加速渲染且当前被遮挡（或最小化），请将目标窗口置于前台可见位置"
+                        .into(),
+                ));
+            }
+            final_frame
+        };
+
+        let _ = used_screen_bitblt;
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
         self.last_info.width = frame.width;
@@ -385,13 +684,10 @@ impl FrameSource for WinWindowSource {
         Ok(CapturedFrame {
             frame,
             ts_ms: now_ms(),
-            screen_rect: ScreenRect {
-                x: pt.x as f64,
-                y: pt.y as f64,
-                width: cli_w as f64,
-                height: cli_h as f64,
-            },
+            screen_rect,
             dpi_scale: scale,
+            input_map,
+            health: CaptureHealth::Healthy,
         })
     }
 }
@@ -404,6 +700,7 @@ pub struct WinMonitorSource {
 
 impl WinMonitorSource {
     pub fn open(monitor_id: u64) -> Result<Self, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let monitors = enumerate_monitors();
         if monitors.is_empty() {
             if monitor_id != 0 {
@@ -482,6 +779,7 @@ impl FrameSource for WinMonitorSource {
     }
 
     fn grab(&mut self) -> Result<CapturedFrame, CaptureError> {
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let (mx, my, mw, mh) = if self.hmonitor != 0 {
             let mut info = MONITORINFOEXW::default();
             if unsafe { GetMonitorInfoW(self.hmonitor, &mut info) } == 0 {
@@ -518,16 +816,20 @@ impl FrameSource for WinMonitorSource {
         let frame = read_bitmap_rgba(mem_dc.0, bmp.0, mw, mh)?;
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
+        let screen_rect = ScreenRect {
+            x: mx as f64,
+            y: my as f64,
+            width: mw as f64,
+            height: mh as f64,
+        };
+        let input_map = screen_map_for_rect(screen_rect, frame.width, frame.height);
         Ok(CapturedFrame {
             frame,
             ts_ms: now_ms(),
-            screen_rect: ScreenRect {
-                x: mx as f64,
-                y: my as f64,
-                width: mw as f64,
-                height: mh as f64,
-            },
+            screen_rect,
             dpi_scale: 1.0,
+            input_map,
+            health: CaptureHealth::Healthy,
         })
     }
 }

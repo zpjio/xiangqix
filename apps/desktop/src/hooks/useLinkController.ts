@@ -263,6 +263,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
               orientation: ev.orientation ?? null,
               recognizedFen: ev.recognized_fen ?? null,
               recognizedPieceCount: ev.recognized_piece_count ?? null,
+              diagnosis: ev.diagnosis ?? null,
             },
           };
         case 'preview':

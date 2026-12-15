@@ -127,6 +127,40 @@ pub fn build_move_plan(
     }
 }
 
+/// Build a single-click plan targeting `to` only (used when `from` is already selected).
+pub fn build_target_only_click_plan(
+    origin_cursor: Option<ScreenPx>,
+    to: ScreenPx,
+    profile: &MotionProfile,
+    seed: u64,
+) -> InputPlan {
+    let mut rng = Rng64(seed ^ 0x5851_544f_4e4c);
+    let mut actions = Vec::new();
+    let j = profile.jitter_px.clamp(0.0, 4.0);
+    let p_to = ScreenPx {
+        x: to.x + rng.range_f64(-j, j),
+        y: to.y + rng.range_f64(-j, j),
+    };
+    let start = origin_cursor.unwrap_or(p_to);
+    append_curved_move(&mut actions, start, p_to, profile, &mut rng, false);
+    actions.push(InputAction::MouseDown(MouseButton::Left));
+    let hold = rng.range_u32(profile.press_hold_min_ms, profile.press_hold_max_ms);
+    actions.push(InputAction::WaitMs(hold.max(25)));
+    actions.push(InputAction::MouseUp(MouseButton::Left));
+    if profile.restore_cursor {
+        if let Some(orig) = origin_cursor {
+            actions.push(InputAction::WaitMs(rng.range_u32(40, 90)));
+            append_curved_move(&mut actions, p_to, orig, profile, &mut rng, false);
+        }
+    }
+    InputPlan {
+        actions,
+        target_from: p_to,
+        target_to: p_to,
+        gesture: MoveGesture::Click,
+    }
+}
+
 fn append_curved_move(
     actions: &mut Vec<InputAction>,
     a: ScreenPx,
