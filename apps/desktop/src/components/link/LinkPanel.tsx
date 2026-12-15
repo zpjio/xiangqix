@@ -1,16 +1,24 @@
 import React from 'react';
-import { Crosshair, Pause, Play, SlidersHorizontal, Unplug } from 'lucide-react';
-import type { LinkUiState } from '../../types/link';
+import { Crosshair, Pause, Play, ShieldAlert, SlidersHorizontal, Unplug } from 'lucide-react';
+import { formatHotkeyLabel } from '../../linkBridge';
+import type { LinkUiState, SessionState } from '../../types/link';
+import type { WorkspaceMode } from '../../types/xiangqi';
 
-export interface LinkPanelProps {
-  uiState: LinkUiState;
-  onPause: () => void;
-  onResume: () => void;
-  onOpenModal: (tab?: 'setup' | 'calibrate') => void;
-  onDisconnect: () => void;
+export type LinkBannerTone = 'autoplay' | 'paused' | 'warning' | 'observe';
+
+export interface LinkBannerPresentation {
+  isPaused: boolean;
+  isAutoPlay: boolean;
+  needsResync: boolean;
+  tone: LinkBannerTone;
+  modeLabel: string;
+  stateLabel: string;
+  badgeText: string;
+  primaryActionLabel: string;
+  calibrateLabel: string;
 }
 
-const STATE_LABEL: Record<LinkUiState['sessionState'], string> = {
+const STATE_LABEL: Record<SessionState, string> = {
   idle: '空闲',
   acquiring: '寻窗中',
   calibrating: '校准中',
@@ -27,123 +35,241 @@ const MODE_LABEL = {
   auto_play: '自动走棋',
 } as const;
 
-export const LinkPanel: React.FC<LinkPanelProps> = ({
+export function deriveLinkBannerPresentation(
+  uiState: Pick<LinkUiState, 'sessionState' | 'mode' | 'autoplayActive' | 'resyncPrompt'>,
+): LinkBannerPresentation {
+  const isPaused = uiState.sessionState === 'paused';
+  const isAutoPlay = uiState.mode === 'auto_play';
+  const needsResync = Boolean(uiState.resyncPrompt) || uiState.sessionState === 'reacquiring';
+
+  const tone: LinkBannerTone =
+    uiState.autoplayActive && !isPaused
+      ? 'autoplay'
+      : isPaused
+        ? 'paused'
+        : needsResync
+          ? 'warning'
+          : 'observe';
+
+  const modeLabel = MODE_LABEL[uiState.mode];
+  const stateLabel =
+    tone === 'autoplay' && uiState.sessionState === 'tracking'
+      ? '运行中'
+      : STATE_LABEL[uiState.sessionState];
+
+  return {
+    isPaused,
+    isAutoPlay,
+    needsResync,
+    tone,
+    modeLabel,
+    stateLabel,
+    badgeText: `${modeLabel} · ${stateLabel}`,
+    primaryActionLabel: isPaused
+      ? isAutoPlay
+        ? '继续走棋'
+        : '继续跟踪'
+      : isAutoPlay
+        ? '暂停走棋'
+        : '暂停跟踪',
+    calibrateLabel: needsResync ? '去校准' : '校准',
+  };
+}
+
+export interface LinkSessionBarProps {
+  uiState: LinkUiState;
+  emergencyHotkey?: string;
+  workspace?: WorkspaceMode;
+  onPause: () => void;
+  onResume: () => void;
+  onOpenModal: (tab?: 'setup' | 'calibrate') => void;
+  onDisconnect: () => void;
+  onReturnToStudy?: () => void;
+}
+
+const TONE_CONTAINER_CLASS: Record<LinkBannerTone, string> = {
+  autoplay: 'border-[var(--xq-accent-crimson)]/45 bg-[var(--xq-accent-crimson)]/14',
+  paused: 'border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/12',
+  warning: 'border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10',
+  observe: 'border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8',
+};
+
+const TONE_BADGE_CLASS: Record<LinkBannerTone, string> = {
+  autoplay: 'text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/35',
+  paused: 'text-[var(--xq-accent-amber)] border-[var(--xq-accent-amber)]/35',
+  warning: 'text-[var(--xq-accent-amber)] border-[var(--xq-accent-amber)]/35',
+  observe: 'text-[var(--xq-accent-jade)] border-[var(--xq-accent-jade)]/30',
+};
+
+export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   uiState,
+  emergencyHotkey = 'CommandOrControl+Alt+P',
+  workspace = 'study',
   onPause,
   onResume,
   onOpenModal,
   onDisconnect,
+  onReturnToStudy,
 }) => {
   if (!uiState.active) return null;
 
-  const isPaused = uiState.sessionState === 'paused';
-  const isAutoPlay = uiState.mode === 'auto_play';
-
-  const panelToneClass = isPaused
-    ? 'border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10'
-    : uiState.autoplayActive
-      ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10'
-      : 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10';
-
-  const statusDotClass = isPaused
-    ? 'bg-[var(--xq-accent-amber)]'
-    : uiState.autoplayActive
-      ? 'bg-[var(--xq-accent-crimson)] animate-pulse'
-      : 'bg-[var(--xq-accent-jade)] animate-pulse';
-
+  const p = deriveLinkBannerPresentation(uiState);
+  const hotkeyLabel = formatHotkeyLabel(emergencyHotkey);
   const targetTitle = uiState.targetLabel || '外部连线';
+  const telemetryParts = [
+    uiState.confidencePct !== null ? `${uiState.confidencePct}%` : '',
+    uiState.diagnostics
+      ? `${uiState.diagnostics.fps}fps · ${uiState.diagnostics.latencyP95Ms}ms`
+      : '',
+  ].filter(Boolean);
+  const telemetryText = telemetryParts.join(' · ');
 
   return (
     <div
-      className={`px-3.5 py-2 border-b space-y-2 text-[0.8125rem] shrink-0 transition-colors ${panelToneClass}`}
+      className={`min-h-9 px-4 lg:px-5 py-1.5 border-b flex items-center justify-between gap-2.5 text-xs shrink-0 transition-colors ${TONE_CONTAINER_CLASS[p.tone]}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
-          <span className="font-medium xq-text-primary truncate" title={targetTitle}>
-            {targetTitle}
-          </span>
-          <span className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] text-[0.7rem] xq-text-secondary shrink-0">
-            {MODE_LABEL[uiState.mode]} · {STATE_LABEL[uiState.sessionState]}
-          </span>
-        </div>
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        {p.tone === 'autoplay' ? (
+          <ShieldAlert
+            className="w-3.5 h-3.5 text-[var(--xq-accent-crimson)] shrink-0"
+            aria-hidden="true"
+          />
+        ) : (
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              p.tone === 'observe'
+                ? 'bg-[var(--xq-accent-jade)] animate-pulse'
+                : 'bg-[var(--xq-accent-amber)]'
+            }`}
+            aria-hidden="true"
+          />
+        )}
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(uiState.confidencePct !== null || uiState.diagnostics) && (
-            <span className="text-[0.68rem] font-mono-tabular xq-text-muted hidden sm:inline">
-              {uiState.confidencePct !== null ? `${uiState.confidencePct}%` : ''}
-              {uiState.diagnostics
-                ? `${uiState.confidencePct !== null ? ' · ' : ''}${uiState.diagnostics.fps}fps · ${uiState.diagnostics.latencyP95Ms}ms`
-                : ''}
+        <span
+          className={`px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)]/90 border font-semibold whitespace-nowrap shrink-0 ${TONE_BADGE_CLASS[p.tone]}`}
+        >
+          {p.badgeText}
+        </span>
+
+        <span className="font-medium xq-text-primary truncate min-w-0" title={targetTitle}>
+          {targetTitle}
+        </span>
+
+        {p.tone === 'autoplay' && (
+          <>
+            <span className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap">
+              <span>按</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-[0.68rem] xq-text-primary shrink-0">
+                {hotkeyLabel}
+              </kbd>
+              <span>急停</span>
             </span>
-          )}
+            <span className="hidden xl:inline xq-text-muted shrink-0 whitespace-nowrap">
+              （请遵守平台规则，风险自担）
+            </span>
+          </>
+        )}
+
+        {p.needsResync && (
+          <span
+            className="hidden sm:inline text-[var(--xq-accent-amber)] font-medium truncate"
+            title={uiState.resyncPrompt?.message || '画面重连或识别存在偏差，建议校准'}
+          >
+            · 局面不同步
+          </span>
+        )}
+
+        {p.tone === 'observe' && !p.needsResync && telemetryText && (
+          <span className="hidden lg:inline text-[0.68rem] font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
+            · {telemetryText}
+          </span>
+        )}
+
+        {workspace !== 'study' && uiState.unreadCount > 0 && onReturnToStudy && (
           <button
             type="button"
-            onClick={() => onOpenModal('calibrate')}
-            aria-label="校准与重新识别"
-            title="校准与重新识别"
-            className="h-6 px-2 rounded-md xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
+            onClick={onReturnToStudy}
+            title="切回「拆棋复盘」并同步外部最新着法"
+            className="px-1.5 py-0.5 rounded xq-btn-option-active text-[0.7rem] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Crosshair className="w-3 h-3" />
-            <span>校准</span>
+            待同步 {uiState.unreadCount} 手 · 回拆棋
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenModal('setup')}
-            aria-label="打开连线设置"
-            title="打开连线设置"
-            className="w-6 h-6 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        )}
       </div>
 
-      <div className="flex items-center gap-1.5">
-        {isPaused ? (
+      <div className="flex items-center gap-1.5 shrink-0">
+        {p.isPaused ? (
           <button
             type="button"
             onClick={onResume}
-            title={isAutoPlay ? '恢复自动走棋与外部跟谱' : '恢复外部棋盘跟踪'}
-            className="flex-1 min-w-0 h-7 px-2.5 rounded-md xq-btn-engine-on text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title={p.isAutoPlay ? '恢复自动走棋与外部跟谱' : '恢复外部棋盘跟踪'}
+            className="h-6 px-2.5 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-            <span>{isAutoPlay ? '继续走棋' : '继续跟踪'}</span>
+            <Play className="w-3 h-3 fill-current shrink-0" />
+            <span>{p.primaryActionLabel}</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={onPause}
-            title={isAutoPlay ? '暂停自动走棋（保留连线，可随时继续）' : '暂停外部棋盘跟踪（保留连线）'}
-            className="flex-1 min-w-0 h-7 px-2.5 rounded-md xq-btn-option-active text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title={
+              p.tone === 'autoplay'
+                ? `按 ${hotkeyLabel} 或点击此处立即暂停自动走棋`
+                : p.isAutoPlay
+                  ? '暂停自动走棋（保留连线，可随时继续）'
+                  : '暂停外部棋盘跟踪（保留连线）'
+            }
+            className={`h-6 px-2.5 rounded-md text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              p.tone === 'autoplay' ? 'xq-btn-danger' : 'xq-btn-secondary'
+            }`}
           >
-            <Pause className="w-3.5 h-3.5 shrink-0" />
-            <span>{isAutoPlay ? '暂停走棋' : '暂停跟踪'}</span>
+            <Pause className="w-3 h-3 shrink-0" />
+            <span>{p.primaryActionLabel}</span>
           </button>
         )}
 
         <button
           type="button"
+          onClick={() => onOpenModal('calibrate')}
+          aria-label="校准与重新识别"
+          title={
+            p.needsResync
+              ? uiState.resyncPrompt?.message || '当前局面不同步，点击前往校准'
+              : '校准与重新识别'
+          }
+          className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+            p.needsResync ? 'xq-btn-option-active font-medium' : 'xq-btn-secondary'
+          }`}
+        >
+          <Crosshair className="w-3 h-3 shrink-0" />
+          <span>{p.calibrateLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenModal('setup')}
+          aria-label="打开连线设置"
+          title="打开连线设置"
+          className="w-6 h-6 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+        </button>
+
+        <span
+          className="w-px h-4 bg-[var(--xq-border-subtle)] mx-0.5 shrink-0"
+          aria-hidden="true"
+        />
+
+        <button
+          type="button"
           onClick={onDisconnect}
           title="断开外部连线并结束本次会话"
-          className="h-7 px-3 rounded-md xq-btn-danger text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          className="h-6 px-2 rounded-md xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Unplug className="w-3.5 h-3.5 shrink-0" />
+          <Unplug className="w-3 h-3 shrink-0" />
           <span>断开</span>
         </button>
       </div>
-
-      {uiState.resyncPrompt && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[0.72rem] xq-text-secondary">
-          <button
-            type="button"
-            onClick={() => onOpenModal('calibrate')}
-            className="text-[var(--xq-accent-gold)] underline cursor-pointer"
-          >
-            局面不同步，去校准
-          </button>
-        </div>
-      )}
     </div>
   );
 };

@@ -334,15 +334,6 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onToggleCurrentFavorite: a.lib.handleToggleCurrentFavorite,
     onSaveCurrentGame: a.lib.handleSaveCurrentGame,
     onLoadSampleGame: a.handleLoadSample,
-    onPauseLink: () => {
-      void a.link.pauseSession();
-    },
-    onResumeLink: () => {
-      void a.link.resumeSession();
-    },
-    onDisconnectExternal: () => {
-      void a.link.stopSession();
-    },
     onChangeReviewProfile: a.review.setGameReviewProfile,
     onStartGameReview: a.review.handleStartGameReview,
     onCancelGameReview: a.review.handleCancelGameReview,

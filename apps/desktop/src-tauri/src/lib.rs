@@ -7,6 +7,7 @@ mod engine_net;
 mod games_cmd;
 mod link;
 mod model_install;
+mod window_state;
 
 use app_update::{
     app_check_update, app_download_update, app_get_version, app_install_update, app_open_url,
@@ -88,8 +89,10 @@ pub fn run() {
         .manage(LinkState::default())
         .manage(GamesState::default())
         .manage(CloudSyncState::default())
+        .manage(window_state::WindowStateStore::default())
         .setup(|app| {
             apply_window_icons(app.handle());
+            window_state::restore_main_window(app.handle());
             let engine_arc = Arc::clone(app.state::<Arc<EngineState>>().inner());
             match engine_net::resolve_builtin_eval_file(app.handle()) {
                 Ok(path) => {
@@ -165,6 +168,26 @@ pub fn run() {
                 prev_hook(info);
             }));
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                    let store = window
+                        .app_handle()
+                        .state::<window_state::WindowStateStore>();
+                    window_state::record_window_geometry(window, store.inner());
+                }
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    let app = window.app_handle();
+                    let store = app.state::<window_state::WindowStateStore>();
+                    window_state::record_window_geometry(window, store.inner());
+                    window_state::save_window_state(app);
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             app_get_version,
@@ -314,6 +337,7 @@ pub fn run() {
         .run(|app_handle, event| match event {
             RunEvent::Ready => apply_window_icons(app_handle),
             RunEvent::Exit => {
+                window_state::save_window_state(app_handle);
                 app_handle.state::<LinkState>().shutdown();
                 app_handle.state::<Arc<EngineState>>().shutdown_all();
             }

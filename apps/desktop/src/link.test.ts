@@ -15,6 +15,7 @@ import {
   normalizeLinkConfig,
   normalizeLinkMode,
 } from './linkBridge';
+import { deriveLinkBannerPresentation } from './components/link/LinkPanel';
 import { buildMoveTreeFromLinearMoves, getMainlineMoves } from './utils/moveTree';
 import {
   INITIAL_FEN,
@@ -604,5 +605,97 @@ describe('link modal close and post-login return helpers', () => {
     expect(s.ourSide).toBe('red');
     expect(s.ply).toBe(1);
     expect(s.active).toBe(true);
+  });
+
+  it('derives four-state LinkSessionBar presentation across observe, autoplay, paused, and resync', () => {
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'tracking',
+        mode: 'observe',
+        autoplayActive: false,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'observe',
+      isPaused: false,
+      isAutoPlay: false,
+      needsResync: false,
+      badgeText: '观棋 · 跟踪中',
+      primaryActionLabel: '暂停跟踪',
+      calibrateLabel: '校准',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'tracking',
+        mode: 'auto_play',
+        autoplayActive: true,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'autoplay',
+      isPaused: false,
+      isAutoPlay: true,
+      needsResync: false,
+      badgeText: '自动走棋 · 运行中',
+      primaryActionLabel: '暂停走棋',
+      calibrateLabel: '校准',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'paused',
+        mode: 'auto_play',
+        autoplayActive: false,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'paused',
+      isPaused: true,
+      isAutoPlay: true,
+      badgeText: '自动走棋 · 已暂停',
+      primaryActionLabel: '继续走棋',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'paused',
+        mode: 'observe',
+        autoplayActive: false,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'paused',
+      isPaused: true,
+      isAutoPlay: false,
+      badgeText: '观棋 · 已暂停',
+      primaryActionLabel: '继续跟踪',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'tracking',
+        mode: 'observe',
+        autoplayActive: false,
+        resyncPrompt: { fen: INITIAL_FEN, message: 'desync' },
+      }),
+    ).toMatchObject({
+      tone: 'warning',
+      needsResync: true,
+      calibrateLabel: '去校准',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
+        sessionState: 'reacquiring',
+        mode: 'auto_play',
+        autoplayActive: true,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'autoplay',
+      needsResync: true,
+      calibrateLabel: '去校准',
+    });
   });
 });

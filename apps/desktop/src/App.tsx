@@ -959,6 +959,15 @@ export default function App() {
         appTheme={appTheme}
         soundEnabled={soundEnabled}
         isConnected={link.uiState.active}
+        linkTone={
+          !link.uiState.active
+            ? 'idle'
+            : link.uiState.sessionState === 'paused'
+              ? 'paused'
+              : link.uiState.autoplayActive
+                ? 'autoplay'
+                : 'observe'
+        }
         unreadConnectCount={link.uiState.unreadCount}
         libraryCount={lib.libraryGames.length}
         cloudSignedIn={Boolean(cloud.status?.signedIn)}
@@ -980,11 +989,20 @@ export default function App() {
 
       <AppTopBanners
         isRootFileDragging={lib.isRootFileDragging}
-        isAutoPlayActive={link.uiState.autoplayActive}
+        linkUiState={link.uiState}
         emergencyHotkey={link.config.advanced.emergencyHotkey}
-        onEmergencyPauseAutoPlay={() => {
+        workspace={workspace}
+        onPauseLink={() => {
           void link.pauseSession();
         }}
+        onResumeLink={() => {
+          void link.resumeSession();
+        }}
+        onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
+        onDisconnectLink={() => {
+          void link.stopSession();
+        }}
+        onReturnToStudy={() => gameplay.handleSwitchWorkspace('study')}
         showUpdateBanner={appUpdate.showUpdateBanner}
         currentVersion={appUpdate.appVersion}
         latestVersion={appUpdate.updateInfo?.latest ?? null}

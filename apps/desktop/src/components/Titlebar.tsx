@@ -26,6 +26,7 @@ interface TitlebarProps {
   appTheme: AppTheme;
   soundEnabled: boolean;
   isConnected?: boolean;
+  linkTone?: 'idle' | 'observe' | 'autoplay' | 'paused';
   unreadConnectCount?: number;
   libraryCount?: number;
   cloudSignedIn?: boolean;
@@ -47,6 +48,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
   appTheme,
   soundEnabled,
   isConnected = false,
+  linkTone = 'idle',
   unreadConnectCount = 0,
   libraryCount = 0,
   cloudSignedIn = false,
@@ -141,19 +143,37 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           onClick={() => onOpenModal('link')}
           title="连线外部象棋窗口或全屏同步至拆棋复盘"
           className={`px-2 lg:px-2.5 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
-            isConnected ? 'xq-btn-engine-on' : 'xq-btn-secondary'
+            !isConnected
+              ? 'xq-btn-secondary'
+              : linkTone === 'paused'
+                ? 'xq-btn-option-active'
+                : linkTone === 'autoplay'
+                  ? 'xq-btn-secondary border-[var(--xq-accent-crimson)]/45 text-[var(--xq-accent-crimson)]'
+                  : 'xq-btn-engine-on'
           }`}
         >
           {isConnected ? (
-            <span className="w-2 h-2 rounded-full bg-[#F4EFE2] animate-pulse shrink-0" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                linkTone === 'paused'
+                  ? 'bg-[var(--xq-accent-amber)]'
+                  : linkTone === 'autoplay'
+                    ? 'bg-[var(--xq-accent-crimson)] animate-pulse'
+                    : 'bg-[#F4EFE2] animate-pulse'
+              }`}
+            />
           ) : (
             <Link2 className="w-3.5 h-3.5 opacity-80 shrink-0" />
           )}
           <span>
             {isConnected
-              ? unreadConnectCount > 0
-                ? `连线中 (${unreadConnectCount})`
-                : '连线中'
+              ? linkTone === 'paused'
+                ? unreadConnectCount > 0
+                  ? `连线暂停 (${unreadConnectCount})`
+                  : '连线暂停'
+                : unreadConnectCount > 0
+                  ? `连线中 (${unreadConnectCount})`
+                  : '连线中'
               : '连线'}
           </span>
         </button>

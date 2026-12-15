@@ -31,7 +31,6 @@ import {
   MoveTreeNode,
   MoveTreeState,
 } from '../types/xiangqi';
-import { LinkPanel } from './link/LinkPanel';
 import {
   countHiddenFuturePliesAndBranches,
   countTreeVariations,
@@ -77,10 +76,6 @@ interface MoveListProps {
   onOpenImportModal: () => void;
   onOpenExportModal?: () => void;
   onOpenLibraryModal: () => void;
-  onPauseLink?: () => void;
-  onResumeLink?: () => void;
-  onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
-  onDisconnectExternal?: () => void;
   onMirrorMoveTree?: () => void;
 }
 
@@ -585,10 +580,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onOpenImportModal,
     onOpenExportModal,
     onOpenLibraryModal,
-    onPauseLink,
-    onResumeLink,
-    onOpenLinkModal,
-    onDisconnectExternal,
     onMirrorMoveTree,
   }) => {
     const [savedNotice, setSavedNotice] = useState(false);
@@ -971,17 +962,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
           </div>
         </div>
 
-
-        {/* 若处于外部平台连线中，在棋谱顶部显示实时连线状态条 */}
-        {linkUiState?.active && (
-          <LinkPanel
-            uiState={linkUiState}
-            onPause={() => onPauseLink?.()}
-            onResume={() => onResumeLink?.()}
-            onOpenModal={(tab) => onOpenLinkModal?.(tab)}
-            onDisconnect={() => onDisconnectExternal?.()}
-          />
-        )}
 
         {/* 分叉点快捷切变条（当当前手存在兄弟变着或下一步存在分叉时展示，支持 ↑/↓ 键切变；若处于遮罩中则不剧透分支） */}
         {siblingContext && onSelectNode && !isFutureMasked && (

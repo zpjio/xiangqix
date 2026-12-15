@@ -226,9 +226,6 @@ export interface WorkspaceRightSidebarProps {
   onToggleCurrentFavorite: () => void;
   onSaveCurrentGame: () => void;
   onLoadSampleGame: () => void;
-  onPauseLink: () => void;
-  onResumeLink: () => void;
-  onDisconnectExternal: () => void;
   onChangeReviewProfile: (p: GameReviewProfile) => void;
   onStartGameReview: () => void;
   onCancelGameReview: () => void;
@@ -569,12 +566,6 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
               onOpenExportModal={() => props.onOpenModal('fen-pgn', { ioTab: 'export' })}
               onOpenLibraryModal={() => props.onOpenModal('library')}
-              onPauseLink={props.onPauseLink}
-              onResumeLink={props.onResumeLink}
-              onOpenLinkModal={(tab) =>
-                props.onOpenModal('link', tab ? { linkTab: tab } : undefined)
-              }
-              onDisconnectExternal={props.onDisconnectExternal}
             />
           ) : (
             <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
