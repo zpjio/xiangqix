@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# L3 publish: GitHub Release -> OSS (versioned immutable paths) -> atomic version.json update.
+# L3 publish: GitHub Release -> OSS (versioned immutable paths) -> atomic version.json
+# update -> publish the tauri-plugin-updater latest.json manifest to the OSS root.
 #
 # This is the LAST step of a release. The client polls https://xiangqix.com/version.json
 # every 24h, so installer files MUST be uploaded and verified BEFORE the manifest
 # points at them, otherwise users see "update available" with a 404 download.
+# The updater's primary endpoint is https://xiangqix.com/latest.json, whose URLs point
+# at GitHub Release assets; therefore latest.json is published only AFTER version.json,
+# once the Release is known to be complete.
 #
 # OSS 账号沿用 WorkBuddy 里已连接的阿里云：从 Workbench CLI 的 active profile
 # (~/.workbench/config.json) 读取 AccessKey；本机 ossutil 的默认 profile 是另一个账号，
@@ -16,6 +20,8 @@
 #   OSS_ENDPOINT        default: oss-cn-beijing.aliyuncs.com
 #   OSS_PUBLIC_BASE     default: https://www.xiangqix.com
 #   VERSION_JSON_URL    default: https://xiangqix.com/version.json
+#   LATEST_JSON_URL     default: https://xiangqix.com/latest.json (updater 主 endpoint 校验)
+#   SKIP_UPDATER_MANIFEST=1  skip latest.json publish (仅用于重跑历史 Release)
 #   WORKBENCH_PROFILE   optional Workbench profile name (default: active profile)
 #   OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET   override Workbench credentials
 #   RELEASE_TAG         e.g. v1.0.1 (default: latest release)
@@ -37,6 +43,8 @@ OSS_BUCKET="${OSS_BUCKET:-oss://xiangqix-website}"
 OSS_ENDPOINT="${OSS_ENDPOINT:-oss-cn-beijing.aliyuncs.com}"
 OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE:-https://www.xiangqix.com}"
 VERSION_JSON_URL="${VERSION_JSON_URL:-https://xiangqix.com/version.json}"
+LATEST_JSON_URL="${LATEST_JSON_URL:-https://xiangqix.com/latest.json}"
+SKIP_UPDATER_MANIFEST="${SKIP_UPDATER_MANIFEST:-0}"
 OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE%/}"
 WORKBENCH_PROFILE="${WORKBENCH_PROFILE:-}"
 RELEASE_TAG="${RELEASE_TAG:-}"
@@ -258,10 +266,75 @@ PY
 fi
 run oss cp -f --content-type application/json --cache-control no-cache "$NEW" "$OSS_BUCKET/version.json"
 
+# 发布 tauri-plugin-updater 的 latest.json 到 OSS 根。
+# 该清单由 release.yml 的 publish job 生成并随 Release 一同上传，url 指向 GitHub
+# Release 资产（含 .sig 签名），所以必须在 Release 完成后、最后一步发布。
+# 客户端 tauri.conf.json 的主 endpoint 就是 https://xiangqix.com/latest.json，
+# 若不上传，OSS 会把该路径 fallback 成官网 SPA 首页 HTML，updater 解析失败。
+echo "==> 发布 updater latest.json 到 $OSS_BUCKET/latest.json"
+LATEST="$DIST/latest.json"
+if [[ "$SKIP_UPDATER_MANIFEST" = "1" ]]; then
+  echo "  跳过（SKIP_UPDATER_MANIFEST=1）"
+elif [[ ! -f "$LATEST" ]]; then
+  echo "错误：Release $RELEASE_TAG 缺少 latest.json，一键更新将失效。" >&2
+  echo "      该清单由 release.yml 生成；若为改造前的历史 Release，可设 SKIP_UPDATER_MANIFEST=1 重跑。" >&2
+  exit 1
+else
+  # 校验内容：合法 JSON、版本与本次一致、四平台键齐全且每个都有 url + 非空 signature。
+  VERSION="$VERSION" LATEST="$LATEST" python3 - <<'PY'
+import json, os
+p = os.environ["LATEST"]
+try:
+    m = json.load(open(p, encoding="utf-8"))
+except Exception as e:
+    raise SystemExit(f"错误：latest.json 不是合法 JSON：{e}")
+version = os.environ["VERSION"]
+if m.get("version") != version:
+    raise SystemExit(f"错误：latest.json version={m.get('version')!r}，期望 {version!r}")
+expected = {"darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64"}
+platforms = m.get("platforms") or {}
+missing = expected - set(platforms)
+if missing:
+    raise SystemExit(f"错误：latest.json 缺少平台键：{sorted(missing)}")
+for k in sorted(expected):
+    entry = platforms[k]
+    if not isinstance(entry, dict) or not entry.get("url") or not entry.get("signature"):
+        raise SystemExit(f"错误：latest.json 平台 {k} 缺少 url 或 signature")
+    if not str(entry["url"]).startswith("https://"):
+        raise SystemExit(f"错误：latest.json 平台 {k} 的 url 非法：{entry['url']}")
+print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全）")
+PY
+  run oss cp -f --content-type application/json --cache-control no-cache "$LATEST" "$OSS_BUCKET/latest.json"
+  if [[ "$DRY_RUN" = "1" ]]; then
+    echo "[dry-run] GET $LATEST_JSON_URL（应为合法 JSON 且 version=${VERSION}）"
+  else
+    # xiangqix.com 会 301 到 www 域名，需 -L；且必须断言返回的是 JSON，避免 SPA fallback。
+    if ! curl -fsSL "$LATEST_JSON_URL" -o "$WORK/latest.published.json"; then
+      echo "错误：无法读取 $LATEST_JSON_URL" >&2
+      exit 1
+    fi
+    VERSION="$VERSION" FILE="$WORK/latest.published.json" python3 - <<'PY'
+import json, os
+try:
+    m = json.load(open(os.environ["FILE"], encoding="utf-8"))
+except Exception as e:
+    raise SystemExit(f"错误：线上 latest.json 返回的不是 JSON（可能被官网 SPA fallback 覆盖）：{e}")
+if m.get("version") != os.environ["VERSION"]:
+    raise SystemExit(f"错误：线上 latest.json version={m.get('version')!r}，期望 {os.environ['VERSION']!r}，可能存在 CDN 缓存")
+print(f"  OK 线上 latest.json = v{m['version']}")
+PY
+  fi
+fi
+
 if [[ -n "${CDN_PURGE_URL:-}" && "$DRY_RUN" != "1" ]]; then
   echo "==> 刷新 CDN 缓存"
   curl -fsSL "$CDN_PURGE_URL" >/dev/null || echo "::warning::CDN 刷新失败，请手动处理"
 fi
 
-echo "==> 发布完成：version.json 已指向 v$VERSION"
-echo "回滚：ossutil cp $OSS_BUCKET/version.json.bak 覆盖 $OSS_BUCKET/version.json"
+if [[ "$SKIP_UPDATER_MANIFEST" = "1" ]]; then
+  echo "==> 发布完成：version.json 已指向 v${VERSION}（本次跳过 latest.json）"
+else
+  echo "==> 发布完成：version.json 已指向 v${VERSION}，latest.json 已发布（updater 可用）"
+fi
+echo "回滚 version.json：ossutil cp $OSS_BUCKET/version.json.bak 覆盖 $OSS_BUCKET/version.json"
+echo "回滚 updater：把 $OSS_BUCKET/latest.json 换回上一版本的 latest.json（或删除以回退到 GitHub 备用 endpoint）"
