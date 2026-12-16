@@ -148,7 +148,7 @@ for SUMS in "$DIST"/SHA256SUMS-*.txt; do
       if [[ ${#match[@]} -eq 1 ]]; then
         file="${match[0]}"
       else
-        echo "校验失败：缺少 $base（SHA256SUMS 记录名 $(basename "$name")）" >&2
+        echo "校验失败：缺少 ${base}（SHA256SUMS 记录名 $(basename "$name")）" >&2
         exit 1
       fi
     fi
@@ -306,7 +306,7 @@ print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全）")
 PY
   run oss cp -f --content-type application/json --cache-control no-cache "$LATEST" "$OSS_BUCKET/latest.json"
   if [[ "$DRY_RUN" = "1" ]]; then
-    echo "[dry-run] GET $LATEST_JSON_URL（应为合法 JSON 且 version=${VERSION}）"
+    echo "[dry-run] GET ${LATEST_JSON_URL}（应为合法 JSON 且 version=${VERSION}）"
   else
     # xiangqix.com 会 301 到 www 域名，需 -L；且必须断言返回的是 JSON，避免 SPA fallback。
     if ! curl -fsSL "$LATEST_JSON_URL" -o "$WORK/latest.published.json"; then
