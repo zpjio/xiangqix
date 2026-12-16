@@ -73,11 +73,17 @@ impl Pacer {
         } else {
             self.params.mu_endgame_ms
         };
-        let target = (base_mu * complexity.clamp(0.35, 1.8)).max(50.0);
+        let cx = complexity.clamp(0.20, 1.8);
+        let target = (base_mu * cx).max(50.0);
         let z = self.normal_sample();
         let sampled = target * (self.params.sigma * z).exp();
         let upper = self.params.max_ms.min(hard_budget_ms);
-        let lower = self.params.min_ms.min(upper);
+        let effective_min = if cx < 0.5 {
+            ((self.params.min_ms as f64) * cx.clamp(0.25, 1.0)).round() as u64
+        } else {
+            self.params.min_ms
+        };
+        let lower = effective_min.min(upper);
         (sampled.round() as u64).clamp(lower, upper)
     }
 

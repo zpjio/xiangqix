@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
+use xq_rules::Color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,15 +57,20 @@ impl LatencyTracker {
     }
 
     pub fn p95_ms(&self) -> u64 {
-        if self.samples.is_empty() {
+        let len = self.samples.len();
+        if len == 0 {
             return 120;
         }
-        let mut sorted: Vec<u64> = self.samples.iter().copied().collect();
-        sorted.sort_unstable();
-        let idx = ((sorted.len() as f64 * 0.95).ceil() as usize)
+        let mut buf = [0u64; 32];
+        let n = len.min(32);
+        for (dst, &src) in buf[..n].iter_mut().zip(self.samples.iter()) {
+            *dst = src;
+        }
+        buf[..n].sort_unstable();
+        let idx = ((n as f64 * 0.95).ceil() as usize)
             .saturating_sub(1)
-            .min(sorted.len() - 1);
-        sorted[idx]
+            .min(n - 1);
+        buf[idx]
     }
 }
 
@@ -119,6 +125,16 @@ impl TimeManager {
         cx: &ComplexityInputs,
         style_cap_ms: u64,
     ) -> SearchBudget {
+        self.allocate_budget_for_side(ply, cx, style_cap_ms, Color::Red)
+    }
+
+    pub fn allocate_budget_for_side(
+        &self,
+        ply: u32,
+        cx: &ComplexityInputs,
+        style_cap_ms: u64,
+        our_side: Color,
+    ) -> SearchBudget {
         let p95 = self.latency.p95_ms();
         let overhead = p95.saturating_add(self.safety_margin_ms);
 
@@ -150,11 +166,16 @@ impl TimeManager {
         let min_slice = 120.0f64.min(hard_ms as f64);
         let soft_ms = (base_slice.clamp(min_slice, hard_ms as f64)).round() as u64;
 
+        let (wtime_ms, btime_ms) = match our_side {
+            Color::Red => (self.our_remaining_ms.max(100), self.opp_remaining_ms.max(100)),
+            Color::Black => (self.opp_remaining_ms.max(100), self.our_remaining_ms.max(100)),
+        };
+
         SearchBudget {
             soft_ms: soft_ms.min(hard_ms),
             hard_ms,
-            wtime_ms: self.our_remaining_ms.max(100),
-            btime_ms: self.our_remaining_ms.max(100),
+            wtime_ms,
+            btime_ms,
             inc_ms: self.control.increment_ms,
         }
     }

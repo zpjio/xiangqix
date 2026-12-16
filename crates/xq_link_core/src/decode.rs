@@ -1,5 +1,7 @@
 use xq_link_vision::{CellClass, CellDist, Observation};
-use xq_rules::{Color, Move, Position, Square, FILES, RANKS};
+use xq_rules::{Color, Move, Piece, Position, Square, FILES, RANKS};
+
+const START_BOARD_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR";
 
 #[inline]
 pub fn color_prob(cell: &CellDist, color: Color) -> f32 {
@@ -48,12 +50,206 @@ pub enum DecodeOutcome {
     },
 }
 
-#[derive(Clone)]
-struct ScoredCandidate {
-    moves: Vec<Move>,
-    pos: Position,
+#[derive(Clone, Copy)]
+struct ScoredRef {
+    mv1: Move,
+    mv2: Option<Move>,
     nll: f32,
+    fit: usize,
     worst_prob: f32,
+}
+
+/// Precomputed per-frame grid cache enabling O(1) delta scoring for 1-ply and 2-ply moves
+/// without cloning `Position` or rescanning all 90 squares per candidate.
+struct ObsScoreCache {
+    argmax_cls: [[CellClass; FILES as usize]; RANKS as usize],
+    conf_cls: [[CellClass; FILES as usize]; RANKS as usize],
+    base_cell_nll: [[f32; FILES as usize]; RANKS as usize],
+    saturated: [bool; 15],
+    base_nll: f32,
+    base_fit: usize,
+}
+
+impl ObsScoreCache {
+    fn new(confirmed: &Position, obs: &Observation) -> Self {
+        let conf_counts = material_counts(confirmed);
+        let mut matched_counts = [0u8; 15];
+        let mut argmax_cls = [[CellClass::Empty; FILES as usize]; RANKS as usize];
+        let mut conf_cls = [[CellClass::Empty; FILES as usize]; RANKS as usize];
+        let mut base_fit = 0usize;
+
+        for rank in 0..RANKS {
+            let r = rank as usize;
+            for file in 0..FILES {
+                let f = file as usize;
+                let sq = Square::new(file, rank).expect("valid");
+                let exp = CellClass::from_piece(confirmed.get(sq));
+                let (got, p) = obs.cells[r][f].argmax();
+                argmax_cls[r][f] = got;
+                conf_cls[r][f] = exp;
+                if got == exp {
+                    base_fit += 1;
+                    if exp != CellClass::Empty && p >= 0.50 {
+                        matched_counts[exp.index()] = matched_counts[exp.index()].saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        let mut saturated = [false; 15];
+        for idx in 1..15 {
+            saturated[idx] = conf_counts[idx] > 0 && matched_counts[idx] >= conf_counts[idx];
+        }
+
+        let mut base_cell_nll = [[0.0f32; FILES as usize]; RANKS as usize];
+        let mut base_nll = 0.0f32;
+        for rank in 0..RANKS {
+            let r = rank as usize;
+            for file in 0..FILES {
+                let f = file as usize;
+                let c_nll = Self::cell_nll_raw(
+                    &obs.cells[r][f],
+                    conf_cls[r][f],
+                    conf_cls[r][f],
+                    argmax_cls[r][f],
+                    &saturated,
+                );
+                base_cell_nll[r][f] = c_nll;
+                base_nll += c_nll;
+            }
+        }
+
+        Self {
+            argmax_cls,
+            conf_cls,
+            base_cell_nll,
+            saturated,
+            base_nll,
+            base_fit,
+        }
+    }
+
+    #[inline]
+    fn cell_nll_raw(
+        cell: &CellDist,
+        cls: CellClass,
+        conf_cls: CellClass,
+        obs_top: CellClass,
+        saturated: &[bool; 15],
+    ) -> f32 {
+        let mut p = cell.probs[cls.index()].max(1e-6);
+        if obs_top != CellClass::Empty && saturated[obs_top.index()] && conf_cls != obs_top {
+            if cls == obs_top {
+                p = (p * 0.05).max(1e-4);
+            } else if cls == conf_cls && cls != CellClass::Empty {
+                p = p.max(0.40);
+            }
+        }
+        -p.ln()
+    }
+
+    #[inline]
+    fn cell_nll(&self, obs: &Observation, sq: Square, cls: CellClass) -> f32 {
+        let r = sq.rank as usize;
+        let f = sq.file as usize;
+        Self::cell_nll_raw(
+            &obs.cells[r][f],
+            cls,
+            self.conf_cls[r][f],
+            self.argmax_cls[r][f],
+            &self.saturated,
+        )
+    }
+
+    /// O(1) delta NLL & fit for a single move `mv` from `confirmed`.
+    #[inline]
+    fn score_one_ply(&self, confirmed: &Position, obs: &Observation, mv: Move) -> (f32, usize, f32) {
+        let moved_piece = confirmed.get(mv.from);
+        let moved_cls = CellClass::from_piece(moved_piece);
+        let r1 = mv.from.rank as usize;
+        let f1 = mv.from.file as usize;
+        let r2 = mv.to.rank as usize;
+        let f2 = mv.to.file as usize;
+
+        let new_nll_from = self.cell_nll(obs, mv.from, CellClass::Empty);
+        let new_nll_to = self.cell_nll(obs, mv.to, moved_cls);
+        let nll = self.base_nll - self.base_cell_nll[r1][f1] - self.base_cell_nll[r2][f2]
+            + new_nll_from
+            + new_nll_to;
+
+        let mut fit = self.base_fit as isize;
+        if self.argmax_cls[r1][f1] == self.conf_cls[r1][f1] {
+            fit -= 1;
+        }
+        if self.argmax_cls[r1][f1] == CellClass::Empty {
+            fit += 1;
+        }
+        if self.argmax_cls[r2][f2] == self.conf_cls[r2][f2] {
+            fit -= 1;
+        }
+        if self.argmax_cls[r2][f2] == moved_cls {
+            fit += 1;
+        }
+
+        let worst_moved = obs.cells[r1][f1]
+            .prob(None)
+            .min(obs.cells[r2][f2].prob(moved_piece));
+
+        (nll, fit.max(0) as usize, worst_moved)
+    }
+
+    /// O(1) delta NLL & fit for `mv2` applied on top of `after1` (which resulted from `mv1`).
+    #[inline]
+    fn score_two_ply(
+        &self,
+        after1: &Position,
+        obs: &Observation,
+        mv1: Move,
+        mv2: Move,
+    ) -> (f32, usize, f32) {
+        let moved2_piece = after1.get(mv2.from);
+        let moved2_cls = CellClass::from_piece(moved2_piece);
+
+        // Deduplicate up to 4 touched squares so overlapping squares (e.g. recapture on mv1.to)
+        // are adjusted exactly once against `confirmed`.
+        let mut touched = [mv1.from, mv1.to, mv2.from, mv2.to];
+        let mut unique_len = 0usize;
+        for i in 0..4 {
+            let sq = touched[i];
+            if !touched[..unique_len].contains(&sq) {
+                touched[unique_len] = sq;
+                unique_len += 1;
+            }
+        }
+
+        let mut nll = self.base_nll;
+        let mut fit = self.base_fit as isize;
+        let mut worst = 1.0f32;
+
+        for &sq in &touched[..unique_len] {
+            let r = sq.rank as usize;
+            let f = sq.file as usize;
+            let final_piece: Option<Piece> = if sq == mv2.to {
+                moved2_piece
+            } else if sq == mv2.from {
+                None
+            } else {
+                after1.get(sq)
+            };
+            let final_cls = CellClass::from_piece(final_piece);
+
+            nll = nll - self.base_cell_nll[r][f] + self.cell_nll(obs, sq, final_cls);
+            if self.argmax_cls[r][f] == self.conf_cls[r][f] {
+                fit -= 1;
+            }
+            if self.argmax_cls[r][f] == final_cls {
+                fit += 1;
+            }
+            worst = worst.min(obs.cells[r][f].prob(final_piece));
+        }
+
+        (nll, fit.max(0) as usize, worst)
+    }
 }
 
 pub fn material_counts(pos: &Position) -> [u8; 15] {
@@ -79,32 +275,6 @@ pub fn board_hamming_distance(a: &Position, b: &Position) -> usize {
         }
     }
     diff
-}
-
-/// Returns which non-empty `CellClass` indices are already 100% saturated on their
-/// exact `confirmed` squares in `obs` (i.e., every instance of that piece kind on `confirmed`
-/// is still present at the exact same square, so no third square can legally hold that class).
-fn saturated_piece_classes(confirmed: &Position, obs: &Observation) -> [bool; 15] {
-    let conf_counts = material_counts(confirmed);
-    let mut matched_counts = [0u8; 15];
-    for rank in 0..RANKS {
-        for file in 0..FILES {
-            let sq = Square::new(file, rank).expect("valid");
-            let exp = CellClass::from_piece(confirmed.get(sq));
-            if exp == CellClass::Empty {
-                continue;
-            }
-            let (got, p) = obs.cells[rank as usize][file as usize].argmax();
-            if got == exp && p >= 0.50 {
-                matched_counts[exp.index()] = matched_counts[exp.index()].saturating_add(1);
-            }
-        }
-    }
-    let mut saturated = [false; 15];
-    for idx in 1..15 {
-        saturated[idx] = conf_counts[idx] > 0 && matched_counts[idx] >= conf_counts[idx];
-    }
-    saturated
 }
 
 /// True when `obs` only differs from `confirmed` by 1..=2 in-place piece class mutations
@@ -134,40 +304,7 @@ fn is_in_place_piece_noise(confirmed: &Position, obs: &Observation) -> bool {
     matched >= 88 && vacated == 0 && spawned == 0 && (1..=2).contains(&in_place_mutations)
 }
 
-/// Score NLL with quota-saturation penalty: if an occupied square on `obs` looks like a saturated
-/// piece class `C` whose quota is already 100% untouched on `confirmed`, penalize scoring a different
-/// class on `pos` less harshly while penalizing impossible extra instances of `C`.
-fn score_position_nll_with_quota(
-    pos: &Position,
-    confirmed: &Position,
-    obs: &Observation,
-    saturated: &[bool; 15],
-) -> f32 {
-    let mut sum = 0.0f32;
-    for rank in 0..RANKS {
-        for file in 0..FILES {
-            let sq = Square::new(file, rank).expect("valid");
-            let piece = pos.get(sq);
-            let cls = CellClass::from_piece(piece);
-            let conf_cls = CellClass::from_piece(confirmed.get(sq));
-            let mut p = obs.cells[rank as usize][file as usize].prob(piece);
-            let (obs_top, _) = obs.cells[rank as usize][file as usize].argmax();
-            // If `obs` sees a saturated class `obs_top` on a square that did NOT already have `obs_top`
-            // in `confirmed`, mask the spurious confidence in `obs_top` for non-saturated hypotheses.
-            if obs_top != CellClass::Empty && saturated[obs_top.index()] && conf_cls != obs_top {
-                if cls == obs_top {
-                    p = (p * 0.05).max(1e-4);
-                } else if cls == conf_cls && cls != CellClass::Empty {
-                    p = p.max(0.40);
-                }
-            }
-            sum -= p.ln();
-        }
-    }
-    sum
-}
-
-/// Decode `obs` against confirmed `pos` by scoring only legal 1-ply (and pruned 2-ply) transitions.
+/// Decode `obs` against confirmed `pos` by scoring only legal 1-ply (and lazily pruned 2-ply) transitions.
 pub fn decode_observation(
     confirmed: &Position,
     obs: &Observation,
@@ -177,8 +314,7 @@ pub fn decode_observation(
         return DecodeOutcome::Unchanged;
     }
 
-    let saturated = saturated_piece_classes(confirmed, obs);
-    let base_nll = score_position_nll_with_quota(confirmed, confirmed, obs, &saturated);
+    let cache = ObsScoreCache::new(confirmed, obs);
     let legal1 = confirmed.legal_moves();
     if legal1.is_empty() {
         return DecodeOutcome::Unreachable {
@@ -188,7 +324,7 @@ pub fn decode_observation(
     }
 
     // Collect cell disagreement indices to prune 2-ply expansion safely and quickly
-    let mut changed_squares = Vec::new();
+    let mut changed_squares = Vec::with_capacity(8);
     for rank in 0..RANKS {
         for file in 0..FILES {
             let sq = Square::new(file, rank).expect("valid");
@@ -199,80 +335,85 @@ pub fn decode_observation(
         }
     }
 
-    let mut candidates: Vec<ScoredCandidate> = Vec::with_capacity(legal1.len() + 32);
-
+    let mut candidates: Vec<ScoredRef> = Vec::with_capacity(legal1.len() + 32);
     for &mv in &legal1 {
-        let mut next = confirmed.clone();
-        if next.apply(mv).is_err() {
-            continue;
-        }
-        let nll = score_position_nll_with_quota(&next, confirmed, obs, &saturated);
-        let worst_moved = obs.cells[mv.from.rank as usize][mv.from.file as usize]
-            .prob(next.get(mv.from))
-            .min(obs.cells[mv.to.rank as usize][mv.to.file as usize].prob(next.get(mv.to)));
-        candidates.push(ScoredCandidate {
-            moves: vec![mv],
-            pos: next,
+        let (nll, fit, worst_prob) = cache.score_one_ply(confirmed, obs, mv);
+        candidates.push(ScoredRef {
+            mv1: mv,
+            mv2: None,
             nll,
-            worst_prob: worst_moved,
+            fit,
+            worst_prob,
         });
     }
 
-    // Fast pruned 2-ply search when no 1-ply move explains all observed changes (dropped frame recovery)
-    if cfg.enable_two_ply && changed_squares.len() >= 3 {
+    candidates.sort_by(|a, b| a.nll.total_cmp(&b.nll));
+
+    // Check if 1-ply already gives a decisive explanation; if not, expand 2-ply lazily.
+    // Using `changed_squares.len() >= 2` also recovers same-piece-type trade+recapture
+    // sequences (e.g. R×R×R) where the capture square keeps the same piece class.
+    let one_ply_decisive = if let Some(best1) = candidates.first() {
+        let imp1 = cache.base_nll - best1.nll;
+        let second1 = candidates
+            .get(1)
+            .map(|c| c.nll)
+            .unwrap_or(cache.base_nll);
+        imp1 >= cfg.margin && (second1 - best1.nll) >= cfg.second_gap && changed_squares.len() < 3
+    } else {
+        false
+    };
+
+    if cfg.enable_two_ply && changed_squares.len() >= 2 && !one_ply_decisive {
         let mut first_hits: Vec<usize> = candidates
             .iter()
             .enumerate()
             .filter_map(|(idx, c)| {
-                let mv = c.moves[0];
-                if changed_squares.contains(&mv.from) || changed_squares.contains(&mv.to) {
+                if changed_squares.contains(&c.mv1.from) || changed_squares.contains(&c.mv1.to) {
                     Some(idx)
                 } else {
                     None
                 }
             })
             .collect();
-        first_hits.sort_by(|&a, &b| candidates[a].nll.total_cmp(&candidates[b].nll));
+        // `candidates` is already sorted ascending by `nll`, so `first_hits` is in NLL order.
         first_hits.truncate(12);
 
         let mut two_ply = Vec::new();
         for idx in first_hits {
-            let first = &candidates[idx];
-            let mv1 = first.moves[0];
-            for mv2 in first.pos.legal_moves() {
+            let mv1 = candidates[idx].mv1;
+            let mut after1 = confirmed.clone();
+            if after1.apply(mv1).is_err() {
+                continue;
+            }
+            for mv2 in after1.legal_moves() {
                 if !changed_squares.contains(&mv2.from) && !changed_squares.contains(&mv2.to) {
                     continue;
                 }
-                let mut next2 = first.pos.clone();
-                if next2.apply(mv2).is_err() {
-                    continue;
-                }
-                let raw_nll = score_position_nll_with_quota(&next2, confirmed, obs, &saturated);
-                let worst_moved = [mv1.from, mv1.to, mv2.from, mv2.to]
-                    .into_iter()
-                    .map(|sq| obs.cells[sq.rank as usize][sq.file as usize].prob(next2.get(sq)))
-                    .fold(1.0f32, f32::min);
-                two_ply.push(ScoredCandidate {
-                    moves: vec![mv1, mv2],
-                    pos: next2,
+                let (raw_nll, fit2, worst_prob) = cache.score_two_ply(&after1, obs, mv1, mv2);
+                two_ply.push(ScoredRef {
+                    mv1,
+                    mv2: Some(mv2),
                     // Mild parsimony bias so single-move explanation wins unless 2-ply is clearly stronger
                     nll: raw_nll + 0.75,
-                    worst_prob: worst_moved,
+                    fit: fit2,
+                    worst_prob,
                 });
             }
         }
-        candidates.extend(two_ply);
+        if !two_ply.is_empty() {
+            candidates.extend(two_ply);
+            candidates.sort_by(|a, b| a.nll.total_cmp(&b.nll));
+        }
     }
 
-    candidates.sort_by(|a, b| a.nll.total_cmp(&b.nll));
-    let Some(best) = candidates.first() else {
+    let Some(best) = candidates.first().copied() else {
         return DecodeOutcome::Unreachable {
             argmax_pos: obs.argmax_position(confirmed.side_to_move),
             mean_conf: obs.mean_confidence,
         };
     };
 
-    let improvement = base_nll - best.nll;
+    let improvement = cache.base_nll - best.nll;
     if improvement < cfg.margin {
         return if changed_squares.len() >= 2 {
             DecodeOutcome::Unreachable {
@@ -284,25 +425,45 @@ pub fn decode_observation(
         };
     }
 
+    let apply_ref = |r: ScoredRef| -> Option<Position> {
+        let mut p = confirmed.clone();
+        p.apply(r.mv1).ok()?;
+        if let Some(m2) = r.mv2 {
+            p.apply(m2).ok()?;
+        }
+        Some(p)
+    };
+
+    let Some(best_pos) = apply_ref(best) else {
+        return DecodeOutcome::Unreachable {
+            argmax_pos: obs.argmax_position(confirmed.side_to_move),
+            mean_conf: obs.mean_confidence,
+        };
+    };
+
     // Distinct resulting board positions for second-best margin check
-    let second_nll = candidates
-        .iter()
-        .skip(1)
-        .find(|c| c.pos != best.pos)
-        .map(|c| c.nll)
-        .unwrap_or(base_nll);
+    let mut second_nll = cache.base_nll;
+    for cand in candidates.iter().skip(1) {
+        if let Some(cand_pos) = apply_ref(*cand) {
+            if cand_pos != best_pos {
+                second_nll = cand.nll;
+                break;
+            }
+        }
+    }
     let second_gap = second_nll - best.nll;
 
+    let best_moves: Vec<Move> = match best.mv2 {
+        Some(m2) => vec![best.mv1, m2],
+        None => vec![best.mv1],
+    };
+
     if second_gap < cfg.second_gap {
-        // Soft-accept 1-ply by board fit, not NLL gap. Real clients often leave two
-        // close scores (highlight / clock); waiting for second_gap forced every ply
-        // to lag until the opponent also moved (2-ply catch-up ≈ 多秒).
-        let fit = count_matching_cells(&best.pos, obs);
-        let base_fit = count_matching_cells(confirmed, obs);
-        let soft_one_ply = best.moves.len() == 1
+        // Soft-accept 1-ply by board fit, not NLL gap.
+        let soft_one_ply = best_moves.len() == 1
             && obs.mean_confidence >= 0.70
-            && fit >= 85
-            && fit > base_fit
+            && best.fit >= 85
+            && best.fit > cache.base_fit
             && improvement >= (cfg.margin * 0.5);
         if !soft_one_ply {
             return DecodeOutcome::Ambiguous;
@@ -310,13 +471,13 @@ pub fn decode_observation(
     }
 
     if best.worst_prob < cfg.min_worst_cell_prob {
-        let two_ply_soft_ok = best.moves.len() == 2
-            && count_matching_cells(&best.pos, obs) >= 88
+        let two_ply_soft_ok = best_moves.len() == 2
+            && best.fit >= 88
             && best.worst_prob >= 0.01
-            && best.moves.iter().all(|mv| {
+            && best_moves.iter().all(|mv| {
                 [mv.from, mv.to].into_iter().all(|sq| {
                     let cell = &obs.cells[sq.rank as usize][sq.file as usize];
-                    match best.pos.get(sq) {
+                    match best_pos.get(sq) {
                         None => cell.prob(None) >= 0.55,
                         Some(p) => color_prob(cell, p.color) >= 0.70,
                     }
@@ -331,8 +492,8 @@ pub fn decode_observation(
     }
 
     DecodeOutcome::Moves {
-        moves: best.moves.clone(),
-        resulting: best.pos.clone(),
+        moves: best_moves,
+        resulting: best_pos,
         margin: improvement,
         second_gap,
         worst_cell_prob: best.worst_prob,
@@ -374,60 +535,54 @@ pub fn best_fit_one_ply(
     confirmed: &Position,
     obs: &Observation,
 ) -> Option<(Move, Position, usize)> {
-    let saturated = saturated_piece_classes(confirmed, obs);
-    let base_fit = count_matching_cells(confirmed, obs);
-    let mut cands: Vec<(Move, Position, usize, f32)> = Vec::new();
+    let cache = ObsScoreCache::new(confirmed, obs);
+    let mut cands: Vec<(Move, usize, f32)> = Vec::new();
     for mv in confirmed.legal_moves() {
-        let mut next = confirmed.clone();
-        if next.apply(mv).is_err() {
-            continue;
-        }
-        let fit = count_matching_cells(&next, obs);
-        // Normally a move changes 2 cells cleanly (`fit >= base_fit + 2`).
-        // Also allow +1 (`fit >= 88`) when an origin move-marker fools `mv.from`
-        // while `mv.to` cleanly matches the moved piece.
-        let from_obs = obs.cells[mv.from.rank as usize][mv.from.file as usize]
-            .argmax()
-            .0;
+        let (nll, fit, _) = cache.score_one_ply(confirmed, obs, mv);
+        let moved_piece = confirmed.get(mv.from);
+        let dest_cls = CellClass::from_piece(moved_piece);
+        let from_obs = cache.argmax_cls[mv.from.rank as usize][mv.from.file as usize];
         let to_cell = &obs.cells[mv.to.rank as usize][mv.to.file as usize];
-        let to_obs = to_cell.argmax().0;
-        let dest_cls = CellClass::from_piece(next.get(mv.to));
+        let to_obs = cache.argmax_cls[mv.to.rank as usize][mv.to.file as usize];
         let dest_masked_match = to_obs != CellClass::Empty
-            && saturated[to_obs.index()]
-            && CellClass::from_piece(confirmed.get(mv.to)) != to_obs
-            && to_cell.prob(next.get(mv.to)) >= 0.15;
-        let origin_artifact_move = fit == base_fit + 1
+            && cache.saturated[to_obs.index()]
+            && cache.conf_cls[mv.to.rank as usize][mv.to.file as usize] != to_obs
+            && to_cell.prob(moved_piece) >= 0.15;
+        let origin_artifact_move = fit == cache.base_fit + 1
             && fit >= 88
-            && from_obs != CellClass::from_piece(confirmed.get(mv.from))
+            && from_obs != cache.conf_cls[mv.from.rank as usize][mv.from.file as usize]
             && (to_obs == dest_cls || dest_masked_match);
-        let clean_two_cell_move = fit >= base_fit + 2 && fit >= 85;
+        let clean_two_cell_move = fit >= cache.base_fit + 2 && fit >= 85;
         if !origin_artifact_move && !clean_two_cell_move {
             continue;
         }
-        let nll = score_position_nll_with_quota(&next, confirmed, obs, &saturated);
-        cands.push((mv, next, fit, nll));
+        cands.push((mv, fit, nll));
     }
     if cands.is_empty() {
         return None;
     }
-    cands.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.3.total_cmp(&b.3)));
-    let best = &cands[0];
-    if let Some(second) = cands.iter().skip(1).find(|c| c.1 != best.1) {
-        if best.2 == base_fit + 1 && second.2 >= best.2 {
+    cands.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.total_cmp(&b.2)));
+    let best = cands[0];
+    let mut best_pos = confirmed.clone();
+    best_pos.apply(best.0).ok()?;
+
+    for &(mv, fit, nll) in cands.iter().skip(1) {
+        let mut p = confirmed.clone();
+        if p.apply(mv).is_err() || p == best_pos {
+            continue;
+        }
+        if best.1 == cache.base_fit + 1 && fit >= best.1 {
             return None;
         }
-        if second.2 == best.2 && (second.3 - best.3) < 0.45 {
+        if fit == best.1 && (nll - best.2) < 0.45 {
             return None;
         }
+        break;
     }
-    Some((best.0, best.1.clone(), best.2))
+    Some((best.0, best_pos, best.1))
 }
 
 /// Targeted verification for `expected_mv` and immediate opponent reply during `Verifying`.
-///
-/// Unlike generic `decode_observation`'s Top-12 pruned 2-ply search, this enumerates every
-/// legal reply from `expected_pos` (~30-45 moves) and accepts same-camp occupied destination
-/// confidence when one of the touched squares has glow/shift noise.
 pub fn verify_expected_or_instant_reply(
     confirmed: &Position,
     expected_mv: Move,
@@ -440,7 +595,7 @@ pub fn verify_expected_or_instant_reply(
     let is_vacated = |cell: &CellDist| {
         cell.prob(None) >= 0.65 || (cell.argmax().0 == CellClass::Empty && cell.prob(None) >= 0.50)
     };
-    let has_piece_or_camp = |cell: &CellDist, piece: xq_rules::Piece, min_piece: f32| {
+    let has_piece_or_camp = |cell: &CellDist, piece: Piece, min_piece: f32| {
         cell.prob(Some(piece)) >= min_piece || color_prob(cell, piece.color) >= 0.72
     };
 
@@ -454,6 +609,25 @@ pub fn verify_expected_or_instant_reply(
         && exp_fit > base_fit
     {
         return Some(None);
+    }
+
+    // Precompute argmax and per-cell NLL relative to `expected_pos` for O(1) reply scoring.
+    let mut exp_argmax = [[CellClass::Empty; FILES as usize]; RANKS as usize];
+    let mut exp_cls = [[CellClass::Empty; FILES as usize]; RANKS as usize];
+    let mut exp_cell_nll = [[0.0f32; FILES as usize]; RANKS as usize];
+    let mut exp_nll = 0.0f32;
+    for rank in 0..RANKS {
+        let r = rank as usize;
+        for file in 0..FILES {
+            let f = file as usize;
+            let sq = Square::new(file, rank).expect("valid");
+            let piece = expected_pos.get(sq);
+            exp_cls[r][f] = CellClass::from_piece(piece);
+            exp_argmax[r][f] = obs.cells[r][f].argmax().0;
+            let c_nll = -obs.cells[r][f].prob(piece).ln();
+            exp_cell_nll[r][f] = c_nll;
+            exp_nll += c_nll;
+        }
     }
 
     let mut best: Option<(Move, usize, f32)> = None;
@@ -470,21 +644,39 @@ pub fn verify_expected_or_instant_reply(
         if opp_mv.to != expected_mv.to && !has_piece_or_camp(to_cell, moved, 0.20) {
             continue;
         }
-        let opp_from_cell = &obs.cells[opp_mv.from.rank as usize][opp_mv.from.file as usize];
-        let opp_to_cell = &obs.cells[opp_mv.to.rank as usize][opp_mv.to.file as usize];
+        let r1 = opp_mv.from.rank as usize;
+        let f1 = opp_mv.from.file as usize;
+        let r2 = opp_mv.to.rank as usize;
+        let f2 = opp_mv.to.file as usize;
+        let opp_from_cell = &obs.cells[r1][f1];
+        let opp_to_cell = &obs.cells[r2][f2];
         if !is_vacated(opp_from_cell) || !has_piece_or_camp(opp_to_cell, opp_piece, 0.20) {
             continue;
         }
 
-        let mut after2 = expected_pos.clone();
-        if after2.apply(opp_mv).is_err() {
-            continue;
+        let opp_cls = CellClass::from_piece(Some(opp_piece));
+        let mut fit2_signed = exp_fit as isize;
+        if exp_argmax[r1][f1] == exp_cls[r1][f1] {
+            fit2_signed -= 1;
         }
-        let fit2 = count_matching_cells(&after2, obs);
+        if exp_argmax[r1][f1] == CellClass::Empty {
+            fit2_signed += 1;
+        }
+        if exp_argmax[r2][f2] == exp_cls[r2][f2] {
+            fit2_signed -= 1;
+        }
+        if exp_argmax[r2][f2] == opp_cls {
+            fit2_signed += 1;
+        }
+        let fit2 = fit2_signed.max(0) as usize;
         if fit2 < 87 || (fit2 < base_fit + 2 && !(exp_fit >= 86 && fit2 > exp_fit)) {
             continue;
         }
-        let nll2 = score_position_nll(&after2, obs);
+
+        let nll2 = exp_nll - exp_cell_nll[r1][f1] - exp_cell_nll[r2][f2]
+            - opp_from_cell.prob(None).ln()
+            - opp_to_cell.prob(Some(opp_piece)).ln();
+
         match best {
             None => best = Some((opp_mv, fit2, nll2)),
             Some((_, bf, bn)) if fit2 > bf || (fit2 == bf && nll2 < bn) => {
@@ -605,13 +797,7 @@ pub fn is_likely_start_position(obs: &Observation) -> bool {
 
 /// Board placement only (ignore STM / counters) equals the standard start array.
 pub fn is_start_board_fen(fen: &str) -> bool {
-    let start_board = Position::start()
-        .to_fen()
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    fen.split_whitespace().next() == Some(start_board.as_str())
+    fen.split_whitespace().next() == Some(START_BOARD_FEN)
 }
 
 pub fn infer_our_side(obs: &Observation) -> Color {

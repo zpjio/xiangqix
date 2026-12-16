@@ -24,7 +24,8 @@ pub fn adaptive_frame_rate(
     let fps = match state {
         SessionState::Idle | SessionState::Acquiring | SessionState::Reacquiring => 2,
         SessionState::Calibrating | SessionState::Syncing => 4,
-        SessionState::Paused | SessionState::GameOver => 1,
+        SessionState::Paused => 1,
+        SessionState::GameOver => 2,
         SessionState::Tracking => {
             if observe {
                 match phase {
@@ -41,7 +42,7 @@ pub fn adaptive_frame_rate(
             } else {
                 match phase {
                     Some(TurnPhase::Verifying) => 15,
-                    Some(TurnPhase::OpponentTurn) => 8,
+                    Some(TurnPhase::OpponentTurn) => 12,
                     Some(
                         TurnPhase::OurTurn
                         | TurnPhase::Deciding
