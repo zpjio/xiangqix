@@ -292,6 +292,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             threatArrow={workspace === 'study' && !isStudySpoilerMasked ? threatArrow : null}
             hoveredArrow={isStudySpoilerMasked ? null : hoveredArrow}
             hintArrow={hintArrow}
+            showBestMoveBadge={workspace === 'study' && !isStudySpoilerMasked}
             impactEffect={impactEffect}
             checkAttackLines={checkAttackLines}
             checkSealEffect={checkSealEffect}

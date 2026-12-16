@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { isTauriRuntime } from '../engineBridge';
-import { parseUciMove } from '../fenAdapter';
+import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import {
   defaultLinkConfig,
   linkAcceptAutoplayRisk,
@@ -31,6 +31,7 @@ import type {
   MoveRecord,
   MoveTreeState,
   MultiPVArrow,
+  MultiPVLine,
   Piece,
   WorkspaceMode,
 } from '../types/xiangqi';
@@ -438,6 +439,65 @@ export function applyLinkMoveToStudyTree(
   };
 }
 
+export interface PendingMoveQualityEntry {
+  fen: string;
+  ply: number;
+  mover: Camp;
+  beforeRedCp: number;
+  playedUci: string;
+  bestUci: string;
+}
+
+export function computeLinkPendingQuality(params: {
+  prePieces: Piece[];
+  preTurn: Camp;
+  preMainMoves: MoveRecord[];
+  postPieces: Piece[];
+  postTurn: Camp;
+  postMainMoves: MoveRecord[];
+  sessionStartTurn: Camp;
+  uci: string;
+  liveAnalysis: { fen: string; lines: MultiPVLine[] };
+}): { isBest: boolean; pendingEntry: PendingMoveQualityEntry } | null {
+  const preFen = boardFenWithHistory(
+    params.prePieces,
+    params.preTurn,
+    params.preMainMoves,
+    params.preMainMoves.length,
+    params.sessionStartTurn,
+  );
+  if (params.liveAnalysis.fen !== preFen) return null;
+
+  const top =
+    params.liveAnalysis.lines.find((l) => l.multipv === 1) ?? params.liveAnalysis.lines[0];
+  if (!top?.firstMove) return null;
+
+  const parsed = parseUciMove(params.uci);
+  if (!parsed) return null;
+
+  const playedUci = moveToUci(parsed.from, parsed.to);
+  const bestUci = moveToUci(top.firstMove.from, top.firstMove.to);
+  const postFen = boardFenWithHistory(
+    params.postPieces,
+    params.postTurn,
+    params.postMainMoves,
+    params.postMainMoves.length,
+    params.sessionStartTurn,
+  );
+
+  return {
+    isBest: playedUci === bestUci,
+    pendingEntry: {
+      fen: postFen,
+      ply: params.postMainMoves.length,
+      mover: params.preTurn,
+      beforeRedCp: Math.round(top.scoreCp * 100),
+      playedUci,
+      bestUci,
+    },
+  };
+}
+
 /**
  * Maps a Link backend `game_over` event to an optional frontend `manualTerminalOutcome`
  * (used for draw / perpetual-check / resign / timeout verdicts while leaving checkmate/stalemate to `detectTerminal`)
@@ -507,6 +567,8 @@ export interface UseLinkControllerParams {
   setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
   setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceMode>>;
   setIsAnalyzing?: React.Dispatch<React.SetStateAction<boolean>>;
+  liveAnalysisRef?: React.MutableRefObject<{ fen: string; lines: MultiPVLine[] }>;
+  pendingQualityRef?: React.MutableRefObject<PendingMoveQualityEntry[]>;
   onLinkGameOver?: (
     outcome: GameTerminalState | null,
     resultLabel: GameMetadata['result'] | null,
@@ -531,6 +593,8 @@ export function useLinkController({
   setStatusMessage,
   setWorkspace,
   setIsAnalyzing,
+  liveAnalysisRef,
+  pendingQualityRef,
   onLinkGameOver,
   onClearLinkTerminal,
 }: UseLinkControllerParams) {
@@ -576,6 +640,17 @@ export function useLinkController({
       const anchorBefore = liveTipNodeIdRef.current;
       const detachedBefore =
         tree.nodes[anchorBefore] !== undefined && tree.activeNodeId !== anchorBefore;
+      const mainNodesBefore = getMainlineNodes(tree);
+      const fallbackAnchorId =
+        mainNodesBefore.length > 0 ? mainNodesBefore[mainNodesBefore.length - 1]!.id : tree.rootId;
+      const resolvedAnchorId = tree.nodes[anchorBefore] ? anchorBefore : fallbackAnchorId;
+      const preMainMoves = getMainlineMoves(tree);
+      const anchorBoard = getBoardStateAtNode(
+        tree,
+        resolvedAnchorId,
+        sessionStartRef.current.pieces,
+        sessionStartRef.current.turn,
+      );
       const result = applyLinkMoveToStudyTree(
         tree,
         sessionStartRef.current.pieces,
@@ -594,6 +669,7 @@ export function useLinkController({
       setLiveTipNodeId(result.nextLiveTipNodeId);
 
       if (result.kind === 'reset') {
+        if (pendingQualityRef) pendingQualityRef.current = [];
         onClearLinkTerminalRef.current?.();
         sessionStartRef.current = { pieces: result.nextPieces, turn: result.nextTurn };
         rememberSessionStart(result.nextPieces, result.nextTurn);
@@ -608,16 +684,61 @@ export function useLinkController({
         return true;
       }
 
-      studyMoveTreeRef.current = result.nextTree;
+      let nextTreeToApply = result.nextTree;
+      if (
+        result.kind === 'applied' &&
+        !result.preserveBoard &&
+        ev.truncateToPly === undefined &&
+        !ev.isNewGame &&
+        ev.uci &&
+        liveAnalysisRef &&
+        pendingQualityRef
+      ) {
+        const postMainMoves = getMainlineMoves(result.nextTree);
+        const qualityRes = computeLinkPendingQuality({
+          prePieces: anchorBoard.pieces,
+          preTurn: anchorBoard.turn,
+          preMainMoves,
+          postPieces: result.nextPieces,
+          postTurn: result.nextTurn,
+          postMainMoves,
+          sessionStartTurn: sessionStartRef.current.turn,
+          uci: ev.uci,
+          liveAnalysis: liveAnalysisRef.current,
+        });
+        if (qualityRes) {
+          pendingQualityRef.current = [
+            ...pendingQualityRef.current.filter((p) => p.ply !== qualityRes.pendingEntry.ply),
+            qualityRes.pendingEntry,
+          ];
+          if (qualityRes.isBest) {
+            const tipNode = nextTreeToApply.nodes[result.nextLiveTipNodeId];
+            if (tipNode?.move) {
+              nextTreeToApply = {
+                ...nextTreeToApply,
+                nodes: {
+                  ...nextTreeToApply.nodes,
+                  [result.nextLiveTipNodeId]: {
+                    ...tipNode,
+                    move: { ...tipNode.move, quality: '妙' },
+                  },
+                },
+              };
+            }
+          }
+        }
+      }
+
+      studyMoveTreeRef.current = nextTreeToApply;
       if (result.preserveBoard) {
         // Keep the exploration/review board; only grow the live mainline in the tree.
-        applyStudyMoveTree(result.nextTree);
+        applyStudyMoveTree(nextTreeToApply);
       } else {
         boardStateRef.current = {
           pieces: result.nextPieces,
           turn: result.nextTurn,
         };
-        applyStudyMoveTree(result.nextTree, undefined, undefined);
+        applyStudyMoveTree(nextTreeToApply, undefined, undefined);
         setSelectedPieceId(null);
       }
       if (ev.orientation) {
@@ -633,6 +754,8 @@ export function useLinkController({
       setSelectedPieceId,
       setFlipped,
       setStatusMessage,
+      liveAnalysisRef,
+      pendingQualityRef,
     ],
   );
 
@@ -841,6 +964,7 @@ export function useLinkController({
     } catch (e) {
       setStatusMessage(`断开连线异常：${String(e)}`);
     }
+    if (pendingQualityRef) pendingQualityRef.current = [];
     pendingMovesRef.current = [];
     setDrainPaused(false);
     liveTipNodeIdRef.current = MOVE_TREE_ROOT_ID;
@@ -849,7 +973,7 @@ export function useLinkController({
     orientationPrefRef.current = { orientationMode: 'auto', ourSideChoice: 'auto' };
     dispatch({ type: 'session_stopped' });
     setStatusMessage('已断开连线');
-  }, [setStatusMessage, setHintArrow]);
+  }, [setStatusMessage, setHintArrow, pendingQualityRef]);
 
   const pauseSession = useCallback(async () => {
     try {

@@ -29,6 +29,7 @@ import {
   isCampInCheck,
   isSetupPiecePlacementAllowed,
 } from '../utils/xiangqiRules';
+import { computeArrowGeometry } from '../utils/boardArrowGeometry';
 import { XiangqiPiece } from './XiangqiPiece';
 
 interface BoardProps {
@@ -42,6 +43,7 @@ interface BoardProps {
   threatArrow?: MultiPVArrow | null;
   hoveredArrow?: MultiPVArrow | null;
   hintArrow?: MultiPVArrow | null;
+  showBestMoveBadge?: boolean;
   impactEffect?: ImpactEffect | null;
   redCheckPos?: Position | null;
   blackCheckPos?: Position | null;
@@ -694,8 +696,8 @@ function buildCornerBracketsPath(cx: number, cy: number, halfSize: number, arm: 
   ].join(' ');
 }
 
-/* ==================== 第 2 层：动态指示箭头层（悬停预览/主变/威胁变化时仅重绘本层） ==================== */
-const DynamicArrowLayer: React.FC<{
+/* ==================== 第 2 层：盘面底层指示层（上一步轨迹 & 交点圆环，位于棋子下方） ==================== */
+const BoardUnderlayLayer: React.FC<{
   flipped: boolean;
   lastMove: MoveRecord | null;
   lastMoveStrokes: {
@@ -703,6 +705,143 @@ const DynamicArrowLayer: React.FC<{
     lastMoveToStroke: string;
     lastMoveTrailStroke: string;
   };
+  userCircles: BoardUserCircle[];
+}> = React.memo(({ flipped, lastMove, lastMoveStrokes, userCircles }) => {
+  const toVisualCoord = (row: number, col: number) => ({
+    vRow: flipped ? 9 - row : row,
+    vCol: flipped ? 8 - col : col,
+  });
+
+  return (
+    <svg
+      viewBox="0 0 900 1000"
+      className="absolute inset-0 w-full h-full pointer-events-none"
+      aria-hidden="true"
+    >
+      {/* 上一步：起止四隅折角框 + 带箭头方向轨迹（对齐 craft，描边随雅集套系） */}
+      {lastMove &&
+        (() => {
+          const vf = toVisualCoord(lastMove.from.row, lastMove.from.col);
+          const vt = toVisualCoord(lastMove.to.row, lastMove.to.col);
+          const x1 = OFFSET_X + vf.vCol * STEP;
+          const y1 = OFFSET_Y + vf.vRow * STEP;
+          const x2 = OFFSET_X + vt.vCol * STEP;
+          const y2 = OFFSET_Y + vt.vRow * STEP;
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const dist = Math.hypot(dx, dy);
+          let trail: {
+            sx: number;
+            sy: number;
+            ex: number;
+            ey: number;
+            arrowPoints: string;
+          } | null = null;
+          if (dist > 44) {
+            const ux = dx / dist;
+            const uy = dy / dist;
+            const startTrim = 26;
+            const endTrim = 49;
+            if (dist > startTrim + endTrim + 8) {
+              const sx = x1 + ux * startTrim;
+              const sy = y1 + uy * startTrim;
+              const tipX = x2 - ux * endTrim;
+              const tipY = y2 - uy * endTrim;
+              const headLen = 13;
+              const headHalfW = 7;
+              const baseX = tipX - ux * headLen;
+              const baseY = tipY - uy * headLen;
+              const px = -uy * headHalfW;
+              const py = ux * headHalfW;
+              trail = {
+                sx,
+                sy,
+                ex: baseX,
+                ey: baseY,
+                arrowPoints: `${tipX},${tipY} ${baseX + px},${baseY + py} ${baseX - px},${baseY - py}`,
+              };
+            }
+          }
+          const fromStroke = lastMoveStrokes.lastMoveFromStroke;
+          const toStroke = lastMoveStrokes.lastMoveToStroke;
+          const trailStroke = lastMoveStrokes.lastMoveTrailStroke;
+          return (
+            <g className="pointer-events-none">
+              <circle cx={x1} cy={y1} r="20" fill={fromStroke} fillOpacity="0.09" />
+              <circle cx={x1} cy={y1} r="7" fill={fromStroke} fillOpacity="0.78" />
+              <circle
+                cx={x1}
+                cy={y1}
+                r="12"
+                fill="none"
+                stroke={fromStroke}
+                strokeWidth="1.6"
+                strokeOpacity="0.45"
+              />
+              <path
+                d={buildCornerBracketsPath(x1, y1, 29, 11)}
+                fill="none"
+                stroke={fromStroke}
+                strokeWidth="3.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity="0.86"
+              />
+              {trail && (
+                <>
+                  <line
+                    x1={trail.sx}
+                    y1={trail.sy}
+                    x2={trail.ex}
+                    y2={trail.ey}
+                    stroke={trailStroke}
+                    strokeWidth="3"
+                    strokeDasharray="8 5"
+                    strokeLinecap="round"
+                    strokeOpacity="0.76"
+                  />
+                  <polygon points={trail.arrowPoints} fill={trailStroke} fillOpacity="0.88" />
+                </>
+              )}
+              <path
+                d={buildCornerBracketsPath(x2, y2, 47, 15)}
+                fill="none"
+                stroke={toStroke}
+                strokeWidth="4.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity="0.94"
+              />
+            </g>
+          );
+        })()}
+
+      {/* 右键手绘交点标注圆环 */}
+      {userCircles.map((circle) => {
+        const vc = toVisualCoord(circle.pos.row, circle.pos.col);
+        const cx = OFFSET_X + vc.vCol * STEP;
+        const cy = OFFSET_Y + vc.vRow * STEP;
+        return (
+          <circle
+            key={circle.id}
+            cx={cx}
+            cy={cy}
+            r="43"
+            fill="none"
+            stroke={USER_ANNOTATION_HEX[circle.color]}
+            strokeWidth="4.5"
+            strokeOpacity="0.88"
+            className="pointer-events-none"
+          />
+        );
+      })}
+    </svg>
+  );
+});
+
+/* ==================== 第 3.5 层：前景指示箭头层（位于棋子之上，避免相邻棋子遮挡推荐箭头） ==================== */
+const OverlayArrowLayer: React.FC<{
+  flipped: boolean;
   checkAttackLines: CheckAttackLine[];
   multiPvArrows: MultiPVArrow[];
   secondaryPvArrow: MultiPVArrow | null;
@@ -710,13 +849,10 @@ const DynamicArrowLayer: React.FC<{
   hoveredArrow: MultiPVArrow | null;
   hintArrow: MultiPVArrow | null;
   userArrows: BoardUserArrow[];
-  userCircles: BoardUserCircle[];
   previewUserArrow: { from: Position; to: Position; color: BoardAnnotationColor } | null;
 }> = React.memo(
   ({
     flipped,
-    lastMove,
-    lastMoveStrokes,
     checkAttackLines,
     multiPvArrows,
     secondaryPvArrow,
@@ -724,7 +860,6 @@ const DynamicArrowLayer: React.FC<{
     hoveredArrow,
     hintArrow,
     userArrows,
-    userCircles,
     previewUserArrow,
   }) => {
     const toVisualCoord = (row: number, col: number) => ({
@@ -736,7 +871,6 @@ const DynamicArrowLayer: React.FC<{
       arrow: MultiPVArrow,
       key: string,
       color: string,
-      markerId: string,
       isDashed = false,
       strokeW = '12',
       labelRatio = 0.5
@@ -747,46 +881,108 @@ const DynamicArrowLayer: React.FC<{
       const y1 = OFFSET_Y + vf.vRow * STEP;
       const x2 = OFFSET_X + vt.vCol * STEP;
       const y2 = OFFSET_Y + vt.vRow * STEP;
-      const midX = x1 + (x2 - x1) * labelRatio;
-      const midY = y1 + (y2 - y1) * labelRatio;
-      const boxWidth = Math.max(76, arrow.scoreText.length * 10 + 18);
+      const numericStroke = Number.parseFloat(strokeW) || 12;
+      const geom = computeArrowGeometry(x1, y1, x2, y2, {
+        step: STEP,
+        strokeWidth: numericStroke,
+        labelRatio,
+        scoreText: arrow.scoreText,
+      });
+      if (!geom) return null;
 
       return (
         <g key={key} className="pointer-events-none">
-          <line
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={color}
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-            strokeDasharray={isDashed ? '12 8' : undefined}
-            strokeOpacity="0.88"
-            markerEnd={`url(#${markerId})`}
-          />
-          <g transform={`translate(${midX}, ${midY})`}>
-            <rect
-              x={-boxWidth / 2}
-              y="-13"
-              width={boxWidth}
-              height="26"
-              rx="6"
-              fill="#1A1412"
-              fillOpacity="0.92"
-              stroke={color}
-              strokeWidth="1.5"
-            />
-            <text
-              x="0"
-              y="5"
-              textAnchor="middle"
-              fill="#F4EFE2"
-              className="font-mono-tabular text-[13px] font-semibold"
-            >
-              {arrow.scoreText}
-            </text>
+          <g
+            opacity={isDashed ? 0.88 : 0.9}
+            filter="url(#xq-arrow-shadow)"
+          >
+            {isDashed ? (
+              <>
+                <line
+                  x1={geom.shaftX1}
+                  y1={geom.shaftY1}
+                  x2={geom.shaftX2}
+                  y2={geom.shaftY2}
+                  stroke="#14100E"
+                  strokeWidth={numericStroke + 3}
+                  strokeLinecap="round"
+                  strokeDasharray="11 7"
+                  strokeOpacity="0.52"
+                />
+                <line
+                  x1={geom.shaftX1}
+                  y1={geom.shaftY1}
+                  x2={geom.shaftX2}
+                  y2={geom.shaftY2}
+                  stroke={color}
+                  strokeWidth={strokeW}
+                  strokeLinecap="round"
+                  strokeDasharray="11 7"
+                />
+                <path
+                  d={geom.headPath}
+                  fill={color}
+                  stroke="#14100E"
+                  strokeWidth="1.6"
+                  strokeOpacity="0.55"
+                  strokeLinejoin="round"
+                  paintOrder="stroke fill"
+                />
+              </>
+            ) : (
+              <>
+                <path
+                  d={geom.unifiedPath}
+                  fill={color}
+                  stroke="#14100E"
+                  strokeWidth="1.8"
+                  strokeOpacity="0.58"
+                  strokeLinejoin="round"
+                  paintOrder="stroke fill"
+                />
+                <line
+                  x1={geom.shaftX1}
+                  y1={geom.shaftY1}
+                  x2={geom.shaftX2}
+                  y2={geom.shaftY2}
+                  stroke="#FFF8E8"
+                  strokeOpacity="0.22"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </>
+            )}
           </g>
+          {geom.label && (
+            <g
+              transform={`translate(${geom.label.x}, ${geom.label.y})`}
+              filter="url(#xq-arrow-shadow)"
+            >
+              <rect
+                x={-geom.label.boxWidth / 2}
+                y={-geom.label.boxHeight / 2}
+                width={geom.label.boxWidth}
+                height={geom.label.boxHeight}
+                rx={geom.label.boxHeight / 2}
+                fill="#171311"
+                fillOpacity="0.9"
+                stroke={color}
+                strokeWidth="1.25"
+                strokeOpacity="0.88"
+              />
+              <text
+                x="0"
+                y="0.5"
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill="#F4EFE2"
+                fontSize={geom.label.fontSize}
+                className="font-mono-tabular font-semibold"
+              >
+                {arrow.scoreText}
+              </text>
+            </g>
+          )}
         </g>
       );
     };
@@ -805,53 +1001,83 @@ const DynamicArrowLayer: React.FC<{
       const y1 = OFFSET_Y + vf.vRow * STEP;
       const x2 = OFFSET_X + vt.vCol * STEP;
       const y2 = OFFSET_Y + vt.vRow * STEP;
+      const geom = computeArrowGeometry(x1, y1, x2, y2, {
+        step: STEP,
+        strokeWidth: 9.5,
+      });
+      if (!geom) return null;
+      const hex = USER_ANNOTATION_HEX[color];
       return (
-        <line
+        <g
           key={key}
-          x1={x1}
-          y1={y1}
-          x2={x2}
-          y2={y2}
-          stroke={USER_ANNOTATION_HEX[color]}
-          strokeWidth="11"
-          strokeLinecap="round"
-          strokeOpacity={isPreview ? '0.52' : '0.84'}
-          strokeDasharray={isPreview ? '10 6' : undefined}
-          markerEnd={`url(#user-arrow-${color})`}
+          opacity={isPreview ? 0.62 : 0.88}
+          filter={isPreview ? undefined : 'url(#xq-arrow-shadow)'}
           className="pointer-events-none"
-        />
+        >
+          {isPreview ? (
+            <>
+              <line
+                x1={geom.shaftX1}
+                y1={geom.shaftY1}
+                x2={geom.shaftX2}
+                y2={geom.shaftY2}
+                stroke="#14100E"
+                strokeWidth="12.5"
+                strokeLinecap="round"
+                strokeDasharray="10 6"
+                strokeOpacity="0.4"
+              />
+              <line
+                x1={geom.shaftX1}
+                y1={geom.shaftY1}
+                x2={geom.shaftX2}
+                y2={geom.shaftY2}
+                stroke={hex}
+                strokeWidth="9.5"
+                strokeLinecap="round"
+                strokeDasharray="10 6"
+              />
+              <path
+                d={geom.headPath}
+                fill={hex}
+                stroke="#14100E"
+                strokeWidth="1.6"
+                strokeOpacity="0.45"
+                strokeLinejoin="round"
+                paintOrder="stroke fill"
+              />
+            </>
+          ) : (
+            <path
+              d={geom.unifiedPath}
+              fill={hex}
+              stroke="#14100E"
+              strokeWidth="1.8"
+              strokeOpacity="0.54"
+              strokeLinejoin="round"
+              paintOrder="stroke fill"
+            />
+          )}
+        </g>
       );
     };
 
     return (
       <svg
         viewBox="0 0 900 1000"
-        className="absolute inset-0 w-full h-full pointer-events-none"
+        className="absolute inset-0 w-full h-full pointer-events-none z-[35]"
         aria-hidden="true"
       >
         <defs>
-          <marker
-            id="arrow-primary"
-            viewBox="0 0 10 10"
-            refX="7"
-            refY="5"
-            markerWidth="5.5"
-            markerHeight="5.5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--xq-accent-jade)" fillOpacity="0.92" />
-          </marker>
-          <marker
-            id="arrow-secondary"
-            viewBox="0 0 10 10"
-            refX="7"
-            refY="5"
-            markerWidth="5"
-            markerHeight="5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#B87D1E" fillOpacity="0.82" />
-          </marker>
+          <filter id="xq-arrow-shadow" x="-20%" y="-20%" width="140%" height="140%">
+            <feDropShadow
+              dx="0"
+              dy="2.5"
+              stdDeviation="2.2"
+              floodColor="#120E0B"
+              floodOpacity="0.42"
+            />
+          </filter>
           <marker
             id="arrow-threat"
             viewBox="0 0 10 10"
@@ -863,42 +1089,6 @@ const DynamicArrowLayer: React.FC<{
           >
             <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#C93A2E" fillOpacity="0.92" />
           </marker>
-          <marker
-            id="arrow-ghost"
-            viewBox="0 0 10 10"
-            refX="7"
-            refY="5"
-            markerWidth="5.5"
-            markerHeight="5.5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#CFA952" fillOpacity="0.92" />
-          </marker>
-          <marker
-            id="arrow-compare-secondary"
-            viewBox="0 0 10 10"
-            refX="7"
-            refY="5"
-            markerWidth="5.5"
-            markerHeight="5.5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--xq-accent-azure)" fillOpacity="0.92" />
-          </marker>
-          {(['gold', 'jade', 'crimson', 'azure'] as BoardAnnotationColor[]).map((c) => (
-            <marker
-              key={c}
-              id={`user-arrow-${c}`}
-              viewBox="0 0 10 10"
-              refX="6.5"
-              refY="5"
-              markerWidth="4.6"
-              markerHeight="4.6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1.2 L 8.8 5 L 0 8.8 z" fill={USER_ANNOTATION_HEX[c]} fillOpacity="0.92" />
-            </marker>
-          ))}
         </defs>
 
         {/* 照将（将军）攻击线脉动：从照将子连向受将帅/将 */}
@@ -947,113 +1137,14 @@ const DynamicArrowLayer: React.FC<{
           );
         })}
 
-        {/* 上一步：起止四隅折角框 + 带箭头方向轨迹（对齐 craft，描边随雅集套系） */}
-        {lastMove &&
-          (() => {
-            const vf = toVisualCoord(lastMove.from.row, lastMove.from.col);
-            const vt = toVisualCoord(lastMove.to.row, lastMove.to.col);
-            const x1 = OFFSET_X + vf.vCol * STEP;
-            const y1 = OFFSET_Y + vf.vRow * STEP;
-            const x2 = OFFSET_X + vt.vCol * STEP;
-            const y2 = OFFSET_Y + vt.vRow * STEP;
-            const dx = x2 - x1;
-            const dy = y2 - y1;
-            const dist = Math.hypot(dx, dy);
-            let trail: {
-              sx: number;
-              sy: number;
-              ex: number;
-              ey: number;
-              arrowPoints: string;
-            } | null = null;
-            if (dist > 44) {
-              const ux = dx / dist;
-              const uy = dy / dist;
-              const startTrim = 26;
-              const endTrim = 49;
-              if (dist > startTrim + endTrim + 8) {
-                const sx = x1 + ux * startTrim;
-                const sy = y1 + uy * startTrim;
-                const tipX = x2 - ux * endTrim;
-                const tipY = y2 - uy * endTrim;
-                const headLen = 13;
-                const headHalfW = 7;
-                const baseX = tipX - ux * headLen;
-                const baseY = tipY - uy * headLen;
-                const px = -uy * headHalfW;
-                const py = ux * headHalfW;
-                trail = {
-                  sx,
-                  sy,
-                  ex: baseX,
-                  ey: baseY,
-                  arrowPoints: `${tipX},${tipY} ${baseX + px},${baseY + py} ${baseX - px},${baseY - py}`,
-                };
-              }
-            }
-            const fromStroke = lastMoveStrokes.lastMoveFromStroke;
-            const toStroke = lastMoveStrokes.lastMoveToStroke;
-            const trailStroke = lastMoveStrokes.lastMoveTrailStroke;
-            return (
-              <g className="pointer-events-none">
-                <circle cx={x1} cy={y1} r="20" fill={fromStroke} fillOpacity="0.09" />
-                <circle cx={x1} cy={y1} r="7" fill={fromStroke} fillOpacity="0.78" />
-                <circle
-                  cx={x1}
-                  cy={y1}
-                  r="12"
-                  fill="none"
-                  stroke={fromStroke}
-                  strokeWidth="1.6"
-                  strokeOpacity="0.45"
-                />
-                <path
-                  d={buildCornerBracketsPath(x1, y1, 29, 11)}
-                  fill="none"
-                  stroke={fromStroke}
-                  strokeWidth="3.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeOpacity="0.86"
-                />
-                {trail && (
-                  <>
-                    <line
-                      x1={trail.sx}
-                      y1={trail.sy}
-                      x2={trail.ex}
-                      y2={trail.ey}
-                      stroke={trailStroke}
-                      strokeWidth="3"
-                      strokeDasharray="8 5"
-                      strokeLinecap="round"
-                      strokeOpacity="0.76"
-                    />
-                    <polygon points={trail.arrowPoints} fill={trailStroke} fillOpacity="0.88" />
-                  </>
-                )}
-                <path
-                  d={buildCornerBracketsPath(x2, y2, 47, 15)}
-                  fill="none"
-                  stroke={toStroke}
-                  strokeWidth="4.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeOpacity="0.94"
-                />
-              </g>
-            );
-          })()}
-
         {/* MultiPV 引擎主变/次变箭头层 */}
         {multiPvArrows.map((arrow) =>
           renderSvgArrow(
             arrow,
             `pv-arrow-${arrow.rank}`,
             arrow.rank === 1 ? 'var(--xq-accent-jade)' : '#B87D1E',
-            arrow.rank === 1 ? 'arrow-primary' : 'arrow-secondary',
             arrow.rank !== 1,
-            arrow.isConsensus ? '14' : arrow.rank === 1 ? '13' : '7.5',
+            arrow.isConsensus ? '11.5' : arrow.rank === 1 ? '10.5' : '7',
             arrow.rank === 1 ? 0.46 : arrow.rank === 2 ? 0.64 : 0.34
           )
         )}
@@ -1064,43 +1155,22 @@ const DynamicArrowLayer: React.FC<{
             secondaryPvArrow,
             'secondary-engine-arrow',
             'var(--xq-accent-azure)',
-            'arrow-compare-secondary',
             false,
-            '11.5',
+            '9.5',
             0.64
           )}
 
         {/* 对手威胁雷达箭头 */}
         {threatArrow &&
-          renderSvgArrow(threatArrow, 'threat-arrow', '#C93A2E', 'arrow-threat', true, '10')}
+          renderSvgArrow(threatArrow, 'threat-arrow', '#C93A2E', true, '8.5')}
 
         {/* 锦囊提示箭头 */}
         {hintArrow &&
-          renderSvgArrow(hintArrow, 'hint-arrow', '#CFA952', 'arrow-ghost', false, '14')}
+          renderSvgArrow(hintArrow, 'hint-arrow', '#CFA952', false, '11')}
 
         {/* 悬停幽灵预览箭头 */}
         {hoveredArrow &&
-          renderSvgArrow(hoveredArrow, 'hovered-arrow', '#CFA952', 'arrow-ghost', false, '14')}
-
-        {/* 右键手绘交点标注圆环 */}
-        {userCircles.map((circle) => {
-          const vc = toVisualCoord(circle.pos.row, circle.pos.col);
-          const cx = OFFSET_X + vc.vCol * STEP;
-          const cy = OFFSET_Y + vc.vRow * STEP;
-          return (
-            <circle
-              key={circle.id}
-              cx={cx}
-              cy={cy}
-              r="43"
-              fill="none"
-              stroke={USER_ANNOTATION_HEX[circle.color]}
-              strokeWidth="4.5"
-              strokeOpacity="0.88"
-              className="pointer-events-none"
-            />
-          );
-        })}
+          renderSvgArrow(hoveredArrow, 'hovered-arrow', '#CFA952', false, '11')}
 
         {/* 右键手绘战术箭头与拖动预览 */}
         {userArrows.map((ua) => renderUserArrow(ua.from, ua.to, ua.color, ua.id, false))}
@@ -1132,6 +1202,7 @@ const IntersectionCell: React.FC<{
   glideOffset?: { dxPct: number; dyPct: number };
   glideSettling?: boolean;
   isLastMoveDest: boolean;
+  isBestMoveDest?: boolean;
   impactCamp: Camp | null;
   impactIsCapture: boolean;
   impactId: number | null;
@@ -1159,6 +1230,7 @@ const IntersectionCell: React.FC<{
     glideOffset,
     glideSettling = false,
     isLastMoveDest,
+    isBestMoveDest = false,
     impactCamp,
     impactIsCapture,
     impactId,
@@ -1259,6 +1331,55 @@ const IntersectionCell: React.FC<{
                 onSelectIntersection={onSelectIntersection}
               />
 
+              {isBestMoveDest && (
+                <span
+                  aria-label="引擎最佳着法（妙）"
+                  title="引擎最佳着法（妙）"
+                  className="absolute -top-[5%] -right-[5%] z-[35] pointer-events-none w-[38%] h-[38%] min-w-[18px] min-h-[18px] max-w-[24px] max-h-[24px] flex items-center justify-center drop-shadow-[0_2px_4px_rgba(12,8,5,0.58)]"
+                >
+                  <svg viewBox="0 0 100 100" className="w-full h-full" aria-hidden="true">
+                    <defs>
+                      <radialGradient id="xq-best-star-jade" cx="35%" cy="30%" r="70%">
+                        <stop offset="0%" stopColor="#3CB98C" />
+                        <stop offset="55%" stopColor="#2B9B74" />
+                        <stop offset="100%" stopColor="#1C6F52" />
+                      </radialGradient>
+                    </defs>
+                    <circle cx="50" cy="50" r="48" fill="#16110D" fillOpacity="0.55" />
+                    <circle cx="50" cy="50" r="45.5" fill="#EDE0C2" />
+                    <circle cx="50" cy="50" r="39.5" fill="url(#xq-best-star-jade)" />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="35"
+                      fill="none"
+                      stroke="#FAF4E4"
+                      strokeOpacity="0.32"
+                      strokeWidth="1.6"
+                    />
+                    <g transform="translate(0, 1.5)">
+                      <polygon
+                        transform="translate(0, 2)"
+                        points="50,24 57.6,39.5 74.8,41.9 62.4,54.1 65.3,71.2 50,63.1 34.7,71.2 37.6,54.1 25.2,41.9 42.4,39.5"
+                        fill="#124734"
+                        fillOpacity="0.55"
+                        stroke="#124734"
+                        strokeOpacity="0.4"
+                        strokeWidth="2.4"
+                        strokeLinejoin="round"
+                      />
+                      <polygon
+                        points="50,24 57.6,39.5 74.8,41.9 62.4,54.1 65.3,71.2 50,63.1 34.7,71.2 37.6,54.1 25.2,41.9 42.4,39.5"
+                        fill="#FAF4E4"
+                        stroke="#FAF4E4"
+                        strokeWidth="2.2"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  </svg>
+                </span>
+              )}
+
               {isLegalTarget && (
                 <button
                   type="button"
@@ -1289,6 +1410,7 @@ export const Board: React.FC<BoardProps> = React.memo(
     threatArrow = null,
     hoveredArrow = null,
     hintArrow = null,
+    showBestMoveBadge = false,
     impactEffect = null,
     redCheckPos: propRedCheckPos,
     blackCheckPos: propBlackCheckPos,
@@ -1865,19 +1987,11 @@ export const Board: React.FC<BoardProps> = React.memo(
                 showCoordinates={showCoordinates}
               />
 
-              <DynamicArrowLayer
+              <BoardUnderlayLayer
                 flipped={flipped}
                 lastMove={lastMove}
                 lastMoveStrokes={getXiangqiTheme(boardTheme).board}
-                checkAttackLines={checkAttackLines}
-                multiPvArrows={multiPvArrows}
-                secondaryPvArrow={secondaryPvArrow}
-                threatArrow={threatArrow}
-                hoveredArrow={hoveredArrow}
-                hintArrow={hintArrow}
-                userArrows={userArrows}
                 userCircles={userCircles}
-                previewUserArrow={previewUserArrow}
               />
 
               {/* 60 回合自然限着 / 三次重复 / 死和 / 单方长将违例 提示卡 */}
@@ -2089,6 +2203,9 @@ export const Board: React.FC<BoardProps> = React.memo(
                       canDragPieces && piece !== null && piece.camp === turn;
                     const isLastMoveDest =
                       lastMove?.to.row === row && lastMove?.to.col === col;
+                    const isBestMoveDest = Boolean(
+                      showBestMoveBadge && isLastMoveDest && lastMove?.quality === '妙'
+                    );
                     const isImpactHere =
                       impactEffect !== null &&
                       impactEffect.row === row &&
@@ -2135,6 +2252,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                         glideOffset={piece ? glideOffsets[piece.id] : undefined}
                         glideSettling={glideSettling}
                         isLastMoveDest={isLastMoveDest}
+                        isBestMoveDest={isBestMoveDest}
                         impactCamp={isImpactHere ? impactEffect.camp : null}
                         impactIsCapture={isImpactHere ? impactEffect.isCapture : false}
                         impactId={isImpactHere ? impactEffect.id : null}
@@ -2154,6 +2272,18 @@ export const Board: React.FC<BoardProps> = React.memo(
                   })
                 )}
               </div>
+
+              <OverlayArrowLayer
+                flipped={flipped}
+                checkAttackLines={checkAttackLines}
+                multiPvArrows={multiPvArrows}
+                secondaryPvArrow={secondaryPvArrow}
+                threatArrow={threatArrow}
+                hoveredArrow={hoveredArrow}
+                hintArrow={hintArrow}
+                userArrows={userArrows}
+                previewUserArrow={previewUserArrow}
+              />
 
               {/* 第四层：拖拽中的悬浮实体棋子（跟随指针零延迟） */}
               {dragVisual && (

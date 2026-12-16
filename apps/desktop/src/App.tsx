@@ -508,6 +508,8 @@ export default function App() {
     setStatusMessage,
     setWorkspace,
     setIsAnalyzing: eng.setIsAnalyzing,
+    liveAnalysisRef: eng.liveAnalysisRef,
+    pendingQualityRef: eng.pendingQualityRef,
     onLinkGameOver: (outcome, resultLabel) => {
       if (workspaceRef.current !== 'study') return;
       if (outcome) {

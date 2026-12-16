@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyLinkMoveToStudyTree,
+  computeLinkPendingQuality,
   initialLinkUiState,
   isLinkRecognitionReady,
   linkReducer,
@@ -33,7 +34,8 @@ import {
   parseFenToPieces,
   resolveAutoPlayRuleOutcome,
 } from './utils/xiangqiRules';
-import type { MoveRecord } from './types/xiangqi';
+import { boardFenWithHistory, parseUciMove } from './fenAdapter';
+import type { MoveRecord, MultiPVLine } from './types/xiangqi';
 
 describe('linkReducer', () => {
   it('defaults to observe mode and non-active autoplay', () => {
@@ -840,5 +842,151 @@ describe('link modal close and post-login return helpers', () => {
       },
     });
     expect(resumed.lastWarning).toBeNull();
+  });
+});
+
+describe('computeLinkPendingQuality', () => {
+  it('marks best move immediately and queues post-FEN entry when live analysis matches pre-FEN', () => {
+    const startParsed = parseFenToPieces(INITIAL_FEN)!;
+    const preFen = boardFenWithHistory(startParsed.pieces, 'red', [], 0, 'red');
+    const parsedUci = parseUciMove('h2e2')!; // 炮二平五
+    const moving = getPieceAt(startParsed.pieces, parsedUci.from.row, parsedUci.from.col)!;
+    const postPieces = startParsed.pieces.map((p) =>
+      p.id === moving.id ? { ...p, row: parsedUci.to.row, col: parsedUci.to.col } : p,
+    );
+    const postRecord: MoveRecord = {
+      ply: 1,
+      piece: { ...moving },
+      from: parsedUci.from,
+      to: parsedUci.to,
+      notation: formatChineseMoveNotation(moving, parsedUci.from, parsedUci.to, startParsed.pieces),
+      inCheck: false,
+      piecesSnapshot: postPieces,
+    };
+    const topLine: MultiPVLine = {
+      multipv: 1,
+      depth: 12,
+      selDepth: 16,
+      scoreCp: 0.35,
+      nps: 500,
+      hashfull: 0,
+      pvMoves: ['炮二平五'],
+      firstMove: { from: parsedUci.from, to: parsedUci.to, notation: '炮二平五' },
+      summaryText: '双方均势',
+    };
+
+    const res = computeLinkPendingQuality({
+      prePieces: startParsed.pieces,
+      preTurn: 'red',
+      preMainMoves: [],
+      postPieces,
+      postTurn: 'black',
+      postMainMoves: [postRecord],
+      sessionStartTurn: 'red',
+      uci: 'h2e2',
+      liveAnalysis: { fen: preFen, lines: [topLine] },
+    });
+
+    expect(res).not.toBeNull();
+    expect(res!.isBest).toBe(true);
+    expect(res!.pendingEntry).toEqual({
+      fen: boardFenWithHistory(postPieces, 'black', [postRecord], 1, 'red'),
+      ply: 1,
+      mover: 'red',
+      beforeRedCp: 35,
+      playedUci: 'h2e2',
+      bestUci: 'h2e2',
+    });
+  });
+
+  it('queues non-best move with isBest=false for subsequent quality classification', () => {
+    const startParsed = parseFenToPieces(INITIAL_FEN)!;
+    const preFen = boardFenWithHistory(startParsed.pieces, 'red', [], 0, 'red');
+    const bestParsed = parseUciMove('h2e2')!;
+    const playedParsed = parseUciMove('b0c2')!; // 马八进七
+    const moving = getPieceAt(startParsed.pieces, playedParsed.from.row, playedParsed.from.col)!;
+    const postPieces = startParsed.pieces.map((p) =>
+      p.id === moving.id ? { ...p, row: playedParsed.to.row, col: playedParsed.to.col } : p,
+    );
+    const postRecord: MoveRecord = {
+      ply: 1,
+      piece: { ...moving },
+      from: playedParsed.from,
+      to: playedParsed.to,
+      notation: formatChineseMoveNotation(moving, playedParsed.from, playedParsed.to, startParsed.pieces),
+      inCheck: false,
+      piecesSnapshot: postPieces,
+    };
+    const topLine: MultiPVLine = {
+      multipv: 1,
+      depth: 12,
+      selDepth: 16,
+      scoreCp: 0.4,
+      nps: 500,
+      hashfull: 0,
+      pvMoves: ['炮二平五'],
+      firstMove: { from: bestParsed.from, to: bestParsed.to, notation: '炮二平五' },
+      summaryText: '双方均势',
+    };
+
+    const res = computeLinkPendingQuality({
+      prePieces: startParsed.pieces,
+      preTurn: 'red',
+      preMainMoves: [],
+      postPieces,
+      postTurn: 'black',
+      postMainMoves: [postRecord],
+      sessionStartTurn: 'red',
+      uci: 'b0c2',
+      liveAnalysis: { fen: preFen, lines: [topLine] },
+    });
+
+    expect(res).not.toBeNull();
+    expect(res!.isBest).toBe(false);
+    expect(res!.pendingEntry.playedUci).toBe('b0c2');
+    expect(res!.pendingEntry.bestUci).toBe('h2e2');
+  });
+
+  it('returns null when live analysis FEN does not match pre-move FEN', () => {
+    const startParsed = parseFenToPieces(INITIAL_FEN)!;
+    const parsedUci = parseUciMove('h2e2')!;
+    const moving = getPieceAt(startParsed.pieces, parsedUci.from.row, parsedUci.from.col)!;
+    const postPieces = startParsed.pieces.map((p) =>
+      p.id === moving.id ? { ...p, row: parsedUci.to.row, col: parsedUci.to.col } : p,
+    );
+    const postRecord: MoveRecord = {
+      ply: 1,
+      piece: { ...moving },
+      from: parsedUci.from,
+      to: parsedUci.to,
+      notation: '炮二平五',
+      inCheck: false,
+      piecesSnapshot: postPieces,
+    };
+    const topLine: MultiPVLine = {
+      multipv: 1,
+      depth: 12,
+      selDepth: 16,
+      scoreCp: 0.35,
+      nps: 500,
+      hashfull: 0,
+      pvMoves: ['炮二平五'],
+      firstMove: { from: parsedUci.from, to: parsedUci.to, notation: '炮二平五' },
+      summaryText: '双方均势',
+    };
+
+    const res = computeLinkPendingQuality({
+      prePieces: startParsed.pieces,
+      preTurn: 'red',
+      preMainMoves: [],
+      postPieces,
+      postTurn: 'black',
+      postMainMoves: [postRecord],
+      sessionStartTurn: 'red',
+      uci: 'h2e2',
+      liveAnalysis: { fen: 'stale-fen', lines: [topLine] },
+    });
+
+    expect(res).toBeNull();
   });
 });
