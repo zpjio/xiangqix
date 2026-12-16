@@ -284,10 +284,136 @@ impl WindowEnumerator for MacEnumerator {
     }
 }
 
+#[cfg_attr(not(xq_has_sck), allow(dead_code))]
+enum SckGrab {
+    Frame(RgbaFrame),
+    NotReady,
+    Stopped,
+}
+
+#[cfg(xq_has_sck)]
+extern "C" {
+    fn xq_sck_window_open(window_id: u32) -> *mut c_void;
+    fn xq_sck_window_grab(
+        handle: *mut c_void,
+        out_rgba: *mut *mut u8,
+        out_w: *mut u32,
+        out_h: *mut u32,
+    ) -> i32;
+    fn xq_sck_window_close(handle: *mut c_void);
+    fn xq_sck_display_open(display_id: u32) -> *mut c_void;
+    fn xq_sck_display_grab(
+        handle: *mut c_void,
+        out_rgba: *mut *mut u8,
+        out_w: *mut u32,
+        out_h: *mut u32,
+    ) -> i32;
+    fn xq_sck_display_close(handle: *mut c_void);
+    fn xq_sck_free_buffer(ptr: *mut u8);
+}
+
+struct SckStream {
+    #[cfg(xq_has_sck)]
+    handle: *mut c_void,
+    #[cfg(xq_has_sck)]
+    is_window: bool,
+}
+
+// SAFETY: XQSckStreamHolder protects all mutable state with os_unfair_lock
+// and delivers callbacks on its own serial dispatch queue.
+unsafe impl Send for SckStream {}
+
+impl SckStream {
+    #[cfg(xq_has_sck)]
+    fn open_window(window_id: u32) -> Option<Self> {
+        let handle = unsafe { xq_sck_window_open(window_id) };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self {
+                handle,
+                is_window: true,
+            })
+        }
+    }
+
+    #[cfg(not(xq_has_sck))]
+    fn open_window(_window_id: u32) -> Option<Self> {
+        None
+    }
+
+    #[cfg(xq_has_sck)]
+    fn open_display(display_id: u32) -> Option<Self> {
+        let handle = unsafe { xq_sck_display_open(display_id) };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self {
+                handle,
+                is_window: false,
+            })
+        }
+    }
+
+    #[cfg(not(xq_has_sck))]
+    fn open_display(_display_id: u32) -> Option<Self> {
+        None
+    }
+
+    #[cfg(xq_has_sck)]
+    fn grab(&mut self) -> SckGrab {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut w: u32 = 0;
+        let mut h: u32 = 0;
+        let rc = unsafe {
+            if self.is_window {
+                xq_sck_window_grab(self.handle, &mut ptr, &mut w, &mut h)
+            } else {
+                xq_sck_display_grab(self.handle, &mut ptr, &mut w, &mut h)
+            }
+        };
+        if rc == 1 && !ptr.is_null() && w > 0 && h > 0 {
+            let len = (w as usize) * (h as usize) * 4;
+            let data = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
+            unsafe { xq_sck_free_buffer(ptr) };
+            match RgbaFrame::new(w, h, data) {
+                Ok(frame) => SckGrab::Frame(frame),
+                Err(_) => SckGrab::Stopped,
+            }
+        } else if rc == 0 {
+            SckGrab::NotReady
+        } else {
+            SckGrab::Stopped
+        }
+    }
+
+    #[cfg(not(xq_has_sck))]
+    fn grab(&mut self) -> SckGrab {
+        SckGrab::Stopped
+    }
+}
+
+#[cfg(xq_has_sck)]
+impl Drop for SckStream {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                if self.is_window {
+                    xq_sck_window_close(self.handle);
+                } else {
+                    xq_sck_display_close(self.handle);
+                }
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
 pub struct MacWindowSource {
     window_id: u64,
     last_info: SourceInfo,
     last_bounds: ScreenRect,
+    sck: Option<SckStream>,
 }
 
 impl MacWindowSource {
@@ -307,6 +433,12 @@ impl MacWindowSource {
             .map(|w| w.title.clone())
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
         let bounds = meta.as_ref().map(|m| m.bounds).unwrap_or_default();
+        let sck = SckStream::open_window(window_id as u32);
+        let backend = if sck.is_some() {
+            "screencapturekit"
+        } else {
+            "coregraphics"
+        };
         Ok(Self {
             window_id,
             last_bounds: bounds,
@@ -317,8 +449,9 @@ impl MacWindowSource {
                 width: bounds.width.max(0.0) as u32,
                 height: bounds.height.max(0.0) as u32,
                 dpi_scale: 1.0,
-                backend: "coregraphics".to_string(),
+                backend: backend.to_string(),
             },
+            sck,
         })
     }
 }
@@ -357,7 +490,24 @@ impl FrameSource for MacWindowSource {
             )));
         }
 
-        let mut frame = capture_window_cgimage(self.window_id)?;
+        let mut sck_frame: Option<RgbaFrame> = None;
+        if let Some(sck) = self.sck.as_mut() {
+            match sck.grab() {
+                SckGrab::Frame(f) if !frame_looks_blank(&f) => {
+                    self.last_info.backend = "screencapturekit".to_string();
+                    sck_frame = Some(f);
+                }
+                SckGrab::Frame(_) | SckGrab::NotReady => {}
+                SckGrab::Stopped => {
+                    self.sck = None;
+                    self.last_info.backend = "coregraphics".to_string();
+                }
+            }
+        }
+        let mut frame = match sck_frame {
+            Some(f) => f,
+            None => capture_window_cgimage(self.window_id)?,
+        };
         if frame_looks_blank(&frame) {
             // CGWindowListCreateImage often returns black for occluded windows when
             // TCC is incomplete; screencapture -l can still succeed after permission.
@@ -403,6 +553,7 @@ impl FrameSource for MacWindowSource {
 pub struct MacMonitorSource {
     display_id: u32,
     last_info: SourceInfo,
+    sck: Option<SckStream>,
 }
 
 impl MacMonitorSource {
@@ -426,6 +577,12 @@ impl MacMonitorSource {
         } else {
             1.0
         };
+        let sck = SckStream::open_display(display_id);
+        let backend = if sck.is_some() {
+            "screencapturekit"
+        } else {
+            "coregraphics"
+        };
         Ok(Self {
             display_id,
             last_info: SourceInfo {
@@ -435,8 +592,9 @@ impl MacMonitorSource {
                 width: px_w,
                 height: px_h,
                 dpi_scale: scale,
-                backend: "coregraphics".to_string(),
+                backend: backend.to_string(),
             },
+            sck,
         })
     }
 }
@@ -452,11 +610,30 @@ impl FrameSource for MacMonitorSource {
                 "缺少 macOS 屏幕录制权限".into(),
             ));
         }
-        let img = unsafe { CfGuard(CGDisplayCreateImage(self.display_id)) };
-        if img.0.is_null() {
-            return Err(CaptureError::SourceUnavailable("无法截取显示器图像".into()));
+        let mut sck_frame: Option<RgbaFrame> = None;
+        if let Some(sck) = self.sck.as_mut() {
+            match sck.grab() {
+                SckGrab::Frame(f) if !frame_looks_blank(&f) => {
+                    self.last_info.backend = "screencapturekit".to_string();
+                    sck_frame = Some(f);
+                }
+                SckGrab::Frame(_) | SckGrab::NotReady => {}
+                SckGrab::Stopped => {
+                    self.sck = None;
+                    self.last_info.backend = "coregraphics".to_string();
+                }
+            }
         }
-        let frame = cg_image_to_rgba(img.0)?;
+        let frame = match sck_frame {
+            Some(f) => f,
+            None => {
+                let img = unsafe { CfGuard(CGDisplayCreateImage(self.display_id)) };
+                if img.0.is_null() {
+                    return Err(CaptureError::SourceUnavailable("无法截取显示器图像".into()));
+                }
+                cg_image_to_rgba(img.0)?
+            }
+        };
         let bounds = unsafe { CGDisplayBounds(self.display_id) };
         let scale = if bounds.size.width > 1.0 {
             frame.width as f64 / bounds.size.width
