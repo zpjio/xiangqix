@@ -18,7 +18,7 @@ pub const DEFAULT_MANIFEST_FALLBACK: &str =
 /// Official XiangqiX release signing public key (Ed25519, hex-encoded 32 bytes).
 /// Private key is kept offline on release signing infrastructure; never in repo.
 pub const XIANGQIX_MODEL_PUBKEY_HEX: &str =
-    "7d5a8b34e2a9c4016b17f84e392d1c90a45e6281c73f0d92e54b18a6c0f3e712";
+    "3d49e9fb43ca32b9351af544bae5b0931f5d1bbd67eec0724344ccba76219899";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
