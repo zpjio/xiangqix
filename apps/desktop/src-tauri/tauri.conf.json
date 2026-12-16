@@ -51,7 +51,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYyRDk0MDA2RUEzRjIyNkUKUldSdUlqL3FCa0RaOG82T2VjSE1hbVk5ZmQxd0hOTFJUUDNMR2Q1ZDhBQVpIWEkyakFaMDFlVVcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFMzZFNkQxRkFGQzE1NzEKUldSeEZmejYwZVkyemxhQ0Fpc0F5cHJVVDVWc0xWTFZsVHlSekdnMmtRcXVFS2tNQkwwN09KYW0K",
       "endpoints": [
         "https://xiangqix.com/latest.json",
         "https://github.com/zpjio/xiangqix/releases/latest/download/latest.json"
