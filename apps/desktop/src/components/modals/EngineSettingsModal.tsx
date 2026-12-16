@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -10,11 +10,22 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  Lock,
+  PackageCheck,
   RefreshCw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  activateAssetPack,
+  installAssetPack,
+  listAssetCatalog,
+  onAssetInstallProgress,
+  uninstallAssetPack,
+  type AssetCatalogListDto,
+  type AssetInstallProgress,
+} from '../../assetBridge';
 import type { UpdateCheckResult, UpdateDownloadProgress } from '../../appBridge';
 import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
 import { WEBSITE_LABEL } from '../../productLinks';
@@ -129,8 +140,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   engineLabel = '象棋X 引擎',
   engineFullName = '',
   engineIsBuiltin = false,
-  builtinBookName = null,
-  builtinTbReady = false,
+  builtinBookName: _builtinBookName = null,
+  builtinTbReady: _builtinTbReady = false,
   installProgressMessage,
   threads = '',
   hashMb = '',
@@ -196,6 +207,118 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeCloudBookEndpoint,
 }) => {
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
+  const [assetCatalog, setAssetCatalog] = useState<AssetCatalogListDto | null>(null);
+  const [assetLoading, setAssetLoading] = useState(false);
+  const [assetBusyId, setAssetBusyId] = useState<string | null>(null);
+  const [assetProgress, setAssetProgress] = useState<AssetInstallProgress | null>(null);
+  const [assetMessage, setAssetMessage] = useState<string | null>(null);
+  const [assetGuideDismissed, setAssetGuideDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('xiangqix.onboarding.assets.v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const dismissAssetGuide = useCallback(() => {
+    setAssetGuideDismissed(true);
+    try {
+      window.localStorage.setItem('xiangqix.onboarding.assets.v1', '1');
+    } catch {
+      /* ignore storage failure */
+    }
+  }, []);
+
+  const refreshAssetCatalog = useCallback(async (clearMessage = true, manual = false) => {
+    setAssetLoading(true);
+    try {
+      const list = await listAssetCatalog();
+      setAssetCatalog(list);
+      if (manual) {
+        const hasRemoteExtras = list.items.some((i) => !i.bundled);
+        setAssetMessage(
+          list.remoteNotice ||
+            (hasRemoteExtras ? null : '当前已是最新内置资源，暂无需额外下载。'),
+        );
+      } else if (clearMessage) {
+        setAssetMessage(null);
+      }
+    } catch (err) {
+      setAssetMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAssetLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAssetCatalog();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onAssetInstallProgress((p) => {
+      if (!disposed) {
+        setAssetProgress(p);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refreshAssetCatalog]);
+
+  const handleInstallAsset = async (assetId: string) => {
+    setAssetBusyId(assetId);
+    setAssetMessage(null);
+    try {
+      const installed = await installAssetPack(assetId);
+      setAssetMessage(`已安装并启用：${installed.name}`);
+      await refreshAssetCatalog(false);
+    } catch (err) {
+      setAssetMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAssetBusyId(null);
+      setAssetProgress(null);
+    }
+  };
+
+  const handleActivateAsset = async (assetId: string, kind: string, label?: string) => {
+    setAssetBusyId(assetId);
+    setAssetMessage(null);
+    try {
+      await activateAssetPack(assetId, kind);
+      setAssetMessage(
+        assetId === '__builtin__'
+          ? `已切回内置默认${kind === 'nnue' ? '权重' : kind === 'book' ? '开局库' : '残局库'}`
+          : label
+            ? `已启用：${label}`
+            : '已切换使用中的官方资产包',
+      );
+      await refreshAssetCatalog(false);
+    } catch (err) {
+      setAssetMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAssetBusyId(null);
+    }
+  };
+
+  const handleUninstallAsset = async (assetId: string, name: string) => {
+    setAssetBusyId(assetId);
+    setAssetMessage(null);
+    try {
+      await uninstallAssetPack(assetId);
+      setAssetMessage(`已卸载扩展包：${name}（已保留本地授权密钥）`);
+      await refreshAssetCatalog(false);
+    } catch (err) {
+      setAssetMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAssetBusyId(null);
+    }
+  };
 
   const quotaPreview = useMemo(
     () =>
@@ -609,7 +732,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">
-              开局库与云库
+              外挂开局库与云库
             </span>
             <span className="px-1.5 py-0.5 rounded text-[11px] border xq-border xq-text-muted">
               离线优先
@@ -644,21 +767,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         {extBookUploadNotice && (
           <div className="text-xs text-[var(--xq-accent-gold)]">{extBookUploadNotice}</div>
         )}
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs xq-text-muted">
-          <span>
-            内置开局库：
-            <span className={builtinBookName ? 'text-[var(--xq-accent-jade)]' : ''}>
-              {builtinBookName ? '已启用' : '未就绪'}
-            </span>
-          </span>
-          <span>
-            内置残局库：
-            <span className={builtinTbReady ? 'text-[var(--xq-accent-jade)]' : ''}>
-              {builtinTbReady ? (engineIsBuiltin ? '已启用' : '已启用（仅内置引擎）') : '未就绪'}
-            </span>
-          </span>
-        </div>
 
         {externalBooks.length > 0 ? (
           <div className="space-y-1.5">
@@ -727,6 +835,205 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* 官方棋力资源（随包内置 · 按需扩展） */}
+      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <PackageCheck className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="font-semibold text-[0.8125rem] xq-text-primary">
+              官方棋力资源
+            </span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+              离线即用
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={assetLoading}
+            onClick={() => void refreshAssetCatalog(false, true)}
+            className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${assetLoading ? 'animate-spin' : ''}`} />
+            <span>检查扩展</span>
+          </button>
+        </div>
+
+        {!assetGuideDismissed && (
+          <div className="px-2.5 py-1.5 rounded border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/8 flex items-center justify-between gap-2 text-[11px] xq-text-secondary">
+            <span>
+              新手提示：软件已自带引擎、开局库与残局库，无需额外配置即可直接分析与对弈；后续可在此按需下载扩展包，并随时切回内置。
+            </span>
+            <button
+              type="button"
+              onClick={dismissAssetGuide}
+              className="px-2 py-0.5 rounded xq-btn-secondary text-[11px] shrink-0 cursor-pointer"
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
+        {assetCatalog?.remoteNotice && (
+          <div className="text-[11px] xq-text-muted leading-snug">
+            {assetCatalog.remoteNotice}
+          </div>
+        )}
+        {assetMessage && (
+          <div className="text-[11px] text-[var(--xq-accent-gold)] leading-snug">
+            {assetMessage}
+          </div>
+        )}
+
+        {assetCatalog && assetCatalog.items.length > 0 ? (
+          <div className="space-y-1.5">
+            {assetCatalog.items.map((item) => {
+              const isBusy = assetBusyId === item.id;
+              const progressHere =
+                assetProgress && assetProgress.assetId === item.id ? assetProgress : null;
+              const pct =
+                progressHere && progressHere.total > 0
+                  ? Math.min(100, Math.round((progressHere.loaded / progressHere.total) * 100))
+                  : null;
+              const sizeLabel =
+                item.size >= 1024 * 1024
+                  ? `${(item.size / (1024 * 1024)).toFixed(1)} MB`
+                  : item.size > 0
+                    ? `${Math.max(1, Math.round(item.size / 1024))} KB`
+                    : '—';
+              const channelLabel =
+                item.channel === 'pro'
+                  ? '会员'
+                  : item.channel === 'base'
+                    ? '基础'
+                    : item.channel === 'dlc'
+                      ? '扩展'
+                      : '内置';
+
+              return (
+                <div
+                  key={item.id}
+                  className="px-2.5 py-2 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-medium xq-text-primary truncate">
+                          {item.name}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-secondary">
+                          {channelLabel}
+                        </span>
+                        {item.encrypted && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5"
+                            title="官方加密保护，仅在内存解密加载"
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>已加密</span>
+                          </span>
+                        )}
+                        {item.requiresAuth && !item.installed && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
+                            需登录
+                          </span>
+                        )}
+                        {item.active &&
+                          (item.kind === 'tablebase' && !engineIsBuiltin ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
+                              仅内置引擎
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+                              使用中
+                            </span>
+                          ))}
+                      </div>
+                      <div className="text-[11px] xq-text-muted mt-0.5">
+                        {item.description}
+                        <span className="ml-1.5 font-mono-tabular">
+                          · {sizeLabel}
+                          {item.shardCount ? ` · ${item.shardCount} 类残局` : ''}
+                        </span>
+                      </div>
+                    </div>
+
+                    {item.bundled ? (
+                      !item.active && (
+                        <button
+                          type="button"
+                          disabled={Boolean(assetBusyId)}
+                          onClick={() => void handleActivateAsset('__builtin__', item.kind)}
+                          className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          切回内置
+                        </button>
+                      )
+                    ) : (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!item.installed ? (
+                          <button
+                            type="button"
+                            disabled={Boolean(assetBusyId)}
+                            onClick={() => void handleInstallAsset(item.id)}
+                            className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{isBusy ? '下载中…' : '下载'}</span>
+                          </button>
+                        ) : (
+                          <>
+                            {!item.active && (
+                              <button
+                                type="button"
+                                disabled={Boolean(assetBusyId)}
+                                onClick={() =>
+                                  void handleActivateAsset(item.id, item.kind, item.name)
+                                }
+                                className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
+                              >
+                                启用
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={Boolean(assetBusyId)}
+                              onClick={() => void handleUninstallAsset(item.id, item.name)}
+                              className="p-1 rounded border xq-border hover:bg-[var(--xq-accent-crimson)]/15 hover:text-[var(--xq-accent-crimson)] xq-text-muted cursor-pointer disabled:opacity-50"
+                              title="卸载本地扩展包（已下载过的授权密钥保留）"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {progressHere && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] xq-text-muted font-mono-tabular">
+                        <span>{progressHere.message}</span>
+                        {pct !== null && <span>{pct}%</span>}
+                      </div>
+                      <div className="h-1 rounded bg-[var(--xq-bg-canvas)] overflow-hidden">
+                        <div
+                          className="h-full bg-[var(--xq-accent-gold)] transition-all"
+                          style={{ width: `${pct ?? 35}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs xq-text-muted">
+            {assetLoading ? '正在加载官方资产目录…' : '桌面运行环境将显示已内置及可按需下载的官方资产包。'}
+          </p>
         )}
       </div>
 

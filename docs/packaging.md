@@ -14,6 +14,14 @@
 | L2 打包发布 | `.github/workflows/release.yml` | 手动 Run workflow 或推送 `v*` tag | 四平台安装包 + SHA-256，上传 GitHub Release |
 | L3 上线官网 | `./scripts/publish-release.sh` | 人工执行（建议审批后） | 复用 WorkBuddy 的阿里云凭证上传到 OSS 版本化路径 → 校验 → 原子更新 `version.json` |
 
+发版前置检查（官方加密资产，详见 [asset-distribution.md](asset-distribution.md)）：
+- `release.yml` 三平台打包都会注入 CI Secret `XIANGQIX_ASSET_KEY_SEED`（64 位 hex）。当内置权重/开局库/残局库切换为
+  `.xqpack` 后，**该 Secret 必须已配置且与资产打包时的 `--seed-hex` 一致**，否则官方包解不开资产、内置引擎加载失败
+  （无 seed 时构建仍成功，但只支持明文或 `key_id=0` 测试包，易被忽略）。seed 生产后不可轮换，须离线备份。
+- 资产清单 `https://xiangqix.com/assets/manifest.json`（备 GitHub `assets-v1` tag）由**离线私钥**做 Ed25519 签名，
+  客户端用内置公钥验签；私钥不在仓库，更新 manifest 后须同步发布到 OSS 根与该 tag。
+- 若本轮升级了引擎，同步 `release.yml` 的 `ref`、`engine-net.json` 的 `engineRef`、`Cargo.lock` 三处版本。
+
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
 2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.3.1 && git push origin v1.3.1`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。

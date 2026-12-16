@@ -10,8 +10,12 @@ including without limitation:
    at `https://xiangqix.com/models/` or official XiangqiX release channels.
 2. Curated Xiangqi vision datasets, synthetic rendering recipes/parameters, and
    training pipelines' produced weight artifacts.
-3. Built local opening book databases (`.xqbook.sqlite`) officially distributed by
-   XiangqiX.
+3. Built local opening book databases (`.xqbook`, `.xqbook.sqlite`) officially
+   distributed by XiangqiX.
+4. Official XiangqiX encrypted engine asset containers (`.xqpack`) and their
+   contained NNUE evaluation weights (`.xqnn`), opening books, and endgame
+   tablebases (`.xqtb` / `XQTBB001` bundles) distributed in official XiangqiX
+   releases or via `xiangqix.com` asset catalogs.
 
 Note: The XiangqiX **source code** in this repository is licensed under
 `Apache-2.0` (see `LICENSE-APACHE`). This Asset License

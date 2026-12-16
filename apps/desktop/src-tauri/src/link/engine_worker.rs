@@ -250,7 +250,11 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
             .and_then(|g| g.clone())
         {
             if let Some(s) = eval_path.to_str() {
-                let _ = started.set_option("EvalFile", s);
+                if crate::engine_net::is_xqpack_path(&eval_path) {
+                    let _ = started.set_option("EvalPack", s);
+                } else {
+                    let _ = started.set_option("EvalFile", s);
+                }
                 let _ = started.set_option("Use NNUE", "true");
             }
         }
@@ -263,13 +267,21 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
             .and_then(|g| g.clone())
         {
             if let Some(s) = book_path.to_str() {
-                let _ = started.set_option("BookFile", s);
+                if crate::engine_net::is_xqpack_path(&book_path) {
+                    let _ = started.set_option("BookPack", s);
+                } else {
+                    let _ = started.set_option("BookFile", s);
+                }
                 let _ = started.set_option("OwnBook", "false");
             }
         }
-        if let Some(tb_dir) = engine_state.resolved_tablebase_path() {
-            if let Some(s) = tb_dir.to_str() {
-                let _ = started.set_option("TablebasePath", s);
+        if let Some(tb_path) = engine_state.resolved_tablebase_path() {
+            if let Some(s) = tb_path.to_str() {
+                if crate::engine_net::is_xqpack_path(&tb_path) {
+                    let _ = started.set_option("TablebasePack", s);
+                } else {
+                    let _ = started.set_option("TablebasePath", s);
+                }
             }
         }
     }

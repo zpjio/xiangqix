@@ -53,19 +53,23 @@ def check_name(file: str, key: str, suffixes: tuple[str, ...]) -> str:
 def emit(key, value):
     print(f"{key}={shlex.quote(str(value))}")
 
-emit("FILE", check_name(str(m["file"]), "file", (".xqnn",)))
+emit("FILE", check_name(str(m["file"]), "file", (".xqnn", ".xqpack")))
 emit("BYTES", int(m["bytes"]))
 emit("SHA", str(m["sha256"]).lower())
 emit("URL", m["url"])
 emit("ENGINE_REF", m.get("engineRef", ""))
-emit("SMALL_FILE", check_name(str(m["webSmallFile"]), "webSmallFile", (".xqnn",)) if m.get("webSmallFile") else "")
+emit("SMALL_FILE", check_name(str(m["webSmallFile"]), "webSmallFile", (".xqnn", ".xqpack")) if m.get("webSmallFile") else "")
 emit("SMALL_BYTES", int(m.get("webSmallBytes", 0) or 0))
 emit("SMALL_SHA", str(m.get("webSmallSha256", "")).lower())
 emit("SMALL_URL", m.get("webSmallUrl", ""))
-emit("BOOK_FILE", check_name(str(m["bookFile"]), "bookFile", (".xqbook",)) if m.get("bookFile") else "")
+emit("BOOK_FILE", check_name(str(m["bookFile"]), "bookFile", (".xqbook", ".xqpack")) if m.get("bookFile") else "")
 emit("BOOK_BYTES", int(m.get("bookBytes", 0) or 0))
 emit("BOOK_SHA", str(m.get("bookSha256", "")).lower())
 emit("BOOK_URL", m.get("bookUrl", ""))
+emit("TB_PACK_FILE", check_name(str(m["tablebasePackFile"]), "tablebasePackFile", (".xqpack",)) if m.get("tablebasePackFile") else "")
+emit("TB_PACK_BYTES", int(m.get("tablebasePackBytes", 0) or 0))
+emit("TB_PACK_SHA", str(m.get("tablebasePackSha256", "")).lower())
+emit("TB_PACK_URL", m.get("tablebasePackUrl", ""))
 emit("TB_ARCHIVE", check_name(str(m["tablebaseArchive"]), "tablebaseArchive", (".tar.zst",)) if m.get("tablebaseArchive") else "")
 emit("TB_BYTES", int(m.get("tablebaseBytes", 0) or 0))
 emit("TB_SHA", str(m.get("tablebaseSha256", "")).lower())
@@ -230,6 +234,8 @@ fi
 if [[ -n "$BOOK_FILE" ]]; then
   fetch_one "builtin book" "$BOOK_OUT_DIR" "$BOOK_FILE" "$BOOK_BYTES" "$BOOK_SHA" "$BOOK_URL"
 fi
-if [[ -n "$TB_ARCHIVE" ]]; then
+if [[ -n "$TB_PACK_FILE" ]]; then
+  fetch_one "builtin tablebase pack" "$TB_OUT_DIR" "$TB_PACK_FILE" "$TB_PACK_BYTES" "$TB_PACK_SHA" "$TB_PACK_URL"
+elif [[ -n "$TB_ARCHIVE" ]]; then
   fetch_tablebase "$TB_OUT_DIR" "$TB_ARCHIVE" "$TB_BYTES" "$TB_SHA" "$TB_URL" "$TB_SHARDS"
 fi

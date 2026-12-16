@@ -18,7 +18,13 @@ pub(crate) struct EngineNetManifest {
     pub book_file: Option<String>,
     pub book_bytes: Option<u64>,
     pub book_sha256: Option<String>,
+    pub tablebase_bytes: Option<u64>,
+    pub tablebase_sha256: Option<String>,
+    pub tablebase_url: Option<String>,
     pub tablebase_unique_shards: Option<usize>,
+    pub tablebase_pack_file: Option<String>,
+    pub tablebase_pack_bytes: Option<u64>,
+    pub tablebase_pack_sha256: Option<String>,
 }
 
 pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
@@ -34,7 +40,14 @@ pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
     if let Some(ref book) = manifest.book_file {
         if !valid_book_filename(book) {
             return Err(format!(
-                "engine-net.json 的 bookFile 必须是单个 *.xqbook 文件名，收到 {book}"
+                "engine-net.json 的 bookFile 必须是单个 *.xqbook 或 *.xqpack 文件名，收到 {book}"
+            ));
+        }
+    }
+    if let Some(ref tb_pack) = manifest.tablebase_pack_file {
+        if !valid_tablebase_pack_filename(tb_pack) {
+            return Err(format!(
+                "engine-net.json 的 tablebasePackFile 必须是单个 *.xqpack 文件名，收到 {tb_pack}"
             ));
         }
     }
@@ -54,7 +67,11 @@ fn valid_net_filename(file: &str) -> bool {
 }
 
 fn valid_book_filename(file: &str) -> bool {
-    safe_single_filename(file) && file.ends_with(".xqbook")
+    safe_single_filename(file) && (file.ends_with(".xqbook") || file.ends_with(".xqpack"))
+}
+
+fn valid_tablebase_pack_filename(file: &str) -> bool {
+    safe_single_filename(file) && file.ends_with(".xqpack")
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -74,6 +91,36 @@ fn dev_book_path(file: &str) -> PathBuf {
 #[cfg(any(test, debug_assertions))]
 fn dev_tablebase_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/tablebase")
+}
+
+/// Checks if a file path uses the encrypted `.xqpack` container extension.
+pub(crate) fn is_xqpack_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xqpack"))
+}
+
+/// Resolves a bundled `.xqpack` tablebase bundle (`tablebasePackFile`) if configured and valid.
+pub(crate) fn resolve_builtin_tablebase_pack(app: &AppHandle) -> Option<PathBuf> {
+    let manifest = manifest().ok()?;
+    let file = manifest.tablebase_pack_file.as_deref()?;
+    let expected_bytes = manifest.tablebase_pack_bytes?;
+    let expected_sha = manifest.tablebase_pack_sha256.as_deref()?;
+
+    let packed = app
+        .path()
+        .resolve(format!("tablebase/{file}"), BaseDirectory::Resource)
+        .ok()?;
+    #[cfg(debug_assertions)]
+    let candidate = if packed.is_file() {
+        packed
+    } else {
+        dev_tablebase_dir().join(file)
+    };
+    #[cfg(not(debug_assertions))]
+    let candidate = packed;
+
+    verify_file_digest(&candidate, expected_bytes, expected_sha, "残局库").ok()
 }
 
 fn verify_file_digest(

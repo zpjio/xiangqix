@@ -66,7 +66,9 @@ fn watch_parent_exit() {}
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--builtin-engine")) {
         watch_parent_exit();
-        xiangqix_engine::uci::run_stdio();
+        xiangqix_engine::uci::run_stdio_with_key_resolver(
+            xiangqix_desktop_lib::asset_keys::builtin_uci_key_resolver(),
+        );
         return;
     }
 

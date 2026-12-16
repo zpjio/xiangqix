@@ -165,11 +165,14 @@ pub struct EngineState {
     /// Verified path and loaded handle to bundled official `.xqbook` opening book.
     pub builtin_book_file: Mutex<Option<PathBuf>>,
     pub builtin_book: Mutex<Option<Arc<xiangqix_engine::OpeningBook>>>,
-    /// Verified directory containing bundled `.xqtb` endgame tablebase shards.
+    /// Verified directory containing bundled `.xqtb` endgame tablebase shards,
+    /// or path to an encrypted `.xqpack` tablebase bundle.
     pub builtin_tb_dir: Mutex<Option<PathBuf>>,
     pub builtin_tb_shards: Mutex<usize>,
     /// Zero-IPC in-process `EmbeddedEngineHost` for instant tactical explain & move review.
     pub builtin_inprocess: Mutex<Option<Arc<xiangqix_engine::EmbeddedEngineHost>>>,
+    /// Desktop `AppHandle` for resolving Tier 2 OS Keyring keys when hot-loading `.xqpack`.
+    pub app_handle: Mutex<Option<tauri::AppHandle>>,
 }
 
 impl Default for EngineState {
@@ -188,11 +191,22 @@ impl Default for EngineState {
             builtin_tb_dir: Mutex::new(None),
             builtin_tb_shards: Mutex::new(0),
             builtin_inprocess: Mutex::new(None),
+            app_handle: Mutex::new(None),
         }
     }
 }
 
 impl EngineState {
+    pub(crate) fn set_app_handle(&self, app: tauri::AppHandle) {
+        if let Ok(mut guard) = self.app_handle.lock() {
+            *guard = Some(app);
+        }
+    }
+
+    pub(crate) fn app_handle(&self) -> Option<tauri::AppHandle> {
+        self.app_handle.lock().ok().and_then(|g| g.clone())
+    }
+
     pub(crate) fn resolved_tablebase_path(&self) -> Option<PathBuf> {
         if let Ok(tb_dir) = std::env::var("XIANGQIX_TB_PATH") {
             let trimmed = tb_dir.trim();
@@ -225,27 +239,22 @@ impl EngineState {
                 ..xiangqix_engine::SearchConfig::default()
             },
         ));
+        let app_opt = self.app_handle();
         let eval_path = self.builtin_eval_file.lock().ok().and_then(|g| g.clone());
         if let Some(path) = eval_path {
-            let _ = apply_eval_asset_to_host(&host, &path);
+            if let Err(e) = apply_eval_asset_to_host(&host, &path, app_opt.as_ref()) {
+                eprintln!("xiangqix builtin eval warning: {e}");
+            }
         }
         let book_path = self.builtin_book_file.lock().ok().and_then(|g| g.clone());
         if let Some(path) = book_path {
-            if let Some(s) = path.to_str() {
-                if let Err(e) =
-                    host.apply_option(xiangqix_engine::EngineOptionUpdate::BookFile(s.to_string()))
-                {
-                    eprintln!("xiangqix builtin book warning: {e}");
-                }
+            if let Err(e) = apply_book_asset_to_host(&host, &path, app_opt.as_ref()) {
+                eprintln!("xiangqix builtin book warning: {e}");
             }
         }
-        if let Some(tb_dir) = self.resolved_tablebase_path() {
-            if let Some(s) = tb_dir.to_str() {
-                if let Err(e) = host.apply_option(
-                    xiangqix_engine::EngineOptionUpdate::TablebasePath(s.to_string()),
-                ) {
-                    eprintln!("xiangqix builtin tablebase warning: {e}");
-                }
+        if let Some(tb_path) = self.resolved_tablebase_path() {
+            if let Err(e) = apply_tablebase_asset_to_host(&host, &tb_path, app_opt.as_ref()) {
+                eprintln!("xiangqix builtin tablebase warning: {e}");
             }
         }
         *guard = Some(Arc::clone(&host));
@@ -253,30 +262,83 @@ impl EngineState {
     }
 }
 
-fn apply_eval_asset_to_host(
+pub(crate) fn load_xqpack_to_host(
     host: &xiangqix_engine::EmbeddedEngineHost,
     path: &std::path::Path,
+    expected_kind: Option<xiangqix_engine::PackAssetKind>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<xiangqix_engine::PackHeader, String> {
+    let data =
+        std::fs::read(path).map_err(|e| format!("读取加密资产包 {} 失败：{e}", path.display()))?;
+    let hdr = xiangqix_engine::inspect_pack_header(&data)?;
+    if let Some(exp) = expected_kind {
+        if hdr.asset_kind != exp {
+            return Err(format!(
+                "资产包类型不匹配（{}）：期望 {}，实际 {}",
+                path.display(),
+                exp.name(),
+                hdr.asset_kind.name()
+            ));
+        }
+    }
+    let key = crate::asset_keys::resolve_pack_key(app, hdr.key_id)?;
+    host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
+        data: Arc::from(data),
+        key,
+    })?;
+    Ok(hdr)
+}
+
+pub(crate) fn apply_eval_asset_to_host(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    path: &std::path::Path,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<(), String> {
-    let is_pack = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("xqpack"));
-    if is_pack {
-        let key_hex = std::env::var("XIANGQIX_PACK_KEY").map_err(|_| {
-            "缺少 .xqpack 解密密钥环境变量 XIANGQIX_PACK_KEY（64 位十六进制密钥）".to_string()
-        })?;
-        let key = xiangqix_engine::parse_key_hex(key_hex.trim())?;
-        let data = std::fs::read(path)
-            .map_err(|e| format!("读取加密权重 {} 失败：{e}", path.display()))?;
-        host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
-            data: Arc::from(data),
-            key,
-        })
+    if crate::engine_net::is_xqpack_path(path) {
+        load_xqpack_to_host(host, path, Some(xiangqix_engine::PackAssetKind::Nnue), app).map(|_| ())
     } else {
         let s = path
             .to_str()
             .ok_or_else(|| format!("非法权重路径：{}", path.display()))?;
         host.apply_option(xiangqix_engine::EngineOptionUpdate::EvalFile(s.to_string()))
+    }
+}
+
+pub(crate) fn apply_book_asset_to_host(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    path: &std::path::Path,
+    app: Option<&tauri::AppHandle>,
+) -> Result<(), String> {
+    if crate::engine_net::is_xqpack_path(path) {
+        load_xqpack_to_host(host, path, Some(xiangqix_engine::PackAssetKind::Book), app).map(|_| ())
+    } else {
+        let s = path
+            .to_str()
+            .ok_or_else(|| format!("非法开局库路径：{}", path.display()))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::BookFile(s.to_string()))
+    }
+}
+
+pub(crate) fn apply_tablebase_asset_to_host(
+    host: &xiangqix_engine::EmbeddedEngineHost,
+    path: &std::path::Path,
+    app: Option<&tauri::AppHandle>,
+) -> Result<(), String> {
+    if crate::engine_net::is_xqpack_path(path) {
+        load_xqpack_to_host(
+            host,
+            path,
+            Some(xiangqix_engine::PackAssetKind::Tablebase),
+            app,
+        )
+        .map(|_| ())
+    } else {
+        let s = path
+            .to_str()
+            .ok_or_else(|| format!("非法残局库路径：{}", path.display()))?;
+        host.apply_option(xiangqix_engine::EngineOptionUpdate::TablebasePath(
+            s.to_string(),
+        ))
     }
 }
 
@@ -1005,10 +1067,11 @@ fn start_slot(state: &EngineState, id: SlotId) -> Result<String, String> {
             .map_err(|e| e.to_string())?
             .clone();
         let host = state.ensure_inprocess_host()?;
+        let app_opt = state.app_handle();
         match net {
             Some(p) => {
                 let pstr = p.display().to_string();
-                apply_eval_asset_to_host(&host, &p).map_err(|e| {
+                apply_eval_asset_to_host(&host, &p, app_opt.as_ref()).map_err(|e| {
                     format!(
                         "{} 内置权重 EvalFile 加载失败（{pstr}）：{e}",
                         slot.slot.label()
@@ -2590,19 +2653,24 @@ pub struct IdentifyOpeningDto {
 }
 
 /// Loads an encrypted `.xqpack` asset (NNUE / Book / Tablebase) into the in-process engine strictly in memory.
+/// When `key_hex` is omitted or blank, resolves the key via `asset_keys::resolve_pack_key`.
 #[tauri::command]
 pub async fn engine_load_xqpack(
+    app: tauri::AppHandle,
     state: State<'_, Arc<EngineState>>,
     path: String,
-    key_hex: String,
+    key_hex: Option<String>,
 ) -> Result<XqpackLoadResultDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let host = state_arc.ensure_inprocess_host()?;
         let data = std::fs::read(path.trim())
             .map_err(|e| format!("读取 .xqpack 失败（{}）：{e}", path.trim()))?;
-        let key = xiangqix_engine::parse_key_hex(key_hex.trim())?;
         let hdr = xiangqix_engine::inspect_pack_header(&data)?;
+        let key = match key_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(hex) => xiangqix_engine::parse_key_hex(hex)?,
+            None => crate::asset_keys::resolve_pack_key(Some(&app), hdr.key_id)?,
+        };
         host.apply_option(xiangqix_engine::EngineOptionUpdate::LoadPackBytes {
             data: Arc::from(data),
             key,

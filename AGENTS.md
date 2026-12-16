@@ -10,6 +10,7 @@ Cross-platform desktop Xiangqi analysis host. Prefer project docs and Cursor rul
 | [docs/interaction-patterns.md](docs/interaction-patterns.md) | Core flows (move, FEN, palette, engine) |
 | [docs/desktop-parity.md](docs/desktop-parity.md) | Desktop capability boundaries and non-goals |
 | [docs/licensing.md](docs/licensing.md) | License, engines, trademarks |
+| [docs/asset-distribution.md](docs/asset-distribution.md) | 商业化引擎资产加密、密钥管理与发行规范 |
 | [docs/game-library.md](docs/game-library.md) | History + local PGN library |
 | [docs/account-sync.md](docs/account-sync.md) | Multi-platform account, light membership, and cloud sync protocol |
 | [docs/play-vs-engine.md](docs/play-vs-engine.md) | Desktop play-vs-engine scope |

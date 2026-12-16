@@ -130,12 +130,12 @@ export async function engineProbeBook(fen: string): Promise<BookProbeMoveDto[]> 
 
 export async function loadXqpackAsset(opts: {
   path: string;
-  keyHex: string;
+  keyHex?: string;
 }): Promise<XqpackLoadResultDto | null> {
   if (!inTauri()) return null;
   return invoke<XqpackLoadResultDto>("engine_load_xqpack", {
     path: opts.path,
-    keyHex: opts.keyHex,
+    keyHex: opts.keyHex ?? null,
   });
 }
 

@@ -119,6 +119,22 @@ export default function App() {
   const [initialLibrarySearch, setInitialLibrarySearch] = useState<string | null>(null);
   const [libraryPositionSearchActive, setLibraryPositionSearchActive] = useState(false);
   const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
+  const [welcomeGuideDismissed, setWelcomeGuideDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('xiangqix.onboarding.welcome.v1') === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const dismissWelcomeGuide = useCallback(() => {
+    setWelcomeGuideDismissed(true);
+    try {
+      window.localStorage.setItem('xiangqix.onboarding.welcome.v1', '1');
+    } catch {
+      /* ignore storage failure */
+    }
+  }, []);
 
   useEffect(() => {
     return subscribeXqWasmStatus((st) => {
@@ -1017,6 +1033,13 @@ export default function App() {
         }}
         onOpenUpdateDetails={() => handleOpenModal('help', { helpTab: 'about' })}
         onDismissUpdateBanner={appUpdate.dismissUpdateBanner}
+        showWelcomeGuide={!welcomeGuideDismissed && !appUpdate.showUpdateBanner}
+        welcomeAssetsReady={eng.engineStatus === 'ready' || Boolean(eng.engineIsBuiltin)}
+        onOpenAssetsSettings={() => {
+          dismissWelcomeGuide();
+          handleOpenModal('settings');
+        }}
+        onDismissWelcomeGuide={dismissWelcomeGuide}
         hasShareSession={Boolean(initialShareParsed.session)}
         shareBannerDismissed={shareBannerDismissed}
         currentPly={sess.currentPly}

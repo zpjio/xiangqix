@@ -2212,6 +2212,43 @@ pub struct CloudContentPackDownloadReportDto {
     pub skipped_duplicates: usize,
 }
 
+pub(crate) fn cloud_optional_get<R: DeserializeOwned>(
+    app: &AppHandle,
+    path: &str,
+) -> Result<R, String> {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let api_base = load_api_base(app, games_state.inner())?;
+    let device_id = with_db(app, games_state.inner(), |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state: games_state.inner(),
+        cloud_state: cloud_state.inner(),
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    optional_auth_get_json(ctx, path)
+}
+
+pub(crate) fn cloud_authorized_post<B: Serialize, R: DeserializeOwned>(
+    app: &AppHandle,
+    path: &str,
+    body: Option<&B>,
+) -> Result<R, String> {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let api_base = load_api_base(app, games_state.inner())?;
+    let device_id = with_db(app, games_state.inner(), |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state: games_state.inner(),
+        cloud_state: cloud_state.inner(),
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    authorized_json(ctx, Method::POST, path, body)
+}
+
 #[tauri::command]
 pub async fn cloud_list_content_packs(
     app: AppHandle,

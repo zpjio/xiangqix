@@ -6947,7 +6947,7 @@ dependencies = [
 
 [[package]]
 name = "xiangqix-engine"
-version = "7.0.0"
+version = "7.2.0"
 
 [[package]]
 name = "xkeysym"

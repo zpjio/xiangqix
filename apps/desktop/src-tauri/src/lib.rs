@@ -1,4 +1,6 @@
 mod app_update;
+mod asset_catalog;
+pub mod asset_keys;
 mod cloud_sync;
 mod download;
 mod engine_cmd;
@@ -12,6 +14,9 @@ mod window_state;
 use app_update::{
     app_check_update, app_download_and_install_update, app_download_update, app_get_version,
     app_install_update, app_open_url, app_product_links,
+};
+use asset_catalog::{
+    asset_catalog_activate, asset_catalog_install, asset_catalog_list, asset_catalog_uninstall,
 };
 use cloud_sync::{
     cloud_billing_create_order, cloud_billing_fetch_qrcode, cloud_billing_get_order,
@@ -95,6 +100,7 @@ pub fn run() {
             apply_window_icons(app.handle());
             window_state::restore_main_window(app.handle());
             let engine_arc = Arc::clone(app.state::<Arc<EngineState>>().inner());
+            engine_arc.set_app_handle(app.handle().clone());
             match engine_net::resolve_builtin_eval_file(app.handle()) {
                 Ok(path) => {
                     *engine_arc
@@ -119,47 +125,78 @@ pub fn run() {
                 }
             }
             match engine_net::resolve_builtin_book_file(app.handle()) {
-                Ok(path) => match xiangqix_engine::OpeningBook::load_from_file(&path) {
-                    Ok(book) => {
-                        let entries = book.len_entries();
-                        *engine_arc
-                            .builtin_book_file
-                            .lock()
-                            .map_err(|e| e.to_string())? = Some(path.clone());
-                        *engine_arc.builtin_book.lock().map_err(|e| e.to_string())? =
-                            Some(Arc::new(book));
-                        eprintln!(
-                            "xiangqix builtin book: {} ({entries} entries)",
-                            path.display()
-                        );
+                Ok(path) => {
+                    let loaded = if engine_net::is_xqpack_path(&path) {
+                        std::fs::read(&path)
+                            .map_err(|e| format!("读取内置加密开局库失败：{e}"))
+                            .and_then(|bytes| {
+                                let hdr = xiangqix_engine::inspect_pack_header(&bytes)?;
+                                let key =
+                                    asset_keys::resolve_pack_key(Some(app.handle()), hdr.key_id)?;
+                                xiangqix_engine::OpeningBook::from_xqpack_bytes(&bytes, &key)
+                            })
+                    } else {
+                        xiangqix_engine::OpeningBook::load_from_file(&path)
+                    };
+                    match loaded {
+                        Ok(book) => {
+                            let entries = book.len_entries();
+                            *engine_arc
+                                .builtin_book_file
+                                .lock()
+                                .map_err(|e| e.to_string())? = Some(path.clone());
+                            *engine_arc.builtin_book.lock().map_err(|e| e.to_string())? =
+                                Some(Arc::new(book));
+                            eprintln!(
+                                "xiangqix builtin book: {} ({entries} entries)",
+                                path.display()
+                            );
+                        }
+                        Err(err) => {
+                            eprintln!("xiangqix builtin book load failed: {err}");
+                        }
                     }
-                    Err(err) => {
-                        eprintln!("xiangqix builtin book parse failed: {err}");
-                    }
-                },
+                }
                 Err(err) => {
                     eprintln!("xiangqix builtin book: {err}");
                 }
             }
-            match engine_net::resolve_builtin_tablebase_dir(app.handle()) {
-                Ok((dir, count)) => {
-                    eprintln!(
-                        "xiangqix builtin tablebase: {} ({count} shards)",
-                        dir.display()
-                    );
-                    *engine_arc
-                        .builtin_tb_dir
-                        .lock()
-                        .map_err(|e| e.to_string())? = Some(dir);
-                    *engine_arc
-                        .builtin_tb_shards
-                        .lock()
-                        .map_err(|e| e.to_string())? = count;
-                }
-                Err(err) => {
-                    eprintln!("xiangqix builtin tablebase: {err}");
+            if let Some(pack_path) = engine_net::resolve_builtin_tablebase_pack(app.handle()) {
+                eprintln!("xiangqix builtin tablebase pack: {}", pack_path.display());
+                let shards = engine_net::manifest()
+                    .ok()
+                    .and_then(|m| m.tablebase_unique_shards)
+                    .unwrap_or(1);
+                *engine_arc
+                    .builtin_tb_dir
+                    .lock()
+                    .map_err(|e| e.to_string())? = Some(pack_path);
+                *engine_arc
+                    .builtin_tb_shards
+                    .lock()
+                    .map_err(|e| e.to_string())? = shards;
+            } else {
+                match engine_net::resolve_builtin_tablebase_dir(app.handle()) {
+                    Ok((dir, count)) => {
+                        eprintln!(
+                            "xiangqix builtin tablebase: {} ({count} shards)",
+                            dir.display()
+                        );
+                        *engine_arc
+                            .builtin_tb_dir
+                            .lock()
+                            .map_err(|e| e.to_string())? = Some(dir);
+                        *engine_arc
+                            .builtin_tb_shards
+                            .lock()
+                            .map_err(|e| e.to_string())? = count;
+                    }
+                    Err(err) => {
+                        eprintln!("xiangqix builtin tablebase: {err}");
+                    }
                 }
             }
+            asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
             let prev_hook = std::panic::take_hook();
@@ -306,6 +343,10 @@ pub fn run() {
             model_install,
             model_uninstall,
             model_set_active,
+            asset_catalog_list,
+            asset_catalog_install,
+            asset_catalog_uninstall,
+            asset_catalog_activate,
             cloud_get_status,
             cloud_fetch_meta,
             cloud_qr_create,

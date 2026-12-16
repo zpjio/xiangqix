@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Upload, X } from 'lucide-react';
+import { CheckCircle2, Download, Upload, X } from 'lucide-react';
 import type { UpdateDownloadProgress } from '../appBridge';
 import type { LinkUiState } from '../types/link';
 import type {
@@ -31,6 +31,10 @@ export interface AppTopBannersProps {
   onOpenUpdateDownload?: () => void;
   onOpenUpdateDetails?: () => void;
   onDismissUpdateBanner?: () => void;
+  showWelcomeGuide?: boolean;
+  welcomeAssetsReady?: boolean;
+  onOpenAssetsSettings?: () => void;
+  onDismissWelcomeGuide?: () => void;
   hasShareSession: boolean;
   shareBannerDismissed: boolean;
   currentPly: number;
@@ -84,6 +88,10 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onOpenUpdateDownload,
   onOpenUpdateDetails,
   onDismissUpdateBanner,
+  showWelcomeGuide = false,
+  welcomeAssetsReady = true,
+  onOpenAssetsSettings,
+  onDismissWelcomeGuide,
   hasShareSession,
   shareBannerDismissed,
   currentPly,
@@ -96,6 +104,38 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onDismissImportBanner,
 }) => (
   <>
+    {showWelcomeGuide && (
+      <div className="px-6 py-1.5 border-b border-[var(--xq-accent-jade)]/45 bg-[var(--xq-accent-jade)]/10 flex items-center justify-between gap-3 text-xs shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+          <span className="xq-text-primary truncate">
+            {welcomeAssetsReady
+              ? '欢迎使用象棋X：内置引擎、开局库与残局库已就绪，离线即可开始分析与人机对弈。'
+              : '首次使用提示：内置引擎资源尚未就绪，前往设置可查看状态或导入本地引擎。'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenAssetsSettings && (
+            <button
+              type="button"
+              onClick={onOpenAssetsSettings}
+              className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer"
+            >
+              {welcomeAssetsReady ? '查看棋力资源' : '前往设置'}
+            </button>
+          )}
+          {onDismissWelcomeGuide && (
+            <button
+              type="button"
+              onClick={onDismissWelcomeGuide}
+              className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
+            >
+              知道了
+            </button>
+          )}
+        </div>
+      </div>
+    )}
     {showUpdateBanner && latestVersion && (
       <div className="px-6 py-1.5 border-b border-[var(--xq-accent-gold)]/55 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-3 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
