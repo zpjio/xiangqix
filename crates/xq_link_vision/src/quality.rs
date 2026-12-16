@@ -7,6 +7,10 @@ use crate::locate::Rect;
 /// Mild UI chrome (cursor, clocks, move-highlight fade) and geometry micro-jitter
 /// must stay below — too-low tau made confirm wait for the full highlight fade.
 const MOTION_ANIM_TAU: f32 = 42.0;
+/// Peak 9x10 tile mean absolute diff above this ⇒ single-piece flight / local animation.
+/// Full-board mean diff dilutes a single moving piece (~1-2% area) to ~2-3 luma levels,
+/// whereas tile-max catches a piece lifting/landing in any square without reacting to mild fades.
+const BLOCK_ANIM_TAU: f32 = 32.0;
 /// Bounds shifts within this many pixels are still compared; larger shifts reset the baseline
 /// so grid locate jitter does not look like a flying piece.
 const BOUNDS_SHIFT_TOL_PX: i64 = 2;
@@ -40,26 +44,16 @@ impl QualityEvaluator {
         let (mean_luma, blur_score) = compute_luma_and_blur(&roi);
         let is_exposed_bad = !(18.0..=242.0).contains(&mean_luma);
 
-        let motion_energy = match (&self.prev_roi, self.prev_bounds) {
+        let (motion_energy, max_block_diff) = match (&self.prev_roi, self.prev_bounds) {
             (Some(prev), Some(pb))
                 if prev.width == roi.width
                     && prev.height == roi.height
                     && !roi.data.is_empty()
                     && !bounds_shifted(pb, bounds) =>
             {
-                let mut diff_sum = 0u64;
-                let mut cnt = 0u64;
-                for (a, b) in prev.data.iter().zip(roi.data.iter()).step_by(4) {
-                    diff_sum += a.abs_diff(*b) as u64;
-                    cnt += 1;
-                }
-                if cnt > 0 {
-                    diff_sum as f32 / cnt as f32
-                } else {
-                    0.0
-                }
+                compute_motion_metrics(prev, &roi)
             }
-            _ => 0.0,
+            _ => (0.0, 0.0),
         };
 
         self.prev_roi = Some(roi);
@@ -69,7 +63,7 @@ impl QualityEvaluator {
             mean_luma,
             is_exposed_bad,
             motion_energy,
-            is_animating: motion_energy > MOTION_ANIM_TAU,
+            is_animating: motion_energy > MOTION_ANIM_TAU || max_block_diff > BLOCK_ANIM_TAU,
         }
     }
 
@@ -77,6 +71,59 @@ impl QualityEvaluator {
         self.prev_roi = None;
         self.prev_bounds = None;
     }
+}
+
+fn compute_motion_metrics(prev: &GrayImage, curr: &GrayImage) -> (f32, f32) {
+    let w = curr.width as usize;
+    let h = curr.height as usize;
+    if w == 0 || h == 0 {
+        return (0.0, 0.0);
+    }
+    const COLS: usize = 9;
+    const ROWS: usize = 10;
+    let mut tile_sum = [0u64; COLS * ROWS];
+    let mut tile_cnt = [0u32; COLS * ROWS];
+    let mut total_sum = 0u64;
+    let mut total_cnt = 0u64;
+
+    let step_y = if h >= 40 { 2 } else { 1 };
+    let step_x = if w >= 36 { 2 } else { 1 };
+
+    let mut y = 0usize;
+    while y < h {
+        let ty = (y * ROWS / h).min(ROWS - 1);
+        let row_off = y * w;
+        let tile_row_off = ty * COLS;
+        let mut x = 0usize;
+        while x < w {
+            let idx = row_off + x;
+            let d = prev.data[idx].abs_diff(curr.data[idx]) as u64;
+            total_sum += d;
+            total_cnt += 1;
+            let tx = (x * COLS / w).min(COLS - 1);
+            let tidx = tile_row_off + tx;
+            tile_sum[tidx] += d;
+            tile_cnt[tidx] += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+
+    let global_mean = if total_cnt > 0 {
+        total_sum as f32 / total_cnt as f32
+    } else {
+        0.0
+    };
+    let mut max_tile = 0.0f32;
+    for i in 0..(COLS * ROWS) {
+        if tile_cnt[i] > 0 {
+            let m = tile_sum[i] as f32 / tile_cnt[i] as f32;
+            if m > max_tile {
+                max_tile = m;
+            }
+        }
+    }
+    (global_mean, max_tile)
 }
 
 fn bounds_shifted(a: Rect, b: Rect) -> bool {
@@ -115,9 +162,9 @@ fn compute_luma_and_blur(gray: &GrayImage) -> (f32, f32) {
             lap_sum += lap;
             lap_sq += lap * lap;
             n += 1;
-            x += 2;
+            x += 4;
         }
-        y += 2;
+        y += 4;
     }
     let var = if n > 0 {
         let m = lap_sum / n as f64;
@@ -186,5 +233,37 @@ mod tests {
         let q2 = q.evaluate(&bright, bounds);
         assert!(q2.is_animating);
         assert!(q2.motion_energy > MOTION_ANIM_TAU);
+    }
+
+    #[test]
+    fn single_piece_flight_marks_animating() {
+        let mut q = QualityEvaluator::default();
+        let frame_a = solid_frame(180, 200, 120);
+        let mut frame_b = solid_frame(180, 200, 120);
+        // Simulate a single piece moving into one 20x20 cell (~1% of board area).
+        for y in 20..40 {
+            for x in 20..40 {
+                let idx = (y * 180 + x) * 4;
+                frame_b.data[idx] = 220;
+                frame_b.data[idx + 1] = 220;
+                frame_b.data[idx + 2] = 220;
+            }
+        }
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 180,
+            height: 200,
+        };
+        let _ = q.evaluate(&frame_a, bounds);
+        let q2 = q.evaluate(&frame_b, bounds);
+        assert!(
+            q2.motion_energy < MOTION_ANIM_TAU,
+            "global mean should stay small"
+        );
+        assert!(
+            q2.is_animating,
+            "9x10 tile-max motion should detect single-piece flight"
+        );
     }
 }

@@ -142,23 +142,25 @@ pub fn detections_to_cells(
         }
     }
 
-    for det in &out.pieces {
-        let Some(cls) = CellClass::from_index(det.class_id as usize) else {
-            continue;
-        };
-        if cls == CellClass::Empty {
-            continue;
-        }
-        let (cx, cy) = det.center();
-        let Some(sq) = geom.image_to_square(cx, cy, orientation) else {
-            continue;
-        };
-        let cell = &mut scores[sq.rank as usize][sq.file as usize];
-        let conf = det.conf.clamp(0.05, 0.99);
-        let logit = (conf / (1.0 - conf)).ln().clamp(-2.0, 5.0);
-        if logit > cell[cls.index()] {
-            cell[cls.index()] = logit;
-            cell[0] = -logit * 0.8;
+    if let Some(inv) = geom.h_img_from_board.invert() {
+        for det in &out.pieces {
+            let Some(cls) = CellClass::from_index(det.class_id as usize) else {
+                continue;
+            };
+            if cls == CellClass::Empty {
+                continue;
+            }
+            let (cx, cy) = det.center();
+            let Some(sq) = geom.image_to_square_with_inv(&inv, cx, cy, orientation) else {
+                continue;
+            };
+            let cell = &mut scores[sq.rank as usize][sq.file as usize];
+            let conf = det.conf.clamp(0.05, 0.99);
+            let logit = (conf / (1.0 - conf)).ln().clamp(-2.0, 5.0);
+            if logit > cell[cls.index()] {
+                cell[cls.index()] = logit;
+                cell[0] = -logit * 0.8;
+            }
         }
     }
 
@@ -252,9 +254,10 @@ mod tract_impl {
                     }
                     let src_idx = (y * rw as usize + x) * 4;
                     let dst_idx = y_dst * dim + x_dst;
-                    tensor_data[dst_idx] = resized.data[src_idx] as f32 / 255.0;
-                    tensor_data[plane + dst_idx] = resized.data[src_idx + 1] as f32 / 255.0;
-                    tensor_data[2 * plane + dst_idx] = resized.data[src_idx + 2] as f32 / 255.0;
+                    const INV_255: f32 = 1.0 / 255.0;
+                    tensor_data[dst_idx] = resized.data[src_idx] as f32 * INV_255;
+                    tensor_data[plane + dst_idx] = resized.data[src_idx + 1] as f32 * INV_255;
+                    tensor_data[2 * plane + dst_idx] = resized.data[src_idx + 2] as f32 * INV_255;
                 }
             }
 
@@ -284,17 +287,18 @@ mod tract_impl {
 
             let mut board_box: Option<[f32; 4]> = None;
             let mut best_board_conf = 0.0f32;
-            let mut pieces = Vec::new();
-            for det in nms(raw_dets, self.iou_thresh) {
+            let mut piece_dets = Vec::with_capacity(raw_dets.len());
+            for det in raw_dets {
                 if det.class_id == 0 {
                     if det.conf > best_board_conf {
                         best_board_conf = det.conf;
                         board_box = Some([det.x1, det.y1, det.x2, det.y2]);
                     }
                 } else {
-                    pieces.push(det);
+                    piece_dets.push(det);
                 }
             }
+            let pieces = nms(piece_dets, self.iou_thresh);
             Ok(DetectorOutput { board_box, pieces })
         }
     }
