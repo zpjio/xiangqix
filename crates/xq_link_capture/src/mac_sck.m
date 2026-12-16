@@ -21,7 +21,7 @@ static BOOL xq_sck_load_framework(void) {
     static dispatch_once_t onceToken;
     static BOOL available = NO;
     dispatch_once(&onceToken, ^{
-        if (@available(macOS 12.3, *)) {
+        if (YES) {
             void *lib = dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", RTLD_LAZY);
             if (lib != NULL && NSClassFromString(@"SCShareableContent") != Nil) {
                 available = YES;
@@ -167,7 +167,7 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
     if (!xq_sck_load_framework()) {
         return NULL;
     }
-    if (@available(macOS 12.3, *)) {
+    if (xq_sck_load_framework()) {
         Class shareableContentCls = NSClassFromString(@"SCShareableContent");
         Class contentFilterCls = NSClassFromString(@"SCContentFilter");
         Class streamConfigCls = NSClassFromString(@"SCStreamConfiguration");
@@ -208,7 +208,7 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
                 }
                 filter = [[contentFilterCls alloc] initWithDesktopIndependentWindow:matched];
                 CGFloat scale = 1.0;
-                if (@available(macOS 14.0, *)) {
+                if (YES) {
                     SEL scaleSel = NSSelectorFromString(@"pointPixelScale");
                     if ([filter respondsToSelector:scaleSel]) {
                         id val = [filter valueForKey:@"pointPixelScale"];
@@ -315,7 +315,7 @@ static int32_t xq_sck_grab_internal(
     if (handle == NULL || out_rgba == NULL || out_w == NULL || out_h == NULL) {
         return -1;
     }
-    if (@available(macOS 12.3, *)) {
+    if (xq_sck_load_framework()) {
         XQSckStreamHolder *holder = (__bridge XQSckStreamHolder *)handle;
         os_unfair_lock_lock(&holder->_lock);
         if (holder->_stoppedWithError) {
@@ -346,7 +346,7 @@ static void xq_sck_close_internal(void *handle) {
     if (handle == NULL) {
         return;
     }
-    if (@available(macOS 12.3, *)) {
+    if (xq_sck_load_framework()) {
         @autoreleasepool {
             XQSckStreamHolder *holder = (XQSckStreamHolder *)CFBridgingRelease(handle);
             SCStream *stream = holder.stream;
