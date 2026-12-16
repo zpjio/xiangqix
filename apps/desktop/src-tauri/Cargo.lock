@@ -6908,7 +6908,7 @@ dependencies = [
 
 [[package]]
 name = "xiangqix-desktop"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -6947,7 +6947,7 @@ dependencies = [
 
 [[package]]
 name = "xiangqix-engine"
-version = "7.2.0"
+version = "7.0.0"
 
 [[package]]
 name = "xkeysym"

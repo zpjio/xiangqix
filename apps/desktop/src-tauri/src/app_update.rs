@@ -310,16 +310,14 @@ pub fn app_open_url(app: AppHandle, url: String) -> Result<(), String> {
 
 fn format_release_notes(raw: Option<&str>) -> Option<String> {
     const MAX_NOTES_CHARS: usize = 300;
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            if s.chars().count() > MAX_NOTES_CHARS {
-                let cut: String = s.chars().take(MAX_NOTES_CHARS).collect();
-                format!("{cut}…")
-            } else {
-                s.to_string()
-            }
-        })
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        if s.chars().count() > MAX_NOTES_CHARS {
+            let cut: String = s.chars().take(MAX_NOTES_CHARS).collect();
+            format!("{cut}…")
+        } else {
+            s.to_string()
+        }
+    })
 }
 
 #[tauri::command]
