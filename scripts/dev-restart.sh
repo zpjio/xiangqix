@@ -32,6 +32,25 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -f "$HOME/.cargo/env" ]]; then
   . "$HOME/.cargo/env"
 fi
 
+# Builtin encrypted assets (book / tablebase / NNUE) are keyed with key_id=1.
+# build.rs needs the release seed at compile time, otherwise it generates a
+# keyless material and ALL builtin assets fail to load in dev builds.
+# The seed is read from the user's backup OUTSIDE the repo, by path only:
+# it is never echoed, never written into the repo, never committed.
+ASSET_SEED_BACKUP="$HOME/Documents/苹果开发者/XiangqiX-asset-key-seed.txt"
+if [[ -f "$ASSET_SEED_BACKUP" ]]; then
+  _seed="$(tr -d '[:space:]' < "$ASSET_SEED_BACKUP")"
+  if [[ "$_seed" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    export XIANGQIX_ASSET_KEY_SEED="$_seed"
+    echo "==> asset key seed injected from local backup (value not echoed)"
+  else
+    echo "WARNING: asset seed backup has invalid format; builtin encrypted assets will NOT load" >&2
+  fi
+else
+  echo "WARNING: asset seed backup not found at $ASSET_SEED_BACKUP; builtin encrypted assets will NOT load" >&2
+fi
+unset _seed
+
 echo "==> stopping existing desktop dev processes"
 pkill -f "$DESKTOP/node_modules/.bin/tauri dev" 2>/dev/null || true
 pkill -f "$DESKTOP/node_modules/.bin/vite" 2>/dev/null || true
