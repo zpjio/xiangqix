@@ -10,6 +10,8 @@ use xq_uci_wire::{EngineLine, Score};
 use crate::engine_cmd::{resolve_primary_engine_config, EngineState};
 
 pub enum EngineWorkerMsg {
+    Prewarm,
+    ReleaseHost,
     Search(SearchReq),
     Stop,
     Restart,
@@ -19,11 +21,12 @@ pub enum EngineWorkerMsg {
 pub fn spawn_engine_worker(
     engine_state: Arc<EngineState>,
     input_tx: Sender<Input>,
+    prewarm: bool,
 ) -> Result<(Sender<EngineWorkerMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<EngineWorkerMsg>();
     let handle = thread::Builder::new()
         .name("xq-link-engine".to_string())
-        .spawn(move || engine_loop(engine_state, rx, input_tx))
+        .spawn(move || engine_loop(engine_state, rx, input_tx, prewarm))
         .map_err(|e| format!("无法启动连线引擎线程：{e}"))?;
     Ok((tx, handle))
 }
@@ -32,12 +35,15 @@ fn engine_loop(
     engine_state: Arc<EngineState>,
     rx: Receiver<EngineWorkerMsg>,
     input_tx: Sender<Input>,
+    prewarm: bool,
 ) {
     let mut host: Option<EngineHost> = None;
     let mut active_search: Option<(u64, Instant, bool)> = None;
-    // Pre-warm the dedicated link engine process on session startup so the first
-    // move does not pay 300-800ms of process spawn + NNUE weight load latency.
-    let _ = ensure_host(&engine_state, &mut host);
+    // Only pre-warm the dedicated link engine process when AutoPlay is active so
+    // Observe mode does not hold a duplicate ~228 MB idle engine subprocess.
+    if prewarm {
+        let _ = ensure_host(&engine_state, &mut host);
+    }
 
     loop {
         let timeout = if active_search.is_some() {
@@ -47,6 +53,20 @@ fn engine_loop(
         };
 
         match rx.recv_timeout(timeout) {
+            Ok(EngineWorkerMsg::Prewarm) => {
+                let _ = ensure_host(&engine_state, &mut host);
+            }
+            Ok(EngineWorkerMsg::ReleaseHost) => {
+                if let Some(h) = host.as_mut() {
+                    if active_search.is_some() {
+                        let _ = h.stop();
+                    }
+                }
+                if let Some(h) = host.take() {
+                    let _ = h.quit();
+                }
+                active_search = None;
+            }
             Ok(EngineWorkerMsg::Shutdown) => {
                 if let Some(h) = host.take() {
                     let _ = h.quit();

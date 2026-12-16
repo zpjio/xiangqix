@@ -236,6 +236,11 @@ export async function linkSetOrientation(
   });
 }
 
+export async function linkSetPreviewEnabled(enabled: boolean): Promise<void> {
+  if (!inTauri()) return;
+  await invoke('link_set_preview_enabled', { enabled }).catch(() => {});
+}
+
 export async function linkGetConfig(): Promise<LinkConfig> {
   if (!inTauri()) return defaultLinkConfig();
   return normalizeLinkConfig(await invoke<LinkConfig>('link_get_config'));

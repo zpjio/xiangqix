@@ -4,8 +4,8 @@ pub mod engine_worker;
 pub mod ocr;
 
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -23,7 +23,7 @@ use xq_link_capture::{
     check_screen_permission, open_source, CapturePermissions, FrameSource, PermissionState,
     SourceSpec,
 };
-use xq_link_core::config::{LinkConfig, TargetProfile};
+use xq_link_core::config::{LinkConfig, LinkMode, TargetProfile};
 use xq_link_core::event::{
     ActuatorEvent, BookResult, Command, DecisionSource, Effect, GameRecordDraft, Input, LinkEvent,
     PauseReason, RecognitionDiagnosisDto, SessionState,
@@ -205,6 +205,7 @@ pub struct LinkState {
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
     active_cache_key: Arc<Mutex<Option<String>>>,
+    preview_enabled: Arc<AtomicBool>,
 }
 
 impl LinkState {
@@ -478,7 +479,9 @@ impl LinkState {
             .lock()
             .ok()
             .and_then(|g| g.clone());
-        let (engine_tx, engine_handle) = spawn_engine_worker(engine_state, input_tx.clone())?;
+        let prewarm_engine = config.mode == LinkMode::AutoPlay;
+        let (engine_tx, engine_handle) =
+            spawn_engine_worker(engine_state, input_tx.clone(), prewarm_engine)?;
         let (book_tx, book_handle) = match spawn_book_worker(
             Self::books_dir(&app)?,
             builtin_book,
@@ -553,6 +556,7 @@ impl LinkState {
 
         let preview_handle = match spawn_preview_thread(
             stop_flag.clone(),
+            self.preview_enabled.clone(),
             self.last_snapshot.clone(),
             channel.clone(),
         ) {
@@ -692,12 +696,33 @@ impl LinkState {
     pub fn send_command(&self, cmd: Command) -> Result<(), String> {
         let g = self.runtime.lock().map_err(|e| e.to_string())?;
         let rt = g.as_ref().ok_or_else(|| "当前未建立连线会话".to_string())?;
-        if matches!(cmd, Command::Pause { .. } | Command::Stop) {
-            rt.abort_act_flag.store(true, Ordering::Relaxed);
+        match &cmd {
+            Command::Pause { .. } | Command::Stop => {
+                rt.abort_act_flag.store(true, Ordering::Relaxed);
+            }
+            Command::SetMode { mode } => {
+                let _ = rt.engine_tx.send(if *mode == LinkMode::AutoPlay {
+                    EngineWorkerMsg::Prewarm
+                } else {
+                    EngineWorkerMsg::ReleaseHost
+                });
+            }
+            Command::ConfirmAutoPlaySession { confirmed } => {
+                let _ = rt.engine_tx.send(if *confirmed {
+                    EngineWorkerMsg::Prewarm
+                } else {
+                    EngineWorkerMsg::ReleaseHost
+                });
+            }
+            _ => {}
         }
         rt.input_tx
             .send(Input::Command(cmd))
             .map_err(|e| e.to_string())
+    }
+
+    pub fn set_preview_enabled(&self, enabled: bool) {
+        self.preview_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn stop(&self, app: &AppHandle) {
@@ -1225,6 +1250,7 @@ fn spawn_vision_thread(
                 }
 
                 if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
+                    recognizer.on_capture_suspended();
                     let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
                     let has_detector = recognizer.has_detector();
                     let suspended_res: Result<
@@ -1303,6 +1329,7 @@ fn spawn_vision_thread(
 
 fn spawn_preview_thread(
     stop_flag: Arc<AtomicBool>,
+    preview_enabled: Arc<AtomicBool>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     channel: Channel<LinkEvent>,
 ) -> Result<JoinHandle<()>, String> {
@@ -1311,6 +1338,11 @@ fn spawn_preview_thread(
         .spawn(move || {
             let mut last_seq = 0u64;
             while !stop_flag.load(Ordering::Relaxed) {
+                if !preview_enabled.load(Ordering::Relaxed) {
+                    last_seq = 0;
+                    thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
                 let pending = last_snapshot.lock().ok().and_then(|sg| {
                     sg.as_ref().and_then(|snap| {
                         if snap.seq != last_seq {
@@ -1333,7 +1365,8 @@ fn spawn_preview_thread(
                     }
                 }
                 for _ in 0..10 {
-                    if stop_flag.load(Ordering::Relaxed) {
+                    if stop_flag.load(Ordering::Relaxed) || !preview_enabled.load(Ordering::Relaxed)
+                    {
                         break;
                     }
                     thread::sleep(Duration::from_millis(200));
@@ -1371,6 +1404,8 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
         .name("xq-link-actor".to_string())
         .spawn(move || {
             let mut sess = Session::new(args.config, now_ms());
+            let mut events_log = JsonlAppender::new(args.events_log_path);
+            let mut diag_log = JsonlAppender::new(args.diag_log_path);
             let mut diag_counter = 0u32;
             let diag_save_in_flight = Arc::new(AtomicUsize::new(0));
             let mut dataset_counter = 0u32;
@@ -1613,7 +1648,14 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                     }
                                 }
                             }
-                            append_event_log(&args.events_log_path, &ev);
+                            if !matches!(
+                                ev,
+                                LinkEvent::Preview { .. }
+                                    | LinkEvent::Diagnostics { .. }
+                                    | LinkEvent::Analysis { .. }
+                            ) {
+                                events_log.append(&ev);
+                            }
                             if let LinkEvent::PositionConfirmed {
                                 ref fen,
                                 orientation,
@@ -1750,7 +1792,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             recognized_piece_count: diag_pcount,
                             diagnosis: diag_report,
                         };
-                        append_diag_log(&args.diag_log_path, &diag);
+                        diag_log.append(&diag);
                         let _ = args.channel.send(diag);
                         obs_count = 0;
                     }
@@ -2471,32 +2513,40 @@ pub(crate) fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Opti
     recognized_fen_from_obs_with_hint(obs, None)
 }
 
-fn append_event_log(path: &Path, ev: &LinkEvent) {
-    if matches!(
-        ev,
-        LinkEvent::Preview { .. } | LinkEvent::Diagnostics { .. } | LinkEvent::Analysis { .. }
-    ) {
-        return;
-    }
-    append_jsonl_with_ts(path, ev);
+struct JsonlAppender {
+    path: PathBuf,
+    writer: Option<BufWriter<File>>,
 }
 
-fn append_diag_log(path: &Path, ev: &LinkEvent) {
-    append_jsonl_with_ts(path, ev);
-}
-
-fn append_jsonl_with_ts(path: &Path, ev: &LinkEvent) {
-    let Ok(mut val) = serde_json::to_value(ev) else {
-        return;
-    };
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("ts_ms".to_string(), serde_json::json!(now_ms()));
+impl JsonlAppender {
+    fn new(path: PathBuf) -> Self {
+        Self { path, writer: None }
     }
-    let Ok(line) = serde_json::to_string(&val) else {
-        return;
-    };
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{line}");
+
+    fn append(&mut self, ev: &LinkEvent) {
+        let Ok(mut val) = serde_json::to_value(ev) else {
+            return;
+        };
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("ts_ms".to_string(), serde_json::json!(now_ms()));
+        }
+        let Ok(line) = serde_json::to_string(&val) else {
+            return;
+        };
+        if self.writer.is_none() {
+            if let Ok(file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                self.writer = Some(BufWriter::new(file));
+            }
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            if writeln!(writer, "{line}").is_ok() {
+                let _ = writer.flush();
+            }
+        }
     }
 }
 

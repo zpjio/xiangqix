@@ -1518,6 +1518,11 @@ pub async fn link_build_book_from_pgn(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub fn link_set_preview_enabled(link_state: State<'_, LinkState>, enabled: bool) {
+    link_state.set_preview_enabled(enabled);
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_excluded_non_board_window;

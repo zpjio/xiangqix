@@ -7275,3 +7275,272 @@ fn detects_ply1_new_game_after_midgame_rematch() {
         "expected reset + ply-1 confirm on rematch: {confirms:?}"
     );
 }
+
+#[test]
+fn syncing_sustained_occluded_triggers_auto_reidentify_before_nudge() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 608);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+
+    let mut occ = obs_from_pos(
+        &Position::start(),
+        Orientation::RedBottom,
+        200,
+        &[
+            (4, 0, CellClass::Empty),
+            (4, 9, CellClass::Empty),
+            (0, 3, CellClass::Empty),
+            (2, 3, CellClass::Empty),
+            (4, 3, CellClass::Empty),
+            (6, 3, CellClass::Empty),
+            (8, 3, CellClass::Empty),
+        ],
+        false,
+    );
+    occ.visibility = BoardVisibility::Occluded {
+        unreadable_cells: 18,
+    };
+    occ.mean_confidence = 0.44;
+
+    let mut auto_count = 0usize;
+    let mut nudge_msg: Option<String> = None;
+    for i in 1..=10u64 {
+        let mut o = occ.clone();
+        o.frame_ts_ms = 100 + i * 250;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            100 + i * 250,
+        );
+        let fired = out
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::AutoReidentify {
+                        reset_templates: false
+                    }
+                )
+            })
+            .count();
+        if i < 8 {
+            assert_eq!(
+                fired, 0,
+                "must suppress AutoReidentify during first 7 occluded frames"
+            );
+        }
+        auto_count += fired;
+        for e in out {
+            if let Effect::Emit(LinkEvent::ResyncSuggested { message, .. }) = e {
+                nudge_msg = Some(message);
+            }
+        }
+    }
+    assert_eq!(
+        auto_count, 1,
+        "sustained occluded Syncing must fire AutoReidentify once on frame 8"
+    );
+    let msg = nudge_msg.expect("frame 10 must emit ResyncSuggested");
+    assert!(
+        msg.contains("已自动尝试重新识别"),
+        "nudge message should mention auto-reidentify attempt: {msg}"
+    );
+}
+
+#[test]
+fn tracking_sustained_occlusion_triggers_auto_reidentify_and_escalates_template_reset() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 609);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    let mut occ = obs_occluded(&start, Orientation::RedBottom, 1_000, 18);
+    occ.mean_confidence = 0.44;
+    let early = sess.handle(
+        Input::Observation {
+            obs: Box::new(occ.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_000,
+    );
+    assert!(!early
+        .iter()
+        .any(|e| matches!(e, Effect::AutoReidentify { .. })));
+
+    let mut occ2 = occ.clone();
+    occ2.frame_ts_ms = 7_500;
+    let first_retry = sess.handle(
+        Input::Observation {
+            obs: Box::new(occ2),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        7_500,
+    );
+    assert!(
+        first_retry.iter().any(|e| matches!(
+            e,
+            Effect::AutoReidentify {
+                reset_templates: false
+            }
+        )),
+        "sustained >= 6s occlusion in Tracking must trigger first AutoReidentify(reset_templates=false): {first_retry:?}"
+    );
+
+    let mut occ3 = occ;
+    occ3.frame_ts_ms = 26_000;
+    let second_retry = sess.handle(
+        Input::Observation {
+            obs: Box::new(occ3),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        26_000,
+    );
+    assert!(
+        second_retry.iter().any(|e| matches!(
+            e,
+            Effect::AutoReidentify {
+                reset_templates: true
+            }
+        )),
+        "second consecutive low-confidence occluded AutoReidentify must escalate to reset_templates=true: {second_retry:?}"
+    );
+}
+
+#[test]
+fn syncing_retries_auto_reidentify_after_opening_banner_clears() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 610);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+
+    let unsyncable = obs_from_pos(
+        &Position::start(),
+        Orientation::RedBottom,
+        300,
+        &[
+            (4, 0, CellClass::Empty),
+            (4, 9, CellClass::Empty),
+            (0, 3, CellClass::Empty),
+            (2, 3, CellClass::Empty),
+            (4, 3, CellClass::Empty),
+            (6, 3, CellClass::Empty),
+            (8, 3, CellClass::Empty),
+        ],
+        false,
+    );
+
+    let mut first_count = 0usize;
+    for i in 1..=10u64 {
+        let mut o = unsyncable.clone();
+        o.frame_ts_ms = 100 + i * 200;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            100 + i * 200,
+        );
+        first_count += out
+            .iter()
+            .filter(|e| matches!(e, Effect::AutoReidentify { .. }))
+            .count();
+    }
+    assert_eq!(
+        first_count, 1,
+        "expected 1st AutoReidentify during initial sync"
+    );
+
+    let mut early = unsyncable.clone();
+    early.frame_ts_ms = 4_000;
+    let early_out = sess.handle(
+        Input::Observation {
+            obs: Box::new(early),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        4_000,
+    );
+    assert!(
+        !early_out
+            .iter()
+            .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+        "must respect 4s Syncing retry cooldown: {early_out:?}"
+    );
+
+    let mut retry = unsyncable;
+    retry.frame_ts_ms = 5_500;
+    let retry_out = sess.handle(
+        Input::Observation {
+            obs: Box::new(retry),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        5_500,
+    );
+    assert!(
+        retry_out.iter().any(|e| matches!(
+            e,
+            Effect::AutoReidentify {
+                reset_templates: false
+            }
+        )),
+        "expected automatic Syncing retry after 4s cooldown: {retry_out:?}"
+    );
+}

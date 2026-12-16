@@ -32,14 +32,12 @@ pub struct QualityEvaluator {
 
 impl QualityEvaluator {
     pub fn evaluate(&mut self, frame: &RgbaFrame, bounds: Rect) -> FrameQuality {
-        let roi = frame
-            .crop(
-                bounds.x,
-                bounds.y,
-                bounds.width.max(1),
-                bounds.height.max(1),
-            )
-            .to_gray();
+        let roi = frame.crop_to_gray(
+            bounds.x,
+            bounds.y,
+            bounds.width.max(1),
+            bounds.height.max(1),
+        );
 
         let (mean_luma, blur_score) = compute_luma_and_blur(&roi);
         let is_exposed_bad = !(18.0..=242.0).contains(&mean_luma);

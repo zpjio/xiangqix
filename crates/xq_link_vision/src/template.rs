@@ -230,7 +230,7 @@ pub enum TemplateOrigin {
     Legacy,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChromaStats {
     pub red_ratio: f32,
     pub ink_ratio: f32,
@@ -1178,6 +1178,15 @@ impl TemplateBank {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CellPatchSnapshot {
+    pub luma: Vec<f32>,
+    pub chroma: ChromaStats,
+}
+
+pub type CellGrid = [[CellDist; 9]; 10];
+pub type PatchGrid = [[CellPatchSnapshot; 9]; 10];
+
 pub struct TemplateClassifier;
 
 impl TemplateClassifier {
@@ -1186,43 +1195,118 @@ impl TemplateClassifier {
         geom: &BoardGeometry,
         orientation: Orientation,
         bank: &TemplateBank,
-    ) -> ([[CellDist; 9]; 10], TemplateStats) {
+    ) -> (CellGrid, TemplateStats) {
+        let (cells, _, stats) = Self::classify_with_patches(frame, geom, orientation, bank);
+        (cells, stats)
+    }
+
+    pub fn classify_with_patches(
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        bank: &TemplateBank,
+    ) -> (CellGrid, PatchGrid, TemplateStats) {
+        let empty_cells = [[CellDist::uniform(); 9]; 10];
+        let empty_patches: PatchGrid =
+            std::array::from_fn(|_| std::array::from_fn(|_| CellPatchSnapshot::default()));
+        let (cells, patches, stats, _) = Self::classify_incremental(
+            frame,
+            geom,
+            orientation,
+            bank,
+            &empty_cells,
+            &empty_patches,
+            -1.0,
+        );
+        (cells, patches, stats)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn classify_incremental(
+        frame: &RgbaFrame,
+        geom: &BoardGeometry,
+        orientation: Orientation,
+        bank: &TemplateBank,
+        prev_cells: &CellGrid,
+        prev_patches: &PatchGrid,
+        patch_mae_threshold: f32,
+    ) -> (CellGrid, PatchGrid, TemplateStats, usize) {
         let mut cells = [[CellDist::uniform(); 9]; 10];
+        let mut patches: PatchGrid =
+            std::array::from_fn(|_| std::array::from_fn(|_| CellPatchSnapshot::default()));
         let mut conf_sum = 0.0f32;
         let mut conf_min = 1.0f32;
+        let mut reclassified = 0usize;
         let same_orientation = orientation == bank.orientation;
-        let camp_proto = bank_camp_prototypes(bank);
-        let prepared = PreparedBank::new(bank, same_orientation);
+        let mut prepared_state: Option<(PreparedBank, Option<CampPrototypes>)> = None;
 
         for rank in 0..RANKS {
             for file in 0..FILES {
+                let r = rank as usize;
+                let f = file as usize;
                 let sq = Square::new(file, rank).expect("valid square");
                 let Some((cx, cy)) = geom.square_to_image(sq, orientation) else {
                     continue;
                 };
-                let (dist, top_conf) = classify_cell_prepared(
+                let (live_patch, chroma) = extract_cell_patch(frame, geom, cx, cy);
+                let prev_snap = &prev_patches[r][f];
+                let can_reuse = patch_mae_threshold >= 0.0
+                    && !prev_snap.luma.is_empty()
+                    && patch_mae(&live_patch, &prev_snap.luma) <= patch_mae_threshold
+                    && (chroma.red_ratio - prev_snap.chroma.red_ratio).abs() <= 0.02
+                    && (chroma.ink_ratio - prev_snap.chroma.ink_ratio).abs() <= 0.02
+                    && (chroma.mean_sat - prev_snap.chroma.mean_sat).abs() <= 0.025
+                    && (chroma.contrast_std - prev_snap.chroma.contrast_std).abs() <= 0.015;
+                if can_reuse {
+                    let dist = prev_cells[r][f];
+                    let (_, top_conf) = dist.argmax();
+                    cells[r][f] = dist;
+                    patches[r][f] = prev_snap.clone();
+                    conf_sum += top_conf;
+                    if top_conf < conf_min {
+                        conf_min = top_conf;
+                    }
+                    continue;
+                }
+
+                let (prepared, camp_proto) = prepared_state.get_or_insert_with(|| {
+                    (
+                        PreparedBank::new(bank, same_orientation),
+                        bank_camp_prototypes(bank),
+                    )
+                });
+                let (dist, top_conf) = classify_cell_with_patch(
                     frame,
                     geom,
                     bank,
-                    &prepared,
+                    prepared,
                     cx,
                     cy,
+                    &live_patch,
+                    &chroma,
                     same_orientation,
                     camp_proto.as_ref(),
                 );
-                cells[rank as usize][file as usize] = dist;
+                cells[r][f] = dist;
+                patches[r][f] = CellPatchSnapshot {
+                    luma: live_patch,
+                    chroma,
+                };
                 conf_sum += top_conf;
                 if top_conf < conf_min {
                     conf_min = top_conf;
                 }
+                reclassified += 1;
             }
         }
         (
             cells,
+            patches,
             TemplateStats {
                 mean_confidence: conf_sum / 90.0,
                 min_confidence: conf_min,
             },
+            reclassified,
         )
     }
 
@@ -1432,6 +1516,17 @@ fn inner_mask_offsets() -> &'static [usize] {
     })
 }
 
+pub fn patch_mae(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    let mut sum = 0.0f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        sum += (x - y).abs();
+    }
+    sum / a.len() as f32
+}
+
 #[allow(clippy::too_many_arguments)]
 fn classify_cell_prepared(
     frame: &RgbaFrame,
@@ -1443,16 +1538,43 @@ fn classify_cell_prepared(
     same_orientation: bool,
     camp_proto: Option<&CampPrototypes>,
 ) -> (CellDist, f32) {
+    let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
+    classify_cell_with_patch(
+        frame,
+        geom,
+        bank,
+        prepared,
+        cx,
+        cy,
+        &patch0,
+        &chroma0,
+        same_orientation,
+        camp_proto,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_cell_with_patch(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    bank: &TemplateBank,
+    prepared: &PreparedBank,
+    cx: f64,
+    cy: f64,
+    patch0: &[f32],
+    chroma0: &ChromaStats,
+    same_orientation: bool,
+    camp_proto: Option<&CampPrototypes>,
+) -> (CellDist, f32) {
     let mut best_scores = [-1.0f32; 15];
 
     if prepared.has_v3_inner {
-        let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
         let padded = extract_padded_inner_luma(frame, geom, cx, cy);
         let labs0 = extract_cell_labs(frame, geom, cx, cy);
         score_against_bank_sliding_prepared(
-            &patch0,
+            patch0,
             &padded,
-            &chroma0,
+            chroma0,
             labs0,
             bank,
             prepared,
@@ -1462,13 +1584,12 @@ fn classify_cell_prepared(
         );
     } else {
         let mut best_overall = -1.0f32;
-        let (patch0, chroma0) = extract_cell_patch(frame, geom, cx, cy);
         let inner0 = extract_inner_glyph_patch(frame, geom, cx, cy);
         let labs0 = extract_cell_labs(frame, geom, cx, cy);
         score_against_bank(
-            &patch0,
+            patch0,
             Some(&inner0),
-            &chroma0,
+            chroma0,
             Some(labs0),
             bank,
             &mut best_scores,
@@ -3088,5 +3209,55 @@ mod tests {
             .filter(|e| e.class == CellClass::Empty)
             .count();
         assert_eq!(remaining_empties, clean_empties);
+    }
+
+    #[test]
+    fn incremental_classify_skips_unchanged_cells_and_reclassifies_moved_squares() {
+        let start = Position::start();
+        let (frame0, geom) = paint_test_board(&start, Orientation::RedBottom);
+        let bank = TemplateBank::sample_from_fen(&frame0, &geom, Orientation::RedBottom, &start)
+            .expect("startpos bank");
+
+        let (cells0, patches0, _) = TemplateClassifier::classify_with_patches(
+            &frame0,
+            &geom,
+            Orientation::RedBottom,
+            &bank,
+        );
+
+        // Identical frame must reclassify 0 squares and preserve exact distributions.
+        let (cells_same, patches_same, _, re_same) = TemplateClassifier::classify_incremental(
+            &frame0,
+            &geom,
+            Orientation::RedBottom,
+            &bank,
+            &cells0,
+            &patches0,
+            0.025,
+        );
+        assert_eq!(re_same, 0);
+        assert_eq!(cells_same, cells0);
+
+        // One legal move h2e2 must reclassify only the 2 touched squares and match full classify.
+        let mut after_move = start.clone();
+        after_move.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        let (frame1, _) = paint_test_board(&after_move, Orientation::RedBottom);
+        let (cells_inc, _, _, re_move) = TemplateClassifier::classify_incremental(
+            &frame1,
+            &geom,
+            Orientation::RedBottom,
+            &bank,
+            &cells_same,
+            &patches_same,
+            0.025,
+        );
+        assert_eq!(re_move, 2, "expected only h2 & e2 reclassified");
+        let (cells_full, _) =
+            TemplateClassifier::classify(&frame1, &geom, Orientation::RedBottom, &bank);
+        for r in 0..RANKS as usize {
+            for f in 0..FILES as usize {
+                assert_eq!(cells_inc[r][f].argmax().0, cells_full[r][f].argmax().0);
+            }
+        }
     }
 }

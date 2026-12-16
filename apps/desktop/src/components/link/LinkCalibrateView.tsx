@@ -21,6 +21,7 @@ import {
   linkResyncFen,
   linkResyncVision,
   linkSetOrientation,
+  linkSetPreviewEnabled,
 } from '../../linkBridge';
 import type {
   BoardGeometryDto,
@@ -202,6 +203,13 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewReqIdRef = useRef(0);
+
+  useEffect(() => {
+    void linkSetPreviewEnabled(true);
+    return () => {
+      void linkSetPreviewEnabled(false);
+    };
+  }, []);
 
   useEffect(() => {
     if (uiState.resyncPrompt?.fen) {

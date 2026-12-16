@@ -1,5 +1,6 @@
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xq_link_vision::RgbaFrame;
@@ -103,21 +104,49 @@ impl Drop for CfGuard {
     }
 }
 
-fn cf_str(s: &str) -> Option<CfGuard> {
-    let cs = CString::new(s).ok()?;
-    let ptr = unsafe {
-        CFStringCreateWithCString(std::ptr::null(), cs.as_ptr(), K_CF_STRING_ENCODING_UTF8)
-    };
-    if ptr.is_null() {
-        None
-    } else {
-        Some(CfGuard(ptr))
-    }
+/// Cached immutable CFString keys to avoid per-window CString/CFString allocations.
+struct CachedCfKeys {
+    window_layer: *const c_void,
+    window_number: *const c_void,
+    window_owner_pid: *const c_void,
+    window_bounds: *const c_void,
+    window_owner_name: *const c_void,
+    window_name: *const c_void,
+    window_is_onscreen: *const c_void,
 }
 
-unsafe fn dict_i64(dict: *const c_void, key: &str) -> Option<i64> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe impl Send for CachedCfKeys {}
+unsafe impl Sync for CachedCfKeys {}
+
+fn cf_keys() -> &'static CachedCfKeys {
+    static KEYS: OnceLock<CachedCfKeys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let make = |s: &[u8]| -> *const c_void {
+            unsafe {
+                CFStringCreateWithCString(
+                    std::ptr::null(),
+                    s.as_ptr().cast(),
+                    K_CF_STRING_ENCODING_UTF8,
+                )
+            }
+        };
+        CachedCfKeys {
+            window_layer: make(b"kCGWindowLayer\0"),
+            window_number: make(b"kCGWindowNumber\0"),
+            window_owner_pid: make(b"kCGWindowOwnerPID\0"),
+            window_bounds: make(b"kCGWindowBounds\0"),
+            window_owner_name: make(b"kCGWindowOwnerName\0"),
+            window_name: make(b"kCGWindowName\0"),
+            window_is_onscreen: make(b"kCGWindowIsOnscreen\0"),
+        }
+    })
+}
+
+unsafe fn dict_i64_key(dict: *const c_void, key: *const c_void) -> Option<i64> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -129,9 +158,11 @@ unsafe fn dict_i64(dict: *const c_void, key: &str) -> Option<i64> {
     }
 }
 
-unsafe fn dict_str(dict: *const c_void, key: &str) -> Option<String> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_str_key(dict: *const c_void, key: *const c_void) -> Option<String> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -149,9 +180,11 @@ unsafe fn dict_str(dict: *const c_void, key: &str) -> Option<String> {
     }
 }
 
-unsafe fn dict_rect(dict: *const c_void, key: &str) -> Option<CGRect> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_rect_key(dict: *const c_void, key: *const c_void) -> Option<CGRect> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -163,9 +196,11 @@ unsafe fn dict_rect(dict: *const c_void, key: &str) -> Option<CGRect> {
     }
 }
 
-unsafe fn dict_bool(dict: *const c_void, key: &str) -> Option<bool> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_bool_key(dict: *const c_void, key: *const c_void) -> Option<bool> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -263,8 +298,10 @@ impl MacWindowSource {
                 "请在系统设置 → 隐私与安全性 → 屏幕录制 中授权象棋X".into(),
             ));
         }
-        // Prefer any-space lookup so a covered / other-desktop board window still binds.
-        let meta = lookup_window(window_id, false).or_else(|| lookup_window(window_id, true));
+        // Prefer single-window lookup (which includes other Spaces); fall back to full list if needed.
+        let meta = lookup_single_window_with_onscreen(window_id)
+            .map(|(w, _)| w)
+            .or_else(|| lookup_window(window_id, true));
         let title = meta
             .as_ref()
             .map(|w| w.title.clone())
@@ -301,7 +338,7 @@ impl FrameSource for MacWindowSource {
         // via CGWindowListCreateImage(IncludingWindow). Only fail hard if the window
         // disappeared entirely and we have no cached bounds.
         let mut is_onscreen = true;
-        if let Some((meta, onscreen)) = lookup_window_with_onscreen(self.window_id, false) {
+        if let Some((meta, onscreen)) = lookup_single_window_with_onscreen(self.window_id) {
             is_onscreen = onscreen;
             self.last_bounds = meta.bounds;
             if !meta.title.is_empty() {
@@ -455,6 +492,61 @@ fn list_windows_filtered(on_screen_only: bool) -> Vec<WindowInfo> {
         .collect()
 }
 
+unsafe fn parse_window_dict(
+    dict: *const c_void,
+    keys: &CachedCfKeys,
+    own_pid: u32,
+) -> Option<(WindowInfo, bool)> {
+    if dict.is_null() {
+        return None;
+    }
+    let layer = dict_i64_key(dict, keys.window_layer).unwrap_or(-1);
+    if layer != 0 {
+        return None;
+    }
+    let wid = match dict_i64_key(dict, keys.window_number) {
+        Some(id) if id > 0 => id as u64,
+        _ => return None,
+    };
+    let pid = dict_i64_key(dict, keys.window_owner_pid)
+        .unwrap_or(0)
+        .max(0) as u32;
+    if pid == own_pid {
+        return None;
+    }
+    let rect = dict_rect_key(dict, keys.window_bounds).unwrap_or_default();
+    if rect.size.width < 240.0 || rect.size.height < 240.0 {
+        return None;
+    }
+    let owner = dict_str_key(dict, keys.window_owner_name).unwrap_or_default();
+    let title_raw = dict_str_key(dict, keys.window_name).unwrap_or_default();
+    let title = if title_raw.is_empty() {
+        owner.clone()
+    } else {
+        title_raw
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let onscreen = dict_bool_key(dict, keys.window_is_onscreen).unwrap_or(true);
+    Some((
+        WindowInfo {
+            id: wid,
+            title,
+            app_name: owner.clone(),
+            exe_name: owner,
+            pid,
+            bounds: ScreenRect {
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: rect.size.width,
+                height: rect.size.height,
+            },
+        },
+        onscreen,
+    ))
+}
+
 fn list_windows_with_onscreen(on_screen_only: bool) -> Vec<(WindowInfo, bool)> {
     let mut opts = K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     if on_screen_only {
@@ -464,63 +556,20 @@ fn list_windows_with_onscreen(on_screen_only: bool) -> Vec<(WindowInfo, bool)> {
     if arr.0.is_null() {
         return Vec::new();
     }
+    let keys = cf_keys();
     let count = unsafe { CFArrayGetCount(arr.0) };
     let own_pid = std::process::id();
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::<u64>::new();
     for i in 0..count {
         let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
-        if dict.is_null() {
+        let Some((win, onscreen)) = (unsafe { parse_window_dict(dict, keys, own_pid) }) else {
             continue;
-        }
-        let layer = unsafe { dict_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
-        if layer != 0 {
-            continue;
-        }
-        let wid = match unsafe { dict_i64(dict, "kCGWindowNumber") } {
-            Some(id) if id > 0 => id as u64,
-            _ => continue,
         };
-        if !seen.insert(wid) {
+        if !seen.insert(win.id) {
             continue;
         }
-        let pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
-            .unwrap_or(0)
-            .max(0) as u32;
-        if pid == own_pid {
-            continue;
-        }
-        let rect = unsafe { dict_rect(dict, "kCGWindowBounds") }.unwrap_or_default();
-        if rect.size.width < 240.0 || rect.size.height < 240.0 {
-            continue;
-        }
-        let owner = unsafe { dict_str(dict, "kCGWindowOwnerName") }.unwrap_or_default();
-        let title_raw = unsafe { dict_str(dict, "kCGWindowName") }.unwrap_or_default();
-        let title = if title_raw.is_empty() {
-            owner.clone()
-        } else {
-            title_raw
-        };
-        if title.is_empty() {
-            continue;
-        }
-        let onscreen = unsafe { dict_bool(dict, "kCGWindowIsOnscreen") }.unwrap_or(true);
-        out.push((
-            WindowInfo {
-                id: wid,
-                title,
-                app_name: owner.clone(),
-                exe_name: owner,
-                pid,
-                bounds: ScreenRect {
-                    x: rect.origin.x,
-                    y: rect.origin.y,
-                    width: rect.size.width,
-                    height: rect.size.height,
-                },
-            },
-            onscreen,
-        ));
+        out.push((win, onscreen));
     }
     // Prefer currently visible windows at the top of the picker.
     out.sort_by(|(a, a_on), (b, b_on)| match (*a_on, *b_on) {
@@ -533,6 +582,30 @@ fn list_windows_with_onscreen(on_screen_only: bool) -> Vec<(WindowInfo, bool)> {
             .unwrap_or(std::cmp::Ordering::Equal),
     });
     out
+}
+
+fn lookup_single_window_with_onscreen(window_id: u64) -> Option<(WindowInfo, bool)> {
+    let arr = unsafe {
+        CfGuard(CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
+            window_id as u32,
+        ))
+    };
+    if arr.0.is_null() {
+        return None;
+    }
+    let keys = cf_keys();
+    let count = unsafe { CFArrayGetCount(arr.0) };
+    let own_pid = std::process::id();
+    for i in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
+        if let Some((win, onscreen)) = unsafe { parse_window_dict(dict, keys, own_pid) } {
+            if win.id == window_id {
+                return Some((win, onscreen));
+            }
+        }
+    }
+    None
 }
 
 fn capture_window_cgimage(window_id: u64) -> Result<RgbaFrame, CaptureError> {
@@ -620,27 +693,54 @@ fn cg_image_to_rgba(img: *const c_void) -> Result<RgbaFrame, CaptureError> {
         let is_little = byte_order == 0x2000 || byte_order == 0;
         let alpha_first = matches!(alpha_info, 2 | 4 | 6);
 
-        let mut rgba = Vec::with_capacity(w * h * 4);
-        for row in 0..h {
-            let row_slice = &raw[row * bpr..row * bpr + w * 4];
-            for px in row_slice.chunks_exact(4) {
-                match (is_little, alpha_first) {
-                    (true, true) => {
-                        // Memory bytes: B, G, R, A (32Little + AlphaFirst = ARGB32 in LE)
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        let row_bytes = w * 4;
+        let mut rgba = vec![0u8; h * row_bytes];
+        match (is_little, alpha_first) {
+            (true, true) => {
+                // Memory bytes: B, G, R, A (32Little + AlphaFirst = ARGB32 in LE)
+                for row in 0..h {
+                    let src_row = &raw[row * bpr..row * bpr + row_bytes];
+                    let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+                    for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                        dst[0] = src[2];
+                        dst[1] = src[1];
+                        dst[2] = src[0];
+                        dst[3] = src[3];
                     }
-                    (true, false) => {
-                        // Memory bytes: A, B, G, R
-                        rgba.extend_from_slice(&[px[3], px[2], px[1], px[0]]);
+                }
+            }
+            (true, false) => {
+                // Memory bytes: A, B, G, R
+                for row in 0..h {
+                    let src_row = &raw[row * bpr..row * bpr + row_bytes];
+                    let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+                    for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                        dst[0] = src[3];
+                        dst[1] = src[2];
+                        dst[2] = src[1];
+                        dst[3] = src[0];
                     }
-                    (false, true) => {
-                        // Big endian ARGB: A, R, G, B
-                        rgba.extend_from_slice(&[px[1], px[2], px[3], px[0]]);
+                }
+            }
+            (false, true) => {
+                // Big endian ARGB: A, R, G, B
+                for row in 0..h {
+                    let src_row = &raw[row * bpr..row * bpr + row_bytes];
+                    let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+                    for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                        dst[0] = src[1];
+                        dst[1] = src[2];
+                        dst[2] = src[3];
+                        dst[3] = src[0];
                     }
-                    (false, false) => {
-                        // Big endian RGBA: R, G, B, A
-                        rgba.extend_from_slice(&[px[0], px[1], px[2], px[3]]);
-                    }
+                }
+            }
+            (false, false) => {
+                // Big endian RGBA: R, G, B, A
+                for row in 0..h {
+                    let src_row = &raw[row * bpr..row * bpr + row_bytes];
+                    let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+                    dst_row.copy_from_slice(src_row);
                 }
             }
         }

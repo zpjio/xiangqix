@@ -213,14 +213,85 @@ impl RgbaFrame {
 
     pub fn to_gray(&self) -> GrayImage {
         let len = self.width as usize * self.height as usize;
-        let mut out = Vec::with_capacity(len);
-        for px in self.data.chunks_exact(4) {
-            let luma = (77u32 * px[0] as u32 + 150u32 * px[1] as u32 + 29u32 * px[2] as u32) >> 8;
-            out.push(luma as u8);
+        let mut out = vec![0u8; len];
+        for (dst, px) in out.iter_mut().zip(self.data.chunks_exact(4)) {
+            *dst =
+                ((77u32 * px[0] as u32 + 150u32 * px[1] as u32 + 29u32 * px[2] as u32) >> 8) as u8;
         }
         GrayImage {
             width: self.width,
             height: self.height,
+            data: out,
+        }
+    }
+
+    pub fn crop_to_gray(&self, x: u32, y: u32, width: u32, height: u32) -> GrayImage {
+        let x0 = x.min(self.width);
+        let y0 = y.min(self.height);
+        let cw = width.min(self.width.saturating_sub(x0));
+        let ch = height.min(self.height.saturating_sub(y0));
+        let mut out = vec![0u8; cw as usize * ch as usize];
+        let src_w = self.width as usize;
+        let cw_usize = cw as usize;
+        for row in 0..ch as usize {
+            let src_start = ((y0 as usize + row) * src_w + x0 as usize) * 4;
+            let src_row = &self.data[src_start..src_start + cw_usize * 4];
+            let dst_row = &mut out[row * cw_usize..(row + 1) * cw_usize];
+            for (dst, px) in dst_row.iter_mut().zip(src_row.chunks_exact(4)) {
+                *dst = ((77u32 * px[0] as u32 + 150u32 * px[1] as u32 + 29u32 * px[2] as u32) >> 8)
+                    as u8;
+            }
+        }
+        GrayImage {
+            width: cw,
+            height: ch,
+            data: out,
+        }
+    }
+
+    pub fn crop_to_gray_strided(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> GrayImage {
+        if stride <= 1 {
+            return self.crop_to_gray(x, y, width, height);
+        }
+        let x0 = x.min(self.width);
+        let y0 = y.min(self.height);
+        let cw = width.min(self.width.saturating_sub(x0));
+        let ch = height.min(self.height.saturating_sub(y0));
+        if cw == 0 || ch == 0 {
+            return GrayImage {
+                width: cw,
+                height: ch,
+                data: Vec::new(),
+            };
+        }
+        let nw = (cw / stride).max(1);
+        let nh = (ch / stride).max(1);
+        let mut out = vec![0u8; nw as usize * nh as usize];
+        let src_w = self.width as usize;
+        let nw_usize = nw as usize;
+        for dy in 0..nh {
+            let sy = y0 as usize + (dy * stride).min(ch - 1) as usize;
+            let row_base = sy * src_w + x0 as usize;
+            let dst_row = &mut out[dy as usize * nw_usize..(dy as usize + 1) * nw_usize];
+            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                let sx = ((dx as u32) * stride).min(cw - 1) as usize;
+                let si = (row_base + sx) * 4;
+                *dst = ((77u32 * self.data[si] as u32
+                    + 150u32 * self.data[si + 1] as u32
+                    + 29u32 * self.data[si + 2] as u32)
+                    >> 8) as u8;
+            }
+        }
+        GrayImage {
+            width: nw,
+            height: nh,
             data: out,
         }
     }
@@ -386,5 +457,31 @@ mod tests {
         let decoded = image::load_from_memory(&jpeg).expect("decode jpeg");
         assert_eq!(decoded.width(), 420);
         assert_eq!(decoded.height(), 315);
+    }
+
+    #[test]
+    fn crop_to_gray_and_strided_match_crop_then_downsample() {
+        let w = 137u32;
+        let h = 113u32;
+        let mut data = vec![0u8; w as usize * h as usize * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                data[idx] = ((x * 13 + y * 7) % 256) as u8;
+                data[idx + 1] = ((x * 5 + y * 19) % 256) as u8;
+                data[idx + 2] = ((x * 23 + y * 3) % 256) as u8;
+                data[idx + 3] = 255;
+            }
+        }
+        let frame = RgbaFrame::new(w, h, data).unwrap();
+        let ref_gray = frame.crop(17, 11, 95, 83).to_gray();
+        let direct_gray = frame.crop_to_gray(17, 11, 95, 83);
+        assert_eq!(direct_gray, ref_gray);
+
+        for stride in [1u32, 2, 3, 4] {
+            let ref_strided = ref_gray.downsample_stride(stride);
+            let direct_strided = frame.crop_to_gray_strided(17, 11, 95, 83, stride);
+            assert_eq!(direct_strided, ref_strided, "stride={stride}");
+        }
     }
 }

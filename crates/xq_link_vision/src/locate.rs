@@ -639,7 +639,6 @@ impl RoiTracker {
             let rw = rx1.saturating_sub(rx0);
             let rh = ry1.saturating_sub(ry0);
             if rw >= 80 && rh >= 90 {
-                let roi_gray = frame.crop(rx0, ry0, rw, rh).to_gray();
                 let max_dim = rw.max(rh);
                 let stride = if max_dim > 1200 {
                     3
@@ -649,13 +648,7 @@ impl RoiTracker {
                     1
                 };
                 let s = stride as f64;
-                let downsampled;
-                let work: &GrayImage = if stride > 1 {
-                    downsampled = roi_gray.downsample_stride(stride);
-                    &downsampled
-                } else {
-                    &roi_gray
-                };
+                let work = frame.crop_to_gray_strided(rx0, ry0, rw, rh, stride);
 
                 let prev_x0_work = (prev.h_img_from_board.0[0][2] - rx0 as f64) / s;
                 let prev_y0_work = (prev.h_img_from_board.0[1][2] - ry0 as f64) / s;
@@ -666,7 +659,7 @@ impl RoiTracker {
                     && prev.h_img_from_board.0[2][1].abs() < 1e-9;
                 let prev_fast_score =
                     if self.last_frame_dims == Some((frame.width, frame.height)) && is_affine {
-                        let (gx, gy) = line_ridge_xy(work);
+                        let (gx, gy) = line_ridge_xy(&work);
                         Some(score_2d_grid(
                             work.width as usize,
                             work.height as usize,
@@ -696,12 +689,13 @@ impl RoiTracker {
                     });
                 }
 
-                if let Some(local) = locate_on_gray(work, Some((prev_dx_work, prev_dy_work))) {
+                if let Some(local) = locate_on_gray(&work, Some((prev_dx_work, prev_dy_work))) {
                     let local_geom = if stride > 1 {
                         let x0 = local.geometry.h_img_from_board.0[0][2] * s;
                         let y0 = local.geometry.h_img_from_board.0[1][2] * s;
                         let dx = local.geometry.cell_pitch_x * s;
                         let dy = local.geometry.cell_pitch_y * s;
+                        let roi_gray = frame.crop_to_gray(rx0, ry0, rw, rh);
                         refine_on_full(&roi_gray, x0, y0, dx, dy)
                             .unwrap_or_else(|| BoardGeometry::from_affine(x0, y0, dx, dy))
                     } else {

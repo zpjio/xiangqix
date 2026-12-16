@@ -54,7 +54,7 @@ use link::commands::{
     link_list_targets, link_open_permission_settings, link_pause, link_permissions_status,
     link_pick_board_image, link_preview_target, link_recognize_image, link_resume, link_resync_fen,
     link_resync_vision, link_save_profile, link_set_config, link_set_mode, link_set_orientation,
-    link_start, link_status, link_stop, link_sync_our_turn,
+    link_set_preview_enabled, link_start, link_status, link_stop, link_sync_our_turn,
 };
 use link::LinkState;
 use model_install::{model_install, model_list_catalog, model_set_active, model_uninstall};
@@ -282,6 +282,7 @@ pub fn run() {
             link_resync_fen,
             link_resync_vision,
             link_set_orientation,
+            link_set_preview_enabled,
             link_sync_our_turn,
             link_get_config,
             link_set_config,

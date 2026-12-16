@@ -60,7 +60,10 @@ const OCCLUSION_WARNING_MIN_FRAMES: u32 = 3;
 const TRANSIENT_EFFECT_MAX_WAIT_MS: u64 = 2_500;
 const OCCLUSION_CLEAR_STREAK: u32 = 2;
 const AUTO_REIDENTIFY_SYNC_FRAMES: u32 = 5;
+const AUTO_REIDENTIFY_SYNC_OCCLUDED_FRAMES: u32 = 8;
+const AUTO_REIDENTIFY_SYNC_RETRY_COOLDOWN_MS: u64 = 4_000;
 const AUTO_REIDENTIFY_UNREACHABLE_MS: u64 = 3_500;
+const AUTO_REIDENTIFY_OCCLUDED_MS: u64 = 6_000;
 const AUTO_REIDENTIFY_COOLDOWN_MS: u64 = 18_000;
 
 pub struct Session {
@@ -103,7 +106,8 @@ pub struct Session {
     /// Frames spent in Syncing without a successful InitialSynced; used to nudge calibrate UI.
     sync_wait_frames: u32,
     sync_nudge_emitted: bool,
-    sync_auto_reidentify_tried: bool,
+    sync_auto_reidentify_attempts: u8,
+    tracking_auto_reidentify_attempts: u8,
     last_auto_reidentify_ms: Option<u64>,
     board_occluded_since_ms: Option<u64>,
     transient_effect_since_ms: Option<u64>,
@@ -159,7 +163,8 @@ impl Session {
             paused_from: None,
             sync_wait_frames: 0,
             sync_nudge_emitted: false,
-            sync_auto_reidentify_tried: false,
+            sync_auto_reidentify_attempts: 0,
+            tracking_auto_reidentify_attempts: 0,
             last_auto_reidentify_ms: None,
             board_occluded_since_ms: None,
             transient_effect_since_ms: None,
@@ -268,7 +273,7 @@ impl Session {
                     self.state = SessionState::Syncing;
                     self.sync_wait_frames = 0;
                     self.sync_nudge_emitted = false;
-                    self.sync_auto_reidentify_tried = false;
+                    self.sync_auto_reidentify_attempts = 0;
                     self.emit_state(&mut effects, None);
                     self.emit_rate(&mut effects);
                 }
@@ -336,6 +341,9 @@ impl Session {
                                 );
                             }
                         }
+                    }
+                    BoardVisibility::Clear if self.state == SessionState::Syncing => {
+                        self.occluded_frame_streak = 0;
                     }
                     _ => {}
                 }
@@ -418,25 +426,28 @@ impl Session {
                         self.begin_our_turn(now_ms, &mut effects);
                     }
                 }
-                // Grid locked but piece recognition not ready → stay Syncing; try 1 silent auto-reidentify before nudging user.
+                // Grid locked but piece recognition not ready → stay Syncing; try silent auto-reidentify (and periodic retries) before/after nudging user.
                 if self.state == SessionState::Syncing && !self.tracker.synced {
                     self.sync_wait_frames = self.sync_wait_frames.saturating_add(1);
-                    if !self.sync_auto_reidentify_tried
-                        && self.sync_wait_frames >= AUTO_REIDENTIFY_SYNC_FRAMES
+                    let sync_reidentify_due = (frame_vis == BoardVisibility::Clear
+                        && self.sync_wait_frames >= AUTO_REIDENTIFY_SYNC_FRAMES)
+                        || self.occluded_frame_streak >= AUTO_REIDENTIFY_SYNC_OCCLUDED_FRAMES;
+                    if sync_reidentify_due
                         && !obs.quality.is_animating
-                        && frame_vis == BoardVisibility::Clear
-                        && self.auto_reidentify_cooled(now_ms)
+                        && !obs.quality.is_exposed_bad
+                        && self.sync_auto_reidentify_cooled(now_ms)
                     {
-                        self.sync_auto_reidentify_tried = true;
+                        let reset_templates =
+                            self.sync_auto_reidentify_attempts >= 2 && obs.mean_confidence < 0.70;
+                        self.sync_auto_reidentify_attempts =
+                            self.sync_auto_reidentify_attempts.saturating_add(1);
                         self.last_auto_reidentify_ms = Some(now_ms);
-                        effects.push(Effect::AutoReidentify {
-                            reset_templates: false,
-                        });
+                        effects.push(Effect::AutoReidentify { reset_templates });
                     }
                     if !self.sync_nudge_emitted && self.sync_wait_frames >= 10 {
                         self.sync_nudge_emitted = true;
                         let fen = Position::start().to_fen();
-                        let (resync_msg, warn_msg) = if self.sync_auto_reidentify_tried {
+                        let (resync_msg, warn_msg) = if self.sync_auto_reidentify_attempts > 0 {
                             (
                                 "已自动尝试重新识别，但棋子识别仍未就绪。请打开「校准与预览」查看失败原因或直接点击红/黄格修正",
                                 "已自动尝试重新识别仍未同步——请到校准页查看并修正",
@@ -455,24 +466,38 @@ impl Session {
                             message: warn_msg.into(),
                         }));
                     }
-                } else if self.state == SessionState::Tracking
-                    && self.tracker.synced
-                    && !matches!(self.phase, Some(TurnPhase::Acting | TurnPhase::Verifying))
-                    && self.tracker.verifying.is_none()
-                    && !obs.quality.is_animating
-                    && frame_vis == BoardVisibility::Clear
-                    && self.board_occluded_since_ms.is_none()
-                    && self.transient_effect_since_ms.is_none()
-                    && self
-                        .tracker
-                        .unreachable_elapsed_ms(now_ms)
-                        .is_some_and(|ms| ms >= AUTO_REIDENTIFY_UNREACHABLE_MS)
-                    && self.auto_reidentify_cooled(now_ms)
-                {
-                    self.last_auto_reidentify_ms = Some(now_ms);
-                    effects.push(Effect::AutoReidentify {
-                        reset_templates: false,
-                    });
+                } else if self.state == SessionState::Tracking && self.tracker.synced {
+                    if frame_vis == BoardVisibility::Clear
+                        && self.board_occluded_since_ms.is_none()
+                        && self.tracker.unreachable_elapsed_ms(now_ms).is_none()
+                    {
+                        self.tracking_auto_reidentify_attempts = 0;
+                    } else if !matches!(self.phase, Some(TurnPhase::Acting | TurnPhase::Verifying))
+                        && self.tracker.verifying.is_none()
+                        && !obs.quality.is_animating
+                        && !obs.quality.is_exposed_bad
+                        && self.auto_reidentify_cooled(now_ms)
+                    {
+                        let clear_unreachable = frame_vis == BoardVisibility::Clear
+                            && self.board_occluded_since_ms.is_none()
+                            && self.transient_effect_since_ms.is_none()
+                            && self
+                                .tracker
+                                .unreachable_elapsed_ms(now_ms)
+                                .is_some_and(|ms| ms >= AUTO_REIDENTIFY_UNREACHABLE_MS);
+                        let sustained_occluded =
+                            self.board_occluded_since_ms.is_some_and(|since| {
+                                now_ms.saturating_sub(since) >= AUTO_REIDENTIFY_OCCLUDED_MS
+                            });
+                        if clear_unreachable || sustained_occluded {
+                            let reset_templates = self.tracking_auto_reidentify_attempts >= 1
+                                && obs.mean_confidence < 0.65;
+                            self.tracking_auto_reidentify_attempts =
+                                self.tracking_auto_reidentify_attempts.saturating_add(1);
+                            self.last_auto_reidentify_ms = Some(now_ms);
+                            effects.push(Effect::AutoReidentify { reset_templates });
+                        }
+                    }
                 }
             }
             Input::Book { epoch, res } => {
@@ -702,7 +727,8 @@ impl Session {
                 self.phase = None;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
-                self.sync_auto_reidentify_tried = false;
+                self.sync_auto_reidentify_attempts = 0;
+                self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
@@ -710,6 +736,7 @@ impl Session {
             Command::Stop => {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.session_autoplay_confirmed = false;
+                self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
@@ -900,7 +927,7 @@ impl Session {
                                         self.state = SessionState::Tracking;
                                         self.sync_wait_frames = 0;
                                         self.sync_nudge_emitted = false;
-                                        self.sync_auto_reidentify_tried = false;
+                                        self.sync_auto_reidentify_attempts = 0;
                                         let analyze = self.wants_stm_analysis();
                                         self.phase = Some(if analyze {
                                             TurnPhase::OurTurn
@@ -1110,7 +1137,8 @@ impl Session {
                 self.state = SessionState::Tracking;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
-                self.sync_auto_reidentify_tried = false;
+                self.sync_auto_reidentify_attempts = 0;
+                self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 let analyze = self.wants_stm_analysis_for(&pos);
                 self.phase = Some(if analyze {
@@ -1205,7 +1233,8 @@ impl Session {
         self.state = SessionState::Tracking;
         self.sync_wait_frames = 0;
         self.sync_nudge_emitted = false;
-        self.sync_auto_reidentify_tried = false;
+        self.sync_auto_reidentify_attempts = 0;
+        self.tracking_auto_reidentify_attempts = 0;
         self.last_auto_reidentify_ms = None;
         let analyze = self.wants_stm_analysis_for(&pos);
         self.phase = Some(if analyze {
@@ -1258,10 +1287,12 @@ impl Session {
             } => {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.reacquiring_synced = false;
+                self.clear_occlusion_state();
                 self.state = SessionState::Tracking;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
-                self.sync_auto_reidentify_tried = false;
+                self.sync_auto_reidentify_attempts = 0;
+                self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 let analyze = self.wants_stm_analysis_for(&pos);
                 self.phase = Some(if analyze {
@@ -1306,6 +1337,7 @@ impl Session {
                 }
                 self.reacquiring_synced = false;
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.watchdog.on_search_stopped();
                 effects.push(Effect::StopSearch);
                 if !by_us {
@@ -1360,6 +1392,7 @@ impl Session {
                 }
                 self.reacquiring_synced = false;
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.clear_search_state();
                 effects.push(Effect::StopSearch);
                 effects.push(Effect::AbortActuator);
@@ -1425,6 +1458,7 @@ impl Session {
                 }
                 self.reacquiring_synced = false;
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.watchdog.on_search_stopped();
                 effects.push(Effect::StopSearch);
                 effects.push(Effect::AbortActuator);
@@ -1493,7 +1527,8 @@ impl Session {
                 self.state = SessionState::Tracking;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
-                self.sync_auto_reidentify_tried = false;
+                self.sync_auto_reidentify_attempts = 0;
+                self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 self.turn_started_ms = now_ms;
                 effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
@@ -1744,6 +1779,7 @@ impl Session {
                 self.reacquiring_synced = false;
                 self.clear_occlusion_state();
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.watchdog.on_search_stopped();
                 effects.push(Effect::StopSearch);
                 effects.push(Effect::AbortActuator);
@@ -1919,6 +1955,7 @@ impl Session {
                     effects.push(Effect::PersistGame(game));
                 }
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.clear_search_state();
                 self.state = SessionState::GameOver;
                 self.phase = None;
@@ -1931,6 +1968,7 @@ impl Session {
             } else if self.engine_error_retries < 2 {
                 self.engine_error_retries = self.engine_error_retries.saturating_add(1);
                 self.epoch = self.epoch.wrapping_add(1);
+                self.tracking_auto_reidentify_attempts = 0;
                 self.clear_search_state();
                 effects.push(Effect::RestartEngine);
                 self.start_engine_search(now_ms, effects);
@@ -2326,6 +2364,18 @@ impl Session {
         self.last_auto_reidentify_ms.map_or(true, |t| {
             now_ms.saturating_sub(t) >= AUTO_REIDENTIFY_COOLDOWN_MS
         })
+    }
+
+    fn sync_auto_reidentify_cooled(&self, now_ms: u64) -> bool {
+        if self.sync_auto_reidentify_attempts == 0 {
+            self.auto_reidentify_cooled(now_ms)
+        } else if self.sync_auto_reidentify_attempts <= 3 {
+            self.last_auto_reidentify_ms.map_or(true, |t| {
+                now_ms.saturating_sub(t) >= AUTO_REIDENTIFY_SYNC_RETRY_COOLDOWN_MS
+            })
+        } else {
+            self.auto_reidentify_cooled(now_ms)
+        }
     }
 
     fn effective_visibility(&self, obs: &xq_link_vision::Observation) -> BoardVisibility {

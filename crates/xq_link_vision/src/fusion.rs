@@ -9,8 +9,8 @@ use crate::locate::{BoardLocator, RoiTracker};
 use crate::quality::{FrameQuality, QualityEvaluator};
 use crate::skin::{analyze_board_skin, lab_dist, SkinAnalysis, SkinProfile};
 use crate::template::{
-    extract_cell_patch, infer_orientation_from_chroma, CellClass, CellDist, TemplateBank,
-    TemplateClassifier, TemplateOrigin, TemplateStats, PATCH_DIM,
+    extract_cell_patch, infer_orientation_from_chroma, patch_mae, CellClass, CellDist, PatchGrid,
+    TemplateBank, TemplateClassifier, TemplateOrigin, TemplateStats, PATCH_DIM,
 };
 use crate::VisionError;
 
@@ -211,6 +211,18 @@ pub struct StaticRecognitionResult {
 }
 
 /// Hybrid template + optional AI detector recognizer with ROI tracking and quality assessment.
+struct PrevClassifiedBoard {
+    geom: BoardGeometry,
+    orientation: Orientation,
+    frame_dims: (u32, u32),
+    cells: [[CellDist; 9]; 10],
+    patches: PatchGrid,
+    full_refresh_countdown: u8,
+}
+
+const INCREMENTAL_FULL_REFRESH_INTERVAL: u8 = 24;
+const INCREMENTAL_PATCH_MAE_THRESHOLD: f32 = 0.012;
+
 pub struct HybridRecognizer {
     tracker: RoiTracker,
     quality: QualityEvaluator,
@@ -242,6 +254,7 @@ pub struct HybridRecognizer {
     relearn_cooldown_until_ms: u64,
     last_valid_geom: Option<BoardGeometry>,
     last_valid_geom_dims: Option<(u32, u32)>,
+    prev_classified: Option<PrevClassifiedBoard>,
 }
 
 impl HybridRecognizer {
@@ -276,6 +289,7 @@ impl HybridRecognizer {
             relearn_cooldown_until_ms: 0,
             last_valid_geom: None,
             last_valid_geom_dims: None,
+            prev_classified: None,
         }
     }
 
@@ -294,6 +308,7 @@ impl HybridRecognizer {
         self.templates_from_cache = false;
         self.templates_dirty = false;
         self.templates = Some(bank);
+        self.prev_classified = None;
     }
 
     pub fn set_cached_templates(&mut self, bank: TemplateBank) {
@@ -307,6 +322,7 @@ impl HybridRecognizer {
         self.templates_from_cache = true;
         self.templates_dirty = false;
         self.templates = Some(bank);
+        self.prev_classified = None;
     }
 
     pub fn take_templates_if_dirty(&mut self) -> Option<TemplateBank> {
@@ -340,6 +356,17 @@ impl HybridRecognizer {
         self.flip_candidate_streak = 0;
         self.expected_patches = None;
         self.expected_geom = None;
+        self.prev_classified = None;
+    }
+
+    /// Reset tracked ROI geometry and incremental patch baselines when the capture
+    /// window is suspended (e.g. off-Space), while preserving learned templates and expected board.
+    pub fn on_capture_suspended(&mut self) {
+        self.tracker.reset();
+        self.prev_classified = None;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
     }
 
     /// Clear cached ROI geometry, residual baseline, and optionally piece templates so
@@ -354,6 +381,7 @@ impl HybridRecognizer {
         self.residual_calm_ema = 0.04;
         self.calm_mismatch_streak = 0;
         self.flip_candidate_streak = 0;
+        self.prev_classified = None;
         if clear_templates {
             self.templates = None;
         }
@@ -537,6 +565,7 @@ impl HybridRecognizer {
         self.expected_patches = None;
         self.expected_geom = None;
         self.calm_mismatch_streak = 0;
+        self.prev_classified = None;
 
         self.process_frame(frame, ts_ms)
     }
@@ -639,9 +668,75 @@ impl HybridRecognizer {
 
         if !use_detector_only && has_templates {
             let mut orientation = self.orientation_override.unwrap_or(self.active_orientation);
+            let can_incremental = !quality.is_exposed_bad
+                && self.prev_classified.as_ref().is_some_and(|prev| {
+                    prev.orientation == orientation
+                        && prev.frame_dims == (frame.width, frame.height)
+                        && prev.full_refresh_countdown > 0
+                        && (geom.h_img_from_board.0[0][2] - prev.geom.h_img_from_board.0[0][2])
+                            .abs()
+                            <= 1.0
+                        && (geom.h_img_from_board.0[1][2] - prev.geom.h_img_from_board.0[1][2])
+                            .abs()
+                            <= 1.0
+                        && (geom.cell_pitch_x - prev.geom.cell_pitch_x).abs() <= 0.5
+                        && (geom.cell_pitch_y - prev.geom.cell_pitch_y).abs() <= 0.5
+                });
             let (mut tpl_cells, mut stats) = {
                 let bank = self.templates.as_ref().expect("checked");
-                TemplateClassifier::classify(frame, &geom, orientation, bank)
+                if can_incremental {
+                    let prev = self.prev_classified.as_ref().expect("checked");
+                    let (cells, patches, st, reclassified) =
+                        TemplateClassifier::classify_incremental(
+                            frame,
+                            &geom,
+                            orientation,
+                            bank,
+                            &prev.cells,
+                            &prev.patches,
+                            INCREMENTAL_PATCH_MAE_THRESHOLD,
+                        );
+                    if reclassified >= 8 {
+                        let (full_cells, full_patches, full_st) =
+                            TemplateClassifier::classify_with_patches(
+                                frame,
+                                &geom,
+                                orientation,
+                                bank,
+                            );
+                        self.prev_classified = Some(PrevClassifiedBoard {
+                            geom: geom.clone(),
+                            orientation,
+                            frame_dims: (frame.width, frame.height),
+                            cells: full_cells,
+                            patches: full_patches,
+                            full_refresh_countdown: INCREMENTAL_FULL_REFRESH_INTERVAL,
+                        });
+                        (full_cells, full_st)
+                    } else {
+                        self.prev_classified = Some(PrevClassifiedBoard {
+                            geom: prev.geom.clone(),
+                            orientation,
+                            frame_dims: (frame.width, frame.height),
+                            cells,
+                            patches,
+                            full_refresh_countdown: prev.full_refresh_countdown.saturating_sub(1),
+                        });
+                        (cells, st)
+                    }
+                } else {
+                    let (cells, patches, st) =
+                        TemplateClassifier::classify_with_patches(frame, &geom, orientation, bank);
+                    self.prev_classified = Some(PrevClassifiedBoard {
+                        geom: geom.clone(),
+                        orientation,
+                        frame_dims: (frame.width, frame.height),
+                        cells,
+                        patches,
+                        full_refresh_countdown: INCREMENTAL_FULL_REFRESH_INTERVAL,
+                    });
+                    (cells, st)
+                }
             };
 
             if self.orientation_override.is_none() {
@@ -675,6 +770,7 @@ impl HybridRecognizer {
                         self.expected_geom = None;
                         self.calm_mismatch_streak = 0;
                         self.last_valid_geom = None;
+                        self.prev_classified = None;
                     } else if cur_valid {
                         self.flip_candidate_streak = 0;
                     }
@@ -722,6 +818,7 @@ impl HybridRecognizer {
                         self.expected_geom = None;
                         self.calm_mismatch_streak = 0;
                         self.last_valid_geom = None;
+                        self.prev_classified = None;
                     }
                     Err(_) => {
                         self.relearn_cooldown_until_ms = ts_ms.saturating_add(2_000);
@@ -758,6 +855,7 @@ impl HybridRecognizer {
                             self.expected_patches = None;
                             self.expected_geom = None;
                             self.calm_mismatch_streak = 0;
+                            self.prev_classified = None;
                         }
                     }
                     if cells_have_valid_setup(&prev_cells) {
@@ -765,6 +863,7 @@ impl HybridRecognizer {
                         tpl_cells = prev_cells;
                         stats = prev_stats;
                         self.tracker.restore_geometry(prev_g);
+                        self.prev_classified = None;
                     }
                 }
             }
@@ -1036,6 +1135,7 @@ impl HybridRecognizer {
         if learned.is_empty() {
             return;
         }
+        self.prev_classified = None;
         let bank_ref = self.templates.as_ref().expect("just mutated");
         for sq in learned {
             if let Some((dist, _)) =
@@ -1407,7 +1507,12 @@ impl HybridRecognizer {
 
         if self.expected_patches.is_none() {
             if !is_animating && matching_cells >= 88 && stats.mean_confidence >= 0.70 {
-                self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
+                self.expected_patches = Some(capture_expected_patches(
+                    frame,
+                    geom,
+                    orientation,
+                    self.prev_classified.as_ref(),
+                ));
                 self.expected_geom = Some(geom.clone());
                 self.calm_mismatch_streak = 0;
             }
@@ -1418,18 +1523,36 @@ impl HybridRecognizer {
         let patches = self.expected_patches.as_ref().expect("checked");
         let mut residuals = [0.0f32; 90];
         let mut idx = 0usize;
-        for rank in 0..RANKS {
-            for file in 0..FILES {
-                let sq = Square::new(file, rank).expect("valid");
-                let res = ref_geom
-                    .square_to_image(sq, orientation)
-                    .map(|(cx, cy)| {
-                        let (live, _) = extract_cell_patch(frame, &ref_geom, cx, cy);
-                        patch_mae(&live, &patches[rank as usize][file as usize])
-                    })
-                    .unwrap_or(0.0);
-                residuals[idx] = res;
-                idx += 1;
+        if let Some(prev) = self
+            .prev_classified
+            .as_ref()
+            .filter(|p| p.orientation == orientation && same_grid_geom(&p.geom, &ref_geom))
+        {
+            for rank in 0..RANKS as usize {
+                for file in 0..FILES as usize {
+                    let live = &prev.patches[rank][file].luma;
+                    residuals[idx] = if live.is_empty() {
+                        0.0
+                    } else {
+                        patch_mae(live, &patches[rank][file])
+                    };
+                    idx += 1;
+                }
+            }
+        } else {
+            for rank in 0..RANKS {
+                for file in 0..FILES {
+                    let sq = Square::new(file, rank).expect("valid");
+                    let res = ref_geom
+                        .square_to_image(sq, orientation)
+                        .map(|(cx, cy)| {
+                            let (live, _) = extract_cell_patch(frame, &ref_geom, cx, cy);
+                            patch_mae(&live, &patches[rank as usize][file as usize])
+                        })
+                        .unwrap_or(0.0);
+                    residuals[idx] = res;
+                    idx += 1;
+                }
             }
         }
 
@@ -1461,7 +1584,12 @@ impl HybridRecognizer {
             if low_cells <= 1 {
                 self.calm_mismatch_streak = self.calm_mismatch_streak.saturating_add(1);
                 if self.calm_mismatch_streak >= 2 {
-                    self.expected_patches = Some(snapshot_cell_patches(frame, geom, orientation));
+                    self.expected_patches = Some(capture_expected_patches(
+                        frame,
+                        geom,
+                        orientation,
+                        self.prev_classified.as_ref(),
+                    ));
                     self.expected_geom = Some(geom.clone());
                     self.calm_mismatch_streak = 0;
                     self.residual_calm_ema = 0.04;
@@ -1625,6 +1753,44 @@ fn placement_classes_from_fen(fen: &str) -> Option<[[CellClass; 9]; 10]> {
     Some(out)
 }
 
+fn same_grid_geom(a: &BoardGeometry, b: &BoardGeometry) -> bool {
+    for r in 0..3 {
+        for c in 0..3 {
+            let tol = if c == 2 && r < 2 { 0.01 } else { 1e-4 };
+            if (a.h_img_from_board.0[r][c] - b.h_img_from_board.0[r][c]).abs() > tol {
+                return false;
+            }
+        }
+    }
+    (a.cell_pitch_x - b.cell_pitch_x).abs() <= 0.01
+        && (a.cell_pitch_y - b.cell_pitch_y).abs() <= 0.01
+        && a.col_x_offsets == b.col_x_offsets
+        && a.row_y_offsets == b.row_y_offsets
+}
+
+fn capture_expected_patches(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    orientation: Orientation,
+    prev_classified: Option<&PrevClassifiedBoard>,
+) -> [[Vec<f32>; 9]; 10] {
+    if let Some(prev) =
+        prev_classified.filter(|p| p.orientation == orientation && same_grid_geom(&p.geom, geom))
+    {
+        return std::array::from_fn(|r| {
+            std::array::from_fn(|f| {
+                let luma = &prev.patches[r][f].luma;
+                if luma.len() == PATCH_DIM * PATCH_DIM {
+                    luma.clone()
+                } else {
+                    vec![0.0f32; PATCH_DIM * PATCH_DIM]
+                }
+            })
+        });
+    }
+    snapshot_cell_patches(frame, geom, orientation)
+}
+
 fn snapshot_cell_patches(
     frame: &RgbaFrame,
     geom: &BoardGeometry,
@@ -1643,17 +1809,6 @@ fn snapshot_cell_patches(
         }
     }
     out
-}
-
-fn patch_mae(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 1.0;
-    }
-    let mut sum = 0.0f32;
-    for (x, y) in a.iter().zip(b.iter()) {
-        sum += (x - y).abs();
-    }
-    sum / a.len() as f32
 }
 
 /// Log-linear fusion `log p = w_t * log p_t + w_y * log p_y`.
