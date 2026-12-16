@@ -7544,3 +7544,77 @@ fn syncing_retries_auto_reidentify_after_opening_banner_clears() {
         "expected automatic Syncing retry after 4s cooldown: {retry_out:?}"
     );
 }
+
+#[test]
+fn permission_denied_preserves_specific_reason_in_state_changed() {
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    let cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 12);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(42),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        1000,
+    );
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    let eff = sess.handle(
+        Input::Book {
+            epoch: sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: None,
+                note: None,
+            },
+        },
+        1100,
+    );
+    let act_epoch = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .unwrap();
+
+    let detailed_msg = "目标窗口权限高于象棋X（可能以管理员身份运行），Windows UIPI 会拦截自动走棋；请右键以管理员身份运行象棋X后重试";
+    let out = sess.handle(
+        Input::Actuator {
+            epoch: act_epoch,
+            ev: ActuatorEvent::PermissionDenied {
+                message: detailed_msg.to_string(),
+            },
+        },
+        1200,
+    );
+    let paused_reason = out.iter().find_map(|e| match e {
+        Effect::Emit(LinkEvent::StateChanged {
+            state: SessionState::Paused,
+            reason,
+            ..
+        }) => Some(reason.as_deref()),
+        _ => None,
+    });
+    assert_eq!(paused_reason, Some(Some(detailed_msg)));
+}

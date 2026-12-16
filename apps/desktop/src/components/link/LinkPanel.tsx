@@ -179,6 +179,15 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </span>
         )}
 
+        {p.isPaused && uiState.lastWarning && (
+          <span
+            className="text-[var(--xq-accent-amber)] font-medium truncate min-w-0"
+            title={uiState.lastWarning}
+          >
+            · {uiState.lastWarning}
+          </span>
+        )}
+
         {p.tone === 'observe' && !p.needsResync && telemetryText && (
           <span className="hidden lg:inline text-[0.68rem] font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
             · {telemetryText}

@@ -235,12 +235,34 @@ pub fn classify_overlay_text(text: &str, our_side: Option<Color>) -> Option<Exte
         "战绩",
         "返回大厅",
         "比赛结束",
+        "收藏棋谱",
     ]
     .iter()
     .any(|kw| compact.contains(kw))
         || ["play again", "rematch", "game over", "review"]
             .iter()
             .any(|kw| lower_spaced.contains(kw));
+
+    if has_settlement_context {
+        if compact.contains("先胜") {
+            return Some(ExternalGameEvent::Terminal {
+                result: "1-0".to_string(),
+                reason: "对局结束（红先胜）".to_string(),
+            });
+        }
+        if compact.contains("先负") {
+            return Some(ExternalGameEvent::Terminal {
+                result: "0-1".to_string(),
+                reason: "对局结束（红先负）".to_string(),
+            });
+        }
+        if compact.contains("先和") {
+            return Some(ExternalGameEvent::Terminal {
+                result: "1/2-1/2".to_string(),
+                reason: "对局结束（先和）".to_string(),
+            });
+        }
+    }
 
     if compact.contains("和棋")
         && !compact.contains("请求")
@@ -436,6 +458,9 @@ mod fallback_backend {
 
     #[cfg(target_os = "windows")]
     pub fn recognize(rgba: &[u8], width: u32, height: u32) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let guard = write_temp_png(rgba, width, height)?;
         let path_escaped = guard.0.to_string_lossy().replace('\'', "''");
         let ps_script = format!(
@@ -465,11 +490,13 @@ mod fallback_backend {
                 "-Command",
                 &ps_script,
             ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        wait_with_timeout(child, Duration::from_millis(1_500))
+        wait_with_timeout(child, Duration::from_millis(3_000))
     }
 
     #[cfg(target_os = "linux")]
@@ -582,5 +609,34 @@ mod tests {
         let (_, cw, ch) = crop_board_interior(&frame, Some(&geom)).expect("crop");
         assert!(cw > 300 && cw < 500);
         assert!(ch > 400 && ch < 650);
+    }
+
+    #[test]
+    fn classifies_tiantian_xiangqi_settlement_first_move_verdicts() {
+        assert_eq!(
+            classify_overlay_text(
+                "对局结束\n双炮轮锤 先负 周博\n关闭 收藏棋谱",
+                Some(Color::Black)
+            ),
+            Some(ExternalGameEvent::Terminal {
+                result: "0-1".to_string(),
+                reason: "对局结束（红先负）".to_string(),
+            })
+        );
+        assert_eq!(
+            classify_overlay_text("对局结束 张三 先胜 李四 收藏棋谱", Some(Color::Red)),
+            Some(ExternalGameEvent::Terminal {
+                result: "1-0".to_string(),
+                reason: "对局结束（红先胜）".to_string(),
+            })
+        );
+        assert_eq!(
+            classify_overlay_text("对局结束 张三 先和 李四 收藏棋谱", Some(Color::Red)),
+            Some(ExternalGameEvent::Terminal {
+                result: "1/2-1/2".to_string(),
+                reason: "对局结束（先和）".to_string(),
+            })
+        );
+        assert_eq!(classify_overlay_text("先负", Some(Color::Red)), None);
     }
 }

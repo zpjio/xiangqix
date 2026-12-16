@@ -1525,15 +1525,21 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             ocr_suspected_since_ms = None;
                         } else {
                             let since = *ocr_suspected_since_ms.get_or_insert(now);
-                            let immediate_effect = obs.drifted_cells >= 8
-                                || matches!(
-                                    obs.visibility,
-                                    xq_link_vision::BoardVisibility::TransientEffect
-                                );
+                            const OCR_COOLDOWN_MS: u64 =
+                                if cfg!(target_os = "windows") { 4_000 } else { 2_000 };
+                            let immediate_effect = if cfg!(target_os = "windows") {
+                                obs.drifted_cells >= 12
+                            } else {
+                                obs.drifted_cells >= 8
+                                    || matches!(
+                                        obs.visibility,
+                                        xq_link_vision::BoardVisibility::TransientEffect
+                                    )
+                            };
                             let trigger_due =
                                 immediate_effect || now.saturating_sub(since) >= 1_000;
                             if trigger_due
-                                && now.saturating_sub(last_ocr_spawn_ms) >= 2_000
+                                && now.saturating_sub(last_ocr_spawn_ms) >= OCR_COOLDOWN_MS
                                 && !ocr_in_flight.swap(true, Ordering::AcqRel)
                             {
                                 let snap_opt = args.last_snapshot.lock().ok().and_then(|sg| {

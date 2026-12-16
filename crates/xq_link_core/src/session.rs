@@ -671,13 +671,25 @@ impl Session {
                     }
                     ActuatorEvent::PermissionDenied { message } => {
                         self.pending_act_retry = None;
-                        effects.push(Effect::Emit(LinkEvent::Warning { message }));
-                        self.pause_with_reason(PauseReason::PermissionLost, &mut effects);
+                        effects.push(Effect::Emit(LinkEvent::Warning {
+                            message: message.clone(),
+                        }));
+                        self.pause_with_reason_message(
+                            PauseReason::PermissionLost,
+                            Some(message),
+                            &mut effects,
+                        );
                     }
                     ActuatorEvent::Failed { message } => {
                         self.pending_act_retry = None;
-                        effects.push(Effect::Emit(LinkEvent::Warning { message }));
-                        self.pause_with_reason(PauseReason::VerificationFailed, &mut effects);
+                        effects.push(Effect::Emit(LinkEvent::Warning {
+                            message: message.clone(),
+                        }));
+                        self.pause_with_reason_message(
+                            PauseReason::VerificationFailed,
+                            Some(message),
+                            &mut effects,
+                        );
                     }
                     ActuatorEvent::Aborted => {
                         // Cancelled by abort flag / superseded generation. Keep the
@@ -2265,6 +2277,15 @@ impl Session {
     }
 
     fn pause_with_reason(&mut self, reason: PauseReason, effects: &mut Vec<Effect>) {
+        self.pause_with_reason_message(reason, None, effects);
+    }
+
+    fn pause_with_reason_message(
+        &mut self,
+        reason: PauseReason,
+        detail: Option<String>,
+        effects: &mut Vec<Effect>,
+    ) {
         if self.state != SessionState::Paused && self.state != SessionState::Idle {
             self.paused_from = Some((self.state, self.phase));
         }
@@ -2280,7 +2301,7 @@ impl Session {
         effects.push(Effect::StopSearch);
         effects.push(Effect::AbortActuator);
         self.state = SessionState::Paused;
-        let msg = match reason {
+        let default_msg = match reason {
             PauseReason::Manual => "连线已暂停",
             PauseReason::EmergencyHotkey => "触发全局急停热键，已暂停自动走棋",
             PauseReason::UserIntervention => "检测到鼠标人工移动，已安全暂停自动走棋",
@@ -2300,7 +2321,10 @@ impl Session {
                 "外部客户端未接受着法（焦点或落点被拒绝），已暂停自动走棋；请检查后继续"
             }
         };
-        self.emit_state(effects, Some(msg.to_string()));
+        let msg = detail
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_msg.to_string());
+        self.emit_state(effects, Some(msg));
         self.emit_rate(effects);
     }
 

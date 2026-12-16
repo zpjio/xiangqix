@@ -807,4 +807,38 @@ describe('link modal close and post-login return helpers', () => {
       calibrateLabel: '去校准',
     });
   });
+
+  it('stores pause reason in lastWarning and clears it upon resuming tracking', () => {
+    const reason =
+      '目标窗口权限高于象棋X（可能以管理员身份运行），Windows UIPI 会拦截自动走棋；请右键以管理员身份运行象棋X后重试';
+    const paused = linkReducer(initialLinkUiState, {
+      type: 'event',
+      event: {
+        type: 'state_changed',
+        state: 'paused',
+        phase: 'acting',
+        mode: 'auto_play',
+        our_side: 'red',
+        epoch: 3,
+        autoplay_active: false,
+        reason,
+      },
+    });
+    expect(paused.lastWarning).toBe(reason);
+
+    const resumed = linkReducer(paused, {
+      type: 'event',
+      event: {
+        type: 'state_changed',
+        state: 'tracking',
+        phase: 'our_turn',
+        mode: 'auto_play',
+        our_side: 'red',
+        epoch: 3,
+        autoplay_active: true,
+        reason: null,
+      },
+    });
+    expect(resumed.lastWarning).toBeNull();
+  });
 });

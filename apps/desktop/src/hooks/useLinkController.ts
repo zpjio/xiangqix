@@ -208,7 +208,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
               : ev.mode !== 'auto_play'
                 ? false
                 : state.autoplaySessionConfirmed,
-            lastWarning: ev.reason ?? state.lastWarning,
+            lastWarning: ev.reason ?? (ev.state === 'tracking' ? null : state.lastWarning),
           };
         case 'position_confirmed':
           return {
