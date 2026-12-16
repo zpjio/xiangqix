@@ -84,3 +84,19 @@
    xiangqix-engine pack-build --kind tb --in resources/tablebase --out xiangqix_tb_v7.xqpack --seed-hex "$XIANGQIX_ASSET_KEY_SEED" --key-id 1
    ```
 2. **水印取证**：云端 `base`/`pro` 开局库构建时对 16–32 个极低频边角局面微调末位权重（±1，零棋力影响）作为版本与渠道指纹；配合 `XiangqiX-Asset-1.0` 与 `.xqpack` AAD 头声明构成完整知识产权举证链。
+
+---
+
+## 六、当前部署状态（v1.5.0 起）
+
+- **已生效**：内置权重 / 开局库 / 25 片残局库全部为 `key_id=1` 的 `.xqpack`（ChaCha20-Poly1305），
+  发布在 `https://www.xiangqix.com/assets/v7/`，由 `engine-net.json` 钉扎字节数与 SHA-256。
+  安装包打包目录只保留 `.xqpack`，明文资产不入库、不进包。磁盘上无明文 `.xqnn` / `.xqbook` / `.xqtb` 落盘，
+  客户端在内存解密后直接交给引擎；篡改任一字节或换用错误 seed 都会被 Poly1305 拒绝。
+- **验证命令**：`XIANGQIX_ASSET_KEY_SEED=<seed> cargo test --lib compiled_seed_unlocks_real_builtin_packs`
+  可验证 build.rs 拆分的 seed 能在运行时解开三类真实资产。
+- **尚未启用**：按需下载的资产目录清单 `https://xiangqix.com/assets/manifest.json`（云端开局库 `base`/`pro`、
+  残局 DLC、会员旗舰权重）仍待离线 Ed25519 私钥签名后部署；当前线上该 URL 返回官网首页 HTML。
+  内置资产不依赖该清单，因此不影响离线开箱与加密加载。
+- **Web/小程序**：`v6_0_small` 轻量权重当前仍以明文 `.xqnn` 从 CDN 分发（wasm 侧已有 `engine_load_pack`
+  AEAD 能力，但下载链路尚未接入自动解密），可纳入后续迭代。
