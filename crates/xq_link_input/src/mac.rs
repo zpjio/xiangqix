@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_void, CString};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::engine::{PlatformBackend, TopmostCheck};
 use crate::{InputCaps, InputError, MouseButton, ScreenPx};
@@ -26,6 +27,7 @@ struct CGRect {
 }
 
 const K_CG_HID_EVENT_TAP: u32 = 0;
+const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
 const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
 const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
 const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
@@ -34,7 +36,9 @@ const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
 const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
 const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
 const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
 const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT64_TYPE: isize = 4;
@@ -46,9 +50,12 @@ const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.4;
 // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
 const NS_ACTIVITY_USER_INITIATED_ALLOWING_IDLE_SLEEP_LATENCY_CRITICAL: u64 =
     (0x00FF_FFFFu64 & !(1u64 << 20)) | 0x0000_00FF_0000_0000u64;
+// NSApplicationActivateIgnoringOtherApps
+const NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
     fn CGEventCreate(source: *const c_void) -> *mut c_void;
     fn CGEventGetLocation(event: *const c_void) -> CGPoint;
     fn CGEventCreateMouseEvent(
@@ -57,6 +64,8 @@ extern "C" {
         mouse_cursor_position: CGPoint,
         mouse_button: u32,
     ) -> *mut c_void;
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: *mut c_void);
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
     fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
@@ -105,6 +114,9 @@ extern "C" {
 #[link(name = "Foundation", kind = "framework")]
 extern "C" {}
 
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {}
+
 #[link(name = "objc")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> *const c_void;
@@ -112,6 +124,56 @@ extern "C" {
     fn objc_msgSend();
     fn objc_autoreleasePoolPush() -> *mut c_void;
     fn objc_autoreleasePoolPop(pool: *mut c_void);
+}
+
+/// Cached immutable CFString keys to avoid per-window CString/CFString allocations.
+struct CachedCfKeys {
+    window_layer: *const c_void,
+    window_alpha: *const c_void,
+    window_bounds: *const c_void,
+    window_number: *const c_void,
+    window_owner_pid: *const c_void,
+    ax_focused_app: *const c_void,
+    ax_windows: *const c_void,
+    ax_position: *const c_void,
+    ax_size: *const c_void,
+    ax_raise: *const c_void,
+    ax_main: *const c_void,
+    ax_minimized: *const c_void,
+    ax_frontmost: *const c_void,
+}
+
+unsafe impl Send for CachedCfKeys {}
+unsafe impl Sync for CachedCfKeys {}
+
+fn cf_keys() -> &'static CachedCfKeys {
+    static KEYS: OnceLock<CachedCfKeys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let make = |s: &[u8]| -> *const c_void {
+            unsafe {
+                CFStringCreateWithCString(
+                    std::ptr::null(),
+                    s.as_ptr().cast(),
+                    K_CF_STRING_ENCODING_UTF8,
+                )
+            }
+        };
+        CachedCfKeys {
+            window_layer: make(b"kCGWindowLayer\0"),
+            window_alpha: make(b"kCGWindowAlpha\0"),
+            window_bounds: make(b"kCGWindowBounds\0"),
+            window_number: make(b"kCGWindowNumber\0"),
+            window_owner_pid: make(b"kCGWindowOwnerPID\0"),
+            ax_focused_app: make(b"AXFocusedApplication\0"),
+            ax_windows: make(b"AXWindows\0"),
+            ax_position: make(b"AXPosition\0"),
+            ax_size: make(b"AXSize\0"),
+            ax_raise: make(b"AXRaise\0"),
+            ax_main: make(b"AXMain\0"),
+            ax_minimized: make(b"AXMinimized\0"),
+            ax_frontmost: make(b"AXFrontmost\0"),
+        }
+    })
 }
 
 /// RAII assertion around `NSProcessInfo.beginActivityWithOptions:reason:` so macOS
@@ -206,11 +268,6 @@ impl Drop for MacActivityGuard {
     }
 }
 
-// These two CoreFoundation symbols are *struct constants*, not pointers to
-// pointers. Declaring them as `*const c_void` and passing their value reads the
-// first field (`version` == 0) and hands NULL callbacks to CFDictionaryCreate;
-// the resulting dictionary then crashes inside AXIsProcessTrustedWithOptions.
-// Keep them opaque and pass their ADDRESS instead.
 #[repr(C)]
 struct CfDictionaryKeyCallBacks {
     _opaque: [usize; 6],
@@ -231,6 +288,7 @@ extern "C" {
         value_callbacks: *const CfDictionaryValueCallBacks,
     ) -> *const c_void;
     static kCFBooleanTrue: *const c_void;
+    static kCFBooleanFalse: *const c_void;
     static kCFTypeDictionaryKeyCallBacks: CfDictionaryKeyCallBacks;
     static kCFTypeDictionaryValueCallBacks: CfDictionaryValueCallBacks;
 }
@@ -257,9 +315,11 @@ fn cf_str(s: &str) -> Option<CfGuard> {
     }
 }
 
-unsafe fn dict_i64(dict: *const c_void, key: &str) -> Option<i64> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_i64_key(dict: *const c_void, key: *const c_void) -> Option<i64> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -271,9 +331,11 @@ unsafe fn dict_i64(dict: *const c_void, key: &str) -> Option<i64> {
     }
 }
 
-unsafe fn dict_f64(dict: *const c_void, key: &str) -> Option<f64> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_f64_key(dict: *const c_void, key: *const c_void) -> Option<f64> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -285,9 +347,11 @@ unsafe fn dict_f64(dict: *const c_void, key: &str) -> Option<f64> {
     }
 }
 
-unsafe fn dict_rect(dict: *const c_void, key: &str) -> Option<CGRect> {
-    let k = cf_str(key)?;
-    let val = CFDictionaryGetValue(dict, k.0);
+unsafe fn dict_rect_key(dict: *const c_void, key: *const c_void) -> Option<CGRect> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
     if val.is_null() {
         return None;
     }
@@ -300,8 +364,6 @@ unsafe fn dict_rect(dict: *const c_void, key: &str) -> Option<CGRect> {
 }
 
 fn rect_contains(r: &CGRect, pt: ScreenPx) -> bool {
-    // Inset by ~1px so a point sitting exactly on a shared window border isn't
-    // claimed by whichever of the two windows happens to enumerate first.
     const INSET: f64 = 1.0;
     pt.x >= r.origin.x + INSET
         && pt.x <= r.origin.x + r.size.width - INSET
@@ -310,6 +372,8 @@ fn rect_contains(r: &CGRect, pt: ScreenPx) -> bool {
 }
 
 fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> TopmostCheck {
+    let keys = cf_keys();
+    let self_pid = std::process::id() as i64;
     let opts = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
     if arr.0.is_null() {
@@ -325,30 +389,35 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
         if dict.is_null() {
             continue;
         }
-        let layer = unsafe { dict_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
-        if !(0..1000).contains(&layer) {
+        // Restrict occlusion checks to standard and floating panels (0..=25) so system HUDs /
+        // IME candidate popups / screen-capture overlays don't falsely block clicks.
+        let layer = unsafe { dict_i64_key(dict, keys.window_layer) }.unwrap_or(-1);
+        if !(0..=25).contains(&layer) {
             continue;
         }
-        let alpha = unsafe { dict_f64(dict, "kCGWindowAlpha") }.unwrap_or(1.0);
-        if alpha <= 0.01 {
+        let alpha = unsafe { dict_f64_key(dict, keys.window_alpha) }.unwrap_or(1.0);
+        if alpha <= 0.05 {
             continue;
         }
-        let Some(rect) = (unsafe { dict_rect(dict, "kCGWindowBounds") }) else {
-            continue;
-        };
-        if rect.size.width < 10.0 || rect.size.height < 10.0 {
-            continue;
-        }
-        let Some(wid) = (unsafe { dict_i64(dict, "kCGWindowNumber") })
+        let Some(wid) = (unsafe { dict_i64_key(dict, keys.window_number) })
             .filter(|&n| n > 0)
             .map(|n| n as u64)
         else {
             continue;
         };
+        let owner_pid = unsafe { dict_i64_key(dict, keys.window_owner_pid) };
+        // Ignore XiangqiX's own floating/translucent overlay windows.
+        if wid != expected_wid && owner_pid == Some(self_pid) && (layer > 0 || alpha < 0.99) {
+            continue;
+        }
+        let Some(rect) = (unsafe { dict_rect_key(dict, keys.window_bounds) }) else {
+            continue;
+        };
+        if rect.size.width < 10.0 || rect.size.height < 10.0 {
+            continue;
+        }
         if wid == expected_wid && target_pid.is_none() {
-            target_pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
-                .filter(|&n| n > 0)
-                .map(|n| n as i32);
+            target_pid = owner_pid.filter(|&n| n > 0).map(|n| n as i32);
         }
         for (idx, &pt) in pts.iter().enumerate() {
             if !decided[idx] && rect_contains(&rect, pt) {
@@ -373,13 +442,14 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
 }
 
 fn focused_app_pid() -> Option<i32> {
+    let keys = cf_keys();
     unsafe {
         let sys = CfGuard(AXUIElementCreateSystemWide());
         if sys.0.is_null() {
             return None;
         }
         let _ = AXUIElementSetMessagingTimeout(sys.0, 0.15);
-        let app = ax_copy_attr(sys.0, "AXFocusedApplication")?;
+        let app = ax_copy_attr_key(sys.0, keys.ax_focused_app)?;
         let mut pid: i32 = 0;
         if AXUIElementGetPid(app.0, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
             Some(pid)
@@ -390,8 +460,14 @@ fn focused_app_pid() -> Option<i32> {
 }
 
 fn lookup_window_pid_and_bounds(expected_wid: u64) -> Option<(i32, CGRect)> {
-    let opts = K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-    let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
+    let keys = cf_keys();
+    // Direct single-window query avoids enumerating all windows on the system.
+    let arr = unsafe {
+        CfGuard(CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
+            expected_wid as u32,
+        ))
+    };
     if arr.0.is_null() {
         return None;
     }
@@ -401,28 +477,21 @@ fn lookup_window_pid_and_bounds(expected_wid: u64) -> Option<(i32, CGRect)> {
         if dict.is_null() {
             continue;
         }
-        let Some(wid) = (unsafe { dict_i64(dict, "kCGWindowNumber") })
-            .filter(|&n| n > 0)
-            .map(|n| n as u64)
-        else {
-            continue;
-        };
-        if wid != expected_wid {
-            continue;
-        }
-        let pid = unsafe { dict_i64(dict, "kCGWindowOwnerPID") }
+        let pid = unsafe { dict_i64_key(dict, keys.window_owner_pid) }
             .filter(|&n| n > 0)
             .map(|n| n as i32)?;
-        let rect = unsafe { dict_rect(dict, "kCGWindowBounds") }.unwrap_or_default();
+        let rect = unsafe { dict_rect_key(dict, keys.window_bounds) }.unwrap_or_default();
         return Some((pid, rect));
     }
     None
 }
 
-unsafe fn ax_copy_attr(el: *const c_void, attr: &str) -> Option<CfGuard> {
-    let key = cf_str(attr)?;
+unsafe fn ax_copy_attr_key(el: *const c_void, key: *const c_void) -> Option<CfGuard> {
+    if key.is_null() {
+        return None;
+    }
     let mut out: *const c_void = std::ptr::null();
-    if AXUIElementCopyAttributeValue(el, key.0, &mut out) == K_AX_ERROR_SUCCESS && !out.is_null() {
+    if AXUIElementCopyAttributeValue(el, key, &mut out) == K_AX_ERROR_SUCCESS && !out.is_null() {
         Some(CfGuard(out))
     } else {
         None
@@ -430,8 +499,9 @@ unsafe fn ax_copy_attr(el: *const c_void, attr: &str) -> Option<CfGuard> {
 }
 
 unsafe fn ax_window_bounds_diff(win_el: *const c_void, target: &CGRect) -> Option<f64> {
-    let pos_val = ax_copy_attr(win_el, "AXPosition")?;
-    let size_val = ax_copy_attr(win_el, "AXSize")?;
+    let keys = cf_keys();
+    let pos_val = ax_copy_attr_key(win_el, keys.ax_position)?;
+    let size_val = ax_copy_attr_key(win_el, keys.ax_size)?;
     let mut pt = CGPoint::default();
     let mut sz = CGSize::default();
     if !AXValueGetValue(
@@ -456,14 +526,41 @@ unsafe fn ax_window_bounds_diff(win_el: *const c_void, target: &CGRect) -> Optio
     )
 }
 
+fn activate_ns_running_app(pid: i32) {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let cls = objc_getClass(b"NSRunningApplication\0".as_ptr().cast());
+        if !cls.is_null() {
+            let sel_by_pid = sel_registerName(
+                b"runningApplicationWithProcessIdentifier:\0"
+                    .as_ptr()
+                    .cast(),
+            );
+            let msg_by_pid: unsafe extern "C" fn(*const c_void, *const c_void, i32) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let app = msg_by_pid(cls, sel_by_pid, pid);
+            if !app.is_null() {
+                let sel_act = sel_registerName(b"activateWithOptions:\0".as_ptr().cast());
+                let msg_act: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool =
+                    std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                let _ = msg_act(app, sel_act, NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS);
+            }
+        }
+        objc_autoreleasePoolPop(pool);
+    }
+}
+
 fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
+    let keys = cf_keys();
+    // Activate via NSRunningApplication first so macOS switches Spaces reliably.
+    activate_ns_running_app(pid);
     unsafe {
         let app_el = CfGuard(AXUIElementCreateApplication(pid));
         if app_el.0.is_null() {
             return;
         }
         let _ = AXUIElementSetMessagingTimeout(app_el.0, AX_MESSAGING_TIMEOUT_SECS);
-        if let Some(wins) = ax_copy_attr(app_el.0, "AXWindows") {
+        if let Some(wins) = ax_copy_attr_key(app_el.0, keys.ax_windows) {
             let count = CFArrayGetCount(wins.0);
             let mut best_el: Option<*const c_void> = None;
             let mut best_diff: Option<f64> = None;
@@ -483,30 +580,36 @@ fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
                 }
             }
             if let Some(win) = best_el {
-                // Only raise the sole AXWindow fallback when its bounds couldn't be
-                // measured (`best_diff.is_none()`), never when measured bounds differ
-                // sharply (which means the target window is on another Space).
                 if best_diff.map_or(count == 1, |d| d <= 24.0) {
-                    if let Some(raise_act) = cf_str("AXRaise") {
-                        let _ = AXUIElementPerformAction(win, raise_act.0);
-                    }
-                    if let Some(main_attr) = cf_str("AXMain") {
-                        let _ = AXUIElementSetAttributeValue(win, main_attr.0, kCFBooleanTrue);
-                    }
+                    let _ = AXUIElementSetAttributeValue(win, keys.ax_minimized, kCFBooleanFalse);
+                    let _ = AXUIElementPerformAction(win, keys.ax_raise);
+                    let _ = AXUIElementSetAttributeValue(win, keys.ax_main, kCFBooleanTrue);
                 }
             }
         }
-        if let Some(front_attr) = cf_str("AXFrontmost") {
-            let _ = AXUIElementSetAttributeValue(app_el.0, front_attr.0, kCFBooleanTrue);
-        }
+        let _ = AXUIElementSetAttributeValue(app_el.0, keys.ax_frontmost, kCFBooleanTrue);
     }
 }
 
-pub struct MacBackend;
+pub struct MacBackend {
+    event_source: *mut c_void,
+}
+
+unsafe impl Send for MacBackend {}
 
 impl MacBackend {
     pub fn new() -> Self {
-        Self
+        let event_source = unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE) };
+        Self { event_source }
+    }
+}
+
+impl Drop for MacBackend {
+    fn drop(&mut self) {
+        if !self.event_source.is_null() {
+            unsafe { CFRelease(self.event_source.cast()) };
+            self.event_source = std::ptr::null_mut();
+        }
     }
 }
 
@@ -521,10 +624,6 @@ pub fn check_permission() -> bool {
 }
 
 pub fn open_permission_settings() -> Result<(), InputError> {
-    // Trigger the TCC prompt for the *current* process first. Without this,
-    // dev builds (unsigned, rebuilt in place) never appear in the Accessibility
-    // list under the exact path the OS is checking, so a manually added entry
-    // looks granted but AXIsProcessTrusted() still returns false.
     prompt_accessibility_trust();
     Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
@@ -554,9 +653,6 @@ pub fn prompt_accessibility_trust() -> bool {
     if opts.0.is_null() {
         return check_permission();
     }
-    // Guard against a malformed dictionary ever reaching the AX API again:
-    // AXIsProcessTrustedWithOptions calls CFGetTypeID on the value and crashes
-    // with EXC_BAD_ACCESS at 0x8 when it is NULL.
     if unsafe { CFDictionaryGetValue(opts.0, key.0) }.is_null() {
         return check_permission();
     }
@@ -624,7 +720,13 @@ impl PlatformBackend for MacBackend {
         } else {
             K_CG_EVENT_MOUSE_MOVED
         };
-        post_mouse(ev_type, pos, K_CG_MOUSE_BUTTON_LEFT)
+        post_mouse(
+            self.event_source.cast(),
+            ev_type,
+            pos,
+            K_CG_MOUSE_BUTTON_LEFT,
+            false,
+        )
     }
 
     fn button(&mut self, pos: ScreenPx, btn: MouseButton, down: bool) -> Result<(), InputError> {
@@ -634,14 +736,20 @@ impl PlatformBackend for MacBackend {
             (MouseButton::Right, true) => (K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_RIGHT),
             (MouseButton::Right, false) => (K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_MOUSE_BUTTON_RIGHT),
         };
-        post_mouse(ty, pos, b)
+        post_mouse(self.event_source.cast(), ty, pos, b, true)
     }
 }
 
-fn post_mouse(ev_type: u32, pos: ScreenPx, button: u32) -> Result<(), InputError> {
+fn post_mouse(
+    source: *const c_void,
+    ev_type: u32,
+    pos: ScreenPx,
+    button: u32,
+    is_click_edge: bool,
+) -> Result<(), InputError> {
     unsafe {
         let ev = EventGuard(CGEventCreateMouseEvent(
-            std::ptr::null(),
+            source,
             ev_type,
             CGPoint { x: pos.x, y: pos.y },
             button,
@@ -650,6 +758,12 @@ fn post_mouse(ev_type: u32, pos: ScreenPx, button: u32) -> Result<(), InputError
             return Err(InputError::Platform(
                 "CGEventCreateMouseEvent failed".into(),
             ));
+        }
+        // Clear inherited physical modifier keys (Cmd/Shift/Ctrl/Option).
+        CGEventSetFlags(ev.0, 0);
+        if is_click_edge {
+            // Prevent rapid consecutive clicks on nearby squares from merging into a double-click.
+            CGEventSetIntegerValueField(ev.0, K_CG_MOUSE_EVENT_CLICK_STATE, 1);
         }
         CGEventPost(K_CG_HID_EVENT_TAP, ev.0);
     }

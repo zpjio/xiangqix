@@ -199,6 +199,17 @@ impl BoardGeometry {
 
     pub fn image_to_square(&self, x: f64, y: f64, orientation: Orientation) -> Option<Square> {
         let inv = self.h_img_from_board.invert()?;
+        self.image_to_square_with_inv(&inv, x, y, orientation)
+    }
+
+    /// Map image coordinates to a board square using a precomputed inverse homography.
+    pub fn image_to_square_with_inv(
+        &self,
+        inv: &Mat3,
+        x: f64,
+        y: f64,
+        orientation: Orientation,
+    ) -> Option<Square> {
         let (mut bf, mut br) = inv.transform(x, y)?;
         if self.col_x_offsets.is_some() || self.row_y_offsets.is_some() {
             let dx_off = self

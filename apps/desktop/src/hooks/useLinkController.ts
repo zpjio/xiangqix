@@ -248,25 +248,48 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             ...state,
             lastWarning: ev.message,
           };
-        case 'diagnostics':
+        case 'diagnostics': {
+          const nextConf = ev.confidence_pct ?? state.confidencePct;
+          const nextOrient = ev.orientation ?? state.lastOrientation;
+          const nextDiag = {
+            fps: ev.fps,
+            latencyP95Ms: ev.latency_p95_ms,
+            recognizer: ev.recognizer,
+            hasTemplates: Boolean(ev.has_templates),
+            piecesReady: Boolean(ev.pieces_ready),
+            isAnimating: Boolean(ev.is_animating),
+            followStatus: ev.follow_status ?? '',
+            orientation: ev.orientation ?? null,
+            recognizedFen: ev.recognized_fen ?? null,
+            recognizedPieceCount: ev.recognized_piece_count ?? null,
+            diagnosis: ev.diagnosis ?? null,
+          };
+          const prev = state.diagnostics;
+          if (
+            prev &&
+            nextConf === state.confidencePct &&
+            nextOrient === state.lastOrientation &&
+            prev.fps === nextDiag.fps &&
+            prev.latencyP95Ms === nextDiag.latencyP95Ms &&
+            prev.recognizer === nextDiag.recognizer &&
+            prev.hasTemplates === nextDiag.hasTemplates &&
+            prev.piecesReady === nextDiag.piecesReady &&
+            prev.isAnimating === nextDiag.isAnimating &&
+            prev.followStatus === nextDiag.followStatus &&
+            prev.orientation === nextDiag.orientation &&
+            prev.recognizedFen === nextDiag.recognizedFen &&
+            prev.recognizedPieceCount === nextDiag.recognizedPieceCount &&
+            prev.diagnosis === nextDiag.diagnosis
+          ) {
+            return state;
+          }
           return {
             ...state,
-            confidencePct: ev.confidence_pct ?? state.confidencePct,
-            lastOrientation: ev.orientation ?? state.lastOrientation,
-            diagnostics: {
-              fps: ev.fps,
-              latencyP95Ms: ev.latency_p95_ms,
-              recognizer: ev.recognizer,
-              hasTemplates: Boolean(ev.has_templates),
-              piecesReady: Boolean(ev.pieces_ready),
-              isAnimating: Boolean(ev.is_animating),
-              followStatus: ev.follow_status ?? '',
-              orientation: ev.orientation ?? null,
-              recognizedFen: ev.recognized_fen ?? null,
-              recognizedPieceCount: ev.recognized_piece_count ?? null,
-              diagnosis: ev.diagnosis ?? null,
-            },
+            confidencePct: nextConf,
+            lastOrientation: nextOrient,
+            diagnostics: nextDiag,
           };
+        }
         case 'preview':
           return {
             ...state,
@@ -524,6 +547,8 @@ export function useLinkController({
   const [liveTipNodeId, setLiveTipNodeId] = useState<string>(MOVE_TREE_ROOT_ID);
   const liveTipNodeIdRef = useRef<string>(MOVE_TREE_ROOT_ID);
   const isDrainingRef = useRef(false);
+  const sessionNonceRef = useRef(0);
+  const sessionDesiredActiveRef = useRef(false);
   const boardStateRef = useRef({ pieces, turn });
   boardStateRef.current = { pieces, turn };
   const sessionStartRef = useRef({ pieces: sessionStartPieces, turn: sessionStartTurn });
@@ -641,7 +666,7 @@ export function useLinkController({
     } finally {
       isDrainingRef.current = false;
     }
-  }, [workspace, uiState.active, uiState.unreadCount, drainPaused, pieces, turn, applyLinkMove]);
+  }, [workspace, uiState.active, uiState.unreadCount, drainPaused, applyLinkMove]);
 
   const handleLinkEvent = useCallback(
     (ev: LinkEventDto) => {
@@ -738,6 +763,8 @@ export function useLinkController({
       initialOrientation?: OrientationMode,
       initialOurSide?: OurSideChoice,
     ) => {
+      const myNonce = ++sessionNonceRef.current;
+      sessionDesiredActiveRef.current = true;
       const startWithAutoPlay = wantAutoPlay ?? configRef.current.mode === 'auto_play';
       const orientPref = initialOrientation ?? orientationPrefRef.current.orientationMode;
       const sidePref = initialOurSide ?? orientationPrefRef.current.ourSideChoice;
@@ -771,8 +798,18 @@ export function useLinkController({
           sidePref === 'auto' ? null : sidePref,
         );
       } catch (e) {
-        dispatch({ type: 'session_stopped' });
+        if (sessionNonceRef.current === myNonce) {
+          dispatch({ type: 'session_stopped' });
+        }
         throw e;
+      }
+      if (sessionNonceRef.current !== myNonce) {
+        // Only stop the backend if superseded by stopSession; a newer startSession
+        // replaces the backend session on its own and must not be killed by this stale call.
+        if (!sessionDesiredActiveRef.current) {
+          void linkStop().catch(() => {});
+        }
+        return;
       }
       const autoplayOn = Boolean(snap.autoplayActive);
       dispatch({ type: 'set_autoplay_confirmed', confirmed: autoplayOn });
@@ -797,6 +834,8 @@ export function useLinkController({
   );
 
   const stopSession = useCallback(async () => {
+    sessionNonceRef.current += 1;
+    sessionDesiredActiveRef.current = false;
     try {
       await linkStop();
     } catch (e) {

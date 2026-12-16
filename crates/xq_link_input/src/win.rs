@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::engine::{PlatformBackend, TopmostCheck};
 use crate::{InputCaps, InputError, MouseButton, ScreenPx};
 
@@ -16,8 +18,24 @@ const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
 
 const GA_ROOT: u32 = 2;
+const GW_OWNER: u32 = 4;
 const SW_RESTORE: i32 = 9;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+// UTF-16 "user32.dll\0"
+const USER32_W: &[u16] = &[
+    b'u' as u16,
+    b's' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'.' as u16,
+    b'd' as u16,
+    b'l' as u16,
+    b'l' as u16,
+    0,
+];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -64,6 +82,7 @@ extern "system" {
     fn GetSystemMetrics(n_index: i32) -> i32;
     fn WindowFromPoint(point: POINT) -> isize;
     fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
+    fn GetWindow(hwnd: isize, u_cmd: u32) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
     fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
 }
@@ -76,30 +95,37 @@ extern "system" {
     fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
 }
 
+type SetThreadDpiAwarenessFn = unsafe extern "system" fn(isize) -> isize;
+
+static SET_THREAD_DPI_FN: OnceLock<Option<SetThreadDpiAwarenessFn>> = OnceLock::new();
+
+fn resolve_set_thread_dpi_fn() -> Option<SetThreadDpiAwarenessFn> {
+    *SET_THREAD_DPI_FN.get_or_init(|| {
+        let hmod = unsafe { GetModuleHandleW(USER32_W.as_ptr()) };
+        if hmod == 0 {
+            return None;
+        }
+        let proc = unsafe { GetProcAddress(hmod, b"SetThreadDpiAwarenessContext\0".as_ptr()) };
+        if proc == 0 {
+            return None;
+        }
+        Some(unsafe { std::mem::transmute::<isize, SetThreadDpiAwarenessFn>(proc) })
+    })
+}
+
 struct DpiAwarenessGuard {
     prev: isize,
-    setter: Option<unsafe extern "system" fn(isize) -> isize>,
+    setter: Option<SetThreadDpiAwarenessFn>,
 }
 
 impl DpiAwarenessGuard {
     fn enter_per_monitor_v2() -> Self {
-        let mut user32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
-        let hmod = unsafe { GetModuleHandleW(user32_w.as_mut_ptr()) };
-        if hmod == 0 {
+        let Some(setter) = resolve_set_thread_dpi_fn() else {
             return Self {
                 prev: 0,
                 setter: None,
             };
-        }
-        let proc = unsafe { GetProcAddress(hmod, b"SetThreadDpiAwarenessContext\0".as_ptr()) };
-        if proc == 0 {
-            return Self {
-                prev: 0,
-                setter: None,
-            };
-        }
-        let setter: unsafe extern "system" fn(isize) -> isize =
-            unsafe { std::mem::transmute(proc) };
+        };
         let prev = unsafe { setter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         Self {
             prev,
@@ -168,8 +194,6 @@ impl PlatformBackend for WinBackend {
             return TopmostCheck::Covered;
         }
         let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        let mut target_pid: u32 = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut target_pid) };
 
         for pt in points {
             let hit = unsafe {
@@ -182,12 +206,20 @@ impl PlatformBackend for WinBackend {
                 return TopmostCheck::Covered;
             }
             let hit_root = unsafe { GetAncestor(hit, GA_ROOT) };
-            let mut hit_pid: u32 = 0;
-            unsafe { GetWindowThreadProcessId(hit, &mut hit_pid) };
+            let hit_owner_root = if hit_root != 0 {
+                let owner = unsafe { GetWindow(hit_root, GW_OWNER) };
+                if owner != 0 {
+                    unsafe { GetAncestor(owner, GA_ROOT) }
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             let same_window = hit == hwnd
                 || hit_root == hwnd
                 || (target_root != 0 && hit_root == target_root)
-                || (target_pid != 0 && hit_pid == target_pid);
+                || (target_root != 0 && hit_owner_root == target_root);
             if !same_window {
                 return TopmostCheck::Covered;
             }
@@ -199,13 +231,19 @@ impl PlatformBackend for WinBackend {
         } else {
             0
         };
-        let mut fg_pid: u32 = 0;
-        if fg != 0 {
-            unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
-        }
+        let fg_owner_root = if fg_root != 0 {
+            let owner = unsafe { GetWindow(fg_root, GW_OWNER) };
+            if owner != 0 {
+                unsafe { GetAncestor(owner, GA_ROOT) }
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         if fg == hwnd
             || (target_root != 0 && fg_root == target_root)
-            || (target_pid != 0 && fg_pid == target_pid)
+            || (target_root != 0 && fg_owner_root == target_root)
         {
             TopmostCheck::TopmostAndFocused
         } else {
@@ -248,11 +286,11 @@ impl PlatformBackend for WinBackend {
     fn move_pointer(&mut self, pos: ScreenPx, _dragging: bool) -> Result<(), InputError> {
         let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
         let (nx, ny) = normalize_virtual_screen(pos);
-        send_flags(
+        send_inputs(&[make_mouse_input(
             nx,
             ny,
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-        )
+        )])
     }
 
     fn button(&mut self, pos: ScreenPx, btn: MouseButton, down: bool) -> Result<(), InputError> {
@@ -264,11 +302,20 @@ impl PlatformBackend for WinBackend {
             (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
             (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
         };
-        send_flags(
-            nx,
-            ny,
-            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | btn_flag,
-        )
+        // Emit move and button as two distinct INPUT records in a single atomic SendInput call
+        // so Win32/Qt/DirectInput clients observe cursor positioning before click dispatch.
+        send_inputs(&[
+            make_mouse_input(
+                nx,
+                ny,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            ),
+            make_mouse_input(
+                nx,
+                ny,
+                MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | btn_flag,
+            ),
+        ])
     }
 }
 
@@ -277,17 +324,17 @@ fn normalize_virtual_screen(pos: ScreenPx) -> (i32, i32) {
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) } as f64;
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1) as f64;
     let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1) as f64;
-    let nx = (((pos.x - vx) * 65535.0) / (vw - 1.0).max(1.0))
-        .round()
+    let nx = (((pos.x - vx) + 0.5) * 65536.0 / vw)
+        .floor()
         .clamp(0.0, 65535.0) as i32;
-    let ny = (((pos.y - vy) * 65535.0) / (vh - 1.0).max(1.0))
-        .round()
+    let ny = (((pos.y - vy) + 0.5) * 65536.0 / vh)
+        .floor()
         .clamp(0.0, 65535.0) as i32;
     (nx, ny)
 }
 
-fn send_flags(dx: i32, dy: i32, dw_flags: u32) -> Result<(), InputError> {
-    let input = INPUT {
+fn make_mouse_input(dx: i32, dy: i32, dw_flags: u32) -> INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         u: INPUT_UNION {
             mi: MOUSEINPUT {
@@ -299,8 +346,17 @@ fn send_flags(dx: i32, dy: i32, dw_flags: u32) -> Result<(), InputError> {
                 dw_extra_info: 0,
             },
         },
+    }
+}
+
+fn send_inputs(inputs: &[INPUT]) -> Result<(), InputError> {
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
     };
-    let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
     if sent == 0 {
         let err = unsafe { GetLastError() };
         if err == 5 {

@@ -237,6 +237,9 @@ pub struct HybridRecognizer {
     last_skin: Option<SkinAnalysis>,
     /// Cap ONNX rate when triggered only by residual (low-tpl always runs).
     detector_cooldown_until_ms: u64,
+    /// Cooldown for partial-bank startpos relearn probes so midgame frames do not
+    /// re-run full startpos bootstrap on every tick.
+    relearn_cooldown_until_ms: u64,
     last_valid_geom: Option<BoardGeometry>,
     last_valid_geom_dims: Option<(u32, u32)>,
 }
@@ -270,6 +273,7 @@ impl HybridRecognizer {
             calm_mismatch_streak: 0,
             last_skin: None,
             detector_cooldown_until_ms: 0,
+            relearn_cooldown_until_ms: 0,
             last_valid_geom: None,
             last_valid_geom_dims: None,
         }
@@ -686,36 +690,42 @@ impl HybridRecognizer {
                 .filter(|c| c.argmax().0 != CellClass::Empty)
                 .count();
             if (self.templates_from_cache || bank_incomplete)
+                && ts_ms >= self.relearn_cooldown_until_ms
                 && (!cells_have_valid_setup(&tpl_cells)
                     || stats.mean_confidence < 0.50
                     || (bank_incomplete && non_empty_est >= 30))
             {
-                if let Ok(fresh_bank) = TemplateBank::sample_from_start_position_with_hint(
+                match TemplateBank::sample_from_start_position_with_hint(
                     frame,
                     &geom,
                     self.orientation_override,
                 ) {
-                    let fresh_orient = fresh_bank.orientation;
-                    self.templates = Some(fresh_bank);
-                    self.templates_from_cache = false;
-                    self.templates_dirty = true;
-                    if self.orientation_override.is_none() {
-                        orientation = fresh_orient;
-                        self.active_orientation = orientation;
+                    Ok(fresh_bank) => {
+                        let fresh_orient = fresh_bank.orientation;
+                        self.templates = Some(fresh_bank);
+                        self.templates_from_cache = false;
+                        self.templates_dirty = true;
+                        if self.orientation_override.is_none() {
+                            orientation = fresh_orient;
+                            self.active_orientation = orientation;
+                        }
+                        let (re_cells, re_stats) = TemplateClassifier::classify(
+                            frame,
+                            &geom,
+                            orientation,
+                            self.templates.as_ref().expect("just set"),
+                        );
+                        tpl_cells = re_cells;
+                        stats = re_stats;
+                        self.flip_candidate_streak = 0;
+                        self.expected_patches = None;
+                        self.expected_geom = None;
+                        self.calm_mismatch_streak = 0;
+                        self.last_valid_geom = None;
                     }
-                    let (re_cells, re_stats) = TemplateClassifier::classify(
-                        frame,
-                        &geom,
-                        orientation,
-                        self.templates.as_ref().expect("just set"),
-                    );
-                    tpl_cells = re_cells;
-                    stats = re_stats;
-                    self.flip_candidate_streak = 0;
-                    self.expected_patches = None;
-                    self.expected_geom = None;
-                    self.calm_mismatch_streak = 0;
-                    self.last_valid_geom = None;
+                    Err(_) => {
+                        self.relearn_cooldown_until_ms = ts_ms.saturating_add(2_000);
+                    }
                 }
             }
 

@@ -228,6 +228,17 @@ impl GameTracker {
         }
     }
 
+    /// Adapt verify timeout and grace windows from measured vision p95 latency
+    /// so fast machines recover from dropped clicks quickly while slow machines
+    /// retain full headroom.
+    pub fn update_verify_timings_from_p95(&mut self, p95_ms: u64) {
+        if p95_ms == 0 {
+            return;
+        }
+        self.verify_timeout_ms = p95_ms.saturating_mul(2).clamp(1_500, 4_000);
+        self.verify_grace_ms = p95_ms.clamp(800, 2_500);
+    }
+
     pub fn reset(&mut self) {
         self.synced = false;
         self.start_pos = Position::start();
@@ -426,38 +437,44 @@ impl GameTracker {
             // the one we played, and any follow-up must be a legal opponent
             // reply. Otherwise `expected_pos` (our move only) never matches and
             // every real move is misreported as "回验超时".
-            let decoded = decode_observation(&self.confirmed, obs, &self.decode_cfg);
-            let two_ply_ok = match &decoded {
-                DecodeOutcome::Moves { moves, .. }
-                    if moves.len() == 2 && moves[0] == ver.expected_mv =>
-                {
-                    // Guard: the reply must actually be legal from expected_pos.
-                    let mut p = ver.expected_pos.clone();
-                    p.apply(moves[1]).is_ok()
-                }
-                _ => false,
-            };
-            let one_ply_ok = matches_position_argmax(&ver.expected_pos, obs)
-                || matches!(
+            let verified_ok = if matches_position_argmax(&ver.expected_pos, obs)
+                || verify_expected_or_instant_reply(
+                    &self.confirmed,
+                    ver.expected_mv,
+                    &ver.expected_pos,
+                    obs,
+                )
+                .is_some()
+            {
+                true
+            } else {
+                let decoded = decode_observation(&self.confirmed, obs, &self.decode_cfg);
+                let one_ply_ok = matches!(
                     &decoded,
                     DecodeOutcome::Moves { moves, .. } if moves.as_slice() == [ver.expected_mv]
                 );
-            let occluded_mate_ok = matches_occluded_mate_move(
-                &self.confirmed,
-                ver.expected_mv,
-                &ver.expected_pos,
-                obs,
-                0.45,
-            );
-            let targeted_ok = verify_expected_or_instant_reply(
-                &self.confirmed,
-                ver.expected_mv,
-                &ver.expected_pos,
-                obs,
-            )
-            .is_some();
+                let two_ply_ok = match &decoded {
+                    DecodeOutcome::Moves { moves, .. }
+                        if moves.len() == 2 && moves[0] == ver.expected_mv =>
+                    {
+                        // Guard: the reply must actually be legal from expected_pos.
+                        let mut p = ver.expected_pos.clone();
+                        p.apply(moves[1]).is_ok()
+                    }
+                    _ => false,
+                };
+                one_ply_ok
+                    || two_ply_ok
+                    || matches_occluded_mate_move(
+                        &self.confirmed,
+                        ver.expected_mv,
+                        &ver.expected_pos,
+                        obs,
+                        0.45,
+                    )
+            };
 
-            if one_ply_ok || two_ply_ok || occluded_mate_ok || targeted_ok {
+            if verified_ok {
                 self.verifying = None;
                 self.settle_until_ms = None;
                 self.clear_unreachable_tracking();
@@ -497,8 +514,14 @@ impl GameTracker {
             let verify_origin_ms = ver
                 .click_done_ms
                 .unwrap_or_else(|| ver.started_ms.saturating_add(ver.expected_act_delay_ms));
-            if ver.click_done_ms.is_some_and(|done| obs.frame_ts_ms > done) {
+            if ver
+                .click_done_ms
+                .is_some_and(|done| obs.frame_ts_ms == 0 || obs.frame_ts_ms > done)
+            {
                 ver.post_click_obs_seen = true;
+                if let Some(active) = self.verifying.as_mut() {
+                    active.post_click_obs_seen = true;
+                }
             }
             let elapsed_since_origin = now_ms.saturating_sub(verify_origin_ms);
             let verify_timed_out = elapsed_since_origin >= self.verify_timeout_ms;
@@ -718,10 +741,15 @@ impl GameTracker {
                 } else if let Some(p) = &mut self.pending {
                     p.streak = p.streak.saturating_add(1);
                 }
+                let required_streak = if obs.quality.is_animating {
+                    self.debounce_frames.max(2)
+                } else {
+                    self.debounce_frames.max(1)
+                };
                 let ready = self
                     .pending
                     .as_ref()
-                    .is_some_and(|p| p.streak >= self.debounce_frames.max(1));
+                    .is_some_and(|p| p.streak >= required_streak);
                 // Always respect debounce — single-frame high fit caused false
                 // confirms during highlight / noise, then a corrective catch-up.
                 if ready {
@@ -1320,14 +1348,27 @@ impl GameTracker {
         if next.apply(mv).is_err() {
             return 0;
         }
-        let target_fen = next.to_fen();
-        let target_key = fen_position_key(&target_fen);
+        let same_pos = |a: &Position, b: &Position| -> bool {
+            if a.side_to_move != b.side_to_move {
+                return false;
+            }
+            for rank in 0..xq_rules::RANKS {
+                for file in 0..xq_rules::FILES {
+                    if let Some(sq) = xq_rules::Square::new(file, rank) {
+                        if a.get(sq) != b.get(sq) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        };
         let mut count = 1usize; // the new position itself
-        if fen_position_key(&self.start_pos.to_fen()) == target_key {
+        if same_pos(&self.start_pos, &next) {
             count += 1;
         }
         for step in &self.history {
-            if fen_position_key(&step.resulting.to_fen()) == target_key {
+            if same_pos(&step.resulting, &next) {
                 count += 1;
             }
         }
@@ -1537,19 +1578,4 @@ impl GameTracker {
 
         None
     }
-}
-
-/// Extract board placement + side-to-move from a FEN string (first two space-separated fields),
-/// ignoring halfmove clock and fullmove number so repeated positions compare equal.
-fn fen_position_key(fen: &str) -> &str {
-    let mut spaces = 0usize;
-    for (idx, b) in fen.bytes().enumerate() {
-        if b == b' ' {
-            spaces += 1;
-            if spaces == 2 {
-                return &fen[..idx];
-            }
-        }
-    }
-    fen
 }

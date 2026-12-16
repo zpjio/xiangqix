@@ -35,10 +35,13 @@ fn engine_loop(
 ) {
     let mut host: Option<EngineHost> = None;
     let mut active_search: Option<(u64, Instant, bool)> = None;
+    // Pre-warm the dedicated link engine process on session startup so the first
+    // move does not pay 300-800ms of process spawn + NNUE weight load latency.
+    let _ = ensure_host(&engine_state, &mut host);
 
     loop {
         let timeout = if active_search.is_some() {
-            Duration::from_millis(6)
+            Duration::from_millis(3)
         } else {
             Duration::from_millis(150)
         };
@@ -96,7 +99,8 @@ fn engine_loop(
                         });
                         continue;
                     }
-                    if let Err(e) = h.go_infinite() {
+                    let hard_ms = req.budget.hard_ms.max(80);
+                    if let Err(e) = h.go_movetime_start(hard_ms) {
                         let _ = input_tx.send(Input::Engine {
                             epoch: req.epoch,
                             ev: EngineEvent::Error {
@@ -105,8 +109,10 @@ fn engine_loop(
                         });
                         continue;
                     }
+                    // Safety watchdog slightly past native movetime so the engine can
+                    // finish cleanly on its own while still bounding hung searches.
                     let deadline =
-                        Instant::now() + Duration::from_millis(req.budget.hard_ms.max(80));
+                        Instant::now() + Duration::from_millis(hard_ms.saturating_add(120));
                     active_search = Some((req.epoch, deadline, false));
                 }
             }
@@ -140,7 +146,7 @@ fn engine_loop(
                 }
             }
             loop {
-                match h.poll_line(Duration::from_millis(3)) {
+                match h.poll_line(Duration::from_millis(2)) {
                     Ok(Some(EngineLine::Info(info))) => {
                         if info.multipv.unwrap_or(1) != 1 {
                             continue;

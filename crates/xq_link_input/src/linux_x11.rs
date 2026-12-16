@@ -1,7 +1,7 @@
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _,
-    EventMask, InputFocus, MapState, StackMode,
+    EventMask, InputFocus, MapState, StackMode, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -12,6 +12,8 @@ use crate::{InputCaps, InputError, MouseButton, ScreenPx};
 pub struct X11Backend {
     conn: Option<RustConnection>,
     root: u32,
+    atom_net_active_window: Option<u32>,
+    atom_net_wm_pid: Option<u32>,
 }
 
 impl X11Backend {
@@ -19,14 +21,20 @@ impl X11Backend {
         match RustConnection::connect(None) {
             Ok((conn, screen_num)) => {
                 let root = conn.setup().roots[screen_num].root;
+                let atom_net_active_window = intern(&conn, "_NET_ACTIVE_WINDOW").ok();
+                let atom_net_wm_pid = intern(&conn, "_NET_WM_PID").ok();
                 Self {
                     conn: Some(conn),
                     root,
+                    atom_net_active_window,
+                    atom_net_wm_pid,
                 }
             }
             Err(_) => Self {
                 conn: None,
                 root: 0,
+                atom_net_active_window: None,
+                atom_net_wm_pid: None,
             },
         }
     }
@@ -68,7 +76,14 @@ impl PlatformBackend for X11Backend {
         let Some(conn) = self.conn.as_ref() else {
             return TopmostCheck::Covered;
         };
-        check_x11_topmost(conn, self.root, window_id as u32, points)
+        check_x11_topmost(
+            conn,
+            self.root,
+            window_id as u32,
+            points,
+            self.atom_net_active_window,
+            self.atom_net_wm_pid,
+        )
     }
 
     fn activate_window(&mut self, window_id: u64) -> Result<(), InputError> {
@@ -78,9 +93,10 @@ impl PlatformBackend for X11Backend {
             ));
         };
         let wid = window_id as u32;
-        if let Ok(atom) = intern(conn, "_NET_ACTIVE_WINDOW") {
+        if let Some(atom) = self.atom_net_active_window {
+            // source_indication = 2 (pager) avoids Mutter/KWin focus-stealing rejection.
             let ev =
-                ClientMessageEvent::new(32, wid, atom, ClientMessageData::from([1u32, 0, 0, 0, 0]));
+                ClientMessageEvent::new(32, wid, atom, ClientMessageData::from([2u32, 0, 0, 0, 0]));
             let _ = conn.send_event(
                 false,
                 self.root,
@@ -151,6 +167,8 @@ fn check_x11_topmost(
     root: u32,
     expected_wid: u32,
     points: &[ScreenPx],
+    atom_net_active_window: Option<u32>,
+    atom_net_wm_pid: Option<u32>,
 ) -> TopmostCheck {
     // Verify target is mapped & viewable
     if let Ok(c) = conn.get_window_attributes(expected_wid) {
@@ -161,24 +179,36 @@ fn check_x11_topmost(
         }
     }
 
-    let target_pid = read_pid(conn, expected_wid);
-    // Check Z-order at test points via root's children list (bottom-to-top in X11)
+    let target_pid = read_pid(conn, expected_wid, atom_net_wm_pid);
+    // Check Z-order at test points via root's children list (bottom-to-top in X11),
+    // pipelining X11 requests so N windows cost ~2 round-trips instead of 2*N.
     if let Ok(tree_cookie) = conn.query_tree(root) {
         if let Ok(tree) = tree_cookie.reply() {
-            // Collect visible rects in top-to-bottom order
-            let mut rects: Vec<(u32, i32, i32, i32, i32)> = Vec::new();
-            for &child in tree.children.iter().rev() {
-                let Some(attrs) = conn
-                    .get_window_attributes(child)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                else {
+            let children_top_down: Vec<u32> = tree.children.iter().rev().copied().collect();
+            let attr_cookies: Vec<_> = children_top_down
+                .iter()
+                .map(|&child| (child, conn.get_window_attributes(child).ok()))
+                .collect();
+
+            let mut viewable_children: Vec<u32> = Vec::with_capacity(children_top_down.len());
+            for (child, cookie) in attr_cookies {
+                let Some(attrs) = cookie.and_then(|c| c.reply().ok()) else {
                     continue;
                 };
-                if attrs.map_state != MapState::VIEWABLE {
+                if attrs.map_state != MapState::VIEWABLE || attrs.class == WindowClass::INPUT_ONLY {
                     continue;
                 }
-                let Some(geom) = conn.get_geometry(child).ok().and_then(|c| c.reply().ok()) else {
+                viewable_children.push(child);
+            }
+
+            let geom_cookies: Vec<_> = viewable_children
+                .iter()
+                .map(|&child| (child, conn.get_geometry(child).ok()))
+                .collect();
+
+            let mut rects: Vec<(u32, i32, i32, i32, i32)> = Vec::with_capacity(geom_cookies.len());
+            for (child, cookie) in geom_cookies {
+                let Some(geom) = cookie.and_then(|c| c.reply().ok()) else {
                     continue;
                 };
                 if geom.width < 10 || geom.height < 10 {
@@ -192,17 +222,26 @@ fn check_x11_topmost(
                     geom.height as i32,
                 ));
             }
+
             if !rects.is_empty() {
                 for pt in points {
                     let px = pt.x.round() as i32;
                     let py = pt.y.round() as i32;
-                    if let Some(&(top_win, ..)) = rects
+                    let Some(&(top_win, ..)) = rects
                         .iter()
                         .find(|&&(_, x, y, w, h)| px >= x && px < x + w && py >= y && py < y + h)
-                    {
-                        if !window_belongs_to(conn, root, top_win, expected_wid, target_pid) {
-                            return TopmostCheck::Covered;
-                        }
+                    else {
+                        return TopmostCheck::Covered;
+                    };
+                    if !window_belongs_to(
+                        conn,
+                        root,
+                        top_win,
+                        expected_wid,
+                        target_pid,
+                        atom_net_wm_pid,
+                    ) {
+                        return TopmostCheck::Covered;
                     }
                 }
             }
@@ -210,14 +249,23 @@ fn check_x11_topmost(
     }
 
     // Check active / focus ownership
-    if let Ok(atom) = intern(conn, "_NET_ACTIVE_WINDOW") {
+    if let Some(atom) = atom_net_active_window {
         if let Some(prop) = conn
             .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
             .ok()
             .and_then(|c| c.reply().ok())
         {
             if let Some(active) = prop.value32().and_then(|mut it| it.next()) {
-                if active != 0 && window_belongs_to(conn, root, active, expected_wid, target_pid) {
+                if active != 0
+                    && window_belongs_to(
+                        conn,
+                        root,
+                        active,
+                        expected_wid,
+                        target_pid,
+                        atom_net_wm_pid,
+                    )
+                {
                     return TopmostCheck::TopmostAndFocused;
                 }
             }
@@ -225,7 +273,14 @@ fn check_x11_topmost(
     }
 
     if let Some(focus) = conn.get_input_focus().ok().and_then(|c| c.reply().ok()) {
-        if window_belongs_to(conn, root, focus.focus, expected_wid, target_pid) {
+        if window_belongs_to(
+            conn,
+            root,
+            focus.focus,
+            expected_wid,
+            target_pid,
+            atom_net_wm_pid,
+        ) {
             return TopmostCheck::TopmostAndFocused;
         }
     }
@@ -239,6 +294,7 @@ fn window_belongs_to(
     cand: u32,
     expected_wid: u32,
     expected_pid: Option<u32>,
+    atom_net_wm_pid: Option<u32>,
 ) -> bool {
     if cand == 0 {
         return false;
@@ -246,7 +302,7 @@ fn window_belongs_to(
     if cand == expected_wid {
         return true;
     }
-    if let (Some(ep), Some(cp)) = (expected_pid, read_pid(conn, cand)) {
+    if let (Some(ep), Some(cp)) = (expected_pid, read_pid(conn, cand, atom_net_wm_pid)) {
         if ep != 0 && ep == cp {
             return true;
         }
@@ -285,8 +341,8 @@ fn window_belongs_to(
     false
 }
 
-fn read_pid(conn: &RustConnection, win: u32) -> Option<u32> {
-    let pid_atom = intern(conn, "_NET_WM_PID").ok()?;
+fn read_pid(conn: &RustConnection, win: u32, atom_net_wm_pid: Option<u32>) -> Option<u32> {
+    let pid_atom = atom_net_wm_pid?;
     let reply = conn
         .get_property(false, win, pid_atom, AtomEnum::CARDINAL, 0, 1)
         .ok()?

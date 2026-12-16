@@ -62,7 +62,7 @@ pub struct LinkStatusSnapshot {
 #[derive(Clone)]
 pub struct LastVisionSnapshot {
     pub seq: u64,
-    pub frame: RgbaFrame,
+    pub frame: Arc<RgbaFrame>,
     pub geometry: Option<BoardGeometry>,
     pub backend: String,
     pub has_templates: bool,
@@ -120,6 +120,9 @@ impl LatestFrameSlot {
     }
 
     fn wake(&self) {
+        // Lock `inner` before notifying so `take_wait` cannot miss the wakeup
+        // between checking `stop` and entering `cv.wait_timeout`.
+        let _guard = self.inner.lock();
         self.cv.notify_all();
     }
 }
@@ -814,11 +817,17 @@ fn spawn_capture_thread(
                         }
                     }
                 }
-                let fps = target_fps.load(Ordering::Relaxed).max(1) as u64;
-                let interval = Duration::from_millis(1000 / fps);
-                let elapsed = t0.elapsed();
-                if elapsed < interval {
-                    thread::sleep((interval - elapsed).min(Duration::from_millis(200)));
+                // Respect low FPS targets (<5 fps in Paused/GameOver) by sleeping in
+                // <=200ms chunks while still reacting promptly to stop_flag or FPS bumps.
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let fps = target_fps.load(Ordering::Relaxed).max(1) as u64;
+                    let interval = Duration::from_millis(1000 / fps);
+                    let elapsed = t0.elapsed();
+                    if elapsed >= interval {
+                        break;
+                    }
+                    let remaining = interval - elapsed;
+                    thread::sleep(remaining.min(Duration::from_millis(200)));
                 }
             }
         })
@@ -829,7 +838,7 @@ fn spawn_capture_thread(
 fn record_vision_snapshot(
     last_snapshot: &Arc<Mutex<Option<LastVisionSnapshot>>>,
     snapshot_seq: &mut u64,
-    frame: RgbaFrame,
+    frame: Arc<RgbaFrame>,
     screen_map: ScreenMap,
     geom: Option<BoardGeometry>,
     has_templates: bool,
@@ -977,7 +986,7 @@ fn spawn_vision_thread(
                                 .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
                                 .or_else(|| {
                                     slot.take_wait(&stop_flag, Duration::from_millis(400))
-                                        .map(|(cf, map)| (cf.frame, map))
+                                        .map(|(cf, map)| (Arc::new(cf.frame), map))
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
@@ -1070,7 +1079,7 @@ fn spawn_vision_thread(
                                 .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
                                 .or_else(|| {
                                     slot.take_wait(&stop_flag, Duration::from_millis(400))
-                                        .map(|(cf, map)| (cf.frame, map))
+                                        .map(|(cf, map)| (Arc::new(cf.frame), map))
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
@@ -1225,7 +1234,7 @@ fn spawn_vision_thread(
                     record_vision_snapshot(
                         &last_snapshot,
                         &mut snapshot_seq,
-                        cf.frame,
+                        Arc::new(cf.frame),
                         map,
                         None,
                         has_templates,
@@ -1238,10 +1247,11 @@ fn spawn_vision_thread(
                     continue;
                 }
 
-                let mut obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                let frame = Arc::new(cf.frame);
+                let mut obs_res = recognizer.process_frame(&frame, cf.ts_ms);
                 if let Ok(ref obs) = obs_res {
                     if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {
-                        obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
+                        obs_res = recognizer.process_frame(&frame, cf.ts_ms);
                     }
                 }
                 if let Some(bank) = recognizer.take_templates_if_dirty() {
@@ -1258,7 +1268,7 @@ fn spawn_vision_thread(
                 record_vision_snapshot(
                     &last_snapshot,
                     &mut snapshot_seq,
-                    cf.frame.clone(),
+                    frame,
                     map,
                     geom,
                     has_templates,
