@@ -193,6 +193,8 @@ pub struct GameTracker {
     /// Consecutive-frame stability guard for `note_sustained_unreachable` so a
     /// single mid-animation frame right at the timeout boundary cannot wipe history.
     unreachable_candidate: Option<(String, u32)>,
+    last_confirmed_was_capture: bool,
+    last_confirmed_at_ms: Option<u64>,
     pub verifying: Option<VerifyState>,
 }
 
@@ -228,6 +230,8 @@ impl GameTracker {
             settle_until_ms: None,
             unreachable_since_ms: None,
             unreachable_candidate: None,
+            last_confirmed_was_capture: false,
+            last_confirmed_at_ms: None,
             verifying: None,
         }
     }
@@ -253,6 +257,8 @@ impl GameTracker {
         self.sustained_unreachable = None;
         self.settle_until_ms = None;
         self.clear_unreachable_tracking();
+        self.last_confirmed_was_capture = false;
+        self.last_confirmed_at_ms = None;
         self.verifying = None;
         self.our_side_override = None;
         self.last_follow_status = "idle";
@@ -275,6 +281,8 @@ impl GameTracker {
         self.sustained_unreachable = None;
         self.settle_until_ms = None;
         self.clear_unreachable_tracking();
+        self.last_confirmed_was_capture = false;
+        self.last_confirmed_at_ms = None;
         self.verifying = None;
         self.stm_uncertain = false;
         self.last_follow_status = "synced";
@@ -499,9 +507,13 @@ impl GameTracker {
             };
 
             if verified_ok {
+                let was_capture = self.confirmed.get(ver.expected_mv.to).is_some();
                 self.verifying = None;
                 self.settle_until_ms = None;
+                self.sustained_start = None;
                 self.clear_unreachable_tracking();
+                self.last_confirmed_was_capture = was_capture;
+                self.last_confirmed_at_ms = Some(now_ms);
                 let wxf = self
                     .confirmed
                     .format_wxf(ver.expected_mv)
@@ -744,7 +756,7 @@ impl GameTracker {
         // with an occluded-mate fallback when an endgame popup covers unrelated squares.
         if !unchanged_argmax && self.verifying.is_none() && obs.mean_confidence >= 0.45 {
             let mut one_ply = if obs.mean_confidence >= 0.62 && obs.drifted_cells < 8 {
-                best_fit_one_ply(&self.confirmed, obs).map(|(mv, resulting, _)| (mv, resulting))
+                best_fit_one_ply(&self.confirmed, obs)
             } else {
                 None
             };
@@ -759,12 +771,14 @@ impl GameTracker {
                     if fit >= 88 {
                         self.set_resynced_side_to_move(flipped.side_to_move);
                         self.stm_uncertain = false;
-                        one_ply = Some((mv, resulting));
+                        one_ply = Some((mv, resulting, fit));
                     }
                 }
             }
-            let matched = one_ply.or_else(|| best_fit_occluded_mate(&self.confirmed, obs));
-            if let Some((mv, resulting)) = matched {
+            let matched = one_ply.or_else(|| {
+                best_fit_occluded_mate(&self.confirmed, obs).map(|(mv, pos)| (mv, pos, 90))
+            });
+            if let Some((mv, resulting, _fit)) = matched {
                 let same = self
                     .pending
                     .as_ref()
@@ -780,7 +794,14 @@ impl GameTracker {
                 } else if let Some(p) = &mut self.pending {
                     p.streak = p.streak.saturating_add(1);
                 }
-                let required_streak = if obs.quality.is_animating {
+                let in_post_capture_cooldown = self.last_confirmed_was_capture
+                    && self
+                        .last_confirmed_at_ms
+                        .is_some_and(|t| now_ms.saturating_sub(t) < 900);
+                let required_streak = if obs.quality.is_animating
+                    || obs.visibility != BoardVisibility::Clear
+                    || in_post_capture_cooldown
+                {
                     self.debounce_frames.max(2)
                 } else {
                     self.debounce_frames.max(1)
@@ -1002,6 +1023,8 @@ impl GameTracker {
                         self.orientation = obs.orientation;
                         self.sustained_start = None;
                         self.sustained_unreachable = None;
+                        self.last_confirmed_was_capture = false;
+                        self.last_confirmed_at_ms = None;
                         self.clear_unreachable_tracking();
                         self.last_follow_status = "undo";
                         return TrackerAction::UndoDetected {
@@ -1038,6 +1061,8 @@ impl GameTracker {
                     self.orientation = obs.orientation;
                     self.sustained_start = None;
                     self.sustained_unreachable = None;
+                    self.last_confirmed_was_capture = false;
+                    self.last_confirmed_at_ms = None;
                     self.clear_unreachable_tracking();
                     self.last_follow_status = "undo";
                     return TrackerAction::UndoDetected {
@@ -1237,6 +1262,10 @@ impl GameTracker {
     }
 
     fn note_sustained_new_game(&mut self, obs: &Observation, now_ms: u64) -> TrackerAction {
+        if obs.quality.is_animating || obs.visibility != BoardVisibility::Clear {
+            self.last_follow_status = "new_game_pending";
+            return TrackerAction::None;
+        }
         let start = Position::start();
         let fen = start.to_fen();
         let same = self.sustained_start.as_ref().is_some_and(|s| s.fen == fen);
@@ -1341,12 +1370,14 @@ impl GameTracker {
         let mut steps = Vec::with_capacity(accepted.moves.len());
         let mut cur = self.confirmed.clone();
         let mut all_by_us = true;
+        let mut last_was_capture = false;
         for mv in accepted.moves {
             let mover = cur.side_to_move;
             let step_by_us = mover == self.our_side;
             if !step_by_us {
                 all_by_us = false;
             }
+            last_was_capture = cur.get(mv.to).is_some();
             let wxf = cur.format_wxf(mv).unwrap_or_else(|_| mv.to_uci());
             if cur.apply(mv).is_err() {
                 return TrackerAction::None;
@@ -1369,6 +1400,8 @@ impl GameTracker {
             });
         }
         self.confirmed = cur;
+        self.last_confirmed_was_capture = last_was_capture;
+        self.last_confirmed_at_ms = Some(now_ms);
 
         if let Some(ended) = self.check_game_ended(&steps) {
             return ended;

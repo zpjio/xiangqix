@@ -7715,3 +7715,176 @@ fn midgame_board_jump_auto_corrects_inverted_side_to_move_on_first_move() {
     assert_eq!(confirmed_black, Some((Some("f3d4".to_string()), 2)));
     assert_eq!(sess.tracker.confirmed.side_to_move, Color::Red);
 }
+
+#[test]
+fn post_capture_single_frame_noise_and_transient_effect_require_debounce() {
+    // Midgame position where Red Rook at g0 can capture Black Rook at g5 (`g0g5`).
+    let pre_cap =
+        Position::from_fen("3akab2/9/2nc1c3/p1p1N3p/6r2/P1P6/R3P3P/1C2B2C1/9/2BAK1R2 w - - 0 12")
+            .expect("valid midgame fen");
+    let cap_mv = Move::from_uci("g0g5").unwrap();
+    let mut after_cap = pre_cap.clone();
+    after_cap.apply(cap_mv).unwrap();
+
+    // Opponent phantom move `g9e7` with 1 corrupted cell (fit < 90) or TransientEffect.
+    let phantom_mv = Move::from_uci("g9e7").unwrap();
+    let mut phantom_pos = after_cap.clone();
+    phantom_pos.apply(phantom_mv).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.mintime_ms = 0;
+    let mut sess = Session::new(cfg, 301);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(302),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_cap.to_fen(),
+            our_side: Some("red".into()),
+            orientation: None,
+        }),
+        1100,
+    );
+
+    // Our capture confirms via verify.
+    sess.tracker.start_verify(cap_mv, 1200, 100).unwrap();
+    sess.tracker.on_action_completed(1300);
+    let obs_cap = obs_from_pos(&after_cap, Orientation::RedBottom, 1500, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_cap),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert_eq!(sess.tracker.confirmed, after_cap);
+
+    // 350ms later, capture-effect frame causes single-frame phantom `h9g7` with fit < 90.
+    let mut obs_phantom = obs_from_pos(
+        &phantom_pos,
+        Orientation::RedBottom,
+        1850,
+        &[(4, 4, CellClass::BlackCannon)],
+        false,
+    );
+    obs_phantom.visibility = BoardVisibility::TransientEffect;
+    let out_phantom = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_phantom),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1850,
+    );
+    assert!(
+        !out_phantom
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { .. }))),
+        "single-frame post-capture phantom move must not confirm immediately: {out_phantom:?}"
+    );
+    assert_eq!(sess.tracker.confirmed, after_cap);
+
+    // Next normal frame returns to `after_cap`, so no phantom move or undo is emitted.
+    let obs_back = obs_from_pos(&after_cap, Orientation::RedBottom, 1920, &[], false);
+    let out_back = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_back),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1920,
+    );
+    assert!(
+        !out_back
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { .. }))),
+        "returning to actual post-capture board must not emit undo: {out_back:?}"
+    );
+    assert_eq!(sess.tracker.confirmed, after_cap);
+}
+
+#[test]
+fn verify_clears_stale_sustained_start_and_guards_opening_rematch_flicker() {
+    let start = Position::start();
+    let mv1 = Move::from_uci("g0e2").unwrap();
+    let mut ply1 = start.clone();
+    ply1.apply(mv1).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1000,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.mintime_ms = 0;
+    let mut sess = Session::new(cfg, 401);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(402),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: start.to_fen(),
+            our_side: Some("red".into()),
+            orientation: None,
+        }),
+        1100,
+    );
+
+    // Simulate our first move `g0e2` confirming via verify at t=1500.
+    sess.tracker.start_verify(mv1, 1200, 100).unwrap();
+    sess.tracker.on_action_completed(1300);
+    let obs_ply1 = obs_from_pos(&ply1, Orientation::RedBottom, 1500, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_ply1),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert_eq!(sess.tracker.history_len(), 1);
+
+    // Single clear start-position flicker frame followed by an animating start frame
+    // must not trigger NewGameDetected.
+    for (ts, animating) in [(1750u64, false), (2250u64, true)] {
+        let obs_start = obs_from_pos(&start, Orientation::RedBottom, ts, &[], animating);
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_start),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        assert!(
+            !out.iter().any(|e| matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    is_new_game: true,
+                    ..
+                })
+            )),
+            "brief/animating start flicker at t={ts} after ply 1 must not reset game: {out:?}"
+        );
+    }
+    assert_eq!(sess.tracker.history_len(), 1);
+    assert_eq!(sess.tracker.confirmed, ply1);
+}

@@ -10,7 +10,21 @@ use crate::{
 const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
 const CURSOR_SETTLE_DELTA_PX: f64 = 6.0;
 const USER_TAKEOVER_DRIFT_PX: f64 = 36.0;
-const BLOCKED_INJECTION_MSG: &str = "系统拦截了自动走棋鼠标移动（目标窗口可能以管理员权限运行或开启了输入保护）；请右键以管理员身份运行象棋X后重试";
+
+fn blocked_injection_msg() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS 拦截了自动走棋鼠标移动（请检查「系统设置 → 隐私与安全性 → 辅助功能」授权；若刚重新编译开发版请删除旧条目后重新勾选，并确认未处于密码框安全输入状态）"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "系统拦截了自动走棋鼠标移动（目标窗口可能以管理员权限运行或开启了输入保护）；请右键以管理员身份运行象棋X后重试"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "系统拦截了自动走棋鼠标移动（请确认当前为 X11 会话或已授予桌面输入权限）"
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopmostCheck {
@@ -266,11 +280,33 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                                                         <= POINTER_RECLAIM_TOLERANCE_PX
                                                 })
                                             {
-                                                return Err(InputError::PermissionDenied(
-                                                    BLOCKED_INJECTION_MSG.to_string(),
-                                                ));
+                                                // Re-post once and wait briefly for macOS WindowServer /
+                                                // post-popup focus handoff before declaring injection blocked.
+                                                self.backend.move_pointer(exp, dragging)?;
+                                                sleep_abortable(
+                                                    Duration::from_millis(35),
+                                                    abort_flag,
+                                                )?;
+                                                scheduled_at = Instant::now();
+                                                if let Some(actual3) = self.backend.cursor() {
+                                                    if initial_cursor.is_some_and(|init| {
+                                                        cursor_distance_px(actual3, init)
+                                                            > POINTER_RECLAIM_TOLERANCE_PX
+                                                    }) {
+                                                        ever_moved_from_initial = true;
+                                                    } else {
+                                                        return Err(InputError::PermissionDenied(
+                                                            blocked_injection_msg().to_string(),
+                                                        ));
+                                                    }
+                                                } else {
+                                                    return Err(InputError::PermissionDenied(
+                                                        blocked_injection_msg().to_string(),
+                                                    ));
+                                                }
+                                            } else {
+                                                return Err(InputError::UserIntervened);
                                             }
-                                            return Err(InputError::UserIntervened);
                                         }
                                     }
                                 }
@@ -322,7 +358,7 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                                         ever_moved_from_initial = true;
                                     } else if cursor_distance_px(init, pos) > 20.0 {
                                         return Err(InputError::PermissionDenied(
-                                            BLOCKED_INJECTION_MSG.to_string(),
+                                            blocked_injection_msg().to_string(),
                                         ));
                                     }
                                 }
@@ -522,6 +558,7 @@ mod tests {
         lagged_cursor_pos: std::cell::Cell<Option<ScreenPx>>,
         lag_one_step: bool,
         drop_moves: bool,
+        drop_first_n_moves: usize,
         permission_err: Option<String>,
         events: Vec<String>,
         abort_on_move_idx: Option<usize>,
@@ -540,6 +577,7 @@ mod tests {
                 lagged_cursor_pos: std::cell::Cell::new(None),
                 lag_one_step: false,
                 drop_moves: false,
+                drop_first_n_moves: 0,
                 permission_err: None,
                 events: Vec::new(),
                 abort_on_move_idx: None,
@@ -599,7 +637,12 @@ mod tests {
             if self.lag_one_step {
                 self.lagged_cursor_pos.set(self.cursor_pos);
             }
-            if !self.drop_moves {
+            let prev_moves = self
+                .events
+                .iter()
+                .filter(|e| e.starts_with("move:"))
+                .count();
+            if !self.drop_moves && prev_moves >= self.drop_first_n_moves {
                 self.cursor_pos = Some(pos);
             }
             self.events.push(format!("move:{dragging}"));
@@ -855,5 +898,27 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn transient_initial_move_delivery_lag_recovers_after_repost() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.cursor_pos = Some(ScreenPx { x: 10.0, y: 10.0 });
+        // Drop the first 3 moves so the 3rd-step check observes cursor still at initial,
+        // then allow the re-posted move to take effect cleanly.
+        backend.drop_first_n_moves = 3;
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        let plan = build_move_plan(
+            Some(ScreenPx { x: 10.0, y: 10.0 }),
+            ScreenPx { x: 500.0, y: 400.0 },
+            ScreenPx { x: 650.0, y: 480.0 },
+            MoveGesture::Click,
+            &MotionProfile::default(),
+            29,
+        );
+        let abort = AtomicBool::new(false);
+        engine
+            .execute(&plan, Some(1), &abort)
+            .expect("transient post-popup move delivery lag should recover after repost");
     }
 }
