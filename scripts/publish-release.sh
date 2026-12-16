@@ -5,9 +5,11 @@
 # This is the LAST step of a release. The client polls https://xiangqix.com/version.json
 # every 24h, so installer files MUST be uploaded and verified BEFORE the manifest
 # points at them, otherwise users see "update available" with a 404 download.
-# The updater's primary endpoint is https://xiangqix.com/latest.json, whose URLs point
-# at GitHub Release assets; therefore latest.json is published only AFTER version.json,
-# once the Release is known to be complete.
+# ALL downloads go through OSS: version.json (manual installer) and latest.json
+# (updater bundle) both point at $OSS_PUBLIC_BASE/dl/<version>/. latest.json is
+# published last, once the Release is known to be complete and every bundle is
+# uploaded and verified. Signatures are bound to file BYTES, not URLs, so serving
+# the same bytes from OSS keeps the minisign signature valid.
 #
 # OSS 账号沿用 WorkBuddy 里已连接的阿里云：从 Workbench CLI 的 active profile
 # (~/.workbench/config.json) 读取 AccessKey；本机 ossutil 的默认 profile 是另一个账号，
@@ -166,14 +168,17 @@ REMOTE_DIR="$OSS_BUCKET/dl/$VERSION"
 echo "==> 上传安装包到 ${REMOTE_DIR}（版本化路径，不覆盖旧版）"
 
 # macOS 自带 bash 3.2，无 mapfile / declare -A，用兼容写法收集文件。
-DMG=(); EXE=(); APPIM=(); DEB=()
+DMG=(); EXE=(); APPIM=(); DEB=(); TARGZ=()
 while IFS= read -r f; do DMG+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.dmg' -print)
 while IFS= read -r f; do EXE+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.exe' -print)
 while IFS= read -r f; do APPIM+=("$f"); done < <(find "$DIST" -maxdepth 1 -name '*.AppImage' -print)
 while IFS= read -r f; do DEB+=("$f"); done   < <(find "$DIST" -maxdepth 1 -name '*.deb' -print)
+# updater-only bundle：macOS 的 .app.tar.gz（与 .dmg 内容不同，签名也不同）
+while IFS= read -r f; do TARGZ+=("$f"); done < <(find "$DIST" -maxdepth 1 -name '*.app.tar.gz' -print)
 
 MACOS_URL="" WINDOWS_URL="" LINUX_URL=""
 MACOS_SHA="" WINDOWS_SHA="" LINUX_SHA=""
+UPDATER_MACOS_URL="" UPDATER_WINDOWS_URL="" UPDATER_LINUX_URL=""
 upload_one() {
   local src="$1" dst="$2"
   [[ -f "$src" ]] || return 0
@@ -202,9 +207,24 @@ for deb in "${DEB[@]}"; do
   upload_one "$deb" "$(basename "$deb")"
 done
 
+# updater bundle 必须与 latest.json 的 URL 一一对应：
+#   macOS 用 X.app.tar.gz（独立 bundle，与 .dmg 字节不同）；
+#   Windows/Linux 复用已上传的安装包（字节相同，签名有效）。
+# 若某平台缺失对应 bundle，一键更新会 404，故 fail-fast。
+if [[ ${#TARGZ[@]} -gt 0 ]]; then
+  DST="X.app.tar.gz"
+  upload_one "${TARGZ[0]}" "$DST"
+  UPDATER_MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+else
+  echo "错误：Release 缺少 macOS updater bundle（*.app.tar.gz），一键更新会失效。" >&2
+  exit 1
+fi
+if [[ -n "$WINDOWS_URL" ]]; then UPDATER_WINDOWS_URL="$WINDOWS_URL"; fi
+if [[ -n "$LINUX_URL" ]]; then UPDATER_LINUX_URL="$LINUX_URL"; fi
+
 # 所有包上传完成后，HEAD 校验可达性
 echo "==> 校验安装包 URL 可达"
-for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL"; do
+for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL" "$UPDATER_MACOS_URL"; do
   [[ -n "$url" ]] || continue
   if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
   code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
@@ -267,12 +287,13 @@ fi
 run oss cp -f --content-type application/json --cache-control no-cache "$NEW" "$OSS_BUCKET/version.json"
 
 # 发布 tauri-plugin-updater 的 latest.json 到 OSS 根。
-# 该清单由 release.yml 的 publish job 生成并随 Release 一同上传，url 指向 GitHub
-# Release 资产（含 .sig 签名），所以必须在 Release 完成后、最后一步发布。
-# 客户端 tauri.conf.json 的主 endpoint 就是 https://xiangqix.com/latest.json，
-# 若不上传，OSS 会把该路径 fallback 成官网 SPA 首页 HTML，updater 解析失败。
-echo "==> 发布 updater latest.json 到 $OSS_BUCKET/latest.json"
+# 该清单由 release.yml 生成并随 Release 一同上传，含 .sig 签名。这里强制把各平台
+# url 改写为 OSS 域名（即使 CI 生成的仍是旧 GitHub URL 也能纠正）；签名绑定文件
+# 字节而非 URL，OSS 上放的是同字节文件，故签名仍有效。必须在 Release 完成后、
+# 所有 bundle 上传并校验后，最后一步发布。客户端主 endpoint 就是本文件。
+echo "==> 发布 updater latest.json 到 $OSS_BUCKET/latest.json（URL 统一指向 OSS）"
 LATEST="$DIST/latest.json"
+LATEST_OSS="$WORK/latest.oss.json"
 if [[ "$SKIP_UPDATER_MANIFEST" = "1" ]]; then
   echo "  跳过（SKIP_UPDATER_MANIFEST=1）"
 elif [[ ! -f "$LATEST" ]]; then
@@ -280,8 +301,11 @@ elif [[ ! -f "$LATEST" ]]; then
   echo "      该清单由 release.yml 生成；若为改造前的历史 Release，可设 SKIP_UPDATER_MANIFEST=1 重跑。" >&2
   exit 1
 else
-  # 校验内容：合法 JSON、版本与本次一致、四平台键齐全且每个都有 url + 非空 signature。
-  VERSION="$VERSION" LATEST="$LATEST" python3 - <<'PY'
+  # 校验内容 + 改写 URL：合法 JSON、版本一致、四平台键齐全且每个都有非空 signature，
+  # 然后把 url 指向刚上传的 OSS 文件，signature 原样保留。
+  VERSION="$VERSION" LATEST="$LATEST" LATEST_OSS="$LATEST_OSS" \
+  U_MACOS="${UPDATER_MACOS_URL}" U_WINDOWS="${UPDATER_WINDOWS_URL}" U_LINUX="${UPDATER_LINUX_URL}" \
+  OSS_BASE="${OSS_PUBLIC_BASE}/dl/${VERSION}" python3 - <<'PY'
 import json, os
 p = os.environ["LATEST"]
 try:
@@ -296,15 +320,37 @@ platforms = m.get("platforms") or {}
 missing = expected - set(platforms)
 if missing:
     raise SystemExit(f"错误：latest.json 缺少平台键：{sorted(missing)}")
+targets = {
+    "darwin-aarch64": os.environ["U_MACOS"],
+    "darwin-x86_64": os.environ["U_MACOS"],
+    "windows-x86_64": os.environ["U_WINDOWS"],
+    "linux-x86_64": os.environ["U_LINUX"],
+}
+base = os.environ["OSS_BASE"]
 for k in sorted(expected):
     entry = platforms[k]
-    if not isinstance(entry, dict) or not entry.get("url") or not entry.get("signature"):
-        raise SystemExit(f"错误：latest.json 平台 {k} 缺少 url 或 signature")
-    if not str(entry["url"]).startswith("https://"):
-        raise SystemExit(f"错误：latest.json 平台 {k} 的 url 非法：{entry['url']}")
-print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全）")
+    if not isinstance(entry, dict) or not entry.get("signature"):
+        raise SystemExit(f"错误：latest.json 平台 {k} 缺少 signature")
+    url = targets[k]
+    if not url or not url.startswith(base + "/"):
+        raise SystemExit(f"错误：平台 {k} 无对应 OSS bundle URL（期望前缀 {base}/）")
+    entry["url"] = url  # signature 绑定文件字节，URL 改变的字节远端一致，签名仍有效
+json.dump(m, open(os.environ["LATEST_OSS"], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+open(os.environ["LATEST_OSS"], "a", encoding="utf-8").write("\n")
+print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全，URL 已指向 OSS）")
+for k in sorted(expected):
+    print(f"    {k}: {platforms[k]['url']}")
 PY
-  run oss cp -f --content-type application/json --cache-control no-cache "$LATEST" "$OSS_BUCKET/latest.json"
+  run oss cp -f --content-type application/json --cache-control no-cache "$LATEST_OSS" "$OSS_BUCKET/latest.json"
+  # 改写后的所有 updater URL 必须真实可达（去重后逐个 HEAD）。
+  echo "==> 校验 updater bundle URL 可达"
+  for url in "$UPDATER_MACOS_URL" "$UPDATER_WINDOWS_URL" "$UPDATER_LINUX_URL"; do
+    [[ -n "$url" ]] || continue
+    if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
+    [[ "$code" = "200" ]] || { echo "updater URL 不可达($code): $url" >&2; exit 1; }
+    echo "  OK $url"
+  done
   if [[ "$DRY_RUN" = "1" ]]; then
     echo "[dry-run] GET ${LATEST_JSON_URL}（应为合法 JSON 且 version=${VERSION}）"
   else
@@ -321,7 +367,10 @@ except Exception as e:
     raise SystemExit(f"错误：线上 latest.json 返回的不是 JSON（可能被官网 SPA fallback 覆盖）：{e}")
 if m.get("version") != os.environ["VERSION"]:
     raise SystemExit(f"错误：线上 latest.json version={m.get('version')!r}，期望 {os.environ['VERSION']!r}，可能存在 CDN 缓存")
-print(f"  OK 线上 latest.json = v{m['version']}")
+for k, e in (m.get("platforms") or {}).items():
+    if not str(e.get("url", "")).startswith("https://www.xiangqix.com/dl/"):
+        raise SystemExit(f"错误：线上 latest.json 平台 {k} 的 url 非 OSS 域名：{e.get('url')}")
+print(f"  OK 线上 latest.json = v{m['version']}（全部 URL 走 OSS）")
 PY
   fi
 fi
@@ -337,4 +386,4 @@ else
   echo "==> 发布完成：version.json 已指向 v${VERSION}，latest.json 已发布（updater 可用）"
 fi
 echo "回滚 version.json：ossutil cp $OSS_BUCKET/version.json.bak 覆盖 $OSS_BUCKET/version.json"
-echo "回滚 updater：把 $OSS_BUCKET/latest.json 换回上一版本的 latest.json（或删除以回退到 GitHub 备用 endpoint）"
+echo "回滚 updater：把 $OSS_BUCKET/latest.json 换回上一版本的 latest.json（上一版本 bundle 仍在 dl/<旧版本>/ 下）"

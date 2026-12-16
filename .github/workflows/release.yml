@@ -373,20 +373,30 @@ jobs:
             const path = require("node:path");
             const distDir = path.resolve("dist");
             const files = fs.readdirSync(distDir);
-            const repo = process.env.GITHUB_REPOSITORY;
             const version = process.env.VERSION;
-            const tag = process.env.TAG;
-            const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
+            // All updater downloads go through the official OSS-backed domain.
+            const ossBase = `https://www.xiangqix.com/dl/${version}`;
 
             // GitHub normalizes non-ASCII asset names on upload: the Tauri productName
             // "象棋X" becomes "X" in the actual Release asset (e.g. 象棋X.app.tar.gz
-            // is published as X.app.tar.gz). build the download URL from the normalized
-            // name, otherwise every updater URL 404s. Signature reads still use the
-            // on-disk (Chinese) filename from dist.
+            // is published as X.app.tar.gz). Signature reads still use the on-disk
+            // (Chinese) filename from dist.
             function releaseAssetName(name) {
               let n = name.replace(/^象棋X/, "X");
               if (!n.startsWith("X")) n = `X${n}`;
               return n;
+            }
+
+            // OSS object names. Windows/Linux reuse the public installers uploaded by
+            // publish-release.sh — byte-identical to the Release assets, so the minisign
+            // signature stays valid. macOS uses the updater-only .app.tar.gz bundle,
+            // which publish-release.sh uploads to OSS separately.
+            function ossAssetName(asset) {
+              const n = releaseAssetName(asset);
+              if (n.endsWith(".app.tar.gz")) return "X.app.tar.gz";
+              if (n.endsWith(".exe")) return `XiangqiX-${version}-setup.exe`;
+              if (n.endsWith(".AppImage")) return `XiangqiX-${version}.AppImage`;
+              throw new Error(`Unsupported updater asset: ${asset}`);
             }
 
             function findPair(ext) {
@@ -396,7 +406,7 @@ jobs:
               if (!files.includes(sigFile)) throw new Error(`Missing signature file ${sigFile}`);
               const signature = fs.readFileSync(path.join(distDir, sigFile), "utf8").trim();
               return {
-                url: `${baseUrl}/${encodeURIComponent(releaseAssetName(asset))}`,
+                url: `${ossBase}/${encodeURIComponent(ossAssetName(asset))}`,
                 signature,
               };
             }
