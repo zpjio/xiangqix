@@ -548,6 +548,7 @@ export function useLinkController({
   const liveTipNodeIdRef = useRef<string>(MOVE_TREE_ROOT_ID);
   const isDrainingRef = useRef(false);
   const sessionNonceRef = useRef(0);
+  const sessionDesiredActiveRef = useRef(false);
   const boardStateRef = useRef({ pieces, turn });
   boardStateRef.current = { pieces, turn };
   const sessionStartRef = useRef({ pieces: sessionStartPieces, turn: sessionStartTurn });
@@ -763,6 +764,7 @@ export function useLinkController({
       initialOurSide?: OurSideChoice,
     ) => {
       const myNonce = ++sessionNonceRef.current;
+      sessionDesiredActiveRef.current = true;
       const startWithAutoPlay = wantAutoPlay ?? configRef.current.mode === 'auto_play';
       const orientPref = initialOrientation ?? orientationPrefRef.current.orientationMode;
       const sidePref = initialOurSide ?? orientationPrefRef.current.ourSideChoice;
@@ -802,8 +804,11 @@ export function useLinkController({
         throw e;
       }
       if (sessionNonceRef.current !== myNonce) {
-        // A newer startSession or stopSession superseded this in-flight start.
-        void linkStop().catch(() => {});
+        // Only stop the backend if superseded by stopSession; a newer startSession
+        // replaces the backend session on its own and must not be killed by this stale call.
+        if (!sessionDesiredActiveRef.current) {
+          void linkStop().catch(() => {});
+        }
         return;
       }
       const autoplayOn = Boolean(snap.autoplayActive);
@@ -830,6 +835,7 @@ export function useLinkController({
 
   const stopSession = useCallback(async () => {
     sessionNonceRef.current += 1;
+    sessionDesiredActiveRef.current = false;
     try {
       await linkStop();
     } catch (e) {
