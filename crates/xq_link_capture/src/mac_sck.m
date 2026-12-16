@@ -2,6 +2,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <dlfcn.h>
 #import <os/lock.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -15,6 +16,33 @@
 #endif
 
 #if XQ_HAS_SCK_HEADERS
+
+static BOOL xq_sck_load_framework(void) {
+    static dispatch_once_t onceToken;
+    static BOOL available = NO;
+    dispatch_once(&onceToken, ^{
+        if (@available(macOS 12.3, *)) {
+            void *lib = dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", RTLD_LAZY);
+            if (lib != NULL && NSClassFromString(@"SCShareableContent") != Nil) {
+                available = YES;
+            }
+        }
+    });
+    return available;
+}
+
+static NSString * _Nullable xq_sck_frame_status_key(void) {
+    static dispatch_once_t onceToken;
+    static NSString *key = nil;
+    dispatch_once(&onceToken, ^{
+        NSString * __unsafe_unretained *sym =
+            (NSString * __unsafe_unretained *)dlsym(RTLD_DEFAULT, "SCStreamFrameInfoStatus");
+        if (sym != NULL && *sym != nil) {
+            key = *sym;
+        }
+    });
+    return key;
+}
 
 API_AVAILABLE(macos(12.3))
 @interface XQSckStreamHolder : NSObject <SCStreamOutput, SCStreamDelegate> {
@@ -64,6 +92,17 @@ API_AVAILABLE(macos(12.3))
     (void)stream;
     if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer)) {
         return;
+    }
+    NSString *statusKey = xq_sck_frame_status_key();
+    if (statusKey != nil) {
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+        if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+            NSNumber *statusNum = [info objectForKey:statusKey];
+            if (statusNum != nil && [statusNum integerValue] != SCFrameStatusComplete) {
+                return;
+            }
+        }
     }
     CVImageBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (pixelBuffer == NULL) {
@@ -125,14 +164,22 @@ API_AVAILABLE(macos(12.3))
 @end
 
 static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
+    if (!xq_sck_load_framework()) {
+        return NULL;
+    }
     if (@available(macOS 12.3, *)) {
-        if ([SCShareableContent class] == nil) {
+        Class shareableContentCls = NSClassFromString(@"SCShareableContent");
+        Class contentFilterCls = NSClassFromString(@"SCContentFilter");
+        Class streamConfigCls = NSClassFromString(@"SCStreamConfiguration");
+        Class streamCls = NSClassFromString(@"SCStream");
+        if (shareableContentCls == Nil || contentFilterCls == Nil ||
+            streamConfigCls == Nil || streamCls == Nil) {
             return NULL;
         }
         @autoreleasepool {
             __block SCShareableContent *content = nil;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+            [shareableContentCls getShareableContentExcludingDesktopWindows:NO
                                                        onScreenWindowsOnly:NO
                                                          completionHandler:^(SCShareableContent * _Nullable sc, NSError * _Nullable err) {
                 (void)err;
@@ -159,10 +206,33 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
                 if (matched == nil) {
                     return NULL;
                 }
-                filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:matched];
+                filter = [[contentFilterCls alloc] initWithDesktopIndependentWindow:matched];
                 CGFloat scale = 1.0;
                 if (@available(macOS 14.0, *)) {
-                    scale = filter.pointPixelScale > 0.0f ? (CGFloat)filter.pointPixelScale : 1.0;
+                    SEL scaleSel = NSSelectorFromString(@"pointPixelScale");
+                    if ([filter respondsToSelector:scaleSel]) {
+                        id val = [filter valueForKey:@"pointPixelScale"];
+                        if ([val respondsToSelector:@selector(floatValue)]) {
+                            float s = [val floatValue];
+                            if (s > 0.0f) {
+                                scale = (CGFloat)s;
+                            }
+                        }
+                    }
+                }
+                if (scale <= 1.0) {
+                    CGDirectDisplayID did = kCGNullDirectDisplay;
+                    uint32_t count = 0;
+                    if (CGGetDisplaysWithRect(matched.frame, 1, &did, &count) == kCGErrorSuccess && count > 0) {
+                        CGRect dBounds = CGDisplayBounds(did);
+                        size_t dPxW = CGDisplayPixelsWide(did);
+                        if (dBounds.size.width > 1.0 && dPxW > 0) {
+                            CGFloat dScale = (CGFloat)dPxW / dBounds.size.width;
+                            if (dScale >= 1.0) {
+                                scale = dScale;
+                            }
+                        }
+                    }
                 }
                 pixelW = (size_t)(matched.frame.size.width * scale);
                 pixelH = (size_t)(matched.frame.size.height * scale);
@@ -177,7 +247,7 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
                 if (matched == nil) {
                     return NULL;
                 }
-                filter = [[SCContentFilter alloc] initWithDisplay:matched excludingWindows:@[]];
+                filter = [[contentFilterCls alloc] initWithDisplay:matched excludingWindows:@[]];
                 pixelW = (size_t)CGDisplayPixelsWide((CGDirectDisplayID)target_id);
                 pixelH = (size_t)CGDisplayPixelsHigh((CGDirectDisplayID)target_id);
                 if (pixelW == 0 || pixelH == 0) {
@@ -190,7 +260,7 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
                 return NULL;
             }
 
-            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            SCStreamConfiguration *cfg = [[streamConfigCls alloc] init];
             cfg.width = pixelW;
             cfg.height = pixelH;
             cfg.pixelFormat = kCVPixelFormatType_32BGRA;
@@ -199,7 +269,7 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
             cfg.minimumFrameInterval = CMTimeMake(1, 30);
 
             XQSckStreamHolder *holder = [[XQSckStreamHolder alloc] init];
-            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:holder];
+            SCStream *stream = [[streamCls alloc] initWithFilter:filter configuration:cfg delegate:holder];
             NSError *addErr = nil;
             if (![stream addStreamOutput:holder
                                     type:SCStreamOutputTypeScreen
@@ -217,6 +287,11 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
             }];
             dispatch_time_t startTimeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC));
             if (dispatch_semaphore_wait(startSem, startTimeout) != 0 || !started) {
+                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:nil];
+                [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable err) {
+                    (void)err;
+                }];
+                holder.stream = nil;
                 return NULL;
             }
 
@@ -271,6 +346,7 @@ static void xq_sck_close_internal(void *handle) {
             XQSckStreamHolder *holder = (XQSckStreamHolder *)CFBridgingRelease(handle);
             SCStream *stream = holder.stream;
             if (stream != nil) {
+                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:nil];
                 dispatch_semaphore_t sem = dispatch_semaphore_create(0);
                 [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable err) {
                     (void)err;

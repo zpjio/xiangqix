@@ -177,8 +177,8 @@ impl Drop for DcGuard {
     }
 }
 
-/// Reusable offscreen GDI surface + pixel staging buffer.
-/// Eliminates per-frame CreateCompatibleDC / CreateCompatibleBitmap / Vec allocations
+/// Reusable offscreen GDI surface (`mem_dc` + `bmp`).
+/// Eliminates per-frame CreateCompatibleDC / CreateCompatibleBitmap handle allocations
 /// at 14-18 FPS while recreating cleanly whenever the captured dimensions change.
 #[derive(Default)]
 struct WinGdiScratch {
@@ -186,7 +186,6 @@ struct WinGdiScratch {
     bmp: isize,
     width: i32,
     height: i32,
-    buf: Vec<u8>,
 }
 
 // SAFETY: GDI handles are exclusively owned and accessed by the single capture
@@ -228,23 +227,11 @@ impl WinGdiScratch {
         self.bmp = bmp;
         self.width = w;
         self.height = h;
-        let needed = (w as usize) * (h as usize) * 4;
-        if self.buf.len() != needed {
-            self.buf.resize(needed, 0);
-        }
         true
     }
 
-    fn read_rgba(&mut self) -> Result<RgbaFrame, CaptureError> {
-        read_bitmap_rgba_into(
-            self.mem_dc,
-            self.bmp,
-            self.width,
-            self.height,
-            &mut self.buf,
-        )?;
-        RgbaFrame::new(self.width as u32, self.height as u32, self.buf.clone())
-            .map_err(|e| CaptureError::Platform(e.to_string()))
+    fn read_rgba(&self) -> Result<RgbaFrame, CaptureError> {
+        read_bitmap_rgba(self.mem_dc, self.bmp, self.width, self.height)
     }
 }
 
@@ -919,13 +906,7 @@ impl FrameSource for WinMonitorSource {
     }
 }
 
-fn read_bitmap_rgba_into(
-    hdc: isize,
-    hbm: isize,
-    w: i32,
-    h: i32,
-    buf: &mut Vec<u8>,
-) -> Result<(), CaptureError> {
+fn read_bitmap_rgba(hdc: isize, hbm: isize, w: i32, h: i32) -> Result<RgbaFrame, CaptureError> {
     let mut bmi = BITMAPINFO::default();
     bmi.bmi_header.bi_size = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmi_header.bi_width = w;
@@ -934,10 +915,7 @@ fn read_bitmap_rgba_into(
     bmi.bmi_header.bi_bit_count = 32;
     bmi.bmi_header.bi_compression = BI_RGB;
 
-    let needed = (w as usize) * (h as usize) * 4;
-    if buf.len() != needed {
-        buf.resize(needed, 0);
-    }
+    let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
     let lines = unsafe {
         GetDIBits(
             hdc,
@@ -956,7 +934,7 @@ fn read_bitmap_rgba_into(
         px.swap(0, 2); // BGRA -> RGBA
         px[3] = 255;
     }
-    Ok(())
+    RgbaFrame::new(w as u32, h as u32, buf).map_err(|e| CaptureError::Platform(e.to_string()))
 }
 
 fn now_ms() -> u64 {

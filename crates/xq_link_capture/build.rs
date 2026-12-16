@@ -11,7 +11,6 @@ fn main() {
                 .flag("-fobjc-arc")
                 .compile("xq_mac_sck");
             println!("cargo:rustc-cfg=xq_has_sck");
-            println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
             println!("cargo:rustc-link-lib=framework=CoreMedia");
             println!("cargo:rustc-link-lib=framework=CoreVideo");
             println!("cargo:rustc-link-lib=framework=CoreGraphics");

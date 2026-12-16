@@ -414,6 +414,14 @@ pub struct MacWindowSource {
     last_info: SourceInfo,
     last_bounds: ScreenRect,
     sck: Option<SckStream>,
+    sck_bounds: (u32, u32),
+}
+
+fn bounds_dims(bounds: ScreenRect) -> (u32, u32) {
+    (
+        bounds.width.max(0.0).round() as u32,
+        bounds.height.max(0.0).round() as u32,
+    )
 }
 
 impl MacWindowSource {
@@ -433,6 +441,7 @@ impl MacWindowSource {
             .map(|w| w.title.clone())
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
         let bounds = meta.as_ref().map(|m| m.bounds).unwrap_or_default();
+        let sck_bounds = bounds_dims(bounds);
         let sck = SckStream::open_window(window_id as u32);
         let backend = if sck.is_some() {
             "screencapturekit"
@@ -452,6 +461,7 @@ impl MacWindowSource {
                 backend: backend.to_string(),
             },
             sck,
+            sck_bounds,
         })
     }
 }
@@ -488,6 +498,23 @@ impl FrameSource for MacWindowSource {
                 "目标窗口 #{} 已关闭",
                 self.window_id
             )));
+        }
+
+        let cur_dims = bounds_dims(self.last_bounds);
+        if self.sck.is_some()
+            && (cur_dims.0.abs_diff(self.sck_bounds.0) > 2
+                || cur_dims.1.abs_diff(self.sck_bounds.1) > 2)
+        {
+            self.sck = None;
+            if cur_dims.0 > 0 && cur_dims.1 > 0 {
+                self.sck = SckStream::open_window(self.window_id as u32);
+                self.sck_bounds = cur_dims;
+            }
+            self.last_info.backend = if self.sck.is_some() {
+                "screencapturekit".to_string()
+            } else {
+                "coregraphics".to_string()
+            };
         }
 
         let mut sck_frame: Option<RgbaFrame> = None;
