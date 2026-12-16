@@ -996,6 +996,16 @@ impl HybridRecognizer {
         let Some(expected) = self.expected_classes else {
             return;
         };
+        let expected_matches: usize = (0..RANKS as usize)
+            .map(|r| {
+                (0..FILES as usize)
+                    .filter(|&f| cells[r][f].argmax().0 == expected[r][f])
+                    .count()
+            })
+            .sum();
+        if expected_matches < 86 {
+            return;
+        }
         let Some(ref mut bank) = self.templates else {
             return;
         };
@@ -1007,7 +1017,11 @@ impl HybridRecognizer {
         for &(file, rank) in &CORNERS {
             let r = rank as usize;
             let f = file as usize;
-            if expected[r][f] != CellClass::Empty || cells[r][f].prob(None) >= 0.72 {
+            let (top_cls, top_conf) = cells[r][f].argmax();
+            if expected[r][f] != CellClass::Empty
+                || cells[r][f].prob(None) >= 0.72
+                || (top_cls != CellClass::Empty && top_conf >= 0.85)
+            {
                 continue;
             }
             let sq = Square::new(file, rank).expect("valid corner");

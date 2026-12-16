@@ -1004,19 +1004,19 @@ impl TemplateBank {
         let use_lab = self.schema_version >= 3;
         let cell_labs = (face_lab, ink_lab);
         let mut max_empty_red = 0.0f32;
+        let mut best_twin_match = -1.0f32;
         let mut best_piece_match = -1.0f32;
         for e in &self.entries {
             if e.class == CellClass::Empty {
                 max_empty_red = max_empty_red.max(e.chroma.red_ratio);
             } else {
-                let oz = zncc(&patch, &e.patch).max(zncc(&patch, &e.patch_rot180));
-                let raw_s = if !e.inner_patch.is_empty() {
-                    let iz = zncc(&inner_patch, &e.inner_patch)
-                        .max(zncc(&inner_patch, &e.inner_patch_rot180));
-                    iz * 0.72 + oz * 0.28
-                } else {
-                    oz
-                };
+                let raw_s = max_piece_raw_zncc(&patch, &inner_patch, e);
+                let twin_s = raw_s
+                    - ((chroma.contrast_std - e.chroma.contrast_std).abs() * 0.35
+                        + (chroma.mean_val - e.chroma.mean_val).abs() * 0.45);
+                if twin_s > best_twin_match {
+                    best_twin_match = twin_s;
+                }
                 let pen = (chroma.ink_ratio - e.chroma.ink_ratio).abs() * 0.7
                     + (chroma.mean_val - e.chroma.mean_val).abs() * 0.45
                     + (chroma.mean_sat - e.chroma.mean_sat).abs() * 0.45
@@ -1029,7 +1029,10 @@ impl TemplateBank {
                 }
             }
         }
-        if inner_chroma.red_ratio > max_empty_red + 0.06 || best_piece_match >= 0.65 {
+        if inner_chroma.red_ratio > max_empty_red + 0.06
+            || best_piece_match >= 0.65
+            || best_twin_match >= 0.75
+        {
             return false;
         }
 
@@ -1076,6 +1079,49 @@ impl TemplateBank {
         true
     }
 
+    /// Remove any `Empty` entry whose inner/outer patch strongly correlates (color-agnostic
+    /// ZNCC >= 0.75) with an existing piece template, healing banks where a corner piece was
+    /// mistakenly learned into `Empty`. Always retains at least one `Empty` entry.
+    pub fn sanitize_empty_entries(&mut self) -> usize {
+        let empty_count = self
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .count();
+        if empty_count <= 1 || !self.entries.iter().any(|e| e.class != CellClass::Empty) {
+            return 0;
+        }
+        let mut poisoned_indices = Vec::new();
+        for (idx, e) in self.entries.iter().enumerate() {
+            if e.class != CellClass::Empty {
+                continue;
+            }
+            let max_piece_zncc = self
+                .entries
+                .iter()
+                .filter(|p| p.class != CellClass::Empty)
+                .map(|p| max_piece_raw_zncc(&e.patch, &e.inner_patch, p))
+                .fold(-1.0f32, f32::max);
+            let has_piece_stroke_signature =
+                (e.chroma.ink_ratio + e.chroma.red_ratio) >= 0.05 && e.chroma.contrast_std >= 0.14;
+            if max_piece_zncc >= 0.82 && has_piece_stroke_signature {
+                poisoned_indices.push(idx);
+            }
+        }
+        if poisoned_indices.is_empty() {
+            return 0;
+        }
+        if poisoned_indices.len() >= empty_count {
+            poisoned_indices.truncate(empty_count.saturating_sub(1));
+        }
+        let mut removed = 0usize;
+        for idx in poisoned_indices.into_iter().rev() {
+            self.entries.remove(idx);
+            removed += 1;
+        }
+        removed
+    }
+
     pub fn save_dir(&self, dir: &Path) -> Result<(), VisionError> {
         fs::create_dir_all(dir)?;
         let path = dir.join("templates.json");
@@ -1087,7 +1133,10 @@ impl TemplateBank {
     pub fn load_dir(dir: &Path) -> Result<Self, VisionError> {
         let path = dir.join("templates.json");
         let text = fs::read_to_string(path)?;
-        let bank: Self = serde_json::from_str(&text)?;
+        let mut bank: Self = serde_json::from_str(&text)?;
+        if bank.sanitize_empty_entries() > 0 {
+            let _ = bank.save_dir(dir);
+        }
         Ok(bank)
     }
 
@@ -2262,6 +2311,17 @@ pub fn infer_orientation_from_chroma(
     }
 }
 
+fn max_piece_raw_zncc(patch: &[f32], inner_patch: &[f32], entry: &TemplateEntry) -> f32 {
+    let oz = zncc(patch, &entry.patch).max(zncc(patch, &entry.patch_rot180));
+    if !entry.inner_patch.is_empty() && !inner_patch.is_empty() {
+        let iz =
+            zncc(inner_patch, &entry.inner_patch).max(zncc(inner_patch, &entry.inner_patch_rot180));
+        iz * 0.72 + oz * 0.28
+    } else {
+        oz
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2974,5 +3034,59 @@ mod tests {
             .filter(|e| e.class == CellClass::Empty)
             .count();
         assert!(empty_cnt <= 18, "empty templates exceeded cap: {empty_cnt}");
+
+        // Reject learning BOTH Red and Black corner Rooks as Empty.
+        let corner_a9 = Square::from_uci("a9").unwrap();
+        let corner_i9 = Square::from_uci("i9").unwrap();
+        assert!(
+            !bank.learn_vacated_corner_empty(
+                &start_frame,
+                &geom,
+                Orientation::RedBottom,
+                corner_a9
+            ),
+            "must never learn occupied black corner Rook a9 as Empty"
+        );
+        assert!(
+            !bank.learn_vacated_corner_empty(
+                &start_frame,
+                &geom,
+                Orientation::RedBottom,
+                corner_i9
+            ),
+            "must never learn occupied black corner Rook i9 as Empty"
+        );
+    }
+
+    #[test]
+    fn sanitize_empty_entries_purges_poisoned_rook_without_dropping_valid_empties() {
+        let start = Position::start();
+        let (frame, geom) = paint_test_board(&start, Orientation::RedBottom);
+        let mut bank = TemplateBank::sample_from_fen(&frame, &geom, Orientation::RedBottom, &start)
+            .expect("startpos bank");
+        let clean_empties = bank
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .count();
+
+        // Inject a poisoned Empty entry cloned from BlackRook (simulating historical bug).
+        let mut poisoned = bank
+            .entries
+            .iter()
+            .find(|e| e.class == CellClass::BlackRook)
+            .cloned()
+            .expect("black rook entry");
+        poisoned.class = CellClass::Empty;
+        bank.entries.push(poisoned);
+
+        let removed = bank.sanitize_empty_entries();
+        assert_eq!(removed, 1);
+        let remaining_empties = bank
+            .entries
+            .iter()
+            .filter(|e| e.class == CellClass::Empty)
+            .count();
+        assert_eq!(remaining_empties, clean_empties);
     }
 }
