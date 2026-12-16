@@ -1,6 +1,8 @@
+use std::ffi::c_void;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, MapState};
 use x11rb::rust_connection::RustConnection;
 use xq_link_vision::RgbaFrame;
@@ -109,12 +111,124 @@ impl WindowEnumerator for LinuxEnumerator {
     }
 }
 
+const IPC_PRIVATE: i32 = 0;
+const IPC_CREAT: i32 = 0o1000;
+const IPC_RMID: i32 = 0;
+
+extern "C" {
+    fn shmget(key: i32, size: usize, shmflg: i32) -> i32;
+    fn shmat(shmid: i32, shmaddr: *const c_void, shmflg: i32) -> *mut c_void;
+    fn shmdt(shmaddr: *const c_void) -> i32;
+    fn shmctl(shmid: i32, cmd: i32, buf: *mut c_void) -> i32;
+}
+
+/// Reusable MIT-SHM shared-memory image buffer attached to the X11 server.
+/// Immediately marks the SysV segment `IPC_RMID` after attaching so the kernel
+/// automatically reclaims it even on abnormal termination.
+struct XShmBuffer {
+    seg: shm::Seg,
+    ptr: *mut u8,
+    capacity: usize,
+}
+
+// SAFETY: Exclusively owned and accessed by the single capture thread inside X11CaptureSource.
+unsafe impl Send for XShmBuffer {}
+
+impl XShmBuffer {
+    fn create(conn: &RustConnection, min_bytes: usize) -> Option<Self> {
+        let capacity = min_bytes.max(64 * 1024);
+        let shmid = unsafe { shmget(IPC_PRIVATE, capacity, IPC_CREAT | 0o600) };
+        if shmid < 0 {
+            return None;
+        }
+        let raw_ptr = unsafe { shmat(shmid, std::ptr::null(), 0) };
+        if raw_ptr == (-1isize as *mut c_void) || raw_ptr.is_null() {
+            unsafe {
+                shmctl(shmid, IPC_RMID, std::ptr::null_mut());
+            }
+            return None;
+        }
+        let seg = match conn.generate_id() {
+            Ok(id) => id,
+            Err(_) => {
+                unsafe {
+                    shmdt(raw_ptr);
+                    shmctl(shmid, IPC_RMID, std::ptr::null_mut());
+                }
+                return None;
+            }
+        };
+        let attach_ok = conn
+            .shm_attach(seg, shmid as u32, false)
+            .ok()
+            .and_then(|c| c.check().ok())
+            .is_some();
+        // Always mark IPC_RMID right after the X server attaches so no segment can leak.
+        unsafe {
+            shmctl(shmid, IPC_RMID, std::ptr::null_mut());
+        }
+        if !attach_ok {
+            unsafe {
+                shmdt(raw_ptr);
+            }
+            return None;
+        }
+        Some(Self {
+            seg,
+            ptr: raw_ptr.cast(),
+            capacity,
+        })
+    }
+
+    fn detach_with(self, conn: &RustConnection) {
+        let _ = conn.shm_detach(self.seg);
+        let _ = conn.flush();
+        // Drop will call shmdt.
+    }
+}
+
+impl Drop for XShmBuffer {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                shmdt(self.ptr.cast());
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+fn x11_bgrx_slice_to_rgba(w: u16, h: u16, src: &[u8]) -> Result<RgbaFrame, CaptureError> {
+    let needed = (w as usize) * (h as usize) * 4;
+    if src.len() < needed {
+        return Err(CaptureError::Platform("XShm 像素缓冲区长度不足".into()));
+    }
+    let mut data = vec![0u8; needed];
+    for (dst_px, src_px) in data.chunks_exact_mut(4).zip(src[..needed].chunks_exact(4)) {
+        dst_px[0] = src_px[2];
+        dst_px[1] = src_px[1];
+        dst_px[2] = src_px[0];
+        dst_px[3] = 255;
+    }
+    RgbaFrame::new(w as u32, h as u32, data).map_err(|e| CaptureError::Platform(e.to_string()))
+}
+
 pub struct X11CaptureSource {
     conn: RustConnection,
     root: u32,
     drawable: u32,
     kind: SourceKind,
     last_info: SourceInfo,
+    shm_supported: bool,
+    shm_buf: Option<XShmBuffer>,
+}
+
+impl Drop for X11CaptureSource {
+    fn drop(&mut self) {
+        if let Some(buf) = self.shm_buf.take() {
+            buf.detach_with(&self.conn);
+        }
+    }
 }
 
 impl X11CaptureSource {
@@ -127,6 +241,12 @@ impl X11CaptureSource {
             .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?
             .reply()
             .map_err(|e| CaptureError::SourceUnavailable(e.to_string()))?;
+        let shm_supported = conn
+            .shm_query_version()
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let backend = if shm_supported { "x11-shm" } else { "x11" };
         Ok(Self {
             conn,
             root,
@@ -139,8 +259,10 @@ impl X11CaptureSource {
                 width: geom.width as u32,
                 height: geom.height as u32,
                 dpi_scale: 1.0,
-                backend: "x11".to_string(),
+                backend: backend.to_string(),
             },
+            shm_supported,
+            shm_buf: None,
         })
     }
 
@@ -156,6 +278,12 @@ impl X11CaptureSource {
         } else {
             monitor_id as u32
         };
+        let shm_supported = conn
+            .shm_query_version()
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let backend = if shm_supported { "x11-shm" } else { "x11" };
         Ok(Self {
             conn,
             root: screen_root,
@@ -168,9 +296,66 @@ impl X11CaptureSource {
                 width,
                 height,
                 dpi_scale: 1.0,
-                backend: "x11".to_string(),
+                backend: backend.to_string(),
             },
+            shm_supported,
+            shm_buf: None,
         })
+    }
+
+    fn grab_drawable_rgba(
+        &mut self,
+        drawable: u32,
+        x: i16,
+        y: i16,
+        w: u16,
+        h: u16,
+    ) -> Result<RgbaFrame, CaptureError> {
+        let needed = (w as usize) * (h as usize) * 4;
+        if self.shm_supported && needed > 0 {
+            let need_realloc = self
+                .shm_buf
+                .as_ref()
+                .map(|b| b.capacity < needed)
+                .unwrap_or(true);
+            if need_realloc {
+                if let Some(old) = self.shm_buf.take() {
+                    old.detach_with(&self.conn);
+                }
+                self.shm_buf = XShmBuffer::create(&self.conn, needed);
+                if self.shm_buf.is_none() {
+                    self.shm_supported = false;
+                    self.last_info.backend = "x11".to_string();
+                }
+            }
+            if let Some(buf) = self.shm_buf.as_ref() {
+                if let Ok(cookie) = self.conn.shm_get_image(
+                    drawable,
+                    x,
+                    y,
+                    w,
+                    h,
+                    !0,
+                    u8::from(ImageFormat::Z_PIXMAP),
+                    buf.seg,
+                    0,
+                ) {
+                    if let Ok(reply) = cookie.reply() {
+                        if reply.size as usize >= needed {
+                            let slice = unsafe { std::slice::from_raw_parts(buf.ptr, needed) };
+                            return x11_bgrx_slice_to_rgba(w, h, slice);
+                        }
+                    }
+                }
+            }
+        }
+        let img = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, drawable, x, y, w, h, !0)
+            .map_err(|e| CaptureError::Platform(e.to_string()))?
+            .reply()
+            .map_err(|e| CaptureError::Platform(e.to_string()))?;
+        x11_pixmap_to_rgba(w, h, img.data)
     }
 }
 
@@ -262,83 +447,30 @@ impl FrameSource for X11CaptureSource {
                 clip_h,
             )
         {
-            if let Ok(c) = self.conn.get_image(
-                ImageFormat::Z_PIXMAP,
-                self.root,
-                root_rx,
-                root_ry,
-                clip_w,
-                clip_h,
-                !0,
-            ) {
-                if let Ok(root_img) = c.reply() {
-                    if let Ok(rf) = x11_pixmap_to_rgba(clip_w, clip_h, root_img.data) {
-                        if !frame_looks_blank(&rf) {
-                            frame = Some(rf);
-                        }
-                    }
+            if let Ok(rf) = self.grab_drawable_rgba(self.root, root_rx, root_ry, clip_w, clip_h) {
+                if !frame_looks_blank(&rf) {
+                    frame = Some(rf);
                 }
             }
         }
 
         let mut frame = match frame {
             Some(rf) => rf,
-            None => {
-                let img_res = self
-                    .conn
-                    .get_image(
-                        ImageFormat::Z_PIXMAP,
-                        self.drawable,
-                        clip_x,
-                        clip_y,
-                        clip_w,
-                        clip_h,
-                        !0,
-                    )
-                    .ok()
-                    .and_then(|c| c.reply().ok());
-                match img_res {
-                    Some(img) => x11_pixmap_to_rgba(clip_w, clip_h, img.data)?,
-                    None => {
-                        if self.kind != SourceKind::Window {
-                            return Err(CaptureError::Platform("X11 get_image 截屏失败".into()));
-                        }
-                        let root_img = self
-                            .conn
-                            .get_image(
-                                ImageFormat::Z_PIXMAP,
-                                self.root,
-                                root_rx,
-                                root_ry,
-                                clip_w,
-                                clip_h,
-                                !0,
-                            )
-                            .map_err(|e| CaptureError::Platform(e.to_string()))?
-                            .reply()
-                            .map_err(|e| CaptureError::Platform(e.to_string()))?;
-                        x11_pixmap_to_rgba(clip_w, clip_h, root_img.data)?
+            None => match self.grab_drawable_rgba(self.drawable, clip_x, clip_y, clip_w, clip_h) {
+                Ok(rf) => rf,
+                Err(_) => {
+                    if self.kind != SourceKind::Window {
+                        return Err(CaptureError::Platform("X11 get_image 截屏失败".into()));
                     }
+                    self.grab_drawable_rgba(self.root, root_rx, root_ry, clip_w, clip_h)?
                 }
-            }
+            },
         };
 
         if self.kind == SourceKind::Window && frame_looks_blank(&frame) {
-            if let Ok(c) = self.conn.get_image(
-                ImageFormat::Z_PIXMAP,
-                self.root,
-                root_rx,
-                root_ry,
-                clip_w,
-                clip_h,
-                !0,
-            ) {
-                if let Ok(root_img) = c.reply() {
-                    if let Ok(rf) = x11_pixmap_to_rgba(clip_w, clip_h, root_img.data) {
-                        if !frame_looks_blank(&rf) {
-                            frame = rf;
-                        }
-                    }
+            if let Ok(rf) = self.grab_drawable_rgba(self.root, root_rx, root_ry, clip_w, clip_h) {
+                if !frame_looks_blank(&rf) {
+                    frame = rf;
                 }
             }
         }
@@ -517,4 +649,25 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xshm_bgrx_slice_converts_to_opaque_rgba() {
+        // 2x1 pixels in BGRX format: (B=10, G=20, R=30, X=0) and (B=40, G=50, R=60, X=128)
+        let src = vec![10u8, 20, 30, 0, 40, 50, 60, 128];
+        let frame = x11_bgrx_slice_to_rgba(2, 1, &src).expect("valid conversion");
+        assert_eq!(frame.width, 2);
+        assert_eq!(frame.height, 1);
+        assert_eq!(frame.data, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+
+    #[test]
+    fn xshm_bgrx_slice_rejects_short_buffer() {
+        let err = x11_bgrx_slice_to_rgba(2, 2, &[0u8; 8]);
+        assert!(err.is_err());
+    }
 }
