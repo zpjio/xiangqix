@@ -180,6 +180,9 @@ pub struct GameTracker {
     pub history: Vec<TrackedMove>,
     /// Latest observe path label for diagnostics UI (snake_case token).
     pub last_follow_status: &'static str,
+    /// True after an arbitrary mid-game / table-jump resync where the side to move
+    /// could not be deduced from opening history or check state.
+    pub stm_uncertain: bool,
     pending: Option<PendingCandidate>,
     sustained_start: Option<SustainedCandidate>,
     sustained_unreachable: Option<SustainedCandidate>,
@@ -218,6 +221,7 @@ impl GameTracker {
             orientation: Orientation::RedBottom,
             history: Vec::new(),
             last_follow_status: "idle",
+            stm_uncertain: false,
             pending: None,
             sustained_start: None,
             sustained_unreachable: None,
@@ -272,7 +276,26 @@ impl GameTracker {
         self.settle_until_ms = None;
         self.clear_unreachable_tracking();
         self.verifying = None;
+        self.stm_uncertain = false;
         self.last_follow_status = "synced";
+    }
+
+    fn mark_stm_uncertain_if_unknown(&mut self) {
+        if is_start_board_fen(&self.confirmed.to_fen()) {
+            self.stm_uncertain = false;
+            return;
+        }
+        let red_check = self.confirmed.in_check(Color::Red);
+        let black_check = self.confirmed.in_check(Color::Black);
+        if red_check && !black_check {
+            self.set_resynced_side_to_move(Color::Red);
+            self.stm_uncertain = false;
+        } else if black_check && !red_check {
+            self.set_resynced_side_to_move(Color::Black);
+            self.stm_uncertain = false;
+        } else {
+            self.stm_uncertain = true;
+        }
     }
 
     /// Keep `start_pos` and `confirmed` side-to-move aligned when a resynced
@@ -405,9 +428,10 @@ impl GameTracker {
             }
             let init_side = self.effective_our_side(obs);
             if let Some(pos) = obs.argmax_position(init_side) {
-                self.force_resync(pos.clone(), init_side, obs.orientation);
+                self.force_resync(pos, init_side, obs.orientation);
+                self.mark_stm_uncertain_if_unknown();
                 return TrackerAction::InitialSynced {
-                    pos,
+                    pos: self.confirmed.clone(),
                     our_side: init_side,
                     orientation: obs.orientation,
                     is_new_game: false,
@@ -719,11 +743,26 @@ impl GameTracker {
         // Primary Observe follow: confirm 1-ply by cell fit before NLL decode,
         // with an occluded-mate fallback when an endgame popup covers unrelated squares.
         if !unchanged_argmax && self.verifying.is_none() && obs.mean_confidence >= 0.45 {
-            let one_ply = if obs.mean_confidence >= 0.62 && obs.drifted_cells < 8 {
+            let mut one_ply = if obs.mean_confidence >= 0.62 && obs.drifted_cells < 8 {
                 best_fit_one_ply(&self.confirmed, obs).map(|(mv, resulting, _)| (mv, resulting))
             } else {
                 None
             };
+            if one_ply.is_none()
+                && self.stm_uncertain
+                && obs.mean_confidence >= 0.80
+                && obs.drifted_cells < 8
+            {
+                let mut flipped = self.confirmed.clone();
+                flipped.side_to_move = flipped.side_to_move.opposite();
+                if let Some((mv, resulting, fit)) = best_fit_one_ply(&flipped, obs) {
+                    if fit >= 88 {
+                        self.set_resynced_side_to_move(flipped.side_to_move);
+                        self.stm_uncertain = false;
+                        one_ply = Some((mv, resulting));
+                    }
+                }
+            }
             let matched = one_ply.or_else(|| best_fit_occluded_mate(&self.confirmed, obs));
             if let Some((mv, resulting)) = matched {
                 let same = self
@@ -1072,10 +1111,11 @@ impl GameTracker {
         } else {
             self.effective_our_side(obs)
         };
-        self.force_resync(pos.clone(), our_side, obs.orientation);
+        self.force_resync(pos, our_side, obs.orientation);
+        self.mark_stm_uncertain_if_unknown();
         self.last_follow_status = "unreachable_resync";
         Some(TrackerAction::UnreachableResync {
-            pos,
+            pos: self.confirmed.clone(),
             our_side,
             prev_game,
         })
@@ -1151,18 +1191,19 @@ impl GameTracker {
             } else {
                 self.effective_our_side(obs)
             };
-            self.force_resync(jump_pos.clone(), our_side, obs.orientation);
+            self.force_resync(jump_pos, our_side, obs.orientation);
+            self.mark_stm_uncertain_if_unknown();
             if is_in_game_catchup {
                 self.last_follow_status = "in_game_catchup";
                 return TrackerAction::UnreachableResync {
-                    pos: jump_pos,
+                    pos: self.confirmed.clone(),
                     our_side,
                     prev_game,
                 };
             }
             self.last_follow_status = "board_jump";
             return TrackerAction::ForeignBoardDetected {
-                pos: jump_pos,
+                pos: self.confirmed.clone(),
                 our_side,
                 prev_game,
             };
@@ -1294,6 +1335,7 @@ impl GameTracker {
         now_ms: u64,
     ) -> TrackerAction {
         self.clear_unreachable_tracking();
+        self.stm_uncertain = false;
         self.orientation = obs.orientation;
         self.last_follow_status = "confirmed";
         let mut steps = Vec::with_capacity(accepted.moves.len());

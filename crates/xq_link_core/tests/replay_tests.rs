@@ -7618,3 +7618,100 @@ fn permission_denied_preserves_specific_reason_in_state_changed() {
     });
     assert_eq!(paused_reason, Some(Some(detailed_msg)));
 }
+
+#[test]
+fn midgame_board_jump_auto_corrects_inverted_side_to_move_on_first_move() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 7);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+
+    let obs_start = obs_from_pos(&Position::start(), Orientation::RedBottom, 1000, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_start),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1000,
+    );
+
+    // Jump to an endgame with initial STM guessed as Black (`b`), whereas Red actually moves first.
+    let jump_pos = Position::from_fen("2bak4/4a4/4b4/N8/P1p1c3p/5N3/5n2P/4B4/4A4/3K1AB2 b - - 0 1")
+        .expect("valid jump pos");
+    for (idx, ts) in [2000u64, 2700, 3400, 4100].into_iter().enumerate() {
+        let obs_jump = obs_from_pos(&jump_pos, Orientation::RedBottom, ts, &[], false);
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_jump),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        if idx == 3 {
+            assert!(
+                out.iter().any(|e| matches!(
+                    e,
+                    Effect::Emit(LinkEvent::PositionConfirmed { ply: 0, .. })
+                )),
+                "expected board jump to settle at frame 4"
+            );
+        }
+    }
+    assert!(sess.tracker.stm_uncertain);
+
+    // Red plays f4d5 (`马四进六`): must confirm immediately as 1-ply instead of sitting in noise_guard.
+    let mut red_moved_pos = jump_pos.clone();
+    red_moved_pos.side_to_move = Color::Red;
+    red_moved_pos
+        .apply(Move::from_uci("f4d5").unwrap())
+        .unwrap();
+    let obs_red = obs_from_pos(&red_moved_pos, Orientation::RedBottom, 5000, &[], false);
+    let out_red = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_red),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        5000,
+    );
+    let confirmed_red = out_red.iter().find_map(|e| match e {
+        Effect::Emit(LinkEvent::PositionConfirmed { uci, ply, .. }) => Some((uci.clone(), *ply)),
+        _ => None,
+    });
+    assert_eq!(confirmed_red, Some((Some("f4d5".to_string()), 1)));
+    assert_eq!(sess.tracker.confirmed.side_to_move, Color::Black);
+    assert!(!sess.tracker.stm_uncertain);
+
+    // Black replies f3d4 (`马6退4`): must also confirm immediately as ply 2.
+    let mut black_moved_pos = red_moved_pos.clone();
+    black_moved_pos
+        .apply(Move::from_uci("f3d4").unwrap())
+        .unwrap();
+    let obs_black = obs_from_pos(&black_moved_pos, Orientation::RedBottom, 6000, &[], false);
+    let out_black = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_black),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        6000,
+    );
+    let confirmed_black = out_black.iter().find_map(|e| match e {
+        Effect::Emit(LinkEvent::PositionConfirmed { uci, ply, .. }) => Some((uci.clone(), *ply)),
+        _ => None,
+    });
+    assert_eq!(confirmed_black, Some((Some("f3d4".to_string()), 2)));
+    assert_eq!(sess.tracker.confirmed.side_to_move, Color::Red);
+}
