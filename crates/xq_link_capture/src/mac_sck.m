@@ -287,10 +287,15 @@ static void *xq_sck_open_internal(BOOL is_window, uint32_t target_id) {
             }];
             dispatch_time_t startTimeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC));
             if (dispatch_semaphore_wait(startSem, startTimeout) != 0 || !started) {
-                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:nil];
+                dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
                 [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable err) {
                     (void)err;
+                    dispatch_semaphore_signal(stopSem);
                 }];
+                dispatch_time_t stopTimeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC));
+                (void)dispatch_semaphore_wait(stopSem, stopTimeout);
+                NSError *removeErr = nil;
+                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:&removeErr];
                 holder.stream = nil;
                 return NULL;
             }
@@ -346,7 +351,6 @@ static void xq_sck_close_internal(void *handle) {
             XQSckStreamHolder *holder = (XQSckStreamHolder *)CFBridgingRelease(handle);
             SCStream *stream = holder.stream;
             if (stream != nil) {
-                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:nil];
                 dispatch_semaphore_t sem = dispatch_semaphore_create(0);
                 [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable err) {
                     (void)err;
@@ -354,6 +358,8 @@ static void xq_sck_close_internal(void *handle) {
                 }];
                 dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC));
                 (void)dispatch_semaphore_wait(sem, timeout);
+                NSError *removeErr = nil;
+                [stream removeStreamOutput:holder type:SCStreamOutputTypeScreen error:&removeErr];
             }
             holder.stream = nil;
         }

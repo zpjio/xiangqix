@@ -415,6 +415,7 @@ pub struct MacWindowSource {
     last_bounds: ScreenRect,
     sck: Option<SckStream>,
     sck_bounds: (u32, u32),
+    grab_count: u32,
 }
 
 fn bounds_dims(bounds: ScreenRect) -> (u32, u32) {
@@ -442,12 +443,6 @@ impl MacWindowSource {
             .unwrap_or_else(|| format!("窗口 #{window_id}"));
         let bounds = meta.as_ref().map(|m| m.bounds).unwrap_or_default();
         let sck_bounds = bounds_dims(bounds);
-        let sck = SckStream::open_window(window_id as u32);
-        let backend = if sck.is_some() {
-            "screencapturekit"
-        } else {
-            "coregraphics"
-        };
         Ok(Self {
             window_id,
             last_bounds: bounds,
@@ -458,10 +453,11 @@ impl MacWindowSource {
                 width: bounds.width.max(0.0) as u32,
                 height: bounds.height.max(0.0) as u32,
                 dpi_scale: 1.0,
-                backend: backend.to_string(),
+                backend: "coregraphics".to_string(),
             },
-            sck,
+            sck: None,
             sck_bounds,
+            grab_count: 0,
         })
     }
 }
@@ -500,8 +496,17 @@ impl FrameSource for MacWindowSource {
             )));
         }
 
+        self.grab_count = self.grab_count.saturating_add(1);
         let cur_dims = bounds_dims(self.last_bounds);
-        if self.sck.is_some()
+        if self.grab_count == 2 && self.sck.is_none() && cur_dims.0 > 0 && cur_dims.1 > 0 {
+            self.sck = SckStream::open_window(self.window_id as u32);
+            self.sck_bounds = cur_dims;
+            self.last_info.backend = if self.sck.is_some() {
+                "screencapturekit".to_string()
+            } else {
+                "coregraphics".to_string()
+            };
+        } else if self.sck.is_some()
             && (cur_dims.0.abs_diff(self.sck_bounds.0) > 2
                 || cur_dims.1.abs_diff(self.sck_bounds.1) > 2)
         {
@@ -581,6 +586,7 @@ pub struct MacMonitorSource {
     display_id: u32,
     last_info: SourceInfo,
     sck: Option<SckStream>,
+    grab_count: u32,
 }
 
 impl MacMonitorSource {
@@ -604,12 +610,6 @@ impl MacMonitorSource {
         } else {
             1.0
         };
-        let sck = SckStream::open_display(display_id);
-        let backend = if sck.is_some() {
-            "screencapturekit"
-        } else {
-            "coregraphics"
-        };
         Ok(Self {
             display_id,
             last_info: SourceInfo {
@@ -619,9 +619,10 @@ impl MacMonitorSource {
                 width: px_w,
                 height: px_h,
                 dpi_scale: scale,
-                backend: backend.to_string(),
+                backend: "coregraphics".to_string(),
             },
-            sck,
+            sck: None,
+            grab_count: 0,
         })
     }
 }
@@ -636,6 +637,15 @@ impl FrameSource for MacMonitorSource {
             return Err(CaptureError::PermissionDenied(
                 "缺少 macOS 屏幕录制权限".into(),
             ));
+        }
+        self.grab_count = self.grab_count.saturating_add(1);
+        if self.grab_count == 2 && self.sck.is_none() {
+            self.sck = SckStream::open_display(self.display_id);
+            self.last_info.backend = if self.sck.is_some() {
+                "screencapturekit".to_string()
+            } else {
+                "coregraphics".to_string()
+            };
         }
         let mut sck_frame: Option<RgbaFrame> = None;
         if let Some(sck) = self.sck.as_mut() {
