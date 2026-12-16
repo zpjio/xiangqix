@@ -95,8 +95,18 @@
   客户端在内存解密后直接交给引擎；篡改任一字节或换用错误 seed 都会被 Poly1305 拒绝。
 - **验证命令**：`XIANGQIX_ASSET_KEY_SEED=<seed> cargo test --lib compiled_seed_unlocks_real_builtin_packs`
   可验证 build.rs 拆分的 seed 能在运行时解开三类真实资产。
-- **尚未启用**：按需下载的资产目录清单 `https://xiangqix.com/assets/manifest.json`（云端开局库 `base`/`pro`、
-  残局 DLC、会员旗舰权重）仍待离线 Ed25519 私钥签名后部署；当前线上该 URL 返回官网首页 HTML。
-  内置资产不依赖该清单，因此不影响离线开箱与加密加载。
+- **已启用（v1.5.1 起）**：按需资产清单双源上线——主源 `https://www.xiangqix.com/assets/manifest.json`，
+  备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag release 中同名 `manifest.json`。两源内容必须逐字节一致
+  （SHA-256 `f09fec94a373a6918c242f91f71ea774289b0208e23ed98a679cf7006d10f24e`）。当前 `assets: []`，
+  仅打通验签链路；后续上架云端开局库 `base`/`pro`、残局 DLC、会员旗舰权重时，**用同一私钥重签并更新两源即可，
+  无需再发版**（客户端公钥已烧入 v1.5.1）。内置资产不依赖该清单，不影响离线开箱与加密加载。
+- **签名密钥**：Ed25519 私钥离线备份于 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`（600），
+  公钥备份于同名 `.key.pub`，客户端常量为 `model_install.rs::XIANGQIX_MODEL_PUBKEY_HEX`
+  （`3d49e9fb43ca32b9351af544bae5b0931f5d1bbd67eec0724344ccba76219899`，资产清单与视觉模型清单共用）。
+  **私钥绝不入库、不入 CI**。原硬编码公钥 `7d5a8b34…e712` 是占位符、无私钥，v1.5.1 已轮换；
+  轮换导致 v1.5.0 及更早客户端验不过新清单，但它们原本也无清单可用（回退内置目录），实际功能无损。
+- **重签流程**：用 Rust `canonical_manifest_payload` 生成载荷（compact + camelCase，字段顺序按 `AssetCatalogEntry`），
+  `openssl pkeyutl -sign -inkey XiangqiX-asset-manifest.key` 得到 64 字节签名转 hex 填 `signatureHex`，
+  上传覆盖 OSS 主源 + GitHub `assets-v1` release asset（后者注意资产名必须是 `manifest.json`）。
 - **Web/小程序**：`v6_0_small` 轻量权重当前仍以明文 `.xqnn` 从 CDN 分发（wasm 侧已有 `engine_load_pack`
   AEAD 能力，但下载链路尚未接入自动解密），可纳入后续迭代。
