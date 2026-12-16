@@ -256,6 +256,35 @@ mod tests {
         }
     }
 
+    /// 官方发行包的 seed 由 build.rs 拆成双掩码写入，运行时重组后必须能解开
+    /// 真实内置的 key_id=1 资产。无 seed 的开源自编译构建跳过（仅支持明文/dev 包）。
+    #[test]
+    fn compiled_seed_unlocks_real_builtin_packs() {
+        if !has_prod_seed() {
+            return;
+        }
+        let key = resolve_pack_key(None, xiangqix_engine::KEY_ID_TIER1_MIN)
+            .expect("Tier 1 key must resolve when XIANGQIX_ASSET_KEY_SEED is compiled in");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let cases = [
+            (root.join("nets/xiangqix_v7_0.xqpack"), "nnue"),
+            (root.join("books/xiangqix_book_v7.xqpack"), "book"),
+            (root.join("tablebase/xiangqix_tb_v7.xqpack"), "tb"),
+        ];
+        for (path, kind) in cases {
+            if !path.is_file() {
+                continue;
+            }
+            let data = fs::read(&path).expect("read builtin pack");
+            let (hdr, plain) = xiangqix_engine::unpack_asset(&data, &key)
+                .unwrap_or_else(|e| panic!("{} 解密失败：{e}", path.display()));
+            assert_eq!(hdr.key_id, xiangqix_engine::KEY_ID_TIER1_MIN);
+            assert_eq!(hdr.asset_kind.name(), kind);
+            assert_eq!(plain.len(), hdr.plain_len as usize);
+            println!("{}: decrypted {} bytes", path.display(), plain.len());
+        }
+    }
+
     #[test]
     fn vault_file_roundtrip_preserves_tier2_keys() {
         let dir = std::env::temp_dir().join(format!(

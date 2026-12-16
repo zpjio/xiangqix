@@ -271,23 +271,24 @@ mod tests {
     #[test]
     fn manifest_matches_shipped_v7_0_assets() {
         let m = manifest().unwrap();
-        assert_eq!(m.file, "xiangqix_v7_0.xqnn");
-        assert_eq!(m.bytes, 7_930_060);
+        // 内置资产已切换为 key_id=1 的 .xqpack 加密容器（Tier 1 seed 派生）。
+        assert_eq!(m.file, "xiangqix_v7_0.xqpack");
+        assert_eq!(m.bytes, 7_930_124);
         assert_eq!(
             m.sha256,
-            "668065445f8c3ec21bc7c40cfc349a5717a114a4e8840d6e3fb168a6039b94c6"
+            "3cd74174d4ec84f3593579bd59ef8400ae0801020747ad6ed6fbd32d2c1aa134"
         );
         let dev = dev_resource_path(&m);
         if dev.is_file() {
-            verify_file_digest(&dev, m.bytes, &m.sha256, "权重")
+            verify_file_digest(&dev, m.bytes, &m.sha256, "权重加密包")
                 .expect("local nets dir should match manifest when present");
         }
 
-        assert_eq!(m.book_file.as_deref(), Some("xiangqix_book_v7.xqbook"));
-        assert_eq!(m.book_bytes, Some(196_544));
+        assert_eq!(m.book_file.as_deref(), Some("xiangqix_book_v7.xqpack"));
+        assert_eq!(m.book_bytes, Some(196_608));
         assert_eq!(
             m.book_sha256.as_deref(),
-            Some("a41e2b15880c99ecba9b44cab15356811243e0a519235156a51bcbb4a36810ce")
+            Some("1ea9bf036658a7f87c48441d0c6812d17fcdb41be66748bb0085f22650917ebd")
         );
         let dev_book = dev_book_path(m.book_file.as_deref().unwrap());
         if dev_book.is_file() {
@@ -295,20 +296,32 @@ mod tests {
                 &dev_book,
                 m.book_bytes.unwrap(),
                 m.book_sha256.as_deref().unwrap(),
-                "开局库",
+                "开局库加密包",
             )
             .expect("local books dir should match manifest when present");
         }
 
-        assert_eq!(m.tablebase_unique_shards, Some(25));
-        let dev_tb = dev_tablebase_dir();
-        if count_xqtb_shards(&dev_tb).is_ok() {
-            let count = count_xqtb_shards(&dev_tb).unwrap();
-            assert_eq!(
-                count,
-                m.tablebase_unique_shards.unwrap(),
-                "local tablebase dir shard count should match deduplicated count"
-            );
+        assert_eq!(
+            m.tablebase_pack_file.as_deref(),
+            Some("xiangqix_tb_v7.xqpack")
+        );
+        assert_eq!(m.tablebase_pack_bytes, Some(45_493_268));
+        assert_eq!(
+            m.tablebase_pack_sha256.as_deref(),
+            Some("746accf7883c2a0bd10e02cb5cef8d14057ff7e95b7c6ebf2f582a379cf2789e")
+        );
+        let dev_tb_pack = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/tablebase")
+            .join(m.tablebase_pack_file.as_deref().unwrap());
+        if dev_tb_pack.is_file() {
+            verify_file_digest(
+                &dev_tb_pack,
+                m.tablebase_pack_bytes.unwrap(),
+                m.tablebase_pack_sha256.as_deref().unwrap(),
+                "残局库加密包",
+            )
+            .expect("local tablebase pack should match manifest when present");
         }
+        assert_eq!(m.tablebase_unique_shards, Some(25));
     }
 }

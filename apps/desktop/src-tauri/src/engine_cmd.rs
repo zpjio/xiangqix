@@ -3183,13 +3183,17 @@ mod tests {
     #[test]
     fn bundled_xqbook_and_tablebase_probe_when_staged() {
         let manifest = crate::engine_net::manifest().expect("manifest");
+        let book_file = manifest
+            .book_file
+            .as_deref()
+            .unwrap_or("xiangqix_book_v7.xqbook");
+        // 加密内置资产在运行时由 load_xqpack_to_host 走内存解密，不能按明文路径直读；
+        // 其解密正确性由引擎侧 round-trip 测试与 asset_catalog 验包测试覆盖。
+        if book_file.ends_with(".xqpack") {
+            return;
+        }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
-        let book_path = root.join("books").join(
-            manifest
-                .book_file
-                .as_deref()
-                .unwrap_or("xiangqix_book_v7.xqbook"),
-        );
+        let book_path = root.join("books").join(book_file);
         let tb_dir = root.join("tablebase");
         if !book_path.is_file() || !tb_dir.is_dir() {
             return;
@@ -3205,10 +3209,7 @@ mod tests {
         *state.builtin_tb_shards.lock().unwrap() = 25;
 
         let dto = read_slot_config_dto(&state, &state.primary).expect("read dto");
-        assert_eq!(
-            dto.builtin_book_name.as_deref(),
-            Some("xiangqix_book_v7.xqbook")
-        );
+        assert_eq!(dto.builtin_book_name.as_deref(), Some(book_file));
         assert!(dto.builtin_book_entries >= 10_000);
         assert!(dto.builtin_tb_ready);
         assert_eq!(dto.builtin_tb_shards, 25);

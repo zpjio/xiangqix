@@ -2,7 +2,7 @@
 
 **内置** `xiangqix-engine` 与钉扎资产——自训评估网 `xiangqix_v7_0.xqnn`、官方开局库 `xiangqix_book_v7.xqbook` 与去重残局库分片 `xiangqix_tb_v7`（25 个 `.xqtb`）均打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用；本地快速跳过残局库可设 `XIANGQIX_SKIP_TB=1`）。
 
-版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.4.0**。
+版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.5.0**。
 
 ## 发版流程（三层）
 
@@ -15,16 +15,22 @@
 | L3 上线官网 | `./scripts/publish-release.sh` | 人工执行（建议审批后） | 复用 WorkBuddy 的阿里云凭证上传到 OSS 版本化路径 → 校验 → 原子更新 `version.json` |
 
 发版前置检查（官方加密资产，详见 [asset-distribution.md](asset-distribution.md)）：
-- `release.yml` 三平台打包都会注入 CI Secret `XIANGQIX_ASSET_KEY_SEED`（64 位 hex）。当内置权重/开局库/残局库切换为
-  `.xqpack` 后，**该 Secret 必须已配置且与资产打包时的 `--seed-hex` 一致**，否则官方包解不开资产、内置引擎加载失败
-  （无 seed 时构建仍成功，但只支持明文或 `key_id=0` 测试包，易被忽略）。seed 生产后不可轮换，须离线备份。
-- 资产清单 `https://xiangqix.com/assets/manifest.json`（备 GitHub `assets-v1` tag）由**离线私钥**做 Ed25519 签名，
-  客户端用内置公钥验签；私钥不在仓库，更新 manifest 后须同步发布到 OSS 根与该 tag。
+- **内置资产自 v1.5.0 起已全量加密**：权重、开局库、25 片残局库均打包为 `key_id=1` 的 `.xqpack`，
+  发布在 `https://www.xiangqix.com/assets/v7/`，由 `engine-net.json` 钉扎字节数与 SHA-256。
+  打包目录中不得残留明文 `.xqnn` / `.xqbook` / `.xqtb`（`tauri.conf.json` 按整个目录打包）。
+- `release.yml` 三平台打包都会注入 CI Secret `XIANGQIX_ASSET_KEY_SEED`（64 位 hex）。**该 Secret 必须与资产打包时的
+  `--seed-hex` 一致**，否则官方包解不开资产、内置引擎加载失败（无 seed 时构建仍成功，但只支持明文或 `key_id=0`
+  测试包，易被忽略）。seed 生产后不可轮换，须离线备份。可用
+  `XIANGQIX_ASSET_KEY_SEED=... cargo test --lib compiled_seed_unlocks_real_builtin_packs`
+  验证 build.rs 拆分的 seed 能解开真实资产。
+- 按需下载的资产目录清单 `https://xiangqix.com/assets/manifest.json`（备 GitHub `assets-v1` tag）由**离线私钥**做
+  Ed25519 签名，客户端用内置公钥验签；私钥不在仓库，更新 manifest 后须同步发布到 OSS 根与该 tag。
+  **该清单尚未部署**，按需扩展资产功能待清单签名上线后启用；内置资产不依赖此清单。
 - 若本轮升级了引擎，同步 `release.yml` 的 `ref`、`engine-net.json` 的 `engineRef`、`Cargo.lock` 三处版本。
 
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
-2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.4.0 && git push origin v1.4.0`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
+2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.5.0 && git push origin v1.5.0`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
 3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
 4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
 
@@ -134,12 +140,12 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 
 ```json
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://www.xiangqix.com/dl/1.4.0/XiangqiX-1.4.0-universal.dmg",
-    "windows": "https://www.xiangqix.com/dl/1.4.0/XiangqiX-1.4.0-setup.exe",
-    "linux": "https://www.xiangqix.com/dl/1.4.0/XiangqiX-1.4.0.AppImage"
+    "macos": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0-universal.dmg",
+    "windows": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0-setup.exe",
+    "linux": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0.AppImage"
   },
   "notes": ""
 }
