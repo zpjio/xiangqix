@@ -167,8 +167,14 @@ impl TimeManager {
         let soft_ms = (base_slice.clamp(min_slice, hard_ms as f64)).round() as u64;
 
         let (wtime_ms, btime_ms) = match our_side {
-            Color::Red => (self.our_remaining_ms.max(100), self.opp_remaining_ms.max(100)),
-            Color::Black => (self.opp_remaining_ms.max(100), self.our_remaining_ms.max(100)),
+            Color::Red => (
+                self.our_remaining_ms.max(100),
+                self.opp_remaining_ms.max(100),
+            ),
+            Color::Black => (
+                self.opp_remaining_ms.max(100),
+                self.our_remaining_ms.max(100),
+            ),
         };
 
         SearchBudget {

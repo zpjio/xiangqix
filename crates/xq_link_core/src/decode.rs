@@ -163,7 +163,12 @@ impl ObsScoreCache {
 
     /// O(1) delta NLL & fit for a single move `mv` from `confirmed`.
     #[inline]
-    fn score_one_ply(&self, confirmed: &Position, obs: &Observation, mv: Move) -> (f32, usize, f32) {
+    fn score_one_ply(
+        &self,
+        confirmed: &Position,
+        obs: &Observation,
+        mv: Move,
+    ) -> (f32, usize, f32) {
         let moved_piece = confirmed.get(mv.from);
         let moved_cls = CellClass::from_piece(moved_piece);
         let r1 = mv.from.rank as usize;
@@ -208,7 +213,6 @@ impl ObsScoreCache {
         mv2: Move,
     ) -> (f32, usize, f32) {
         let moved2_piece = after1.get(mv2.from);
-        let moved2_cls = CellClass::from_piece(moved2_piece);
 
         // Deduplicate up to 4 touched squares so overlapping squares (e.g. recapture on mv1.to)
         // are adjusted exactly once against `confirmed`.
@@ -354,10 +358,7 @@ pub fn decode_observation(
     // sequences (e.g. R×R×R) where the capture square keeps the same piece class.
     let one_ply_decisive = if let Some(best1) = candidates.first() {
         let imp1 = cache.base_nll - best1.nll;
-        let second1 = candidates
-            .get(1)
-            .map(|c| c.nll)
-            .unwrap_or(cache.base_nll);
+        let second1 = candidates.get(1).map(|c| c.nll).unwrap_or(cache.base_nll);
         imp1 >= cfg.margin && (second1 - best1.nll) >= cfg.second_gap && changed_squares.len() < 3
     } else {
         false
@@ -673,7 +674,9 @@ pub fn verify_expected_or_instant_reply(
             continue;
         }
 
-        let nll2 = exp_nll - exp_cell_nll[r1][f1] - exp_cell_nll[r2][f2]
+        let nll2 = exp_nll
+            - exp_cell_nll[r1][f1]
+            - exp_cell_nll[r2][f2]
             - opp_from_cell.prob(None).ln()
             - opp_to_cell.prob(Some(opp_piece)).ln();
 

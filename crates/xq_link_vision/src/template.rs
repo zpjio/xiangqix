@@ -1351,10 +1351,10 @@ fn bank_camp_prototypes(bank: &TemplateBank) -> Option<CampPrototypes> {
         let mut as_: Vec<f32> = items.iter().map(|c| c[1]).collect();
         let mut bs: Vec<f32> = items.iter().map(|c| c[2]).collect();
         let m = items.len() / 2;
-        ls.sort_by(f32::total_cmp);
-        as_.sort_by(f32::total_cmp);
-        bs.sort_by(f32::total_cmp);
-        [ls[m], as_[m], bs[m]]
+        let (_, lm, _) = ls.select_nth_unstable_by(m, f32::total_cmp);
+        let (_, am, _) = as_.select_nth_unstable_by(m, f32::total_cmp);
+        let (_, bm, _) = bs.select_nth_unstable_by(m, f32::total_cmp);
+        [*lm, *am, *bm]
     };
     let ri = median3(&r_inks);
     let bi = median3(&b_inks);
@@ -2019,17 +2019,19 @@ fn extract_cell_labs(
     let mut ls: Vec<f32> = face_src.iter().map(|c| c[0]).collect();
     let mut as_: Vec<f32> = face_src.iter().map(|c| c[1]).collect();
     let mut bs: Vec<f32> = face_src.iter().map(|c| c[2]).collect();
-    ls.sort_by(f32::total_cmp);
-    as_.sort_by(f32::total_cmp);
-    bs.sort_by(f32::total_cmp);
     let m = face_src.len() / 2;
-    let face_lab = [ls[m], as_[m], bs[m]];
+    let (_, lm, _) = ls.select_nth_unstable_by(m, f32::total_cmp);
+    let (_, am, _) = as_.select_nth_unstable_by(m, f32::total_cmp);
+    let (_, bm, _) = bs.select_nth_unstable_by(m, f32::total_cmp);
+    let face_lab = [*lm, *am, *bm];
     let mut ranked: Vec<(f32, [f32; 3])> = inner_labs
         .into_iter()
         .map(|l| (lab_dist(l, face_lab), l))
         .collect();
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let k = (ranked.len() / 6).max(3).min(ranked.len());
+    if k < ranked.len() {
+        ranked.select_nth_unstable_by(k - 1, |a, b| b.0.total_cmp(&a.0));
+    }
     let mut ink = [0.0f32; 3];
     for &(_, l) in ranked.iter().take(k) {
         ink[0] += l[0];

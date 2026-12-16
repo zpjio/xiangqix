@@ -340,11 +340,7 @@ unsafe fn dict_f64_key(dict: *const c_void, key: *const c_void) -> Option<f64> {
         return None;
     }
     let mut out: f64 = 0.0;
-    if CFNumberGetValue(
-        val,
-        K_CF_NUMBER_FLOAT64_TYPE,
-        (&mut out as *mut f64).cast(),
-    ) {
+    if CFNumberGetValue(val, K_CF_NUMBER_FLOAT64_TYPE, (&mut out as *mut f64).cast()) {
         Some(out)
     } else {
         None
@@ -535,8 +531,11 @@ fn activate_ns_running_app(pid: i32) {
         let pool = objc_autoreleasePoolPush();
         let cls = objc_getClass(b"NSRunningApplication\0".as_ptr().cast());
         if !cls.is_null() {
-            let sel_by_pid =
-                sel_registerName(b"runningApplicationWithProcessIdentifier:\0".as_ptr().cast());
+            let sel_by_pid = sel_registerName(
+                b"runningApplicationWithProcessIdentifier:\0"
+                    .as_ptr()
+                    .cast(),
+            );
             let msg_by_pid: unsafe extern "C" fn(*const c_void, *const c_void, i32) -> *mut c_void =
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let app = msg_by_pid(cls, sel_by_pid, pid);

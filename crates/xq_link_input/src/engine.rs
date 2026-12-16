@@ -372,16 +372,7 @@ fn sleep_precise_chunk(dur: Duration) {
         return;
     }
     let ticks_100ns = -((dur.as_nanos() / 100).max(1) as i64);
-    let ok = unsafe {
-        SetWaitableTimer(
-            h,
-            &ticks_100ns,
-            0,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        )
-    };
+    let ok = unsafe { SetWaitableTimer(h, &ticks_100ns, 0, std::ptr::null(), std::ptr::null(), 0) };
     if ok != 0 {
         unsafe {
             let _ = WaitForSingleObject(h, INFINITE);

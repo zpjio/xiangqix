@@ -282,7 +282,10 @@ impl Session {
                         self.transient_effect_since_ms = None;
                         self.occluded_frame_streak = self.occluded_frame_streak.saturating_add(1);
                         self.occlusion_clear_streak = 0;
-                        if self.can_act() && self.phase == Some(TurnPhase::Acting) {
+                        if self.can_act()
+                            && self.phase == Some(TurnPhase::Acting)
+                            && (!in_click_execution || self.occluded_frame_streak >= 2)
+                        {
                             if let Some(ver) = self
                                 .tracker
                                 .verifying
@@ -528,7 +531,7 @@ impl Session {
 
                         // Soft time-limit stop check
                         let style_cap = self.config.derived_pacing().max_ms;
-                        let budget = self.time_mgr.allocate_budget(
+                        let budget = self.time_mgr.allocate_budget_for_side(
                             self.tracker.history.len() as u32,
                             &ComplexityInputs {
                                 legal_move_count: self.tracker.confirmed.legal_moves().len(),
@@ -539,6 +542,7 @@ impl Session {
                                 is_mate,
                             },
                             style_cap,
+                            self.tracker.our_side,
                         );
                         let elapsed = now_ms.saturating_sub(self.search_started_ms);
                         if !self.soft_stop_sent
@@ -784,6 +788,7 @@ impl Session {
                     self.config.mode = mode;
                 }
                 self.emit_state(effects, None);
+                self.emit_rate(effects);
                 if !self.can_act() {
                     self.deferred_act = None;
                 }
@@ -798,6 +803,7 @@ impl Session {
                     self.session_autoplay_confirmed = true;
                     self.config.mode = LinkMode::AutoPlay;
                     self.emit_state(effects, None);
+                    self.emit_rate(effects);
                     self.kick_turn_if_newly_actionable(was_can_act, now_ms, effects);
                 } else {
                     self.session_autoplay_confirmed = false;
@@ -815,6 +821,7 @@ impl Session {
                         }
                     }
                     self.emit_state(effects, None);
+                    self.emit_rate(effects);
                 }
             }
             Command::UpdateConfig { config } => {
@@ -840,6 +847,7 @@ impl Session {
                     self.deferred_act = None;
                 }
                 self.emit_state(effects, None);
+                self.emit_rate(effects);
                 self.kick_turn_if_newly_actionable(was_can_act, now_ms, effects);
             }
             Command::ResyncWithFen {
@@ -1615,6 +1623,8 @@ impl Session {
                         self.pending_act_retry = None;
                         self.defer_act_for_occlusion(mv, mv.to_uci(), false, now_ms, effects);
                     } else if let Some(plan) = self.build_target_only_input_plan(mv) {
+                        self.epoch = self.epoch.wrapping_add(1);
+                        effects.push(Effect::AbortActuator);
                         self.phase = Some(TurnPhase::Acting);
                         self.act_click_start_ms = Some(now_ms.saturating_add(80));
                         self.pending_act_retry = Some(PendingActRetry {
@@ -1650,6 +1660,8 @@ impl Session {
                             self.config.advanced.move_gesture
                         };
                         if let Some(plan) = self.build_move_input_plan_with_gesture(mv, gesture) {
+                            self.epoch = self.epoch.wrapping_add(1);
+                            effects.push(Effect::AbortActuator);
                             self.phase = Some(TurnPhase::Acting);
                             self.act_click_start_ms = Some(now_ms.saturating_add(80));
                             self.pending_act_retry = Some(PendingActRetry {
@@ -1854,13 +1866,14 @@ impl Session {
         self.phase = Some(TurnPhase::Deciding);
         self.search_started_ms = now_ms;
         let style_cap = self.config.derived_pacing().max_ms;
-        let budget = self.time_mgr.allocate_budget(
+        let budget = self.time_mgr.allocate_budget_for_side(
             self.tracker.history.len() as u32,
             &ComplexityInputs {
                 legal_move_count: self.tracker.confirmed.legal_moves().len(),
                 ..ComplexityInputs::default()
             },
             style_cap,
+            self.tracker.our_side,
         );
         self.watchdog
             .on_search_started_with_budget(now_ms, budget.hard_ms);
@@ -1933,19 +1946,21 @@ impl Session {
         }
 
         let style_cap = self.config.derived_pacing().max_ms;
-        let budget = self.time_mgr.allocate_budget(
+        let legal_cnt = self.tracker.confirmed.legal_moves().len();
+        let budget = self.time_mgr.allocate_budget_for_side(
             self.tracker.history.len() as u32,
             &ComplexityInputs {
                 is_book_hit: matches!(
                     source,
                     DecisionSource::LocalBook | DecisionSource::CloudBook
                 ),
-                legal_move_count: self.tracker.confirmed.legal_moves().len(),
+                legal_move_count: legal_cnt,
                 bestmove_changes: self.bestmove_changes,
                 eval_swing_cp: self.eval_swing_cp,
                 ..ComplexityInputs::default()
             },
             style_cap,
+            self.tracker.our_side,
         );
 
         effects.push(Effect::Emit(LinkEvent::Decision {
@@ -1970,7 +1985,12 @@ impl Session {
         }
 
         let elapsed = now_ms.saturating_sub(self.turn_started_ms);
-        let complexity_factor = 1.0 + (self.bestmove_changes.min(3) as f64) * 0.15;
+        let complexity_factor = match source {
+            DecisionSource::LocalBook | DecisionSource::CloudBook => 0.50,
+            DecisionSource::PonderHit => 0.40,
+            DecisionSource::Engine if legal_cnt <= 2 => 0.35,
+            DecisionSource::Engine => 1.0 + (self.bestmove_changes.min(3) as f64) * 0.15,
+        };
         let floor_ms = self.pacer.think_floor_ms(
             self.tracker.history.len() as u32,
             complexity_factor,
@@ -2317,9 +2337,10 @@ impl Session {
         if obs.visibility != BoardVisibility::Clear {
             return obs.visibility;
         }
-        if obs.mean_confidence < 0.60 || obs.low_conf_cells(0.60) >= 6 {
+        let low_cells = obs.low_conf_cells(0.60);
+        if obs.mean_confidence < 0.60 || low_cells >= 6 {
             return BoardVisibility::Occluded {
-                unreadable_cells: obs.low_conf_cells(0.60).min(90) as u8,
+                unreadable_cells: low_cells.min(90) as u8,
             };
         }
         BoardVisibility::Clear
