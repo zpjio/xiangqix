@@ -96,10 +96,15 @@
 - **验证命令**：`XIANGQIX_ASSET_KEY_SEED=<seed> cargo test --lib compiled_seed_unlocks_real_builtin_packs`
   可验证 build.rs 拆分的 seed 能在运行时解开三类真实资产。
 - **已启用（v1.5.1 起）**：按需资产清单双源上线——主源 `https://www.xiangqix.com/assets/manifest.json`，
-  备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag release 中同名 `manifest.json`。两源内容必须逐字节一致
-  （SHA-256 `f09fec94a373a6918c242f91f71ea774289b0208e23ed98a679cf7006d10f24e`）。当前 `assets: []`，
-  仅打通验签链路；后续上架云端开局库 `base`/`pro`、残局 DLC、会员旗舰权重时，**用同一私钥重签并更新两源即可，
-  无需再发版**（客户端公钥已烧入 v1.5.1）。内置资产不依赖该清单，不影响离线开箱与加密加载。
+  备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag release 中同名 `manifest.json`。两源内容必须逐字节一致。
+- **v1.5.2 起清单含三项真实资产**：`xiangqix-nnue-v7` / `xiangqix-book-v7` / `xiangqix-tb-v7`
+  （`kind=nnue|book|tablebase`、`channel=base`、`format=xqpack`、`key_id=1`、`minApp=1.5.2`），
+  公开下载 URL 为 `https://www.xiangqix.com/assets/v7/*.xqpack`，size/sha256 与 `engine-net.json` 钉扎值一致，
+  残局库 `shardCount=25`。这是随包内置资产的**按需重下/跨设备复用入口**（id 与内置条目不同、不冲突）；
+  下载后走签名→SHA-256→xqpack 认证头→内置 seed 解密全链路，无需会员鉴权。
+  双源 SHA-256 `50788bc0813c12d4065cfe4d0e88853918f3bc4eda7f59156863d94eb9e5398e`。
+  后续上架云端开局库 `pro`、会员旗舰权重等 Tier2 资产时，用同一私钥重签并更新两源即可，**无需再发版**
+  （客户端公钥已烧入 v1.5.1）。内置资产不依赖该清单，不影响离线开箱与加密加载。
 - **签名密钥**：Ed25519 私钥离线备份于 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`（600），
   公钥备份于同名 `.key.pub`，客户端常量为 `model_install.rs::XIANGQIX_MODEL_PUBKEY_HEX`
   （`3d49e9fb43ca32b9351af544bae5b0931f5d1bbd67eec0724344ccba76219899`，资产清单与视觉模型清单共用）。
