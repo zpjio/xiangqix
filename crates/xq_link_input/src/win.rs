@@ -1,3 +1,4 @@
+use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use crate::engine::{PlatformBackend, TopmostCheck};
@@ -21,6 +22,11 @@ const GA_ROOT: u32 = 2;
 const GW_OWNER: u32 = 4;
 const SW_RESTORE: i32 = 9;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const TOKEN_QUERY: u32 = 0x0008;
+const TOKEN_INTEGRITY_LEVEL: u32 = 25;
+const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
+const ERROR_ACCESS_DENIED: u32 = 5;
 
 // UTF-16 "user32.dll\0"
 const USER32_W: &[u16] = &[
@@ -69,6 +75,19 @@ struct INPUT {
     u: INPUT_UNION,
 }
 
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+#[repr(C)]
+struct SID_AND_ATTRIBUTES {
+    sid: *mut c_void,
+    attributes: u32,
+}
+
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+#[repr(C)]
+struct TOKEN_MANDATORY_LABEL {
+    label: SID_AND_ATTRIBUTES,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
@@ -91,8 +110,29 @@ extern "system" {
 extern "system" {
     fn GetLastError() -> u32;
     fn GetCurrentThreadId() -> u32;
+    fn GetCurrentProcess() -> isize;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn CloseHandle(h_object: isize) -> i32;
     fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
     fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(
+        process_handle: isize,
+        desired_access: u32,
+        token_handle: *mut isize,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: isize,
+        token_information_class: u32,
+        token_information: *mut c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn GetSidSubAuthorityCount(p_sid: *mut c_void) -> *mut u8;
+    fn GetSidSubAuthority(p_sid: *mut c_void, n_sub_authority: u32) -> *mut u32;
 }
 
 type SetThreadDpiAwarenessFn = unsafe extern "system" fn(isize) -> isize;
@@ -146,6 +186,82 @@ impl Drop for DpiAwarenessGuard {
     }
 }
 
+struct HandleGuard(isize);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+static CURRENT_INTEGRITY_RID: OnceLock<Option<u32>> = OnceLock::new();
+
+fn query_process_integrity_rid(process_handle: isize) -> Result<u32, u32> {
+    let mut token: isize = 0;
+    if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(unsafe { GetLastError() });
+    }
+    let _token_guard = HandleGuard(token);
+
+    let mut needed: u32 = 0;
+    unsafe {
+        let _ = GetTokenInformation(
+            token,
+            TOKEN_INTEGRITY_LEVEL,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if (needed as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+        return Err(unsafe { GetLastError() });
+    }
+
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_INTEGRITY_LEVEL,
+            buf.as_mut_ptr().cast::<c_void>(),
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(unsafe { GetLastError() });
+    }
+
+    let label = unsafe { &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+    let sid = label.label.sid;
+    if sid.is_null() {
+        return Err(0);
+    }
+    let count_ptr = unsafe { GetSidSubAuthorityCount(sid) };
+    if count_ptr.is_null() {
+        return Err(0);
+    }
+    let count = unsafe { *count_ptr };
+    if count == 0 {
+        return Err(0);
+    }
+    let sub_ptr = unsafe { GetSidSubAuthority(sid, (count - 1) as u32) };
+    if sub_ptr.is_null() {
+        return Err(0);
+    }
+    Ok(unsafe { *sub_ptr })
+}
+
+fn current_process_integrity_rid() -> Option<u32> {
+    *CURRENT_INTEGRITY_RID.get_or_init(|| {
+        let proc_handle = unsafe { GetCurrentProcess() };
+        query_process_integrity_rid(proc_handle).ok()
+    })
+}
+
 pub struct WinBackend;
 
 impl WinBackend {
@@ -170,6 +286,38 @@ impl PlatformBackend for WinBackend {
             permission_granted: true,
             note: "Windows SendInput 前台输入已就绪（目标窗口以管理员运行时需同权启动）"
                 .to_string(),
+        }
+    }
+
+    fn check_target_permission(&self, window_id: u64) -> Result<(), InputError> {
+        const UIPI_MSG: &str = "目标窗口权限高于象棋X（可能以管理员身份运行），Windows UIPI 会拦截自动走棋；请右键以管理员身份运行象棋X后重试";
+        let hwnd = window_id as isize;
+        let mut target_pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, &mut target_pid);
+        }
+        if target_pid == 0 {
+            return Ok(());
+        }
+        let our_rid = current_process_integrity_rid();
+        let h_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, target_pid) };
+        if h_proc == 0 {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_ACCESS_DENIED && our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID)
+            {
+                return Err(InputError::PermissionDenied(UIPI_MSG.into()));
+            }
+            return Ok(());
+        }
+        let _proc_guard = HandleGuard(h_proc);
+        match query_process_integrity_rid(h_proc) {
+            Err(ERROR_ACCESS_DENIED) if our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID) => {
+                Err(InputError::PermissionDenied(UIPI_MSG.into()))
+            }
+            Ok(target_rid) if our_rid.is_some_and(|our| target_rid > our) => {
+                Err(InputError::PermissionDenied(UIPI_MSG.into()))
+            }
+            _ => Ok(()),
         }
     }
 

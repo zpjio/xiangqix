@@ -2035,9 +2035,11 @@ fn spawn_actuator_worker(
                                 message: e.to_string(),
                             },
                         };
-                        if exec_elapsed_ms >= 2_500 {
+                        if exec_elapsed_ms >= 2_500
+                            || !matches!(ev, ActuatorEvent::Completed | ActuatorEvent::Aborted)
+                        {
                             eprintln!(
-                                "[xq-link-actuator] epoch={epoch} slow execute elapsed_ms={exec_elapsed_ms} ev={ev:?}"
+                                "[xq-link-actuator] epoch={epoch} elapsed_ms={exec_elapsed_ms} ev={ev:?}"
                             );
                         }
                         let _ = input_tx.send(Input::Actuator { epoch, ev });

@@ -10,6 +10,7 @@ use crate::{
 const POINTER_RECLAIM_TOLERANCE_PX: f64 = 4.0;
 const CURSOR_SETTLE_DELTA_PX: f64 = 6.0;
 const USER_TAKEOVER_DRIFT_PX: f64 = 36.0;
+const BLOCKED_INJECTION_MSG: &str = "系统拦截了自动走棋鼠标移动（目标窗口可能以管理员权限运行或开启了输入保护）；请右键以管理员身份运行象棋X后重试";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopmostCheck {
@@ -32,6 +33,9 @@ impl TopmostCheck {
 
 pub trait PlatformBackend: Send {
     fn capabilities(&self) -> InputCaps;
+    fn check_target_permission(&self, _window_id: u64) -> Result<(), InputError> {
+        Ok(())
+    }
     fn cursor(&self) -> Option<ScreenPx>;
     fn check_topmost(&self, window_id: u64, points: &[ScreenPx]) -> TopmostCheck;
     fn activate_window(&mut self, window_id: u64) -> Result<(), InputError>;
@@ -199,6 +203,9 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
         if caps.requires_permission && !caps.permission_granted {
             return Err(InputError::PermissionDenied(caps.note));
         }
+        if let Some(wid) = expected_window_id {
+            self.backend.check_target_permission(wid)?;
+        }
 
         let _initial_top = self.ensure_window_ready(
             expected_window_id,
@@ -206,6 +213,9 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
             abort_flag,
         )?;
 
+        let initial_cursor = self.backend.cursor();
+        let mut ever_moved_from_initial = false;
+        let mut prev_expected_cursor: Option<ScreenPx> = None;
         let mut expected_cursor: Option<ScreenPx> = None;
         let mut pressed: Option<MouseButton> = None;
         let mut scheduled_at = Instant::now();
@@ -224,11 +234,45 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                     } => {
                         move_steps += 1;
                         if move_steps % 3 == 0 {
-                            if let (Some(prev_exp), Some(actual)) =
+                            if let (Some(exp), Some(actual)) =
                                 (expected_cursor, self.backend.cursor())
                             {
-                                if cursor_distance_px(actual, prev_exp) > USER_TAKEOVER_DRIFT_PX {
-                                    return Err(InputError::UserIntervened);
+                                if initial_cursor.is_some_and(|init| {
+                                    cursor_distance_px(actual, init) > POINTER_RECLAIM_TOLERANCE_PX
+                                }) {
+                                    ever_moved_from_initial = true;
+                                }
+                                let seg_start =
+                                    prev_expected_cursor.or(initial_cursor).unwrap_or(exp);
+                                let drift = point_to_segment_distance_px(actual, seg_start, exp);
+                                if drift > USER_TAKEOVER_DRIFT_PX {
+                                    // Yield briefly and reset step pacing so async OS pointer lag
+                                    // settles without triggering a catch-up burst.
+                                    sleep_abortable(Duration::from_millis(12), abort_flag)?;
+                                    scheduled_at = Instant::now();
+                                    if let Some(actual2) = self.backend.cursor() {
+                                        if initial_cursor.is_some_and(|init| {
+                                            cursor_distance_px(actual2, init)
+                                                > POINTER_RECLAIM_TOLERANCE_PX
+                                        }) {
+                                            ever_moved_from_initial = true;
+                                        }
+                                        let drift2 =
+                                            point_to_segment_distance_px(actual2, seg_start, exp);
+                                        if drift2 > USER_TAKEOVER_DRIFT_PX {
+                                            if !ever_moved_from_initial
+                                                && initial_cursor.is_some_and(|init| {
+                                                    cursor_distance_px(actual2, init)
+                                                        <= POINTER_RECLAIM_TOLERANCE_PX
+                                                })
+                                            {
+                                                return Err(InputError::PermissionDenied(
+                                                    BLOCKED_INJECTION_MSG.to_string(),
+                                                ));
+                                            }
+                                            return Err(InputError::UserIntervened);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -238,6 +282,7 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                         }
                         self.backend.move_pointer(pos, dragging)?;
                         self.last_pos = Some(pos);
+                        prev_expected_cursor = expected_cursor;
                         expected_cursor = Some(pos);
                         if let Some(rem) = next_step_sleep(
                             &mut scheduled_at,
@@ -268,6 +313,20 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                         {
                             self.backend.move_pointer(pos, false)?;
                             sleep_abortable(Duration::from_millis(12), abort_flag)?;
+                            if !ever_moved_from_initial {
+                                if let (Some(init), Some(cur)) =
+                                    (initial_cursor, self.backend.cursor())
+                                {
+                                    if cursor_distance_px(cur, init) > POINTER_RECLAIM_TOLERANCE_PX
+                                    {
+                                        ever_moved_from_initial = true;
+                                    } else if cursor_distance_px(init, pos) > 20.0 {
+                                        return Err(InputError::PermissionDenied(
+                                            BLOCKED_INJECTION_MSG.to_string(),
+                                        ));
+                                    }
+                                }
+                            }
                         }
                         self.backend.button(pos, btn, true)?;
                         pressed = Some(btn);
@@ -421,6 +480,21 @@ pub fn cursor_distance_px(a: ScreenPx, b: ScreenPx) -> f64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
 }
 
+pub fn point_to_segment_distance_px(p: ScreenPx, a: ScreenPx, b: ScreenPx) -> f64 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    if len_sq <= 1e-6 {
+        return cursor_distance_px(p, b);
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let proj = ScreenPx {
+        x: a.x + abx * t,
+        y: a.y + aby * t,
+    };
+    cursor_distance_px(p, proj)
+}
+
 pub fn needs_pointer_reclaim(actual: Option<ScreenPx>, target: ScreenPx) -> bool {
     actual.is_some_and(|c| cursor_distance_px(c, target) > POINTER_RECLAIM_TOLERANCE_PX)
 }
@@ -445,6 +519,10 @@ mod tests {
         topmost_calls: std::cell::Cell<usize>,
         activated: u32,
         cursor_pos: Option<ScreenPx>,
+        lagged_cursor_pos: std::cell::Cell<Option<ScreenPx>>,
+        lag_one_step: bool,
+        drop_moves: bool,
+        permission_err: Option<String>,
         events: Vec<String>,
         abort_on_move_idx: Option<usize>,
         abort_flag_ref: Option<std::sync::Arc<AtomicBool>>,
@@ -459,6 +537,10 @@ mod tests {
                 topmost_calls: std::cell::Cell::new(0),
                 activated: 0,
                 cursor_pos: None,
+                lagged_cursor_pos: std::cell::Cell::new(None),
+                lag_one_step: false,
+                drop_moves: false,
+                permission_err: None,
                 events: Vec::new(),
                 abort_on_move_idx: None,
                 abort_flag_ref: None,
@@ -479,7 +561,19 @@ mod tests {
             }
         }
 
+        fn check_target_permission(&self, _window_id: u64) -> Result<(), InputError> {
+            if let Some(ref msg) = self.permission_err {
+                return Err(InputError::PermissionDenied(msg.clone()));
+            }
+            Ok(())
+        }
+
         fn cursor(&self) -> Option<ScreenPx> {
+            if self.lag_one_step {
+                if let Some(lagged) = self.lagged_cursor_pos.take() {
+                    return Some(lagged);
+                }
+            }
             self.cursor_pos
         }
 
@@ -502,7 +596,12 @@ mod tests {
         }
 
         fn move_pointer(&mut self, pos: ScreenPx, dragging: bool) -> Result<(), InputError> {
-            self.cursor_pos = Some(pos);
+            if self.lag_one_step {
+                self.lagged_cursor_pos.set(self.cursor_pos);
+            }
+            if !self.drop_moves {
+                self.cursor_pos = Some(pos);
+            }
             self.events.push(format!("move:{dragging}"));
             let move_count = self
                 .events
@@ -684,5 +783,77 @@ mod tests {
             Some(ScreenPx { x: 410.0, y: 300.0 }),
             target
         ));
+    }
+
+    #[test]
+    fn async_one_step_lag_along_trajectory_does_not_false_trigger_user_intervened() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.cursor_pos = Some(ScreenPx { x: 0.0, y: 0.0 });
+        backend.lag_one_step = true;
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        let plan = build_move_plan(
+            Some(ScreenPx { x: 0.0, y: 0.0 }),
+            ScreenPx { x: 900.0, y: 500.0 },
+            ScreenPx {
+                x: 1050.0,
+                y: 600.0,
+            },
+            MoveGesture::Click,
+            &MotionProfile::default(),
+            17,
+        );
+        let abort = AtomicBool::new(false);
+        engine
+            .execute(&plan, Some(1), &abort)
+            .expect("1-step async pointer lag should not trigger UserIntervened");
+    }
+
+    #[test]
+    fn frozen_cursor_from_blocked_injection_returns_permission_denied() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.cursor_pos = Some(ScreenPx { x: 10.0, y: 10.0 });
+        backend.drop_moves = true;
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        let plan = build_move_plan(
+            Some(ScreenPx { x: 10.0, y: 10.0 }),
+            ScreenPx { x: 500.0, y: 400.0 },
+            ScreenPx { x: 650.0, y: 480.0 },
+            MoveGesture::Click,
+            &MotionProfile::default(),
+            23,
+        );
+        let abort = AtomicBool::new(false);
+        let err = engine.execute(&plan, Some(1), &abort).unwrap_err();
+        assert!(
+            matches!(err, InputError::PermissionDenied(_)),
+            "expected PermissionDenied when cursor is frozen, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn target_permission_check_denies_before_moving() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.permission_err = Some("elevated target".to_string());
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        let plan = build_move_plan(
+            None,
+            ScreenPx { x: 100.0, y: 100.0 },
+            ScreenPx { x: 200.0, y: 200.0 },
+            MoveGesture::Click,
+            &MotionProfile::default(),
+            31,
+        );
+        let abort = AtomicBool::new(false);
+        let err = engine.execute(&plan, Some(99), &abort).unwrap_err();
+        assert!(matches!(err, InputError::PermissionDenied(_)));
+        assert_eq!(
+            engine
+                .backend
+                .events
+                .iter()
+                .filter(|e| e.starts_with("move:"))
+                .count(),
+            0
+        );
     }
 }
