@@ -11,6 +11,7 @@ pub mod image;
 pub mod locate;
 pub mod quality;
 pub mod skin;
+pub mod static_fastpath;
 pub mod template;
 
 pub use autolabel::{export_sample, AutoLabelMeta, AutoLabelSidecar};
@@ -21,8 +22,8 @@ pub use detector::{
     MockDetector,
 };
 pub use fusion::{
-    recognize_static_image, BoardVisibility, CellDiagnosis, HybridRecognizer, Observation,
-    OccupiedConfidence, RecognitionReport, RecognitionStage, RecognitionStrategy, RecognizerUsed,
+    recognize_static_image, BoardVisibility, CellDiagnosis, Observation, OccupiedConfidence,
+    RecognitionReport, RecognitionStage, RecognitionStrategy, RecognizerUsed,
     StaticRecognitionResult,
 };
 pub use geometry::{BoardGeometry, Mat3, Orientation, ScreenMap};
@@ -31,6 +32,7 @@ pub use image::{rgb_to_hsv, GrayImage, RgbaFrame};
 pub use locate::{BoardLocator, LocateResult, Rect, RoiTracker};
 pub use quality::{FrameQuality, QualityEvaluator};
 pub use skin::{analyze_board_skin, rgb_to_lab, CampHint, SkinAnalysis, SkinProfile};
+pub use static_fastpath::{compute_board_roi_hash, HybridRecognizer, STATIC_FAST_PATH_MAX_STREAK};
 pub use template::{
     infer_orientation_from_chroma, CellClass, CellDist, TemplateBank, TemplateClassifier,
     TemplateOrigin, TemplateStats,
