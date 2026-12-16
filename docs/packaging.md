@@ -22,6 +22,20 @@
 
 > 注意：当前 `https://xiangqix.com/version.json` 会 301 到 `https://www.xiangqix.com/version.json`，而官网桶里还没有 `version.json`，访问时回落到官网 `index.html`。发布脚本会把真正的 JSON 放到该桶；发布前客户端更新检查会静默失败。
 
+### 下载统一走 OSS（version.json + latest.json）
+
+所有下载都走 `https://www.xiangqix.com/dl/<version>/`，不走 GitHub：
+
+- **官网手动下载**：`version.json` 的 `platforms` 指向 OSS 上的 `XiangqiX-<version>-universal.dmg` / `-setup.exe` / `.AppImage`。
+- **应用内一键更新**（tauri-plugin-updater，客户端主 endpoint 为 `https://xiangqix.com/latest.json`）：`latest.json` 的四个平台 URL 也指向 OSS：
+  - macOS → `X.app.tar.gz`（**updater 专用 bundle，与 `.dmg` 字节不同**，发布脚本单独上传）
+  - Windows → `XiangqiX-<version>-setup.exe`
+  - Linux → `XiangqiX-<version>.AppImage`
+
+`release.yml` 生成 `latest.json` 时已直接写 OSS URL；`publish-release.sh` 还会**再次强制改写**各平台 URL 为 OSS（即使 CI 生成的是旧 GitHub URL 也能纠正），并逐个 HEAD 校验可达。minisign 签名绑定的是**文件字节而非 URL**，OSS 上放的是同字节文件，故签名仍有效；`.sig` 由 CI 用签名私钥生成，随 Release 上传。
+
+> GitHub Release 仍保留原始产物与一份 `latest.json` 作为备用 endpoint（`releases/latest/download/latest.json`），仅当 OSS 主 endpoint 故障时启用；其 URL 也可能是 GitHub 域名，属正常兜底。GitHub CDN 对该别名有缓存，更新后短期可能仍是旧内容，不影响主路径。
+
 ## 一键脚本
 
 ```bash
