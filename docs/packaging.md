@@ -2,7 +2,7 @@
 
 **内置** `xiangqix-engine` 与钉扎资产——自训评估网 `xiangqix_v7_0.xqnn`、官方开局库 `xiangqix_book_v7.xqbook` 与去重残局库分片 `xiangqix_tb_v7`（25 个 `.xqtb`）均打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用；本地快速跳过残局库可设 `XIANGQIX_SKIP_TB=1`）。
 
-版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.5.0**。
+版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.5.1**。
 
 ## 发版流程（三层）
 
@@ -22,6 +22,7 @@
   `--seed-hex` 一致**，否则官方包解不开资产、内置引擎加载失败（无 seed 时构建仍成功，但只支持明文或 `key_id=0`
   测试包，易被忽略）。seed 生产后不可轮换，须离线备份。可用
   `XIANGQIX_ASSET_KEY_SEED=... cargo test --lib compiled_seed_unlocks_real_builtin_packs`
+- **按需资产清单自 v1.5.1 起启用**：`https://www.xiangqix.com/assets/manifest.json`（主）与 GitHub `assets-v1` tag 的 `manifest.json`（备）为 Ed25519 签名清单，客户端用 `model_install.rs::XIANGQIX_MODEL_PUBKEY_HEX` 验签。签名私钥离线保存在 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`，**不在仓库/CI**。当前清单 `assets: []`（仅打通验签链路）；后续上架按需资产时用同一私钥重签并更新两源即可，**无需再发版**。载荷格式为 `xq-asset-manifest-v1:<schema>:<brand>:<assetLicense>:<assets_json>`，其中 `assets_json` 必须与 Rust `serde_json::to_string` 逐字节一致（compact + camelCase + 字段顺序按 `AssetCatalogEntry` 定义）。
   验证 build.rs 拆分的 seed 能解开真实资产。
 - 按需下载的资产目录清单 `https://xiangqix.com/assets/manifest.json`（备 GitHub `assets-v1` tag）由**离线私钥**做
   Ed25519 签名，客户端用内置公钥验签；私钥不在仓库，更新 manifest 后须同步发布到 OSS 根与该 tag。
@@ -30,7 +31,7 @@
 
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
-2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.5.0 && git push origin v1.5.0`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
+2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.5.1 && git push origin v1.5.1`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
 3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
 4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
 
@@ -140,12 +141,12 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 
 ```json
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0-universal.dmg",
-    "windows": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0-setup.exe",
-    "linux": "https://www.xiangqix.com/dl/1.5.0/XiangqiX-1.5.0.AppImage"
+    "macos": "https://www.xiangqix.com/dl/1.5.1/XiangqiX-1.5.1-universal.dmg",
+    "windows": "https://www.xiangqix.com/dl/1.5.1/XiangqiX-1.5.1-setup.exe",
+    "linux": "https://www.xiangqix.com/dl/1.5.1/XiangqiX-1.5.1.AppImage"
   },
   "notes": ""
 }
