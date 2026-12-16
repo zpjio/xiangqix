@@ -48,6 +48,8 @@ interface MoveListProps {
   currentPly: number;
   metadata: GameMetadata;
   linkUiState?: LinkUiState;
+  isDetachedFromLive?: boolean;
+  linkLiveTipPly?: number;
   lectureSpoilerMask?: boolean;
   onToggleLectureSpoilerMask?: () => void;
   onSelectPly: (ply: number, useVariation?: boolean) => void;
@@ -558,6 +560,8 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     currentPly,
     metadata,
     linkUiState,
+    isDetachedFromLive = false,
+    linkLiveTipPly = 0,
     lectureSpoilerMask = false,
     onToggleLectureSpoilerMask,
     onSelectPly,
@@ -1041,7 +1045,11 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   }
                   className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span>回主谱</span>
+                  <span>
+                    {linkUiState?.active && linkLiveTipPly > 0
+                      ? `回主谱（第 ${linkLiveTipPly} 手）`
+                      : '回主谱'}
+                  </span>
                 </button>
               )}
               <button
@@ -1054,6 +1062,26 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 <span>删此变</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* 连线观棋中若脱离最新同步手（在末尾续着推演或回看历史），显示一键回主谱栏 */}
+        {isDetachedFromLive && !isEditingVariation && !isFutureMasked && onReturnToMainline && (
+          <div className="px-3.5 py-1.5 border-b border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] shrink-0">
+            <div className="flex items-center gap-1.5 text-[var(--xq-accent-gold)] font-medium min-w-0">
+              <GitBranch className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                当前正在推演或回看（实盘最新第 {linkLiveTipPly} 手）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onReturnToMainline}
+              title="跳到外部棋盘最新同步手并继续跟谱（保留您的推演记录）"
+              className="px-2 py-0.5 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>回主谱</span>
+            </button>
           </div>
         )}
 

@@ -7,7 +7,7 @@ use crate::glyph_prior::solve_zero_shot_cells;
 use crate::image::RgbaFrame;
 use crate::locate::{BoardLocator, RoiTracker};
 use crate::quality::{FrameQuality, QualityEvaluator};
-use crate::skin::{analyze_board_skin, lab_dist, SkinAnalysis};
+use crate::skin::{analyze_board_skin, lab_dist, SkinAnalysis, SkinProfile};
 use crate::template::{
     extract_cell_patch, infer_orientation_from_chroma, CellClass, CellDist, TemplateBank,
     TemplateClassifier, TemplateOrigin, TemplateStats, PATCH_DIM,
@@ -554,6 +554,10 @@ impl HybridRecognizer {
         self.detector.is_some()
     }
 
+    pub fn orientation_override(&self) -> Option<Orientation> {
+        self.orientation_override
+    }
+
     pub fn last_skin_fingerprint(&self) -> Option<u64> {
         self.last_skin
             .as_ref()
@@ -563,6 +567,14 @@ impl HybridRecognizer {
                     .as_ref()
                     .and_then(|b| b.skin_profile.as_ref().map(|p| p.fingerprint))
             })
+    }
+
+    pub fn last_skin_profile(&self) -> Option<&SkinProfile> {
+        self.last_skin.as_ref().map(|s| &s.profile).or_else(|| {
+            self.templates
+                .as_ref()
+                .and_then(|b| b.skin_profile.as_ref())
+        })
     }
 
     /// Anchor recognition to the last confirmed board placement (FEN). Works for
@@ -629,29 +641,40 @@ impl HybridRecognizer {
             };
 
             if self.orientation_override.is_none() {
-                let flipped = rotate_cells_180(&tpl_cells);
-                let cur_valid = cells_have_valid_setup(&tpl_cells);
-                let flip_valid = cells_have_valid_setup(&flipped);
-                let cur_score = orientation_legality_score(&tpl_cells);
-                let flip_score = orientation_legality_score(&flipped);
-                let switch_now = flip_valid && !cur_valid;
-                let switch_by_score = if !cur_valid && flip_score >= cur_score + 40 {
-                    self.flip_candidate_streak = self.flip_candidate_streak.saturating_add(1);
-                    self.flip_candidate_streak >= 2
+                let low_cells = tpl_cells
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.argmax().1 < 0.60)
+                    .count();
+                let clear_enough_to_orient =
+                    !quality.is_exposed_bad && stats.mean_confidence >= 0.65 && low_cells < 6;
+                if clear_enough_to_orient {
+                    let flipped = rotate_cells_180(&tpl_cells);
+                    let cur_valid = cells_have_valid_setup(&tpl_cells);
+                    let flip_valid = cells_have_valid_setup(&flipped);
+                    let cur_score = orientation_legality_score(&tpl_cells);
+                    let flip_score = orientation_legality_score(&flipped);
+                    let switch_now = flip_valid && !cur_valid;
+                    let switch_by_score = if !cur_valid && flip_score >= cur_score + 40 {
+                        self.flip_candidate_streak = self.flip_candidate_streak.saturating_add(1);
+                        self.flip_candidate_streak >= 2
+                    } else {
+                        self.flip_candidate_streak = 0;
+                        false
+                    };
+                    if switch_now || switch_by_score {
+                        orientation = orientation.flipped();
+                        self.active_orientation = orientation;
+                        tpl_cells = flipped;
+                        self.flip_candidate_streak = 0;
+                        self.expected_patches = None;
+                        self.expected_geom = None;
+                        self.calm_mismatch_streak = 0;
+                        self.last_valid_geom = None;
+                    } else if cur_valid {
+                        self.flip_candidate_streak = 0;
+                    }
                 } else {
-                    self.flip_candidate_streak = 0;
-                    false
-                };
-                if switch_now || switch_by_score {
-                    orientation = orientation.flipped();
-                    self.active_orientation = orientation;
-                    tpl_cells = flipped;
-                    self.flip_candidate_streak = 0;
-                    self.expected_patches = None;
-                    self.expected_geom = None;
-                    self.calm_mismatch_streak = 0;
-                    self.last_valid_geom = None;
-                } else if cur_valid {
                     self.flip_candidate_streak = 0;
                 }
             }
@@ -712,7 +735,11 @@ impl HybridRecognizer {
                 if jumped && !cells_have_valid_setup(&tpl_cells) {
                     let (mut prev_cells, prev_stats) =
                         TemplateClassifier::classify(frame, &prev_g, orientation, bank);
-                    if self.orientation_override.is_none() && !cells_have_valid_setup(&prev_cells) {
+                    if self.orientation_override.is_none()
+                        && !quality.is_exposed_bad
+                        && prev_stats.mean_confidence >= 0.65
+                        && !cells_have_valid_setup(&prev_cells)
+                    {
                         let prev_flipped = rotate_cells_180(&prev_cells);
                         if cells_have_valid_setup(&prev_flipped) {
                             orientation = orientation.flipped();

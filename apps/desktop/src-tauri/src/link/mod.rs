@@ -1,6 +1,7 @@
 pub mod access;
 pub mod commands;
 pub mod engine_worker;
+pub mod ocr;
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
@@ -34,7 +35,8 @@ use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::TractYoloDetector;
 use xq_link_vision::{
     BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStage,
-    RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, TemplateBank, TemplateOrigin,
+    RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, SkinProfile, TemplateBank,
+    TemplateOrigin,
 };
 use xq_rules::{Move, Piece, Position, Square};
 use xq_storage::GameUpsert;
@@ -173,6 +175,10 @@ pub enum VisionControlMsg {
         corrections: Vec<(Square, Option<Piece>)>,
         preferred_stm: Option<xq_rules::Color>,
         reply: Sender<Result<CorrectSquaresOutput, String>>,
+    },
+    /// Silent self-healing re-identification triggered automatically before nudging user.
+    AutoReidentify {
+        reset_templates: bool,
     },
 }
 
@@ -431,19 +437,11 @@ impl LinkState {
             .as_deref()
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
-        let cached_templates = if profile_templates.is_none() {
-            load_cached_templates(&app, &cache_key)
-        } else {
-            None
-        };
 
         let (active_detector, detector_warn) = load_active_detector_report(&app);
         let strategy = config.derived_recognition_strategy();
         let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
         let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
-        if let Some(cached) = cached_templates {
-            recognizer.set_cached_templates(cached);
-        }
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -600,6 +598,7 @@ impl LinkState {
             abort_act_flag: abort_act_flag.clone(),
             act_gen: act_gen.clone(),
             target_fps,
+            input_tx: input_tx.clone(),
             input_rx,
             engine_tx: engine_tx.clone(),
             book_tx: book_tx.clone(),
@@ -923,10 +922,9 @@ fn spawn_vision_thread(
                         VisionControlMsg::Templates(bank) => recognizer.set_templates(bank),
                         VisionControlMsg::Orientation(o) => {
                             recognizer.set_orientation_override(o);
-                            let latest = last_snapshot
-                                .lock()
-                                .ok()
-                                .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)));
+                            let latest = last_snapshot.lock().ok().and_then(|sg| {
+                                sg.as_ref().map(|s| (s.frame.clone(), s.screen_map))
+                            });
                             if let Some((frame, screen_map)) = latest {
                                 let obs_res = recognizer.process_frame(&frame, now_ms());
                                 if let Some(bank) = recognizer.take_templates_if_dirty() {
@@ -983,32 +981,29 @@ fn spawn_vision_thread(
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
+                                    if reset_templates {
+                                        clear_cached_templates(&app, &cache_key);
+                                    }
                                     let mut obs_res = recognizer.smart_reidentify_frame(
                                         &frame,
                                         now_ms(),
                                         orientation_override,
                                         reset_templates,
                                     );
-                                    if let Ok(ref obs) = obs_res {
-                                        if let Some(fp) = obs.skin_fingerprint {
-                                            let bank_matches = recognizer
-                                                .templates()
-                                                .and_then(|b| b.skin_profile.as_ref())
-                                                .is_some_and(|p| p.fingerprint == fp);
-                                            if !bank_matches {
-                                                if let Some(cached) = load_cached_templates_for_skin(
-                                                    &app,
-                                                    &cache_key,
-                                                    Some(fp),
-                                                ) {
-                                                    recognizer.set_cached_templates(cached);
-                                                    obs_res = recognizer.smart_reidentify_frame(
-                                                        &frame,
-                                                        now_ms(),
-                                                        orientation_override,
-                                                        false,
-                                                    );
-                                                }
+                                    if !reset_templates {
+                                        if let Ok(ref obs) = obs_res {
+                                            if try_load_compatible_skin_cache(
+                                                &app,
+                                                &cache_key,
+                                                &mut recognizer,
+                                                obs,
+                                            ) {
+                                                obs_res = recognizer.smart_reidentify_frame(
+                                                    &frame,
+                                                    now_ms(),
+                                                    orientation_override,
+                                                    false,
+                                                );
                                             }
                                         }
                                     }
@@ -1141,6 +1136,75 @@ fn spawn_vision_thread(
                             };
                             let _ = reply.send(res);
                         }
+                        VisionControlMsg::AutoReidentify { reset_templates } => {
+                            let latest = last_snapshot.lock().ok().and_then(|sg| {
+                                sg.as_ref()
+                                    .map(|s| (s.frame.clone(), s.screen_map, s.capture_health))
+                            });
+                            if let Some((frame, screen_map, capture_health)) = latest {
+                                if capture_health
+                                    == xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+                                {
+                                    continue;
+                                }
+                                let orient_ov = recognizer.orientation_override();
+                                let mut obs_res = recognizer.smart_reidentify_frame(
+                                    &frame,
+                                    now_ms(),
+                                    orient_ov,
+                                    reset_templates,
+                                );
+                                if !reset_templates {
+                                    if let Ok(ref obs) = obs_res {
+                                        if try_load_compatible_skin_cache(
+                                            &app,
+                                            &cache_key,
+                                            &mut recognizer,
+                                            obs,
+                                        ) {
+                                            obs_res = recognizer.smart_reidentify_frame(
+                                                &frame,
+                                                now_ms(),
+                                                orient_ov,
+                                                false,
+                                            );
+                                        }
+                                    }
+                                }
+                                if let Some(bank) = recognizer.take_templates_if_dirty() {
+                                    save_cached_templates(&app, &cache_key, &bank);
+                                }
+                                let has_tpl = recognizer.templates().is_some_and(|b| b.is_usable());
+                                let has_det = recognizer.has_detector();
+                                let geom = obs_res
+                                    .as_ref()
+                                    .map(|o| o.geometry.clone())
+                                    .ok()
+                                    .or_else(|| recognizer.last_geometry().cloned());
+                                record_vision_snapshot(
+                                    &last_snapshot,
+                                    &mut snapshot_seq,
+                                    frame,
+                                    screen_map,
+                                    geom,
+                                    has_tpl,
+                                    has_det,
+                                    &recognizer,
+                                    &obs_res,
+                                    None,
+                                    capture_health,
+                                );
+                                if let Ok(obs) = obs_res {
+                                    board_misses = 0;
+                                    let cursor = driver.cursor();
+                                    let _ = input_tx.send(Input::Observation {
+                                        obs: Box::new(obs),
+                                        screen_map,
+                                        cursor,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1176,19 +1240,8 @@ fn spawn_vision_thread(
 
                 let mut obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
                 if let Ok(ref obs) = obs_res {
-                    if let Some(fp) = obs.skin_fingerprint {
-                        let bank_matches = recognizer
-                            .templates()
-                            .and_then(|b| b.skin_profile.as_ref())
-                            .is_some_and(|p| p.fingerprint == fp);
-                        if !bank_matches {
-                            if let Some(cached) =
-                                load_cached_templates_for_skin(&app, &cache_key, Some(fp))
-                            {
-                                recognizer.set_cached_templates(cached);
-                                obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
-                            }
-                        }
+                    if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {
+                        obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
                     }
                 }
                 if let Some(bank) = recognizer.take_templates_if_dirty() {
@@ -1288,6 +1341,7 @@ struct ActorArgs {
     abort_act_flag: Arc<AtomicBool>,
     act_gen: Arc<AtomicU64>,
     target_fps: Arc<AtomicU8>,
+    input_tx: Sender<Input>,
     input_rx: crossbeam_channel::Receiver<Input>,
     engine_tx: Sender<EngineWorkerMsg>,
     book_tx: Sender<BookWorkerMsg>,
@@ -1320,6 +1374,9 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
             let mut pending_control: VecDeque<Input> = VecDeque::new();
             let mut latest_obs: Option<Input> = None;
             let mut prev_emitted_state = SessionState::Idle;
+            let ocr_in_flight = Arc::new(AtomicBool::new(false));
+            let mut ocr_suspected_since_ms: Option<u64> = None;
+            let mut last_ocr_spawn_ms = 0u64;
 
             loop {
                 // Drain queued messages, coalescing stale Observations so Book/Engine/Actuator
@@ -1405,6 +1462,71 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 last_rec_name = snap.recognizer.clone();
                             }
                         }
+                    }
+
+                    // Event-driven board-interior OCR for resign/draw/settlement popups.
+                    // Never runs on healthy clear frames or when history < 2.
+                    if sess.state == SessionState::Tracking
+                        && sess.tracker.synced
+                        && sess.tracker.history_len() >= 2
+                    {
+                        let vis_suspected =
+                            !matches!(obs.visibility, xq_link_vision::BoardVisibility::Clear)
+                                || obs.quality.is_exposed_bad
+                                || obs.mean_confidence < 0.60
+                                || obs.low_conf_cells(0.60) >= 6
+                                || obs.drifted_cells >= 8;
+                        if !vis_suspected {
+                            ocr_suspected_since_ms = None;
+                        } else {
+                            let since = *ocr_suspected_since_ms.get_or_insert(now);
+                            let immediate_effect = obs.drifted_cells >= 8
+                                || matches!(
+                                    obs.visibility,
+                                    xq_link_vision::BoardVisibility::TransientEffect
+                                );
+                            let trigger_due =
+                                immediate_effect || now.saturating_sub(since) >= 1_000;
+                            if trigger_due
+                                && now.saturating_sub(last_ocr_spawn_ms) >= 2_000
+                                && !ocr_in_flight.swap(true, Ordering::AcqRel)
+                            {
+                                let snap_opt = args.last_snapshot.lock().ok().and_then(|sg| {
+                                    sg.as_ref()
+                                        .filter(|s| {
+                                            s.capture_health
+                                                != xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+                                        })
+                                        .map(|s| (s.frame.clone(), s.geometry.clone()))
+                                });
+                                if let Some((ocr_frame, ocr_geom)) = snap_opt {
+                                    last_ocr_spawn_ms = now;
+                                    let our_side = Some(sess.tracker.our_side);
+                                    let ocr_tx = args.input_tx.clone();
+                                    let flight = ocr_in_flight.clone();
+                                    let stop = args.stop_flag.clone();
+                                    let _ = thread::Builder::new()
+                                        .name("xq-link-ocr".to_string())
+                                        .spawn(move || {
+                                            if !stop.load(Ordering::Relaxed) {
+                                                if let Some(ev) = ocr::scan_board_overlay(
+                                                    &ocr_frame,
+                                                    ocr_geom.as_ref(),
+                                                    our_side,
+                                                ) {
+                                                    let _ = ocr_tx
+                                                        .send(Input::ExternalGameEvent(ev));
+                                                }
+                                            }
+                                            flight.store(false, Ordering::Release);
+                                        });
+                                } else {
+                                    ocr_in_flight.store(false, Ordering::Release);
+                                }
+                            }
+                        }
+                    } else {
+                        ocr_suspected_since_ms = None;
                     }
                 }
 
@@ -1555,6 +1677,11 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                     diag_save_in_flight.fetch_sub(1, Ordering::AcqRel);
                                 }
                             }
+                        }
+                        Effect::AutoReidentify { reset_templates } => {
+                            let _ = args
+                                .vision_tx
+                                .send(VisionControlMsg::AutoReidentify { reset_templates });
                         }
                     }
                 }
@@ -1899,29 +2026,179 @@ pub(crate) fn load_active_detector_report(
     }
 }
 
+fn normalize_window_title_for_cache_key(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for suffix in [
+        " - Google Chrome",
+        " — Mozilla Firefox",
+        " - Mozilla Firefox",
+        " - Microsoft Edge",
+        " - Safari",
+        " - Arc",
+        " - Brave",
+        " - Chromium",
+        " - Opera",
+        " - Vivaldi",
+        " - QQ浏览器",
+        " - 360安全浏览器",
+        " - 360极速浏览器",
+    ] {
+        if let Some(idx) = s.len().checked_sub(suffix.len()) {
+            if idx > 0 && s.is_char_boundary(idx) && s[idx..].eq_ignore_ascii_case(suffix) {
+                s.truncate(idx);
+                s = s.trim().to_string();
+            }
+        }
+    }
+    // Strip volatile room/table digits & whitespace so different rooms share the platform bucket.
+    let stripped: String = s
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && !c.is_whitespace() && *c != '#')
+        .collect();
+    if stripped.is_empty() {
+        return String::new();
+    }
+    let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in stripped.as_bytes() {
+        fnv ^= u64::from(*b);
+        fnv = fnv.wrapping_mul(0x100_0000_01b3);
+    }
+    let ascii_hint: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(20)
+        .collect();
+    if ascii_hint.is_empty() {
+        format!("t_{:010x}", fnv & 0x00ff_ffff_ffff)
+    } else {
+        format!("{ascii_hint}_{:08x}", (fnv & 0xffff_ffff) as u32)
+    }
+}
+
+fn is_shared_host_app(host: &str) -> bool {
+    let lower = host
+        .trim()
+        .trim_end_matches(".exe")
+        .trim_end_matches(".app")
+        .to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "chrome"
+            | "google chrome"
+            | "google_chrome"
+            | "msedge"
+            | "edge"
+            | "microsoft edge"
+            | "safari"
+            | "firefox"
+            | "arc"
+            | "brave"
+            | "brave browser"
+            | "chromium"
+            | "opera"
+            | "vivaldi"
+            | "electron"
+            | "wechat"
+            | "weixin"
+            | "qq"
+            | "nw"
+            | "nwjs"
+            | "webview2"
+            | "msedgewebview2"
+    )
+}
+
+pub(crate) fn build_source_cache_key(
+    exe_name: &str,
+    app_name: &str,
+    title: &str,
+    fallback_title: &str,
+) -> String {
+    let host = if !exe_name.trim().is_empty() {
+        exe_name.trim()
+    } else if !app_name.trim().is_empty() {
+        app_name.trim()
+    } else {
+        ""
+    };
+    let effective_title = if !title.trim().is_empty() {
+        title.trim()
+    } else {
+        fallback_title.trim()
+    };
+    if host.is_empty() {
+        if effective_title.is_empty() {
+            return "default".to_string();
+        }
+        return normalize_window_title_for_cache_key(effective_title);
+    }
+    let host_slug = sanitize_id(host.trim_end_matches(".exe").trim_end_matches(".app"));
+    if is_shared_host_app(host) {
+        let title_key = normalize_window_title_for_cache_key(effective_title);
+        if !title_key.is_empty() {
+            return format!("{host_slug}__{title_key}");
+        }
+    }
+    host_slug
+}
+
 pub(crate) fn resolve_source_cache_key(spec: &SourceSpec, fallback_title: &str) -> String {
-    let raw = match spec {
+    match spec {
         SourceSpec::Window(id) => xq_link_capture::default_enumerator()
             .list_windows()
             .ok()
             .and_then(|wins| wins.into_iter().find(|w| w.id == *id))
-            .map(|w| {
-                if !w.exe_name.trim().is_empty() {
-                    w.exe_name
-                } else if !w.app_name.trim().is_empty() {
-                    w.app_name
-                } else {
-                    w.title
-                }
-            })
-            .unwrap_or_else(|| fallback_title.to_string()),
-        _ => fallback_title.to_string(),
-    };
-    if raw.trim().is_empty() {
-        "default".to_string()
-    } else {
-        sanitize_id(&raw)
+            .map(|w| build_source_cache_key(&w.exe_name, &w.app_name, &w.title, fallback_title))
+            .unwrap_or_else(|| build_source_cache_key("", "", "", fallback_title)),
+        _ => build_source_cache_key("", "", "", fallback_title),
     }
+}
+
+pub(crate) fn clear_cached_templates(app: &AppHandle, cache_key: &str) {
+    if let Ok(root) = LinkState::template_cache_dir(app) {
+        let app_dir = root.join(sanitize_id(cache_key));
+        if app_dir.exists() {
+            let _ = fs::remove_dir_all(app_dir);
+        }
+    }
+}
+
+fn bank_matches_live_skin(
+    bank: &TemplateBank,
+    live_skin: Option<&SkinProfile>,
+    skin_fp: Option<u64>,
+) -> bool {
+    match (bank.skin_profile.as_ref(), live_skin) {
+        (Some(bank_skin), Some(live)) => bank_skin.is_compatible_with(live),
+        (Some(bank_skin), None) => skin_fp.is_some_and(|fp| bank_skin.fingerprint == fp),
+        (None, _) => false,
+    }
+}
+
+pub(crate) fn try_load_compatible_skin_cache(
+    app: &AppHandle,
+    cache_key: &str,
+    recognizer: &mut HybridRecognizer,
+    obs: &xq_link_vision::Observation,
+) -> bool {
+    let live_skin = recognizer.last_skin_profile().cloned();
+    let cur_ok = recognizer.templates().is_some_and(|b| {
+        b.is_complete() && bank_matches_live_skin(b, live_skin.as_ref(), obs.skin_fingerprint)
+    });
+    if cur_ok {
+        return false;
+    }
+    let Some(cached) =
+        load_cached_templates_for_skin(app, cache_key, obs.skin_fingerprint, live_skin.as_ref())
+    else {
+        return false;
+    };
+    if recognizer.templates().is_none() || cached.is_complete() {
+        recognizer.set_cached_templates(cached);
+        return true;
+    }
+    false
 }
 
 fn prune_old_skin_caches(app_dir: &Path, keep: usize) {
@@ -1953,27 +2230,35 @@ pub(crate) fn load_cached_templates_for_skin(
     app: &AppHandle,
     cache_key: &str,
     skin_fp: Option<u64>,
+    live_skin: Option<&SkinProfile>,
 ) -> Option<TemplateBank> {
+    if skin_fp.is_none() && live_skin.is_none() {
+        return None;
+    }
     let app_dir = LinkState::template_cache_dir(app)
         .ok()?
         .join(sanitize_id(cache_key));
 
-    // 1) Exact skin fingerprint subdirectory match first
+    // 1) Exact skin fingerprint subdirectory match first (with compatibility check)
     if let Some(fp) = skin_fp {
         let fp_dir = app_dir.join(format!("{fp:016x}"));
         let tpl_path = fp_dir.join("templates.json");
         if tpl_path.is_file() {
-            if let Ok(bank) = TemplateBank::load_dir(&fp_dir) {
-                if bank.is_fresh_cache() {
-                    return Some(bank);
+            match TemplateBank::load_dir(&fp_dir) {
+                Ok(bank) if bank.is_fresh_cache() => {
+                    if bank_matches_live_skin(&bank, live_skin, Some(fp)) {
+                        return Some(bank);
+                    }
+                }
+                _ => {
+                    let _ = fs::remove_file(&tpl_path);
                 }
             }
-            let _ = fs::remove_file(&tpl_path);
         }
     }
 
-    // 2) Fallback: newest valid skin cache under `<app_key>/*/` (when skin_fp unknown yet)
-    if skin_fp.is_none() {
+    // 2) Fallback: scan `<app_key>/*/` ONLY if we have a live SkinProfile and verify Lab compatibility
+    if let Some(live) = live_skin {
         if let Ok(entries) = fs::read_dir(&app_dir) {
             let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
             for entry in entries.flatten() {
@@ -1990,7 +2275,9 @@ pub(crate) fn load_cached_templates_for_skin(
             for (_, dir) in candidates {
                 match TemplateBank::load_dir(&dir) {
                     Ok(bank) if bank.is_fresh_cache() => {
-                        return Some(bank);
+                        if bank_matches_live_skin(&bank, Some(live), skin_fp) {
+                            return Some(bank);
+                        }
                     }
                     _ => {
                         let _ = fs::remove_file(dir.join("templates.json"));
@@ -2000,17 +2287,12 @@ pub(crate) fn load_cached_templates_for_skin(
         }
     }
 
-    // 3) Legacy flat `<app_key>/templates.json` backwards-compat (only if skin_fp matches or unknown)
+    // 3) Legacy flat `<app_key>/templates.json` backwards-compat (only if skin compatible)
     let legacy_tpl = app_dir.join("templates.json");
     if legacy_tpl.is_file() {
         match TemplateBank::load_dir(&app_dir) {
             Ok(bank) if bank.is_fresh_cache() => {
-                if skin_fp.is_none()
-                    || bank
-                        .skin_profile
-                        .as_ref()
-                        .map_or(true, |p| Some(p.fingerprint) == skin_fp)
-                {
+                if bank_matches_live_skin(&bank, live_skin, skin_fp) {
                     return Some(bank);
                 }
             }
@@ -2020,10 +2302,6 @@ pub(crate) fn load_cached_templates_for_skin(
         }
     }
     None
-}
-
-pub(crate) fn load_cached_templates(app: &AppHandle, cache_key: &str) -> Option<TemplateBank> {
-    load_cached_templates_for_skin(app, cache_key, None)
 }
 
 pub(crate) fn save_cached_templates(app: &AppHandle, cache_key: &str, bank: &TemplateBank) {
@@ -2395,5 +2673,40 @@ mod tests {
             picked.len() >= 4,
             "expected >= 4 distinct ply-0 moves from xiangqix_book_v7 across 64 seeds, got {picked:?}"
         );
+    }
+
+    #[test]
+    fn source_cache_key_isolates_shared_browser_and_electron_platforms() {
+        let tt_chrome = super::build_source_cache_key(
+            "Google Chrome",
+            "Google Chrome",
+            "天天象棋 - 第128桌 - Google Chrome",
+            "",
+        );
+        let tt_chrome_other_room = super::build_source_cache_key(
+            "Google Chrome",
+            "Google Chrome",
+            "天天象棋 - 第456桌 - Google Chrome",
+            "",
+        );
+        let yike_chrome = super::build_source_cache_key(
+            "Google Chrome",
+            "Google Chrome",
+            "弈客象棋 - 对弈大厅 - Google Chrome",
+            "",
+        );
+        let tt_electron = super::build_source_cache_key("electron.exe", "Electron", "天天象棋", "");
+        let jj_electron =
+            super::build_source_cache_key("electron.exe", "Electron", "JJ象棋客户端", "");
+        let dedicated =
+            super::build_source_cache_key("xiangqi_wizard.exe", "象棋巫师", "对局 12", "");
+        let dedicated_other_room =
+            super::build_source_cache_key("xiangqi_wizard.exe", "象棋巫师", "对局 99", "");
+
+        assert_eq!(tt_chrome, tt_chrome_other_room);
+        assert_ne!(tt_chrome, yike_chrome);
+        assert_ne!(tt_electron, jj_electron);
+        assert_eq!(dedicated, dedicated_other_room);
+        assert_eq!(dedicated, "xiangqi_wizard");
     }
 }

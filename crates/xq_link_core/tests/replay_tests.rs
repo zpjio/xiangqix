@@ -3,8 +3,8 @@ use xq_link_core::config::{
 };
 use xq_link_core::decode::{best_fit_one_ply, decode_observation, DecodeConfig, DecodeOutcome};
 use xq_link_core::event::{
-    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
-    PauseReason, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, ExternalGameEvent,
+    Input, LinkEvent, PauseReason, SessionState, SourceKind, TurnPhase,
 };
 use xq_link_core::session::Session;
 use xq_link_core::time::{ComplexityInputs, TimeControl, TimeManager};
@@ -6752,5 +6752,526 @@ fn occlusion_warning_requires_three_consecutive_frames_and_emits_clear_reason() 
             Effect::Emit(LinkEvent::StateChanged { reason: Some(r), .. }) if r.contains("外部弹窗已关闭")
         )),
         "clearing after warning must emit resume reason: {resumed:?}"
+    );
+}
+
+#[test]
+fn syncing_emits_single_auto_reidentify_before_nudging_calibrate() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 601);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+
+    // Clear board with 7 squares cleared (83 < 84) so startpos tolerance & argmax do not sync.
+    let unsyncable = obs_from_pos(
+        &Position::start(),
+        Orientation::RedBottom,
+        200,
+        &[
+            (4, 0, CellClass::Empty),
+            (4, 9, CellClass::Empty),
+            (0, 3, CellClass::Empty),
+            (2, 3, CellClass::Empty),
+            (4, 3, CellClass::Empty),
+            (6, 3, CellClass::Empty),
+            (8, 3, CellClass::Empty),
+        ],
+        false,
+    );
+    let mut auto_count = 0usize;
+    let mut nudge_msg: Option<String> = None;
+    for i in 1..=10u64 {
+        let mut o = unsyncable.clone();
+        o.frame_ts_ms = 100 + i * 200;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            100 + i * 200,
+        );
+        let fired = out
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::AutoReidentify {
+                        reset_templates: false
+                    }
+                )
+            })
+            .count();
+        if i < 5 {
+            assert_eq!(fired, 0, "must not auto-reidentify before frame 5");
+        }
+        auto_count += fired;
+        for e in out {
+            if let Effect::Emit(LinkEvent::ResyncSuggested { message, .. }) = e {
+                nudge_msg = Some(message);
+            }
+        }
+    }
+    assert_eq!(
+        auto_count, 1,
+        "Syncing must attempt AutoReidentify exactly once"
+    );
+    let msg = nudge_msg.expect("frame 10 must emit ResyncSuggested");
+    assert!(
+        msg.contains("已自动尝试重新识别"),
+        "nudge message should inform user auto-reidentify was tried: {msg}"
+    );
+}
+
+#[test]
+fn auto_reidentify_suppressed_during_acting_verifying_occlusion_and_animation() {
+    let cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    let mut sess = Session::new(cfg, 602);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+
+    let anim = obs_from_pos(
+        &Position::start(),
+        Orientation::RedBottom,
+        200,
+        &[(4, 0, CellClass::Empty)],
+        true,
+    );
+    for i in 1..=7u64 {
+        let mut o = anim.clone();
+        o.frame_ts_ms = 100 + i * 200;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            100 + i * 200,
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+            "must suppress AutoReidentify during animation"
+        );
+    }
+
+    let occ = obs_occluded(&Position::start(), Orientation::RedBottom, 2_000, 14);
+    for i in 1..=7u64 {
+        let mut o = occ.clone();
+        o.frame_ts_ms = 2_000 + i * 200;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            2_000 + i * 200,
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+            "must suppress AutoReidentify during Occluded frames"
+        );
+    }
+
+    // In AutoPlay Acting/Verifying, AutoReidentify must stay strictly suppressed.
+    let mut auto_sess = setup_autoplay_session(false);
+    let start = Position::start();
+    auto_sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    auto_sess.handle(
+        Input::Book {
+            epoch: auto_sess.epoch,
+            res: BookResult {
+                hit_uci: Some("h2e2".to_string()),
+                source: Some(DecisionSource::LocalBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        200,
+    );
+    auto_sess.handle(
+        Input::Actuator {
+            epoch: auto_sess.epoch,
+            ev: ActuatorEvent::Completed,
+        },
+        300,
+    );
+    let unreach = obs_from_pos(
+        &start,
+        Orientation::RedBottom,
+        400,
+        &[
+            (0, 4, CellClass::RedPawn),
+            (2, 4, CellClass::RedPawn),
+            (4, 4, CellClass::RedPawn),
+        ],
+        false,
+    );
+    for ts in [400u64, 4_000] {
+        let mut o = unreach.clone();
+        o.frame_ts_ms = ts;
+        let out = auto_sess.handle(
+            Input::Observation {
+                obs: Box::new(o),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+            "must never AutoReidentify while Acting/Verifying: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn tracking_sustained_unreachable_triggers_single_auto_reidentify_with_cooldown() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 603);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(77),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    let start = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &start,
+                Orientation::RedBottom,
+                100,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // 3 illegal pawn spawns -> Clear board (< 10 changed cells, so Unreachable rather than ForeignBoard)
+    let unreach = obs_from_pos(
+        &start,
+        Orientation::RedBottom,
+        200,
+        &[
+            (0, 4, CellClass::RedPawn),
+            (2, 4, CellClass::RedPawn),
+            (4, 4, CellClass::RedPawn),
+        ],
+        false,
+    );
+    let early = sess.handle(
+        Input::Observation {
+            obs: Box::new(unreach.clone()),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    assert!(!early
+        .iter()
+        .any(|e| matches!(e, Effect::AutoReidentify { .. })));
+
+    let mut o_trig = unreach.clone();
+    o_trig.frame_ts_ms = 3_800;
+    let trig = sess.handle(
+        Input::Observation {
+            obs: Box::new(o_trig),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        3_800,
+    );
+    assert_eq!(
+        trig.iter()
+            .filter(|e| matches!(
+                e,
+                Effect::AutoReidentify {
+                    reset_templates: false
+                }
+            ))
+            .count(),
+        1,
+        "sustained >= 3.5s Clear unreachable board must trigger 1 AutoReidentify: {trig:?}"
+    );
+
+    let mut o_cool = unreach;
+    o_cool.frame_ts_ms = 5_000;
+    let cool = sess.handle(
+        Input::Observation {
+            obs: Box::new(o_cool),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        5_000,
+    );
+    assert!(
+        !cool
+            .iter()
+            .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+        "18s cooldown must prevent repeated AutoReidentify triggers: {cool:?}"
+    );
+}
+
+#[test]
+fn external_terminal_event_ends_tracking_game_and_persists_record() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 77);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(7),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+
+    let mut pos = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 100, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    for (ts, uci) in [(200u64, "h2e2"), (400u64, "h9g7")] {
+        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+        sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.history_len(), 2);
+
+    let effs = sess.handle(
+        Input::ExternalGameEvent(ExternalGameEvent::Terminal {
+            result: "1-0".to_string(),
+            reason: "黑方认输".to_string(),
+        }),
+        2_000,
+    );
+    assert_eq!(sess.state, SessionState::GameOver);
+    assert!(effs.iter().any(|e| matches!(
+        e,
+        Effect::PersistGame(g) if g.result == "1-0" && g.moves_uci == vec!["h2e2", "h9g7"]
+    )));
+    assert!(effs.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::GameOver { result, reason }) if result == "1-0" && reason == "黑方认输"
+    )));
+}
+
+#[test]
+fn external_draw_offer_warns_without_ending_and_debounces() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 88);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(8),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    let mut pos = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 100, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    for (ts, uci) in [(200u64, "h2e2"), (400u64, "h9g7")] {
+        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+        sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+
+    let first = sess.handle(
+        Input::ExternalGameEvent(ExternalGameEvent::DrawOffer {
+            message: "对方请求和棋".to_string(),
+        }),
+        2_000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(first.iter().any(|e| matches!(
+        e,
+        Effect::Emit(LinkEvent::Warning { message }) if message == "对方请求和棋"
+    )));
+    assert!(!first
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::GameOver { .. }))));
+
+    let repeated = sess.handle(
+        Input::ExternalGameEvent(ExternalGameEvent::DrawOffer {
+            message: "对方请求和棋".to_string(),
+        }),
+        4_000,
+    );
+    assert!(!repeated
+        .iter()
+        .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))));
+}
+
+#[test]
+fn detects_ply1_new_game_after_midgame_rematch() {
+    let mut cfg = LinkConfig::default();
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 99);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(9),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    let mut pos = Position::start();
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 100, &[], false)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    // Advance 4 plies into a different game so we're cleanly out of startpos.
+    for (ts, uci) in [
+        (200u64, "h2e2"),
+        (300u64, "h9g7"),
+        (400u64, "b0c2"),
+        (500u64, "i9h9"),
+    ] {
+        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
+        sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+    }
+    assert_eq!(sess.tracker.history_len(), 4);
+
+    // Rematch already played Red's ply-1 opening move b2e2 while flipped to BlackBottom.
+    let mut rematch_ply1 = Position::start();
+    rematch_ply1.apply(Move::from_uci("b2e2").unwrap()).unwrap();
+    let f1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &rematch_ply1,
+                Orientation::BlackBottom,
+                2_000,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2_000,
+    );
+    assert!(
+        f1.is_empty()
+            || !f1.iter().any(|e| matches!(
+                e,
+                Effect::Emit(LinkEvent::PositionConfirmed {
+                    is_new_game: true,
+                    ..
+                })
+            ))
+    );
+
+    let f2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos(
+                &rematch_ply1,
+                Orientation::BlackBottom,
+                2_500,
+                &[],
+                false,
+            )),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2_500,
+    );
+    let confirms: Vec<_> = f2
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                is_new_game,
+                uci,
+                ply,
+                ..
+            }) => Some((*is_new_game, uci.clone(), *ply)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        confirms,
+        vec![(true, None, 0), (false, Some("b2e2".to_string()), 1)],
+        "expected reset + ply-1 confirm on rematch: {confirms:?}"
     );
 }

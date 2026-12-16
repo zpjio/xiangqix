@@ -6668,6 +6668,7 @@ name = "xiangqix-desktop"
 version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "crossbeam-channel",
  "ed25519-dalek",
  "image",

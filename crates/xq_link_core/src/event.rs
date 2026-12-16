@@ -206,6 +206,12 @@ pub enum ActuatorEvent {
     Aborted,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalGameEvent {
+    DrawOffer { message: String },
+    Terminal { result: String, reason: String },
+}
+
 #[derive(Clone, Debug)]
 pub enum Input {
     Command(Command),
@@ -228,6 +234,7 @@ pub enum Input {
         epoch: u64,
         ev: ActuatorEvent,
     },
+    ExternalGameEvent(ExternalGameEvent),
     Tick,
 }
 
@@ -274,6 +281,9 @@ pub enum Effect {
     PersistGame(GameRecordDraft),
     SaveDiagFrame {
         reason: String,
+    },
+    AutoReidentify {
+        reset_templates: bool,
     },
 }
 

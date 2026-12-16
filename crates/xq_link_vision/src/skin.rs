@@ -22,6 +22,19 @@ pub struct SkinProfile {
     pub black_ink_lab: [f32; 3],
 }
 
+impl SkinProfile {
+    /// Returns true if another skin profile matches this one by fingerprint or
+    /// closely matching board surface and piece ink colors in CIE Lab space.
+    pub fn is_compatible_with(&self, other: &Self) -> bool {
+        if self.fingerprint == other.fingerprint {
+            return true;
+        }
+        lab_dist(self.board_lab, other.board_lab) <= 18.0
+            && lab_dist(self.red_ink_lab, other.red_ink_lab) <= 22.0
+            && lab_dist(self.black_ink_lab, other.black_ink_lab) <= 22.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CellSkinFeatures {
     pub occupied_prob: f32,
@@ -558,4 +571,52 @@ fn dist6(a: [f32; 6], b: [f32; 6]) -> f32 {
         s += d * d;
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_profile(
+        fp: u64,
+        board_lab: [f32; 3],
+        red_ink: [f32; 3],
+        black_ink: [f32; 3],
+    ) -> SkinProfile {
+        SkinProfile {
+            fingerprint: fp,
+            board_lab,
+            red_face_lab: [82.0, 2.0, 12.0],
+            black_face_lab: [80.0, 1.0, 10.0],
+            red_ink_lab: red_ink,
+            black_ink_lab: black_ink,
+        }
+    }
+
+    #[test]
+    fn skin_compatibility_matches_fingerprint_or_close_lab_and_rejects_different_platform() {
+        let a = sample_profile(100, [75.0, 8.0, 25.0], [45.0, 50.0, 30.0], [18.0, 0.0, 0.0]);
+        let same_fp = sample_profile(100, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [90.0, 0.0, 0.0]);
+        assert!(a.is_compatible_with(&same_fp));
+
+        let slight_lighting =
+            sample_profile(101, [79.0, 9.0, 27.0], [47.0, 48.0, 29.0], [20.0, 1.0, 1.0]);
+        assert!(a.is_compatible_with(&slight_lighting));
+
+        let dark_wood = sample_profile(
+            102,
+            [40.0, 12.0, 35.0],
+            [45.0, 50.0, 30.0],
+            [18.0, 0.0, 0.0],
+        );
+        assert!(!a.is_compatible_with(&dark_wood));
+
+        let green_red_mismatch = sample_profile(
+            103,
+            [75.0, 8.0, 25.0],
+            [45.0, -30.0, 10.0],
+            [18.0, 0.0, 0.0],
+        );
+        assert!(!a.is_compatible_with(&green_red_mismatch));
+    }
 }

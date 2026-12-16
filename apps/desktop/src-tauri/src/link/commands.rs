@@ -20,9 +20,9 @@ use xq_link_core::event::{Command, LinkEvent, PauseReason, RecognitionDiagnosisD
 use xq_link_input::open_input_permission_settings;
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::{
-    infer_orientation_from_chroma, recognize_static_image, BoardGeometry, BoardLocator,
-    HybridRecognizer, Orientation, RecognitionStage, RgbaFrame, StaticRecognitionResult,
-    TemplateBank,
+    analyze_board_skin, infer_orientation_from_chroma, recognize_static_image, BoardGeometry,
+    BoardLocator, HybridRecognizer, Orientation, RecognitionStage, RgbaFrame,
+    StaticRecognitionResult, TemplateBank,
 };
 use xq_rules::{Color, Piece, Position, Square};
 use zip::write::SimpleFileOptions;
@@ -33,10 +33,9 @@ use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
-    count_pieces_in_fen, load_active_detector_report, load_cached_templates,
-    load_cached_templates_for_skin, load_profile, load_profile_templates, now_ms,
-    resolve_source_cache_key, sanitize_id, save_cached_templates, LinkState, LinkStatusSnapshot,
-    VisionControlMsg,
+    count_pieces_in_fen, load_active_detector_report, load_cached_templates_for_skin, load_profile,
+    load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id, save_cached_templates,
+    try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -450,16 +449,8 @@ pub async fn link_preview_target(
             .as_deref()
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
-        let cached_templates = if profile_templates.is_none() {
-            load_cached_templates(&app, &cache_key)
-        } else {
-            None
-        };
 
         let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
-        if let Some(cached) = cached_templates {
-            recognizer.set_cached_templates(cached);
-        }
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -477,18 +468,8 @@ pub async fn link_preview_target(
             recognizer.process_frame(&cf.frame, cf.ts_ms)
         };
         if let Ok(ref obs) = obs_res {
-            if let Some(fp) = obs.skin_fingerprint {
-                let bank_matches = recognizer
-                    .templates()
-                    .and_then(|b| b.skin_profile.as_ref())
-                    .is_some_and(|p| p.fingerprint == fp);
-                if !bank_matches {
-                    if let Some(cached) = load_cached_templates_for_skin(&app, &cache_key, Some(fp))
-                    {
-                        recognizer.set_cached_templates(cached);
-                        obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
-                    }
-                }
+            if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {
+                obs_res = recognizer.process_frame(&cf.frame, cf.ts_ms);
             }
         }
         if let Some(bank) = recognizer.take_templates_if_dirty() {
@@ -694,7 +675,19 @@ pub async fn link_correct_preview_squares(
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
         let cached_templates = if profile_templates.is_none() {
-            load_cached_templates(&app, &cache_key)
+            args.geometry_override
+                .as_ref()
+                .cloned()
+                .or_else(|| BoardLocator::locate(&cf.frame).map(|l| l.geometry))
+                .and_then(|geom| {
+                    let skin = analyze_board_skin(&cf.frame, &geom);
+                    load_cached_templates_for_skin(
+                        &app,
+                        &cache_key,
+                        Some(skin.profile.fingerprint),
+                        Some(&skin.profile),
+                    )
+                })
         } else {
             None
         };

@@ -35,9 +35,10 @@ import type {
   WorkspaceMode,
 } from '../types/xiangqi';
 import {
-  appendOrPromoteMainlineMove,
+  MOVE_TREE_ROOT_ID,
+  appendOrPromoteMainlineMoveAt,
   buildMoveTreeFromLinearMoves,
-  getActiveBranchTimeline,
+  getBoardStateAtNode,
   getMainlineMoves,
   getMainlineNodes,
 } from '../utils/moveTree';
@@ -323,69 +324,58 @@ function applyUciLocally(
   return { nextPieces, nextTurn, record };
 }
 
-function mainlineTipBoard(
-  tree: MoveTreeState,
-  sessionStartPieces: Piece[],
-  sessionStartTurn: Camp,
-): { pieces: Piece[]; turn: Camp } {
-  const mainNodes = getMainlineNodes(tree);
-  const tip = mainNodes.length > 0 ? mainNodes[mainNodes.length - 1] : null;
-  if (!tip?.move) {
-    return {
-      pieces: sessionStartPieces.map((pc) => ({ ...pc })),
-      turn: sessionStartTurn,
-    };
-  }
-  return {
-    pieces: tip.move.piecesSnapshot.map((pc) => ({ ...pc })),
-    turn: tip.move.piece.camp === 'red' ? 'black' : 'red',
-  };
-}
-
 export function applyLinkMoveToStudyTree(
   tree: MoveTreeState,
   sessionStartPieces: Piece[],
   sessionStartTurn: Camp,
   ev: PendingLinkMove,
+  liveTipNodeId?: string,
 ):
   | {
       kind: 'reset';
       nextTree: MoveTreeState;
+      nextLiveTipNodeId: string;
       nextPieces: Piece[];
       nextTurn: Camp;
     }
   | {
       kind: 'trimmed' | 'applied';
       nextTree: MoveTreeState;
+      nextLiveTipNodeId: string;
       nextPieces: Piece[];
       nextTurn: Camp;
-      onVariation: boolean;
+      preserveBoard: boolean;
     }
   | null {
   if (ev.truncateToPly !== undefined) {
     const trimmedMoves = getMainlineMoves(tree).slice(0, ev.truncateToPly);
     const baseTree = buildMoveTreeFromLinearMoves(trimmedMoves, undefined, trimmedMoves.length);
-    const tipBoard = mainlineTipBoard(baseTree, sessionStartPieces, sessionStartTurn);
+    const baseNodes = getMainlineNodes(baseTree);
+    const anchorId =
+      baseNodes.length > 0 ? baseNodes[baseNodes.length - 1]!.id : baseTree.rootId;
+    const tipBoard = getBoardStateAtNode(baseTree, anchorId, sessionStartPieces, sessionStartTurn);
     if (!ev.uci) {
       return {
         kind: 'trimmed',
         nextTree: baseTree,
+        nextLiveTipNodeId: anchorId,
         nextPieces: tipBoard.pieces,
         nextTurn: tipBoard.turn,
-        onVariation: false,
+        preserveBoard: false,
       };
     }
     const applied = applyUciLocally(tipBoard.pieces, tipBoard.turn, ev.uci);
     if (!applied) return null;
-    const nextTree = appendOrPromoteMainlineMove(baseTree, applied.record, {
+    const appended = appendOrPromoteMainlineMoveAt(baseTree, anchorId, applied.record, {
       preserveActive: false,
     });
     return {
       kind: 'applied',
-      nextTree,
+      nextTree: appended.tree,
+      nextLiveTipNodeId: appended.nodeId,
       nextPieces: applied.nextPieces,
       nextTurn: applied.nextTurn,
-      onVariation: false,
+      preserveBoard: false,
     };
   }
 
@@ -393,34 +383,41 @@ export function applyLinkMoveToStudyTree(
     if (!ev.fen) return null;
     const parsed = parseFenToPieces(ev.fen);
     if (!parsed) return null;
+    const nextTree = buildMoveTreeFromLinearMoves([], undefined, 0);
     return {
       kind: 'reset',
-      nextTree: buildMoveTreeFromLinearMoves([], undefined, 0),
+      nextTree,
+      nextLiveTipNodeId: nextTree.rootId,
       nextPieces: parsed.pieces,
       nextTurn: parsed.turn,
     };
   }
 
-  const onVariation = getActiveBranchTimeline(tree).isVariationActive;
-  const tipBoard = mainlineTipBoard(tree, sessionStartPieces, sessionStartTurn);
-  // Always append against the mainline tip so exploration doesn't block sync.
-  const applied = applyUciLocally(tipBoard.pieces, tipBoard.turn, ev.uci);
+  const mainNodes = getMainlineNodes(tree);
+  const fallbackAnchorId =
+    mainNodes.length > 0 ? mainNodes[mainNodes.length - 1]!.id : tree.rootId;
+  const anchorId = liveTipNodeId && tree.nodes[liveTipNodeId] ? liveTipNodeId : fallbackAnchorId;
+  const anchorBoard = getBoardStateAtNode(tree, anchorId, sessionStartPieces, sessionStartTurn);
+  const isDetached = tree.activeNodeId !== anchorId;
+  // Always append against the authoritative live anchor so exploration or review never blocks sync.
+  const applied = applyUciLocally(anchorBoard.pieces, anchorBoard.turn, ev.uci);
   if (!applied) return null;
-  const nextTree = appendOrPromoteMainlineMove(tree, applied.record, {
-    preserveActive: onVariation,
+  const appended = appendOrPromoteMainlineMoveAt(tree, anchorId, applied.record, {
+    preserveActive: isDetached,
   });
   return {
     kind: 'applied',
-    nextTree,
+    nextTree: appended.tree,
+    nextLiveTipNodeId: appended.nodeId,
     nextPieces: applied.nextPieces,
     nextTurn: applied.nextTurn,
-    onVariation,
+    preserveBoard: isDetached,
   };
 }
 
 /**
  * Maps a Link backend `game_over` event to an optional frontend `manualTerminalOutcome`
- * (used for draw / perpetual-check verdicts while leaving checkmate/stalemate to `detectTerminal`)
+ * (used for draw / perpetual-check / resign / timeout verdicts while leaving checkmate/stalemate to `detectTerminal`)
  * and normalized study metadata result.
  */
 export function mapLinkGameOverToTerminalOutcome(
@@ -442,18 +439,28 @@ export function mapLinkGameOverToTerminalOutcome(
     };
   }
   if (result === '1-0') {
+    const outcome: GameTerminalState | null = reason.includes('长将')
+      ? { kind: 'perpetual-check', winner: 'red', loser: 'black', reasonText: reason }
+      : reason.includes('认输') || reason.includes('投子')
+        ? { kind: 'resign', winner: 'red', loser: 'black', reasonText: reason }
+        : reason.includes('超时')
+          ? { kind: 'timeout', winner: 'red', loser: 'black', reasonText: reason }
+          : null;
     return {
-      outcome: reason.includes('长将')
-        ? { kind: 'perpetual-check', winner: 'red', loser: 'black', reasonText: reason }
-        : null,
+      outcome,
       resultLabel: '红胜',
     };
   }
   if (result === '0-1') {
+    const outcome: GameTerminalState | null = reason.includes('长将')
+      ? { kind: 'perpetual-check', winner: 'black', loser: 'red', reasonText: reason }
+      : reason.includes('认输') || reason.includes('投子')
+        ? { kind: 'resign', winner: 'black', loser: 'red', reasonText: reason }
+        : reason.includes('超时')
+          ? { kind: 'timeout', winner: 'black', loser: 'red', reasonText: reason }
+          : null;
     return {
-      outcome: reason.includes('长将')
-        ? { kind: 'perpetual-check', winner: 'black', loser: 'red', reasonText: reason }
-        : null,
+      outcome,
       resultLabel: '黑胜',
     };
   }
@@ -514,6 +521,8 @@ export function useLinkController({
   uiModeRef.current = uiState.mode;
   const pendingMovesRef = useRef<PendingLinkMove[]>([]);
   const [drainPaused, setDrainPaused] = useState(false);
+  const [liveTipNodeId, setLiveTipNodeId] = useState<string>(MOVE_TREE_ROOT_ID);
+  const liveTipNodeIdRef = useRef<string>(MOVE_TREE_ROOT_ID);
   const isDrainingRef = useRef(false);
   const boardStateRef = useRef({ pieces, turn });
   boardStateRef.current = { pieces, turn };
@@ -539,19 +548,25 @@ export function useLinkController({
         return false;
       }
       const tree = studyMoveTreeRef.current;
-      const onVariationBefore = getActiveBranchTimeline(tree).isVariationActive;
+      const anchorBefore = liveTipNodeIdRef.current;
+      const detachedBefore =
+        tree.nodes[anchorBefore] !== undefined && tree.activeNodeId !== anchorBefore;
       const result = applyLinkMoveToStudyTree(
         tree,
         sessionStartRef.current.pieces,
         sessionStartRef.current.turn,
         ev,
+        anchorBefore,
       );
       if (!result) {
-        if (onVariationBefore && !ev.isNewGame && ev.uci && ev.truncateToPly === undefined) {
+        if (detachedBefore && !ev.isNewGame && ev.uci && ev.truncateToPly === undefined) {
           setStatusMessage('主谱无法续着外部着法，请点「回主谱」后再同步');
         }
         return false;
       }
+
+      liveTipNodeIdRef.current = result.nextLiveTipNodeId;
+      setLiveTipNodeId(result.nextLiveTipNodeId);
 
       if (result.kind === 'reset') {
         onClearLinkTerminalRef.current?.();
@@ -569,8 +584,8 @@ export function useLinkController({
       }
 
       studyMoveTreeRef.current = result.nextTree;
-      if (result.onVariation) {
-        // Keep the exploration board; only grow the mainline in the tree.
+      if (result.preserveBoard) {
+        // Keep the exploration/review board; only grow the live mainline in the tree.
         applyStudyMoveTree(result.nextTree);
       } else {
         boardStateRef.current = {
@@ -736,6 +751,8 @@ export function useLinkController({
       }
       pendingMovesRef.current = [];
       setDrainPaused(false);
+      liveTipNodeIdRef.current = MOVE_TREE_ROOT_ID;
+      setLiveTipNodeId(MOVE_TREE_ROOT_ID);
       setHintArrow?.(null);
       dispatch({
         type: 'session_started',
@@ -787,6 +804,8 @@ export function useLinkController({
     }
     pendingMovesRef.current = [];
     setDrainPaused(false);
+    liveTipNodeIdRef.current = MOVE_TREE_ROOT_ID;
+    setLiveTipNodeId(MOVE_TREE_ROOT_ID);
     setHintArrow?.(null);
     orientationPrefRef.current = { orientationMode: 'auto', ourSideChoice: 'auto' };
     dispatch({ type: 'session_stopped' });
@@ -865,10 +884,14 @@ export function useLinkController({
     setDrainPaused(false);
   }, []);
 
+  const liveTipPly = studyMoveTree.nodes[liveTipNodeId]?.ply ?? 0;
+
   return {
     uiState,
     config,
     drainPaused,
+    liveTipNodeId,
+    liveTipPly,
     resumeDrain,
     startSession,
     stopSession,

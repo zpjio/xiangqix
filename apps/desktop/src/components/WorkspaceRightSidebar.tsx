@@ -120,6 +120,8 @@ export interface WorkspaceRightSidebarProps {
   activeMovesList: MoveRecord[];
   metadata: GameMetadata;
   linkUiState: LinkUiState;
+  isDetachedFromLive?: boolean;
+  linkLiveTipPly?: number;
   canSaveCurrentGame: boolean;
   isExistingUserSave: boolean;
   activeLibraryGameId: string | null;
@@ -541,6 +543,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               currentPly={props.currentPly}
               metadata={props.metadata}
               linkUiState={props.linkUiState}
+              isDetachedFromLive={props.isDetachedFromLive}
+              linkLiveTipPly={props.linkLiveTipPly}
               onSelectPly={(ply, useVar) => props.onJumpPly(ply, useVar)}
               onSelectNode={props.onSelectTreeNode}
               onPromoteVariationToMain={() =>

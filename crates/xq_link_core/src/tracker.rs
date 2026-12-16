@@ -100,6 +100,12 @@ pub enum TrackerAction {
         our_side: Color,
         prev_game: GameRecordDraft,
     },
+    NewGameWithOpeningMove {
+        step: ConfirmedStep,
+        pos: Position,
+        our_side: Color,
+        prev_game: GameRecordDraft,
+    },
     /// External window jumped to another live position (other match / seek board)
     /// that cannot be reached by legal play from `confirmed`.
     ForeignBoardDetected {
@@ -277,6 +283,15 @@ impl GameTracker {
     pub fn unreachable_resync_pending(&self, now_ms: u64) -> bool {
         self.unreachable_since_ms
             .is_some_and(|since| now_ms.saturating_sub(since) >= UNREACHABLE_RESYNC_MS / 2)
+    }
+
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    pub fn unreachable_elapsed_ms(&self, now_ms: u64) -> Option<u64> {
+        self.unreachable_since_ms
+            .map(|since| now_ms.saturating_sub(since))
     }
 
     pub fn start_verify(
@@ -665,6 +680,17 @@ impl GameTracker {
             return self.note_sustained_new_game(obs, now_ms);
         }
 
+        // Ply-1 rematch ("再来一局" + instant opening move) must also beat weak 1-ply
+        // retreats (e.g. fit 85) when `start + 1 ply` fits >= 89/90 cells cleanly.
+        if let Some(action) = self.maybe_note_ply1_new_game(obs, now_ms) {
+            let cur_one_ply_fit = best_fit_one_ply(&self.confirmed, obs)
+                .map(|(_, _, fit)| fit)
+                .unwrap_or(0);
+            if cur_one_ply_fit <= 87 {
+                return action;
+            }
+        }
+
         let unchanged_argmax = matches_position_argmax(&self.confirmed, obs);
 
         // Primary Observe follow: confirm 1-ply by cell fit before NLL decode,
@@ -774,6 +800,9 @@ impl GameTracker {
                             return self.note_sustained_new_game(obs, now_ms);
                         }
                         if !is_start_board_fen(&pos.to_fen()) {
+                            if let Some(action) = self.maybe_note_ply1_new_game(obs, now_ms) {
+                                return action;
+                            }
                             return self.note_sustained_foreign(obs, now_ms, pos);
                         }
                     }
@@ -824,6 +853,9 @@ impl GameTracker {
                             self.pending = None;
                             if is_start_board_fen(&ax.to_fen()) {
                                 return self.note_sustained_new_game(obs, now_ms);
+                            }
+                            if let Some(action) = self.maybe_note_ply1_new_game(obs, now_ms) {
+                                return action;
                             }
                             return self.note_sustained_foreign(obs, now_ms, ax);
                         }
@@ -912,7 +944,14 @@ impl GameTracker {
                     }
                 }
 
-                // 2) External client reset to a new game (start array) — before ply-0 undo.
+                // 2) New game that already played ply 1 (e.g. opponent insta-moved after rematch):
+                //    Must run before soft `is_likely_start_position` (>= 84), because ply-1 still
+                //    matches 88/90 cells of startpos while requiring fit >= 89 against start+1-ply.
+                if let Some(action) = self.maybe_note_ply1_new_game(obs, now_ms) {
+                    return action;
+                }
+
+                // 3) External client reset to a new game (start array) — before ply-0 undo.
                 // Full rewind to the start array looks like undo-to-ply-0, but after a
                 // finished game the client "新开一局" must auto-switch (and mid-game
                 // vision resync clears history, so undo would not fire anyway).
@@ -925,7 +964,7 @@ impl GameTracker {
                     return self.note_sustained_new_game(obs, now_ms);
                 }
 
-                // 3) Check takeback / undo against history (fallback when already on start)
+                // 4) Check takeback / undo against history (fallback when already on start)
                 if let Some((undo_idx, pos)) = self.match_history_undo(obs) {
                     self.history.truncate(undo_idx);
                     self.confirmed = pos.clone();
@@ -1104,6 +1143,30 @@ impl GameTracker {
         TrackerAction::None
     }
 
+    fn maybe_note_ply1_new_game(
+        &mut self,
+        obs: &Observation,
+        now_ms: u64,
+    ) -> Option<TrackerAction> {
+        if !(self.history.len() >= 3 || self.confirmed.legal_moves().is_empty()) {
+            return None;
+        }
+        if !matches!(obs.visibility, BoardVisibility::Clear) || obs.mean_confidence < 0.80 {
+            return None;
+        }
+        let start = Position::start();
+        let (mv, next_pos, fit) = best_fit_one_ply(&start, obs)?;
+        if fit < 89 || next_pos == self.confirmed {
+            return None;
+        }
+        if board_hamming_distance(&self.confirmed, &next_pos) < 3
+            && !self.confirmed.legal_moves().is_empty()
+        {
+            return None;
+        }
+        Some(self.note_sustained_new_game_ply1(obs, start, mv, next_pos, now_ms))
+    }
+
     fn note_sustained_new_game(&mut self, obs: &Observation, now_ms: u64) -> TrackerAction {
         let start = Position::start();
         let fen = start.to_fen();
@@ -1131,6 +1194,63 @@ impl GameTracker {
             self.last_follow_status = "new_game";
             return TrackerAction::NewGameDetected {
                 pos: start,
+                our_side,
+                prev_game,
+            };
+        }
+        self.last_follow_status = "new_game_pending";
+        TrackerAction::None
+    }
+
+    fn note_sustained_new_game_ply1(
+        &mut self,
+        obs: &Observation,
+        start_pos: Position,
+        mv: Move,
+        next_pos: Position,
+        now_ms: u64,
+    ) -> TrackerAction {
+        let fen = next_pos.to_fen();
+        let same = self.sustained_start.as_ref().is_some_and(|s| s.fen == fen);
+        if !same {
+            self.sustained_start = Some(SustainedCandidate {
+                fen: fen.clone(),
+                first_seen_ms: now_ms,
+                streak: 1,
+            });
+        } else if let Some(s) = &mut self.sustained_start {
+            s.streak += 1;
+        }
+        let ready = self.sustained_start.as_ref().is_some_and(|s| {
+            let elapsed = now_ms.saturating_sub(s.first_seen_ms);
+            (obs.mean_confidence >= 0.85 && s.streak >= 2 && elapsed >= 450)
+                || (s.streak >= 3 && elapsed >= 700)
+        });
+        if ready {
+            let prev_game = self.draft_record("*");
+            let our_side = self.effective_our_side(obs);
+            let step_by_us = start_pos.side_to_move == our_side;
+            let wxf = start_pos.format_wxf(mv).unwrap_or_else(|_| mv.to_uci());
+            self.force_resync(start_pos.clone(), our_side, obs.orientation);
+            self.history.push(TrackedMove {
+                mv,
+                resulting: next_pos.clone(),
+                wxf: wxf.clone(),
+                ts_ms: now_ms,
+                by_us: step_by_us,
+                confidence: obs.mean_confidence,
+            });
+            self.confirmed = next_pos.clone();
+            self.last_follow_status = "new_game_ply1";
+            return TrackerAction::NewGameWithOpeningMove {
+                step: ConfirmedStep {
+                    mv,
+                    wxf,
+                    fen,
+                    by_us: step_by_us,
+                    ply: 1,
+                },
+                pos: next_pos,
                 our_side,
                 prev_game,
             };

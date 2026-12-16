@@ -26,6 +26,7 @@ import type {
 import {
   getActiveBranchTimeline,
   getMainlineNodes,
+  selectNodeInTree,
   selectPlyInTree,
 } from '../utils/moveTree';
 import type { MaterialStats } from '../utils/xiangqiRules';
@@ -241,6 +242,12 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     activeMovesList: a.activeMovesList,
     metadata: a.sess.metadata,
     linkUiState: a.link.uiState,
+    isDetachedFromLive:
+      a.link.uiState.active &&
+      a.link.config.syncBoard &&
+      Boolean(a.sess.studyMoveTree.nodes[a.link.liveTipNodeId]) &&
+      a.sess.studyMoveTree.activeNodeId !== a.link.liveTipNodeId,
+    linkLiveTipPly: a.link.liveTipPly,
     canSaveCurrentGame: a.lib.canSaveCurrentGame,
     isExistingUserSave: a.lib.isExistingUserSave,
     activeLibraryGameId: a.sess.activeLibraryGameId,
@@ -311,9 +318,14 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onDeleteVariationNode: a.gameplay.handleDeleteVariationNode,
     onReturnToMainline: () => {
       if (a.link.uiState.active) {
-        // Link sync: jump to the live mainline tip and resume draining external moves.
-        const tipPly = getMainlineNodes(a.sess.studyMoveTree).length;
-        a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, tipPly, true));
+        // Link sync: jump directly to the live mainline anchor and resume draining external moves.
+        const targetNodeId = a.link.liveTipNodeId;
+        if (a.sess.studyMoveTree.nodes[targetNodeId]) {
+          a.sess.applyStudyMoveTree(selectNodeInTree(a.sess.studyMoveTree, targetNodeId));
+        } else {
+          const tipPly = getMainlineNodes(a.sess.studyMoveTree).length;
+          a.sess.applyStudyMoveTree(selectPlyInTree(a.sess.studyMoveTree, tipPly, true));
+        }
         a.link.resumeDrain();
       } else {
         a.sess.applyStudyMoveTree(

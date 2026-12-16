@@ -16,11 +16,20 @@ import {
   normalizeLinkMode,
 } from './linkBridge';
 import { deriveLinkBannerPresentation } from './components/link/LinkPanel';
-import { buildMoveTreeFromLinearMoves, getMainlineMoves } from './utils/moveTree';
+import {
+  appendOrSelectMoveInTree,
+  buildMoveTreeFromLinearMoves,
+  getMainlineMoves,
+  getMainlineNodes,
+  selectNodeInTree,
+} from './utils/moveTree';
 import {
   INITIAL_FEN,
+  buildBoardGrid,
   computeDrawRuleStatus,
+  formatChineseMoveNotation,
   getPieceAt,
+  isCampInCheck,
   parseFenToPieces,
   resolveAutoPlayRuleOutcome,
 } from './utils/xiangqiRules';
@@ -349,6 +358,88 @@ describe('link modal close and post-login return helpers', () => {
     expect(finalMoves[3]!.to).toEqual({ row: 1, col: 6 });
   });
 
+  it('keeps live sync unbroken when user explores ahead of liveTipNodeId or reviews history', () => {
+    const start = parseFenToPieces(INITIAL_FEN)!;
+    let tree = buildMoveTreeFromLinearMoves([], undefined, 0);
+    let liveTipId = tree.rootId;
+
+    // 1. Live board plays ply 1: h2e2
+    const ply1 = applyLinkMoveToStudyTree(
+      tree,
+      start.pieces,
+      start.turn,
+      { uci: 'h2e2' },
+      liveTipId,
+    )!;
+    expect(ply1.kind).toBe('applied');
+    tree = ply1.nextTree;
+    liveTipId = ply1.nextLiveTipNodeId;
+
+    // 2. User explores 2 hypothetical moves ahead of liveTipNodeId (b9c7, b0c2)
+    let explorePieces = ply1.nextPieces;
+    const playUserMove = (fr: number, fc: number, tr: number, tc: number) => {
+      const mvPiece = getPieceAt(explorePieces, fr, fc)!;
+      const cap = getPieceAt(explorePieces, tr, tc);
+      const nextPieces = explorePieces
+        .filter((p) => !(p.row === tr && p.col === tc))
+        .map((p) => (p.id === mvPiece.id ? { ...p, row: tr, col: tc } : p));
+      const nextTurn = mvPiece.camp === 'red' ? ('black' as const) : ('red' as const);
+      void buildBoardGrid(nextPieces);
+      const added = appendOrSelectMoveInTree(tree, {
+        ply: 0,
+        piece: { ...mvPiece },
+        from: { row: fr, col: fc },
+        to: { row: tr, col: tc },
+        captured: cap ? { ...cap } : undefined,
+        notation: formatChineseMoveNotation(mvPiece, { row: fr, col: fc }, { row: tr, col: tc }, explorePieces),
+        inCheck: isCampInCheck(nextPieces, nextTurn) !== null,
+        piecesSnapshot: nextPieces,
+      });
+      tree = added.tree;
+      explorePieces = nextPieces;
+    };
+    playUserMove(0, 1, 2, 2); // 馬2进3
+    playUserMove(9, 1, 7, 2); // 马八进七
+    const userExploreActiveId = tree.activeNodeId;
+    expect(userExploreActiveId).not.toBe(liveTipId);
+
+    // 3. External board plays a different ply 2 (h9g7): must attach at liveTipId,
+    // promote h9g7 to childrenIds[0], demote user's branch to childrenIds[1],
+    // preserve user's activeNodeId, and NOT fail or block sync!
+    const ply2 = applyLinkMoveToStudyTree(
+      tree,
+      start.pieces,
+      start.turn,
+      { uci: 'h9g7' },
+      liveTipId,
+    );
+    expect(ply2?.kind).toBe('applied');
+    if (!ply2 || ply2.kind !== 'applied') throw new Error('expected applied ply2');
+    expect(ply2.preserveBoard).toBe(true);
+    expect(ply2.nextTree.activeNodeId).toBe(userExploreActiveId);
+    expect(ply2.nextTree.nodes[liveTipId]!.childrenIds).toHaveLength(2);
+    expect(ply2.nextTree.nodes[liveTipId]!.childrenIds[0]).toBe(ply2.nextLiveTipNodeId);
+    expect(getMainlineNodes(ply2.nextTree)).toHaveLength(2);
+    expect(getMainlineMoves(ply2.nextTree)[1]!.from).toEqual({ row: 0, col: 7 }); // h9g7
+
+    // 4. History review: user clicks back to ply 1 (mainline, NOT a variation),
+    // then external board plays ply 3 (b0c2). Must append at liveTipId and preserve activeNodeId!
+    const ply1NodeId = getMainlineNodes(ply2.nextTree)[0]!.id;
+    const reviewingTree = selectNodeInTree(ply2.nextTree, ply1NodeId);
+    const ply3 = applyLinkMoveToStudyTree(
+      reviewingTree,
+      start.pieces,
+      start.turn,
+      { uci: 'b0c2' },
+      ply2.nextLiveTipNodeId,
+    );
+    expect(ply3?.kind).toBe('applied');
+    if (!ply3 || ply3.kind !== 'applied') throw new Error('expected applied ply3');
+    expect(ply3.preserveBoard).toBe(true);
+    expect(ply3.nextTree.activeNodeId).toBe(ply1NodeId);
+    expect(getMainlineNodes(ply3.nextTree)).toHaveLength(3);
+  });
+
   it('formats emergency hotkey labels cleanly for macOS and Windows/Linux', () => {
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
@@ -369,6 +460,24 @@ describe('link modal close and post-login return helpers', () => {
     const mate = mapLinkGameOverToTerminalOutcome('1-0', '无合法着法（绝杀或困毙）');
     expect(mate.resultLabel).toBe('红胜');
     expect(mate.outcome).toBeNull();
+
+    const resignRedWin = mapLinkGameOverToTerminalOutcome('1-0', '黑方认输');
+    expect(resignRedWin.resultLabel).toBe('红胜');
+    expect(resignRedWin.outcome).toEqual({
+      kind: 'resign',
+      winner: 'red',
+      loser: 'black',
+      reasonText: '黑方认输',
+    });
+
+    const timeoutBlackWin = mapLinkGameOverToTerminalOutcome('0-1', '红方超时判负');
+    expect(timeoutBlackWin.resultLabel).toBe('黑胜');
+    expect(timeoutBlackWin.outcome).toEqual({
+      kind: 'timeout',
+      winner: 'black',
+      loser: 'red',
+      reasonText: '红方超时判负',
+    });
 
     const perpWin = mapLinkGameOverToTerminalOutcome('0-1', '红方单方长将违例判负');
     expect(perpWin.resultLabel).toBe('黑胜');

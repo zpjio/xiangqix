@@ -510,6 +510,119 @@ export function selectNodeInTree(tree: MoveTreeState, nodeId: string): MoveTreeS
 }
 
 /**
+ * Returns the board state (pieces and side-to-move) at an arbitrary node in `tree`.
+ */
+export function getBoardStateAtNode(
+  tree: MoveTreeState,
+  nodeId: string,
+  sessionStartPieces: Piece[],
+  sessionStartTurn: Camp,
+): { pieces: Piece[]; turn: Camp } {
+  const node = tree.nodes[nodeId];
+  if (!node?.move) {
+    return {
+      pieces: sessionStartPieces.map((pc) => ({ ...pc })),
+      turn: sessionStartTurn,
+    };
+  }
+  return {
+    pieces: node.move.piecesSnapshot.map((pc) => ({ ...pc })),
+    turn: node.move.piece.camp === 'red' ? 'black' : 'red',
+  };
+}
+
+/**
+ * Append (or promote) `move` directly under `anchorNodeId` as `childrenIds[0]` (the
+ * live mainline continuation), demoting any existing children at `anchorNodeId` to
+ * variations without data loss. When `options.preserveActive` is `true`, keeps
+ * `tree.activeNodeId` intact so user exploration or history review is not interrupted.
+ */
+export function appendOrPromoteMainlineMoveAt(
+  tree: MoveTreeState,
+  anchorNodeId: string,
+  move: MoveRecord,
+  options?: { preserveActive?: boolean },
+): { tree: MoveTreeState; nodeId: string } {
+  const anchor = tree.nodes[anchorNodeId] || tree.nodes[tree.rootId];
+  if (!anchor) {
+    return { tree, nodeId: tree.rootId };
+  }
+  const preserveActive = Boolean(options?.preserveActive);
+
+  for (const childId of anchor.childrenIds) {
+    const child = tree.nodes[childId];
+    if (
+      child?.move &&
+      child.move.from.row === move.from.row &&
+      child.move.from.col === move.from.col &&
+      child.move.to.row === move.to.row &&
+      child.move.to.col === move.to.col
+    ) {
+      const others = anchor.childrenIds.filter((id) => id !== childId);
+      const nextChild: MoveTreeNode = {
+        ...child,
+        ply: anchor.ply + 1,
+        move: {
+          ...child.move,
+          ...move,
+          ply: anchor.ply + 1,
+          annotations: cloneAnnotations(
+            child.annotations ?? child.move.annotations ?? move.annotations,
+          ),
+        },
+      };
+      return {
+        tree: {
+          ...tree,
+          nodes: {
+            ...tree.nodes,
+            [anchor.id]: {
+              ...anchor,
+              childrenIds: [childId, ...others],
+            },
+            [childId]: nextChild,
+          },
+          activeNodeId: preserveActive ? tree.activeNodeId : childId,
+        },
+        nodeId: childId,
+      };
+    }
+  }
+
+  const nextPly = anchor.ply + 1;
+  const newNodeId = generateTreeNodeId(nextPly);
+  const moveWithPly: MoveRecord = {
+    ...move,
+    ply: nextPly,
+    annotations: cloneAnnotations(move.annotations),
+  };
+  const newNode: MoveTreeNode = {
+    id: newNodeId,
+    parentId: anchor.id,
+    ply: nextPly,
+    move: moveWithPly,
+    childrenIds: [],
+    annotations: cloneAnnotations(move.annotations),
+  };
+
+  return {
+    tree: {
+      ...tree,
+      nodes: {
+        ...tree.nodes,
+        [anchor.id]: {
+          ...anchor,
+          childrenIds: [newNodeId, ...anchor.childrenIds],
+        },
+        [newNodeId]: newNode,
+      },
+      activeNodeId: preserveActive ? tree.activeNodeId : newNodeId,
+    },
+    nodeId: newNodeId,
+  };
+}
+
+/**
  * Append (or select) a move on the primary mainline tip, promoting it to childrenIds[0].
  * Used by Link sync so external moves always land on the live mainline, not a variation.
  * When `preserveActive` is true and the user is on a variation, keep `activeNodeId`
@@ -522,63 +635,9 @@ export function appendOrPromoteMainlineMove(
 ): MoveTreeState {
   const mainNodes = getMainlineNodes(tree);
   const tipId = mainNodes.length > 0 ? mainNodes[mainNodes.length - 1]!.id : tree.rootId;
-  const tipParent = tree.nodes[tipId] || tree.nodes[tree.rootId];
-  if (!tipParent) return tree;
   const preserveActive =
     Boolean(opts?.preserveActive) && getActiveBranchTimeline(tree).isVariationActive;
-
-  for (const childId of tipParent.childrenIds) {
-    const child = tree.nodes[childId];
-    if (
-      child?.move &&
-      child.move.from.row === move.from.row &&
-      child.move.from.col === move.from.col &&
-      child.move.to.row === move.to.row &&
-      child.move.to.col === move.to.col
-    ) {
-      const others = tipParent.childrenIds.filter((id) => id !== childId);
-      return {
-        ...tree,
-        nodes: {
-          ...tree.nodes,
-          [tipParent.id]: {
-            ...tipParent,
-            childrenIds: [childId, ...others],
-          },
-        },
-        activeNodeId: preserveActive ? tree.activeNodeId : childId,
-      };
-    }
-  }
-
-  const nextPly = tipParent.ply + 1;
-  const newNodeId = generateTreeNodeId(nextPly);
-  const moveWithPly: MoveRecord = {
-    ...move,
-    ply: nextPly,
-    annotations: cloneAnnotations(move.annotations),
-  };
-  const newNode: MoveTreeNode = {
-    id: newNodeId,
-    parentId: tipParent.id,
-    ply: nextPly,
-    move: moveWithPly,
-    childrenIds: [],
-    annotations: cloneAnnotations(move.annotations),
-  };
-
-  return {
-    ...tree,
-    nodes: {
-      ...tree.nodes,
-      [tipParent.id]: {
-        ...tipParent,
-        childrenIds: [newNodeId, ...tipParent.childrenIds],
-      },
-      [newNodeId]: newNode,
-    },
-    activeNodeId: preserveActive ? tree.activeNodeId : newNodeId,
-  };
+  return appendOrPromoteMainlineMoveAt(tree, tipId, move, { preserveActive }).tree;
 }
 
 /**
