@@ -89,24 +89,24 @@ pub fn build_move_plan(
         MoveGesture::Click => {
             actions.push(InputAction::MouseDown(MouseButton::Left));
             let hold1 = rng.range_u32(profile.press_hold_min_ms, profile.press_hold_max_ms);
-            actions.push(InputAction::WaitMs(hold1.max(25)));
+            actions.push(InputAction::WaitMs(hold1.max(12)));
             actions.push(InputAction::MouseUp(MouseButton::Left));
 
             let gap = rng.range_u32(profile.click_gap_min_ms, profile.click_gap_max_ms);
-            actions.push(InputAction::WaitMs(gap.max(30)));
+            actions.push(InputAction::WaitMs(gap.max(15)));
 
             append_curved_move(&mut actions, p_from, p_to, profile, &mut rng, false);
             actions.push(InputAction::MouseDown(MouseButton::Left));
             let hold2 = rng.range_u32(profile.press_hold_min_ms, profile.press_hold_max_ms);
-            actions.push(InputAction::WaitMs(hold2.max(25)));
+            actions.push(InputAction::WaitMs(hold2.max(12)));
             actions.push(InputAction::MouseUp(MouseButton::Left));
         }
         MoveGesture::Drag => {
             actions.push(InputAction::MouseDown(MouseButton::Left));
             let grab_hold = rng.range_u32(profile.press_hold_min_ms, profile.press_hold_max_ms);
-            actions.push(InputAction::WaitMs(grab_hold.max(35)));
+            actions.push(InputAction::WaitMs(grab_hold.max(18)));
             append_curved_move(&mut actions, p_from, p_to, profile, &mut rng, true);
-            let drop_hold = rng.range_u32(30, 70);
+            let drop_hold = rng.range_u32(15, 35);
             actions.push(InputAction::WaitMs(drop_hold));
             actions.push(InputAction::MouseUp(MouseButton::Left));
         }
@@ -114,8 +114,12 @@ pub fn build_move_plan(
 
     if profile.restore_cursor {
         if let Some(orig) = origin_cursor {
-            actions.push(InputAction::WaitMs(rng.range_u32(40, 90)));
-            append_curved_move(&mut actions, p_to, orig, profile, &mut rng, false);
+            actions.push(InputAction::WaitMs(rng.range_u32(15, 30)));
+            actions.push(InputAction::MoveTo {
+                pos: orig,
+                step_delay_ms: 8,
+                dragging: false,
+            });
         }
     }
 
@@ -145,12 +149,16 @@ pub fn build_target_only_click_plan(
     append_curved_move(&mut actions, start, p_to, profile, &mut rng, false);
     actions.push(InputAction::MouseDown(MouseButton::Left));
     let hold = rng.range_u32(profile.press_hold_min_ms, profile.press_hold_max_ms);
-    actions.push(InputAction::WaitMs(hold.max(25)));
+    actions.push(InputAction::WaitMs(hold.max(12)));
     actions.push(InputAction::MouseUp(MouseButton::Left));
     if profile.restore_cursor {
         if let Some(orig) = origin_cursor {
-            actions.push(InputAction::WaitMs(rng.range_u32(40, 90)));
-            append_curved_move(&mut actions, p_to, orig, profile, &mut rng, false);
+            actions.push(InputAction::WaitMs(rng.range_u32(15, 30)));
+            actions.push(InputAction::MoveTo {
+                pos: orig,
+                step_delay_ms: 8,
+                dragging: false,
+            });
         }
     }
     InputPlan {
@@ -175,17 +183,18 @@ fn append_curved_move(
     if dist < 1.5 {
         actions.push(InputAction::MoveTo {
             pos: b,
-            step_delay_ms: 10,
+            step_delay_ms: 8,
             dragging,
         });
         return;
     }
 
-    let dur = rng
-        .range_u32(profile.move_duration_min_ms, profile.move_duration_max_ms)
-        .max(60);
-    let steps = ((dur / 14) as usize).clamp(6, 28);
-    let step_delay = (dur / steps as u32).max(6);
+    // Fitts's-law distance scaling so 1-square pushes do not spend the same time as full-board sweeps.
+    let dist_scale = (dist / 350.0).sqrt().clamp(0.35, 1.25);
+    let base_dur = rng.range_u32(profile.move_duration_min_ms, profile.move_duration_max_ms) as f64;
+    let dur = ((base_dur * dist_scale).round() as u32).max(20);
+    let steps = ((dur / 12) as usize).clamp(4, 24);
+    let step_delay = (dur / steps as u32).max(5);
 
     let nx = -dy / dist;
     let ny = dx / dist;
