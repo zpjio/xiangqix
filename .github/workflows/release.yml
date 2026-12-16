@@ -378,6 +378,17 @@ jobs:
             const tag = process.env.TAG;
             const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
 
+            // GitHub normalizes non-ASCII asset names on upload: the Tauri productName
+            // "象棋X" becomes "X" in the actual Release asset (e.g. 象棋X.app.tar.gz
+            // is published as X.app.tar.gz). build the download URL from the normalized
+            // name, otherwise every updater URL 404s. Signature reads still use the
+            // on-disk (Chinese) filename from dist.
+            function releaseAssetName(name) {
+              let n = name.replace(/^象棋X/, "X");
+              if (!n.startsWith("X")) n = `X${n}`;
+              return n;
+            }
+
             function findPair(ext) {
               const asset = files.find((f) => f.endsWith(ext) && !f.endsWith(`${ext}.sig`));
               if (!asset) throw new Error(`Missing updater asset for ${ext}`);
@@ -385,7 +396,7 @@ jobs:
               if (!files.includes(sigFile)) throw new Error(`Missing signature file ${sigFile}`);
               const signature = fs.readFileSync(path.join(distDir, sigFile), "utf8").trim();
               return {
-                url: `${baseUrl}/${encodeURIComponent(asset)}`,
+                url: `${baseUrl}/${encodeURIComponent(releaseAssetName(asset))}`,
                 signature,
               };
             }
