@@ -26,6 +26,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis", "app", "dmg", "deb", "appimage"],
     "resources": {
       "resources/nets/": "nets/",
@@ -47,5 +48,17 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYyRDk0MDA2RUEzRjIyNkUKUldSdUlqL3FCa0RaOG82T2VjSE1hbVk5ZmQxd0hOTFJUUDNMR2Q1ZDhBQVpIWEkyakFaMDFlVVcK",
+      "endpoints": [
+        "https://xiangqix.com/latest.json",
+        "https://github.com/zpjio/xiangqix/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

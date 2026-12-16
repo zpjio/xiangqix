@@ -10,8 +10,8 @@ mod model_install;
 mod window_state;
 
 use app_update::{
-    app_check_update, app_download_update, app_get_version, app_install_update, app_open_url,
-    app_product_links,
+    app_check_update, app_download_and_install_update, app_download_update, app_get_version,
+    app_install_update, app_open_url, app_product_links,
 };
 use cloud_sync::{
     cloud_billing_create_order, cloud_billing_fetch_qrcode, cloud_billing_get_order,
@@ -85,6 +85,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::new(EngineState::default()))
         .manage(LinkState::default())
         .manage(GamesState::default())
@@ -196,6 +197,7 @@ pub fn run() {
             app_check_update,
             app_download_update,
             app_install_update,
+            app_download_and_install_update,
             engine_status,
             engine_start,
             engine_use_builtin,

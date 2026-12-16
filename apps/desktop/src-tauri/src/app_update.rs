@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_updater::UpdaterExt;
 
 use crate::download::{download_file_with_progress, verify_sha256};
 
@@ -307,9 +308,53 @@ pub fn app_open_url(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("无法打开链接：{e}"))
 }
 
+fn format_release_notes(raw: Option<&str>) -> Option<String> {
+    const MAX_NOTES_CHARS: usize = 300;
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.chars().count() > MAX_NOTES_CHARS {
+                let cut: String = s.chars().take(MAX_NOTES_CHARS).collect();
+                format!("{cut}…")
+            } else {
+                s.to_string()
+            }
+        })
+}
+
 #[tauri::command]
 pub async fn app_check_update(app: AppHandle) -> UpdateCheckDto {
     let current = current_version(&app);
+    if let Ok(updater) = app.updater() {
+        match updater.check().await {
+            Ok(Some(update)) => {
+                return UpdateCheckDto {
+                    current,
+                    latest: Some(update.version.clone()),
+                    has_update: true,
+                    download_url: Some(DOWNLOAD_URL.to_string()),
+                    sha256: None,
+                    notes: format_release_notes(update.body.as_deref()),
+                    status: "ok".into(),
+                    message: format!("发现新版本 v{}", update.version),
+                };
+            }
+            Ok(None) => {
+                return UpdateCheckDto {
+                    latest: Some(current.clone()),
+                    current,
+                    has_update: false,
+                    download_url: Some(DOWNLOAD_URL.to_string()),
+                    sha256: None,
+                    notes: None,
+                    status: "up_to_date".into(),
+                    message: "当前已是最新版本".into(),
+                };
+            }
+            Err(_) => {}
+        }
+    }
+
     tauri::async_runtime::spawn_blocking(move || check_update_sync(app))
         .await
         .unwrap_or_else(|e| UpdateCheckDto {
@@ -553,6 +598,41 @@ pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
     launched
         .map(|_| ())
         .map_err(|e| format!("无法打开安装包：{e}"))
+}
+
+/// Download the signed update bundle via `tauri-plugin-updater`, verify its
+/// signature, install in-place, and restart the application.
+#[tauri::command]
+pub async fn app_download_and_install_update(app: AppHandle) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("初始化更新器失败：{e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+
+    let emit_app = app.clone();
+    let mut downloaded: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                let _ = emit_app.emit(
+                    UPDATE_PROGRESS_EVENT,
+                    UpdateDownloadProgress {
+                        downloaded,
+                        total: content_length.unwrap_or(0),
+                    },
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("下载或安装更新失败：{e}"))?;
+
+    app.restart();
 }
 
 #[cfg(test)]

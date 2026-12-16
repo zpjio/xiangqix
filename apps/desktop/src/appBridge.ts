@@ -353,3 +353,12 @@ export async function installAppUpdate(result: UpdateDownloadResult): Promise<vo
   if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
   await invoke("app_install_update", { path: result.path });
 }
+
+/**
+ * Download the signed update bundle, verify its signature, install in-place,
+ * and restart the desktop application.
+ */
+export async function downloadAndInstallAppUpdate(): Promise<void> {
+  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  await invoke("app_download_and_install_update");
+}

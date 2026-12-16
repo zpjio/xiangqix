@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkAppUpdate,
-  downloadAppUpdate,
+  downloadAndInstallAppUpdate,
   getAppVersion,
   getProductLinks,
   getValidCachedUpdate,
-  installAppUpdate,
   listenUpdateProgress,
   openExternalUrl,
   resolveUpdateDownloadUrl,
@@ -300,8 +299,8 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
   );
 
   /**
-   * One-click update: download the installer declared by version.json, verify
-   * SHA-256 on the Rust side, then hand it to the OS installer. The browser
+   * One-click update: download the signed update bundle via tauri-plugin-updater,
+   * verify its signature, install in-place, and restart the app. The browser
    * download link remains available as a manual fallback.
    */
   const oneClickUpdate = useCallback(async () => {
@@ -312,14 +311,8 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listenUpdateProgress(setUpdateDownloadProgress);
-      const downloaded = await downloadAppUpdate();
-      setUpdateDownloaded(downloaded);
-      await installAppUpdate(downloaded);
-      onStatusMessage?.(
-        `已下载 ${
-          downloaded.fileName
-        } 并打开安装包，请按系统提示完成安装（安装前请先保存当前对局）`,
-      );
+      await downloadAndInstallAppUpdate();
+      onStatusMessage?.('更新已安装，正在重启应用…');
     } catch (e) {
       const message = String(e).replace(/^Error:\s*/, '') || '一键更新失败';
       onStatusMessage?.(`${message}，可使用「手动下载」前往官网获取安装包`);

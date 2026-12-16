@@ -112,6 +112,9 @@ jobs:
         run: npm install
       - name: tauri build
         working-directory: xiangqix/apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
       - name: checksums
         working-directory: xiangqix/apps/desktop/src-tauri/target/release/bundle
@@ -125,6 +128,7 @@ jobs:
           path: |
             xiangqix/apps/desktop/src-tauri/target/release/bundle/deb/*.deb
             xiangqix/apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            xiangqix/apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
             xiangqix/apps/desktop/src-tauri/target/release/bundle/SHA256SUMS-linux.txt
           if-no-files-found: error
 
@@ -180,6 +184,9 @@ jobs:
         run: npm install
       - name: tauri build
         working-directory: xiangqix/apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
       - name: checksums
         shell: bash
@@ -193,6 +200,7 @@ jobs:
           name: release-windows
           path: |
             xiangqix/apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+            xiangqix/apps/desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
             xiangqix/apps/desktop/src-tauri/target/release/bundle/SHA256SUMS-windows.txt
           if-no-files-found: error
 
@@ -298,9 +306,12 @@ jobs:
             echo "::error::Release 需要公证凭据（APPLE_API_* 或 APPLE_ID/APPLE_PASSWORD 未配置），拒绝产出未公证 DMG" >&2
             exit 1
           fi
-      - name: "tauri build (universal dmg: Intel + Apple Silicon)"
+      - name: "tauri build (universal app + dmg: Intel + Apple Silicon)"
         working-directory: xiangqix/apps/desktop
-        run: npm run tauri build -- --target universal-apple-darwin -b dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --target universal-apple-darwin -b app,dmg
       - name: notarize and verify dmg
         working-directory: xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg
         run: |
@@ -326,12 +337,14 @@ jobs:
         run: |
           shasum -a 256 dmg/*.dmg > SHA256SUMS-macos.txt
           cat SHA256SUMS-macos.txt
-      - name: upload macos dmg
+      - name: upload macos bundles
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
           path: |
             xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
             xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/SHA256SUMS-macos.txt
           if-no-files-found: error
 
@@ -350,6 +363,52 @@ jobs:
           find dist -type f -exec mv -n {} dist/ \;
           rm -rf dist/release-linux dist/release-windows dist/release-macos
           ls -lh dist
+      - name: generate updater latest.json
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const distDir = path.resolve("dist");
+            const files = fs.readdirSync(distDir);
+            const repo = process.env.GITHUB_REPOSITORY;
+            const version = process.env.VERSION;
+            const tag = process.env.TAG;
+            const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
+
+            function findPair(ext) {
+              const asset = files.find((f) => f.endsWith(ext) && !f.endsWith(`${ext}.sig`));
+              if (!asset) throw new Error(`Missing updater asset for ${ext}`);
+              const sigFile = `${asset}.sig`;
+              if (!files.includes(sigFile)) throw new Error(`Missing signature file ${sigFile}`);
+              const signature = fs.readFileSync(path.join(distDir, sigFile), "utf8").trim();
+              return {
+                url: `${baseUrl}/${encodeURIComponent(asset)}`,
+                signature,
+              };
+            }
+
+            const mac = findPair(".app.tar.gz");
+            const win = findPair(".exe");
+            const linux = findPair(".AppImage");
+
+            const manifest = {
+              version,
+              notes: `象棋X v${version} 更新`,
+              pub_date: new Date().toISOString(),
+              platforms: {
+                "darwin-aarch64": mac,
+                "darwin-x86_64": mac,
+                "windows-x86_64": win,
+                "linux-x86_64": linux,
+              },
+            };
+
+            fs.writeFileSync(path.join(distDir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
+            console.log("Generated dist/latest.json:", JSON.stringify(manifest, null, 2));
+          '
       - name: create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
