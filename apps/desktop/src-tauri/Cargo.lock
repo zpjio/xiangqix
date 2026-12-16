@@ -6979,6 +6979,7 @@ dependencies = [
 name = "xq_link_capture"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "image",
  "serde",
  "thiserror 1.0.69",
