@@ -177,21 +177,67 @@ impl Drop for DcGuard {
     }
 }
 
-struct MemDcGuard(isize);
-impl Drop for MemDcGuard {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe { DeleteDC(self.0) };
+/// Reusable offscreen GDI surface (`mem_dc` + `bmp`).
+/// Eliminates per-frame CreateCompatibleDC / CreateCompatibleBitmap handle allocations
+/// at 14-18 FPS while recreating cleanly whenever the captured dimensions change.
+#[derive(Default)]
+struct WinGdiScratch {
+    mem_dc: isize,
+    bmp: isize,
+    width: i32,
+    height: i32,
+}
+
+// SAFETY: GDI handles are exclusively owned and accessed by the single capture
+// thread inside WinWindowSource / WinMonitorSource and released on Drop.
+unsafe impl Send for WinGdiScratch {}
+
+impl WinGdiScratch {
+    fn release_gdi(&mut self) {
+        if self.bmp != 0 {
+            unsafe { DeleteObject(self.bmp) };
+            self.bmp = 0;
         }
+        if self.mem_dc != 0 {
+            unsafe { DeleteDC(self.mem_dc) };
+            self.mem_dc = 0;
+        }
+        self.width = 0;
+        self.height = 0;
+    }
+
+    fn ensure(&mut self, ref_dc: isize, w: i32, h: i32) -> bool {
+        if ref_dc == 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        if self.mem_dc != 0 && self.bmp != 0 && self.width == w && self.height == h {
+            return true;
+        }
+        self.release_gdi();
+        let mem_dc = unsafe { CreateCompatibleDC(ref_dc) };
+        if mem_dc == 0 {
+            return false;
+        }
+        let bmp = unsafe { CreateCompatibleBitmap(ref_dc, w, h) };
+        if bmp == 0 {
+            unsafe { DeleteDC(mem_dc) };
+            return false;
+        }
+        self.mem_dc = mem_dc;
+        self.bmp = bmp;
+        self.width = w;
+        self.height = h;
+        true
+    }
+
+    fn read_rgba(&self) -> Result<RgbaFrame, CaptureError> {
+        read_bitmap_rgba(self.mem_dc, self.bmp, self.width, self.height)
     }
 }
 
-struct ObjGuard(isize);
-impl Drop for ObjGuard {
+impl Drop for WinGdiScratch {
     fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe { DeleteObject(self.0) };
-        }
+        self.release_gdi();
     }
 }
 
@@ -523,6 +569,8 @@ impl WindowEnumerator for WinEnumerator {
 pub struct WinWindowSource {
     hwnd: isize,
     last_info: SourceInfo,
+    desktop_scratch: WinGdiScratch,
+    window_scratch: WinGdiScratch,
 }
 
 impl WinWindowSource {
@@ -547,6 +595,8 @@ impl WinWindowSource {
                 dpi_scale: scale,
                 backend: "win32-printwindow".to_string(),
             },
+            desktop_scratch: WinGdiScratch::default(),
+            window_scratch: WinGdiScratch::default(),
         })
     }
 }
@@ -590,15 +640,25 @@ impl FrameSource for WinWindowSource {
         // sending WM_PRINT into the target UI thread.
         if is_client_region_topmost_and_on_screen(self.hwnd, pt.x, pt.y, cli_w, cli_h) {
             let scr_dc = DcGuard(0, unsafe { GetDC(0) });
-            let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(scr_dc.1) });
-            let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(scr_dc.1, cli_w, cli_h) });
-            if scr_dc.1 != 0 && mem_dc.0 != 0 && bmp.0 != 0 {
-                let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
-                let blt_ok =
-                    unsafe { BitBlt(mem_dc.0, 0, 0, cli_w, cli_h, scr_dc.1, pt.x, pt.y, SRCCOPY) };
-                unsafe { SelectObject(mem_dc.0, old) };
+            if self.desktop_scratch.ensure(scr_dc.1, cli_w, cli_h) {
+                let old =
+                    unsafe { SelectObject(self.desktop_scratch.mem_dc, self.desktop_scratch.bmp) };
+                let blt_ok = unsafe {
+                    BitBlt(
+                        self.desktop_scratch.mem_dc,
+                        0,
+                        0,
+                        cli_w,
+                        cli_h,
+                        scr_dc.1,
+                        pt.x,
+                        pt.y,
+                        SRCCOPY,
+                    )
+                };
+                unsafe { SelectObject(self.desktop_scratch.mem_dc, old) };
                 if blt_ok != 0 {
-                    if let Ok(f) = read_bitmap_rgba(mem_dc.0, bmp.0, cli_w, cli_h) {
+                    if let Ok(f) = self.desktop_scratch.read_rgba() {
                         if !frame_looks_blank(&f) {
                             frame_opt = Some(f);
                             used_screen_bitblt = true;
@@ -612,7 +672,7 @@ impl FrameSource for WinWindowSource {
         // Note: PrintWindow renders starting at GetWindowRect's origin (which includes the
         // invisible DWM shadow margin), NOT DWMWA_EXTENDED_FRAME_BOUNDS! Using win_rect here
         // aligns (pt.x - win_rect.left, pt.y - win_rect.top) accurately to the client area.
-        let mut input_map = screen_map_for_rect(screen_rect, cli_w as u32, cli_h as u32);
+        let input_map;
         let frame = if let Some(f) = frame_opt {
             input_map = screen_map_for_rect(screen_rect, f.width, f.height);
             f
@@ -623,19 +683,30 @@ impl FrameSource for WinWindowSource {
             let full_h = (win_rect.bottom - win_rect.top).max(cli_h);
 
             let src_dc = DcGuard(self.hwnd, unsafe { GetDC(self.hwnd) });
-            let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(src_dc.1) });
-            let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(src_dc.1, full_w, full_h) });
-            if src_dc.1 == 0 || mem_dc.0 == 0 || bmp.0 == 0 {
+            if !self.window_scratch.ensure(src_dc.1, full_w, full_h) {
                 return Err(CaptureError::Platform("Win32 DC/Bitmap 创建失败".into()));
             }
-            let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
-            let ok = unsafe { PrintWindow(self.hwnd, mem_dc.0, PW_RENDERFULLCONTENT) };
+            let old = unsafe { SelectObject(self.window_scratch.mem_dc, self.window_scratch.bmp) };
+            let ok =
+                unsafe { PrintWindow(self.hwnd, self.window_scratch.mem_dc, PW_RENDERFULLCONTENT) };
             if ok == 0 {
-                let _ = unsafe { BitBlt(mem_dc.0, 0, 0, cli_w, cli_h, src_dc.1, 0, 0, SRCCOPY) };
+                let _ = unsafe {
+                    BitBlt(
+                        self.window_scratch.mem_dc,
+                        0,
+                        0,
+                        cli_w,
+                        cli_h,
+                        src_dc.1,
+                        0,
+                        0,
+                        SRCCOPY,
+                    )
+                };
             }
-            unsafe { SelectObject(mem_dc.0, old) };
+            unsafe { SelectObject(self.window_scratch.mem_dc, old) };
 
-            let frame_full = read_bitmap_rgba(mem_dc.0, bmp.0, full_w, full_h)?;
+            let frame_full = self.window_scratch.read_rgba()?;
             let off_x = (pt.x - win_rect.left).max(0) as u32;
             let off_y = (pt.y - win_rect.top).max(0) as u32;
             let raw_client = if ok != 0
@@ -696,6 +767,7 @@ pub struct WinMonitorSource {
     hmonitor: isize,
     rect: RECT,
     last_info: SourceInfo,
+    scratch: WinGdiScratch,
 }
 
 impl WinMonitorSource {
@@ -729,6 +801,7 @@ impl WinMonitorSource {
                     dpi_scale: 1.0,
                     backend: "win32-desktop".to_string(),
                 },
+                scratch: WinGdiScratch::default(),
             });
         }
 
@@ -769,6 +842,7 @@ impl WinMonitorSource {
                 dpi_scale: 1.0,
                 backend: "win32-desktop".to_string(),
             },
+            scratch: WinGdiScratch::default(),
         })
     }
 }
@@ -804,16 +878,14 @@ impl FrameSource for WinMonitorSource {
         };
 
         let scr_dc = DcGuard(0, unsafe { GetDC(0) });
-        let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(scr_dc.1) });
-        let bmp = ObjGuard(unsafe { CreateCompatibleBitmap(scr_dc.1, mw, mh) });
-        if scr_dc.1 == 0 || mem_dc.0 == 0 || bmp.0 == 0 {
+        if !self.scratch.ensure(scr_dc.1, mw, mh) {
             return Err(CaptureError::Platform("Win32 屏幕截取创建失败".into()));
         }
-        let old = unsafe { SelectObject(mem_dc.0, bmp.0) };
-        unsafe { BitBlt(mem_dc.0, 0, 0, mw, mh, scr_dc.1, mx, my, SRCCOPY) };
-        unsafe { SelectObject(mem_dc.0, old) };
+        let old = unsafe { SelectObject(self.scratch.mem_dc, self.scratch.bmp) };
+        unsafe { BitBlt(self.scratch.mem_dc, 0, 0, mw, mh, scr_dc.1, mx, my, SRCCOPY) };
+        unsafe { SelectObject(self.scratch.mem_dc, old) };
 
-        let frame = read_bitmap_rgba(mem_dc.0, bmp.0, mw, mh)?;
+        let frame = self.scratch.read_rgba()?;
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
         let screen_rect = ScreenRect {
@@ -843,7 +915,7 @@ fn read_bitmap_rgba(hdc: isize, hbm: isize, w: i32, h: i32) -> Result<RgbaFrame,
     bmi.bmi_header.bi_bit_count = 32;
     bmi.bmi_header.bi_compression = BI_RGB;
 
-    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
     let lines = unsafe {
         GetDIBits(
             hdc,

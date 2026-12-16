@@ -16,4 +16,7 @@ thiserror = "1"
 xq_link_vision = { path = "../xq_link_vision" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["shm"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
