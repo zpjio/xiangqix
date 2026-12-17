@@ -21,6 +21,7 @@ import type {
   MoveRecord,
   MoveTreeState,
   Piece,
+  SettingsTabId,
   WorkspaceMode,
 } from '../../types/xiangqi';
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
@@ -33,6 +34,7 @@ export interface BuildModalHostArgs {
   exportTab: 'import' | 'export';
   helpTab: HelpManualTab;
   linkModalTab: 'setup' | 'calibrate';
+  settingsTab: SettingsTabId;
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -75,6 +77,8 @@ export interface BuildModalHostArgs {
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
       helpTab?: HelpManualTab;
+      linkTab?: 'setup' | 'calibrate';
+      settingsTab?: SettingsTabId;
       returnTo?: ActiveModalId;
     },
   ) => void;
@@ -93,6 +97,7 @@ export interface BuildModalHostArgs {
   onStatus: (msg: string) => void;
   onToggleLiveAnalysis: () => void;
   onAnalyzeThisGame: () => void;
+  onOpenAiCoach?: () => void;
 }
 
 export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
@@ -108,6 +113,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     activeModal: a.activeModal,
     importTab: a.importTab,
     ioTab: a.exportTab,
+    settingsTab: a.settingsTab,
+    onOpenAiCoach: a.onOpenAiCoach,
     appTheme: a.appTheme,
     fontScale: a.fontScale,
     soundEnabled: a.soundEnabled,

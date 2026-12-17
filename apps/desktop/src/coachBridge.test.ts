@@ -5,7 +5,10 @@ import {
   buildPositionCacheKey,
   COACH_PROVIDER_PRESETS,
   coachGetConfig,
+  coachSetConfig,
+  isCoachConfigured,
   moveRecordToComparison,
+  subscribeCoachConfigChanged,
   multiPvToCoachCandidates,
 } from './coachBridge';
 import type { MoveRecord, MultiPVLine } from './types/xiangqi';
@@ -111,5 +114,29 @@ describe('coachBridge helpers', () => {
     const fallback = await coachGetConfig();
     expect(fallback.mcpEnabled).toBe(false);
     expect(fallback.mcpPort).toBe(19235);
+  });
+
+  it('evaluates readiness with isCoachConfigured and notifies subscribers on config save', async () => {
+    const base = await coachGetConfig();
+    expect(isCoachConfigured(null)).toBe(false);
+    expect(isCoachConfigured({ ...base, provider: 'deepseek', hasApiKey: false })).toBe(false);
+    expect(isCoachConfigured({ ...base, provider: 'deepseek', hasApiKey: true })).toBe(true);
+    expect(
+      isCoachConfigured({
+        ...base,
+        provider: 'ollama',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5:7b',
+        hasApiKey: false,
+      }),
+    ).toBe(true);
+
+    let notifiedModel: string | null = null;
+    const unsub = subscribeCoachConfigChanged((cfg) => {
+      notifiedModel = cfg.model;
+    });
+    await coachSetConfig({ provider: 'deepseek', model: 'deepseek-reasoner', apiKey: 'sk-test' });
+    unsub();
+    expect(notifiedModel).toBe('deepseek-reasoner');
   });
 });

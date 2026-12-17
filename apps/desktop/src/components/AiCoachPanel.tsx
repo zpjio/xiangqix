@@ -1,40 +1,41 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
+  ArrowRight,
+  BookOpenCheck,
   Check,
   Copy,
   KeyRound,
   Loader2,
-  Plug,
   RefreshCw,
   Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
-  Trash2,
-  Wifi,
+  Zap,
 } from 'lucide-react';
 
 import {
-  buildMcpClientSnippet,
   buildPositionCacheKey,
-  COACH_PROVIDER_PRESETS,
   COACH_REQUEST_CANCELLED,
   coachCancelRequest,
-  coachClearApiKey,
   coachExplainGameReview,
   coachExplainPosition,
   coachGetConfig,
-  coachMcpSetEnabled,
-  coachSetConfig,
-  coachTestConnection,
+  isCoachConfigured,
   onCoachStreamChunk,
+  subscribeCoachConfigChanged,
   type CoachConfigDto,
-  type CoachProviderId,
   type CoachStyle,
   type EngineCandidateInput,
   type MoveComparisonInput,
 } from '../coachBridge';
+
+export interface CoachPendingAction {
+  type: 'position' | 'review';
+  nonce: number;
+  question?: string;
+}
 
 export interface AiCoachPanelProps {
   currentFen: string;
@@ -51,6 +52,9 @@ export interface AiCoachPanelProps {
   moveComparison: MoveComparisonInput | null;
   reviewJson?: string | null;
   hasCompletedReview: boolean;
+  pendingAction?: CoachPendingAction | null;
+  onConsumePendingAction?: () => void;
+  onOpenSettings: () => void;
   onMcpRunningChange?: (running: boolean) => void;
 }
 
@@ -64,10 +68,82 @@ interface CachedCommentary {
 const MAX_SESSION_CACHE = 30;
 
 const STYLE_OPTIONS: readonly { id: CoachStyle; label: string }[] = [
-  { id: 'concise', label: '简洁要点' },
-  { id: 'teaching', label: '棋理教学' },
-  { id: 'commentary', label: '讲棋解说' },
+  { id: 'concise', label: '要点' },
+  { id: 'teaching', label: '教学' },
+  { id: 'commentary', label: '解说' },
 ];
+
+/** Render inline **bold** segments safely without dangerouslySetInnerHTML. */
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold xq-text-primary">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+/** Lightweight structured renderer for streaming coach commentary. */
+const FormattedCommentary: React.FC<{ text: string; streaming: boolean }> = React.memo(
+  ({ text, streaming }) => {
+    const lines = text.split('\n');
+    return (
+      <div className="space-y-1.5 text-[12.5px] leading-[1.7] xq-text-primary break-words">
+        {lines.map((rawLine, idx) => {
+          const line = rawLine.trim();
+          const isLast = idx === lines.length - 1;
+          const cursor =
+            streaming && isLast ? (
+              <span className="inline-block w-1.5 h-3.5 ml-0.5 align-middle bg-[var(--xq-accent-gold)] animate-pulse" />
+            ) : null;
+
+          if (!line) {
+            return <div key={idx} className="h-1" />;
+          }
+
+          if (/^#{1,4}\s+/.test(line)) {
+            const heading = line.replace(/^#{1,4}\s+/, '');
+            return (
+              <div
+                key={idx}
+                className="pt-1 font-semibold text-[12.5px] text-[var(--xq-accent-gold)]"
+              >
+                {renderInlineBold(heading)}
+                {cursor}
+              </div>
+            );
+          }
+
+          if (/^[-*•]\s+/.test(line)) {
+            const body = line.replace(/^[-*•]\s+/, '');
+            return (
+              <div key={idx} className="flex items-start gap-1.5 pl-1">
+                <span className="mt-[0.5em] w-1 h-1 rounded-full bg-[var(--xq-accent-gold)] shrink-0" />
+                <span className="flex-1">
+                  {renderInlineBold(body)}
+                  {cursor}
+                </span>
+              </div>
+            );
+          }
+
+          return (
+            <p key={idx}>
+              {renderInlineBold(line)}
+              {cursor}
+            </p>
+          );
+        })}
+      </div>
+    );
+  },
+);
 
 export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   currentFen,
@@ -84,21 +160,13 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   moveComparison,
   reviewJson,
   hasCompletedReview,
+  pendingAction,
+  onConsumePendingAction,
+  onOpenSettings,
   onMcpRunningChange,
 }) => {
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
-  const [showMcp, setShowMcp] = useState(false);
-
-  const [provider, setProvider] = useState<string>('deepseek');
-  const [baseUrl, setBaseUrl] = useState<string>('https://api.deepseek.com/v1');
-  const [model, setModel] = useState<string>('deepseek-chat');
   const [style, setStyle] = useState<CoachStyle>('teaching');
-  const [apiKeyDraft, setApiKeyDraft] = useState<string>('');
-  const [savingConfig, setSavingConfig] = useState(false);
-  const [testingConn, setTestingConn] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
-
   const [question, setQuestion] = useState('');
   const [loadingMode, setLoadingMode] = useState<'position' | 'review' | null>(null);
   const [commentary, setCommentary] = useState<string | null>(null);
@@ -106,27 +174,35 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const [commentaryPly, setCommentaryPly] = useState<number | null>(null);
   const [commentaryFromCache, setCommentaryFromCache] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<'commentary' | 'mcp' | null>(null);
-  const [mcpBusy, setMcpBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const activeRequestIdRef = useRef<string | null>(null);
   const cacheRef = useRef<Map<string, CachedCommentary>>(new Map());
+  const stageEndRef = useRef<HTMLDivElement | null>(null);
 
+  // Initial config load + live subscription when user saves in Settings modal
   useEffect(() => {
     let active = true;
     coachGetConfig()
       .then((cfg) => {
         if (!active) return;
         setConfig(cfg);
-        setProvider(cfg.provider);
-        setBaseUrl(cfg.baseUrl);
-        setModel(cfg.model);
         setStyle(cfg.style);
         onMcpRunningChange?.(cfg.mcpRunning);
       })
       .catch(() => {});
+
+    const unsubscribe = subscribeCoachConfigChanged((nextCfg) => {
+      if (!active) return;
+      setConfig(nextCfg);
+      setStyle(nextCfg.style);
+      setErrorMsg(null);
+      onMcpRunningChange?.(nextCfg.mcpRunning);
+    });
+
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [onMcpRunningChange]);
 
@@ -154,9 +230,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     };
   }, []);
 
+  const configured = isCoachConfigured(config);
+
   const currentCacheKey = useMemo(
     () => buildPositionCacheKey(currentFen, style, question, candidates, moveComparison),
-    [currentFen, style, question, candidates, moveComparison]
+    [currentFen, style, question, candidates, moveComparison],
   );
 
   // Instant 0ms recall when revisiting a ply that was already explained in this session.
@@ -172,7 +250,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     }
   }, [currentCacheKey, loadingMode]);
 
-  const putCache = (key: string, entry: CachedCommentary) => {
+  const putCache = useCallback((key: string, entry: CachedCommentary) => {
     const map = cacheRef.current;
     if (map.has(key)) map.delete(key);
     map.set(key, entry);
@@ -180,7 +258,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       const oldest = map.keys().next().value;
       if (oldest !== undefined) map.delete(oldest);
     }
-  };
+  }, []);
 
   const quickPrompts = useMemo(() => {
     const list: Array<{ label: string; prompt: string }> = [];
@@ -198,149 +276,100 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     return list;
   }, [moveComparison, candidates.length]);
 
-  const handleSelectPreset = (id: CoachProviderId) => {
-    setProvider(id);
-    setTestResult(null);
-    const preset = COACH_PROVIDER_PRESETS.find((p) => p.id === id);
-    if (preset && id !== 'custom') {
-      setBaseUrl(preset.baseUrl);
-      setModel(preset.defaultModel);
-    }
-  };
-
-  const handleSaveConfig = async () => {
-    setSavingConfig(true);
-    setErrorMsg(null);
-    setTestResult(null);
-    try {
-      const updated = await coachSetConfig({
-        provider,
-        baseUrl,
-        model,
-        style,
-        apiKey: apiKeyDraft.trim() ? apiKeyDraft.trim() : undefined,
-      });
-      setConfig(updated);
-      setApiKeyDraft('');
-      setShowSettings(false);
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setSavingConfig(false);
-    }
-  };
-
-  const handleTestConnection = async () => {
-    setTestingConn(true);
-    setTestResult(null);
-    setErrorMsg(null);
-    try {
-      const resp = await coachTestConnection({
-        baseUrl,
-        model,
-        apiKey: apiKeyDraft.trim() ? apiKeyDraft.trim() : undefined,
-      });
-      setTestResult({ ok: true, text: `${resp.message} · ${resp.model}` });
-    } catch (e) {
-      setTestResult({ ok: false, text: String(e) });
-    } finally {
-      setTestingConn(false);
-    }
-  };
-
-  const handleClearKey = async () => {
-    try {
-      const updated = await coachClearApiKey();
-      setConfig(updated);
-      setTestResult(null);
-    } catch (e) {
-      setErrorMsg(String(e));
-    }
-  };
-
-  const handleCancel = async () => {
+  const handleCancel = useCallback(async () => {
     const rid = activeRequestIdRef.current;
     activeRequestIdRef.current = null;
     setLoadingMode(null);
     await coachCancelRequest(rid ?? undefined);
-  };
+  }, []);
 
-  const handleExplainPosition = async (opts?: { overrideQuestion?: string; bypassCache?: boolean }) => {
-    const effectiveQuestion = (opts?.overrideQuestion ?? question).trim();
-    const cacheKey = buildPositionCacheKey(
-      currentFen,
-      style,
-      effectiveQuestion,
-      candidates,
-      moveComparison
-    );
-
-    if (!opts?.bypassCache) {
-      const cached = cacheRef.current.get(cacheKey);
-      if (cached) {
-        setCommentary(cached.commentary);
-        setCommentaryMeta(cached.meta);
-        setCommentaryPly(cached.ply);
-        setCommentaryFromCache(true);
-        setErrorMsg(null);
-        return;
-      }
-    }
-
-    const requestId = `pos-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    activeRequestIdRef.current = requestId;
-    setLoadingMode('position');
-    setErrorMsg(null);
-    setCommentary('');
-    setCommentaryMeta(`第 ${currentPly} 手 · 正在流式生成讲解…`);
-    setCommentaryPly(currentPly);
-    setCommentaryFromCache(false);
-
-    try {
-      const resp = await coachExplainPosition({
-        requestId,
-        fen: currentFen,
-        startFen,
-        movesUci: movesUci.slice(0, currentPly),
-        openingNameZh: openingNameZh ?? null,
+  const handleExplainPosition = useCallback(
+    async (opts?: { overrideQuestion?: string; bypassCache?: boolean }) => {
+      const effectiveQuestion = (opts?.overrideQuestion ?? question).trim();
+      const cacheKey = buildPositionCacheKey(
+        currentFen,
+        style,
+        effectiveQuestion,
         candidates,
         moveComparison,
-        userQuestion: effectiveQuestion || null,
-        style,
-      });
-      if (activeRequestIdRef.current !== requestId) return;
-      const secs = (resp.elapsedMs / 1000).toFixed(1);
-      const meta = `第 ${currentPly} 手 · ${resp.evidence.phaseZh} · ${resp.evidence.candidates.length} 条已验证主变 · ${resp.model} · ${secs}s`;
-      setCommentary(resp.commentary);
-      setCommentaryMeta(meta);
+      );
+
+      if (!opts?.bypassCache) {
+        const cached = cacheRef.current.get(cacheKey);
+        if (cached) {
+          setCommentary(cached.commentary);
+          setCommentaryMeta(cached.meta);
+          setCommentaryPly(cached.ply);
+          setCommentaryFromCache(true);
+          setErrorMsg(null);
+          return;
+        }
+      }
+
+      const requestId = `pos-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      activeRequestIdRef.current = requestId;
+      setLoadingMode('position');
+      setErrorMsg(null);
+      setCommentary('');
+      setCommentaryMeta(`第 ${currentPly} 手 · 正在流式生成讲解…`);
       setCommentaryPly(currentPly);
       setCommentaryFromCache(false);
-      putCache(cacheKey, {
-        commentary: resp.commentary,
-        meta,
-        ply: currentPly,
-        fen: currentFen,
-      });
-    } catch (e) {
-      if (activeRequestIdRef.current !== requestId) return;
-      const msg = String(e);
-      if (msg.includes(COACH_REQUEST_CANCELLED)) {
-        setCommentaryMeta(`第 ${currentPly} 手 · 已停止生成`);
-        return;
-      }
-      setErrorMsg(msg);
-      if (msg.includes('API Key') || msg.includes('配置')) {
-        setShowSettings(true);
-      }
-    } finally {
-      if (activeRequestIdRef.current === requestId) {
-        activeRequestIdRef.current = null;
-        setLoadingMode(null);
-      }
-    }
-  };
 
-  const handleExplainReview = async () => {
+      try {
+        const resp = await coachExplainPosition({
+          requestId,
+          fen: currentFen,
+          startFen,
+          movesUci: movesUci.slice(0, currentPly),
+          openingNameZh: openingNameZh ?? null,
+          candidates,
+          moveComparison,
+          userQuestion: effectiveQuestion || null,
+          style,
+        });
+        if (activeRequestIdRef.current !== requestId) return;
+        const secs = (resp.elapsedMs / 1000).toFixed(1);
+        const meta = `第 ${currentPly} 手 · ${resp.evidence.phaseZh} · ${resp.evidence.candidates.length} 条主变 · ${resp.model} · ${secs}s`;
+        setCommentary(resp.commentary);
+        setCommentaryMeta(meta);
+        setCommentaryPly(currentPly);
+        setCommentaryFromCache(false);
+        putCache(cacheKey, {
+          commentary: resp.commentary,
+          meta,
+          ply: currentPly,
+          fen: currentFen,
+        });
+      } catch (e) {
+        if (activeRequestIdRef.current !== requestId) return;
+        const msg = String(e);
+        if (msg.includes(COACH_REQUEST_CANCELLED)) {
+          setCommentaryMeta(`第 ${currentPly} 手 · 已停止生成`);
+          return;
+        }
+        setErrorMsg(msg);
+      } finally {
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestIdRef.current = null;
+          setLoadingMode(null);
+        }
+      }
+    },
+    [
+      question,
+      currentFen,
+      style,
+      candidates,
+      moveComparison,
+      currentPly,
+      startFen,
+      movesUci,
+      openingNameZh,
+      putCache,
+    ],
+  );
+
+  const handleExplainReview = useCallback(async () => {
     const requestId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeRequestIdRef.current = requestId;
     setLoadingMode('review');
@@ -368,7 +397,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       const secs = (resp.elapsedMs / 1000).toFixed(1);
       setCommentary(resp.commentary);
       setCommentaryMeta(
-        `整盘复盘 · ${resp.evidence.totalPlies} 手 · ${resp.evidence.turningPoints.length} 个关键转折点 · ${resp.model} · ${secs}s`
+        `整盘复盘 · ${resp.evidence.totalPlies} 手 · ${resp.evidence.turningPoints.length} 个转折点 · ${resp.model} · ${secs}s`,
       );
     } catch (e) {
       if (activeRequestIdRef.current !== requestId) return;
@@ -378,391 +407,417 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         return;
       }
       setErrorMsg(msg);
-      if (msg.includes('API Key') || msg.includes('配置')) {
-        setShowSettings(true);
-      }
     } finally {
       if (activeRequestIdRef.current === requestId) {
         activeRequestIdRef.current = null;
         setLoadingMode(null);
       }
     }
-  };
+  }, [
+    redPlayer,
+    blackPlayer,
+    resultText,
+    openingNameZh,
+    reviewStartFen,
+    startFen,
+    reviewMovesUci,
+    movesUci,
+    reviewJson,
+    question,
+    style,
+  ]);
 
-  const handleToggleMcp = async () => {
-    if (!config) return;
-    setMcpBusy(true);
-    setErrorMsg(null);
+  // Execute contextual actions triggered from GameReviewPanel
+  const consumedNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingAction || pendingAction.nonce === consumedNonceRef.current) return;
+    if (!config) return; // Wait until config loads
+    consumedNonceRef.current = pendingAction.nonce;
+    onConsumePendingAction?.();
+    if (!configured) return; // Let user see the onboarding card cleanly
+    if (pendingAction.type === 'review') {
+      void handleExplainReview();
+    } else {
+      if (pendingAction.question) {
+        setQuestion(pendingAction.question);
+      }
+      void handleExplainPosition({ overrideQuestion: pendingAction.question });
+    }
+  }, [
+    pendingAction,
+    config,
+    configured,
+    onConsumePendingAction,
+    handleExplainPosition,
+    handleExplainReview,
+  ]);
+
+  const handleCopyCommentary = async () => {
+    if (!commentary) return;
     try {
-      const next = await coachMcpSetEnabled(!config.mcpEnabled, config.mcpPort);
-      setConfig((prev) =>
-        prev
-          ? {
-              ...prev,
-              mcpEnabled: next.enabled,
-              mcpRunning: next.running,
-              mcpPort: next.port,
-              mcpUrl: next.url,
-            }
-          : prev
-      );
-      onMcpRunningChange?.(next.running);
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setMcpBusy(false);
+      await navigator.clipboard.writeText(commentary);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard may be unavailable outside secure context.
     }
   };
 
-  const handleCopy = (text: string, key: 'commentary' | 'mcp') => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(text).catch(() => {});
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600);
-    }
-  };
-
-  const mcpUrl = config?.mcpUrl ?? 'http://127.0.0.1:19235/mcp';
   const isStalePly =
-    loadingMode === null && commentaryPly !== null && commentaryPly !== currentPly;
+    commentary !== null &&
+    loadingMode === null &&
+    commentaryPly !== null &&
+    commentaryPly !== currentPly;
+
+  const isAuthError = Boolean(
+    errorMsg && (errorMsg.includes('API Key') || errorMsg.includes('配置') || errorMsg.includes('401')),
+  );
 
   return (
-    <div className="rounded-lg border xq-border xq-bg-subtle/60 p-2.5 space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Bot className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-          <span className="text-xs font-semibold xq-text-primary truncate">AI 按需讲棋</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] shrink-0">
-            规则+引擎防幻觉
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowSettings((v) => !v)}
-          title="配置自带模型（BYOK / Ollama）与本地只读 MCP"
-          className="px-2 py-1 rounded-md xq-btn-secondary text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
-        >
-          <Settings2 className="w-3 h-3" />
-          <span>{showSettings ? '收起设置' : '模型设置'}</span>
-        </button>
-      </div>
+    <div className="flex-1 min-h-0 flex flex-col bg-[var(--xq-bg-surface)]">
+      {/* 1. 顶部精简状态栏：盘面上下文 + 模型配置入口 + 风格切换 */}
+      <div className="px-3.5 py-2.5 border-b xq-border space-y-2 shrink-0 bg-[var(--xq-bg-canvas)]/50">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0 text-xs">
+            <span className="font-semibold xq-text-primary shrink-0">
+              {currentPly > 0 ? `第 ${currentPly} 手` : '初始局面'}
+            </span>
+            {openingNameZh && (
+              <span
+                className="text-[11px] xq-text-muted truncate"
+                title={openingNameZh}
+              >
+                · {openingNameZh}
+              </span>
+            )}
+            {candidates.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)] shrink-0">
+                {candidates.length} 条主变
+              </span>
+            )}
+          </div>
 
-      {showSettings && (
-        <div className="rounded-md border xq-border xq-bg-surface p-2.5 space-y-2 text-[11px]">
-          <div className="flex flex-wrap gap-1">
-            {COACH_PROVIDER_PRESETS.map((p) => (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="打开设置中心 · 配置 AI 模型与本地 MCP"
+            className={`px-2 py-0.5 rounded-full border text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
+              configured
+                ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                configured ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
+              }`}
+            />
+            <span className="truncate font-mono-tabular">
+              {configured ? config?.model || '已配置' : '配置模型'}
+            </span>
+            <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
+          </button>
+        </div>
+
+        {/* 风格切换 + 快捷双动作（仅在已有讲解时紧凑显示在顶栏） */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--xq-bg-subtle)] border xq-border">
+            {STYLE_OPTIONS.map((opt) => (
               <button
-                key={p.id}
+                key={opt.id}
                 type="button"
-                onClick={() => handleSelectPreset(p.id)}
-                className={`px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
-                  provider === p.id
-                    ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 xq-text-primary font-medium'
-                    : 'xq-border xq-text-secondary hover:xq-text-primary'
+                onClick={() => setStyle(opt.id)}
+                className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                  style === opt.id
+                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] font-semibold shadow-xs'
+                    : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                {p.label}
+                {opt.label}
               </button>
             ))}
           </div>
 
-          <div className="grid grid-cols-1 gap-1.5">
-            <label className="space-y-0.5">
-              <span className="xq-text-muted block">接口地址（OpenAI 兼容 Base URL）</span>
-              <input
-                type="text"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.deepseek.com/v1"
-                className="w-full px-2 py-1 rounded border xq-border xq-bg-subtle xq-text-primary text-[11px]"
-              />
-            </label>
-
-            <label className="space-y-0.5">
-              <span className="xq-text-muted block">模型名称</span>
-              <input
-                type="text"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="deepseek-chat / qwen-plus / qwen2.5:7b"
-                className="w-full px-2 py-1 rounded border xq-border xq-bg-subtle xq-text-primary text-[11px]"
-              />
-            </label>
-
-            <label className="space-y-0.5">
-              <div className="flex items-center justify-between">
-                <span className="xq-text-muted flex items-center gap-1">
-                  <KeyRound className="w-3 h-3" />
-                  API Key（存系统钥匙串，本地 Ollama 可留空）
-                </span>
-                {config?.hasApiKey && (
-                  <button
-                    type="button"
-                    onClick={handleClearKey}
-                    className="text-[10px] text-[var(--xq-accent-crimson)] hover:underline flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-2.5 h-2.5" />
-                    清除已存密钥
-                  </button>
-                )}
-              </div>
-              <input
-                type="password"
-                value={apiKeyDraft}
-                onChange={(e) => setApiKeyDraft(e.target.value)}
-                placeholder={config?.hasApiKey ? '已安全保存（留空则保持不变）' : 'sk-...'}
-                className="w-full px-2 py-1 rounded border xq-border xq-bg-subtle xq-text-primary text-[11px]"
-              />
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-            <div className="flex items-center gap-1">
-              {STYLE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setStyle(opt.id)}
-                  className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer ${
-                    style === opt.id
-                      ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 xq-text-primary'
-                      : 'xq-border xq-text-muted'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          {configured && (commentary !== null || loadingMode !== null) && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={testingConn}
-                onClick={handleTestConnection}
-                className="px-2 py-1 rounded-md xq-btn-secondary text-[11px] flex items-center gap-1 cursor-pointer"
+                disabled={loadingMode !== null}
+                onClick={() => handleExplainPosition()}
+                className="px-2 py-0.5 rounded text-[11px] xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                {testingConn ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Wifi className="w-3 h-3" />
-                )}
-                <span>{testingConn ? '测试中…' : '测试连接'}</span>
+                <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                <span>讲当前</span>
               </button>
               <button
                 type="button"
-                disabled={savingConfig}
-                onClick={handleSaveConfig}
-                className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] cursor-pointer"
+                disabled={loadingMode !== null || movesUci.length === 0}
+                onClick={() => handleExplainReview()}
+                className="px-2 py-0.5 rounded text-[11px] xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                {savingConfig ? '保存中…' : '保存设置'}
+                <BookOpenCheck className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                <span>总结整盘</span>
               </button>
-            </div>
-          </div>
-
-          {testResult && (
-            <div
-              className={`rounded px-2 py-1 text-[10px] ${
-                testResult.ok
-                  ? 'bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)]'
-                  : 'bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)]'
-              }`}
-            >
-              {testResult.text}
             </div>
           )}
+        </div>
+      </div>
 
-          <div className="pt-2 border-t xq-border space-y-1.5">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => setShowMcp((v) => !v)}
-                className="flex items-center gap-1 xq-text-secondary hover:xq-text-primary cursor-pointer"
-              >
-                <Plug className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                <span>高级 · 本地只读 MCP 外部接入</span>
-              </button>
-              <button
-                type="button"
-                disabled={mcpBusy}
-                onClick={handleToggleMcp}
-                className={`px-2 py-0.5 rounded text-[10px] border cursor-pointer ${
-                  config?.mcpRunning
-                    ? 'border-[var(--xq-accent-jade)] bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
-                    : 'xq-border xq-text-muted'
-                }`}
-              >
-                {mcpBusy ? '切换中…' : config?.mcpRunning ? '已开启（只读）' : '已关闭'}
-              </button>
+      {/* 2. 中部滚动主舞台：首次引导 / 就绪快捷卡 / 流式讲解区 */}
+      <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar px-3.5 py-3 space-y-2.5">
+        {/* 盘面步数变化提示条（无干扰 1 键刷新） */}
+        {isStalePly && (
+          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-[11px]">
+            <span className="xq-text-secondary truncate">
+              盘面已切至第 <strong className="xq-text-primary">{currentPly}</strong> 手（下方为第{' '}
+              {commentaryPly} 手）
+            </span>
+            <button
+              type="button"
+              onClick={() => handleExplainPosition()}
+              className="px-2 py-0.5 rounded xq-btn-primary text-[11px] shrink-0 cursor-pointer"
+            >
+              讲第 {currentPly} 手
+            </button>
+          </div>
+        )}
+
+        {/* 错误提示卡 */}
+        {errorMsg && (
+          <div className="p-2.5 rounded-lg border border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 space-y-2">
+            <div className="text-xs text-[var(--xq-accent-crimson)] leading-relaxed break-words">
+              {errorMsg}
             </div>
-            {showMcp && (
-              <div className="space-y-1.5 text-[10px] xq-text-muted">
-                <p>
-                  仅监听本机 <code className="xq-text-primary">{mcpUrl}</code>，供 Claude Desktop /
-                  Cursor / Cherry Studio 只读查询实时局面、规则校验变着与棋谱库（不含落子控制）。
+            {isAuthError && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <KeyRound className="w-3 h-3" />
+                <span>前往设置中心配置 API Key</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 状态 A：未配置模型 -> 零门槛引导卡 */}
+        {!configured && commentary === null && loadingMode === null ? (
+          <div className="p-4 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
+                <Sparkles className="w-4.5 h-4.5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-[13px] font-semibold xq-text-primary">
+                  开启你的象棋 AI 教练
+                </div>
+                <p className="text-xs xq-text-secondary leading-relaxed">
+                  结合本地引擎的实时主变与着法校验，用清晰易懂的中文讲透每一步的攻防棋理与中残局计划。
                 </p>
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-mono-tabular xq-text-secondary">{mcpUrl}</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 text-[11px] xq-text-secondary">
+              <div className="flex items-center gap-2">
+                <Zap className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                <span>支持 DeepSeek、通义千问、OpenAI 及本地免费 Ollama</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                <span>API Key 仅存于系统钥匙串，直连你指定的服务商</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="w-full py-2 px-3 rounded-lg xq-btn-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <span>配置 AI 模型</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : commentary === null && loadingMode === null ? (
+          /* 状态 B：已配置但尚未提问 -> 双核心入口卡 */
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => handleExplainPosition()}
+              className="w-full p-3 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] hover:border-[var(--xq-accent-gold)]/70 hover:bg-[var(--xq-bg-hover)]/40 text-left transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
+                    <Sparkles className="w-3.5 h-3.5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold xq-text-primary group-hover:text-[var(--xq-accent-gold)] transition-colors">
+                      讲解当前局面{currentPly > 0 ? `（第 ${currentPly} 手）` : ''}
+                    </div>
+                    <div className="text-[11px] xq-text-muted mt-0.5">
+                      {candidates.length > 0
+                        ? `已挂载 ${candidates.length} 条引擎主变${moveComparison?.quality ? ` · 本手评「${moveComparison.quality}」` : ''}`
+                        : '将基于当前盘面子力与合法着法讲解（开启引擎更精准）'}
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 xq-text-muted group-hover:text-[var(--xq-accent-gold)] shrink-0" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={movesUci.length === 0}
+              onClick={() => handleExplainReview()}
+              className="w-full p-3 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] hover:border-[var(--xq-accent-jade)]/70 hover:bg-[var(--xq-bg-hover)]/40 text-left transition-all cursor-pointer group disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] flex items-center justify-center shrink-0">
+                    <BookOpenCheck className="w-3.5 h-3.5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold xq-text-primary group-hover:text-[var(--xq-accent-jade)] transition-colors">
+                      总结整盘复盘与关键转折
+                    </div>
+                    <div className="text-[11px] xq-text-muted mt-0.5">
+                      {movesUci.length === 0
+                        ? '导入棋谱或走子后可进行整盘总结'
+                        : hasCompletedReview
+                          ? '已关联深度复盘报告，精准剖析胜负手与漏着'
+                          : `基于当前 ${movesUci.length} 手棋谱点评（先跑「复盘报告」更深入）`}
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-3.5 h-3.5 xq-text-muted group-hover:text-[var(--xq-accent-jade)] shrink-0" />
+              </div>
+            </button>
+          </div>
+        ) : (
+          /* 状态 C：流式/已完成讲解内容卡片 */
+          <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] overflow-hidden">
+            <div className="px-3 py-2 border-b xq-border flex items-center justify-between gap-2 bg-[var(--xq-bg-subtle)]/50">
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px] xq-text-muted">
+                {loadingMode !== null ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-[var(--xq-accent-gold)] shrink-0" />
+                ) : (
+                  <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)] shrink-0" />
+                )}
+                <span className="truncate">{commentaryMeta || 'AI 教练讲解'}</span>
+                {commentaryFromCache && (
+                  <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
+                    秒开
+                  </span>
+                )}
+              </div>
+
+              {loadingMode === null && commentary && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {commentaryPly !== null && (
+                    <button
+                      type="button"
+                      onClick={() => handleExplainPosition({ bypassCache: true })}
+                      title="重新生成（跳过缓存）"
+                      className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleCopy(buildMcpClientSnippet(mcpUrl), 'mcp')}
-                    className="px-1.5 py-0.5 rounded xq-btn-secondary flex items-center gap-1 cursor-pointer shrink-0"
+                    onClick={handleCopyCommentary}
+                    title="复制讲解内容"
+                    className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] cursor-pointer"
                   >
-                    {copiedKey === 'mcp' ? (
-                      <>
-                        <Check className="w-2.5 h-2.5 text-[var(--xq-accent-jade)]" />
-                        已复制配置
-                      </>
+                    {copied ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
                     ) : (
-                      <>
-                        <Copy className="w-2.5 h-2.5" />
-                        复制 MCP 配置
-                      </>
+                      <Copy className="w-3.5 h-3.5" />
                     )}
                   </button>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            <div className="p-3">
+              {commentary ? (
+                <FormattedCommentary text={commentary} streaming={loadingMode !== null} />
+              ) : (
+                <div className="flex items-center gap-2 py-2 text-xs xq-text-muted">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--xq-accent-gold)]" />
+                  <span>正在结合引擎主变思考中…</span>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-1">
-        {quickPrompts.map((qp) => (
-          <button
-            key={qp.label}
-            type="button"
-            disabled={loadingMode !== null}
-            onClick={() => {
-              setQuestion(qp.prompt);
-              void handleExplainPosition({ overrideQuestion: qp.prompt });
-            }}
-            className="px-2 py-0.5 rounded-full border xq-border xq-bg-surface text-[10px] xq-text-secondary hover:xq-text-primary hover:border-[var(--xq-accent-gold)]/60 cursor-pointer disabled:opacity-45"
-          >
-            {qp.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex items-center gap-1.5">
-        <input
-          type="text"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !loadingMode) {
-              void handleExplainPosition();
-            }
-          }}
-          placeholder="可选追问，例如：为什么这步被判缓手？"
-          className="flex-1 min-w-0 px-2 py-1 rounded-md border xq-border xq-bg-surface xq-text-primary text-[11px]"
-        />
-        {loadingMode !== null ? (
-          <button
-            type="button"
-            onClick={handleCancel}
-            className="px-2.5 py-1 rounded-md border border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Square className="w-3 h-3 fill-current" />
-            <span>停止</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void handleExplainPosition()}
-            className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Send className="w-3 h-3" />
-            <span>讲当前局面</span>
-          </button>
         )}
-        <button
-          type="button"
-          disabled={loadingMode !== null || !hasCompletedReview}
-          title={hasCompletedReview ? '基于关键转折点生成整盘 AI 复盘总结' : '请先完成引擎整盘复盘'}
-          onClick={handleExplainReview}
-          className={`px-2 py-1 rounded-md text-[11px] flex items-center gap-1 whitespace-nowrap ${
-            hasCompletedReview && loadingMode === null
-              ? 'xq-btn-secondary cursor-pointer'
-              : 'xq-btn-secondary opacity-45 cursor-not-allowed'
-          }`}
-        >
-          {loadingMode === 'review' ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : (
-            <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-          )}
-          <span>整盘总结</span>
-        </button>
+        <div ref={stageEndRef} />
       </div>
 
-      {candidates.length === 0 && (
-        <div className="text-[10px] xq-text-muted">
-          提示：当前未附带引擎主变，开启上方实时分析可获得更深入的战术变着讲解。
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="rounded-md border border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 px-2 py-1.5 text-[11px] text-[var(--xq-accent-crimson)]">
-          {errorMsg}
-        </div>
-      )}
-
-      {(commentary !== null || loadingMode !== null) && (
-        <div className="rounded-md border xq-border xq-bg-surface p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-[10px] xq-text-muted">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate">{commentaryMeta}</span>
-              {commentaryFromCache && !isStalePly && (
-                <span className="px-1 py-0.2 rounded bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)] shrink-0">
-                  已缓存
-                </span>
-              )}
-              {isStalePly && (
-                <span className="px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
-                  对应第 {commentaryPly} 手
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {loadingMode === null && commentaryPly !== null && (
-                <button
-                  type="button"
-                  onClick={() => void handleExplainPosition({ bypassCache: true })}
-                  title="忽略缓存重新生成当前局面讲解"
-                  className="flex items-center gap-0.5 hover:xq-text-primary cursor-pointer"
-                >
-                  <RefreshCw className="w-2.5 h-2.5" />
-                  <span>重讲</span>
-                </button>
-              )}
-              {commentary && (
-                <button
-                  type="button"
-                  onClick={() => handleCopy(commentary, 'commentary')}
-                  className="flex items-center gap-0.5 hover:xq-text-primary cursor-pointer"
-                >
-                  {copiedKey === 'commentary' ? (
-                    <>
-                      <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                      <span>已复制</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>复制</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
+      {/* 3. 底部固定对话输入坞（快捷芯片 + 圆角输入框 + 发送/停止内嵌按钮） */}
+      <div className="px-3.5 py-2.5 border-t xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
+        {configured && (
+          <div className="flex flex-wrap gap-1">
+            {quickPrompts.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={loadingMode !== null}
+                onClick={() => {
+                  setQuestion(chip.prompt);
+                  void handleExplainPosition({ overrideQuestion: chip.prompt });
+                }}
+                className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-[11px] xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer disabled:opacity-45"
+              >
+                {chip.label}
+              </button>
+            ))}
           </div>
-          <div className="text-xs xq-text-primary leading-relaxed whitespace-pre-wrap">
-            {commentary || (loadingMode !== null ? '正在连接模型…' : '')}
-            {loadingMode !== null && (
-              <span className="inline-block w-1.5 h-3.5 ml-0.5 align-middle bg-[var(--xq-accent-gold)] animate-pulse" />
-            )}
-          </div>
+        )}
+
+        <div className="relative flex items-center">
+          <input
+            type="text"
+            value={question}
+            disabled={!configured}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && loadingMode === null && configured) {
+                e.preventDefault();
+                void handleExplainPosition();
+              }
+            }}
+            placeholder={
+              configured
+                ? '向 AI 教练追问这步棋、变化或计划…（Enter 发送）'
+                : '请先点击上方「配置模型」完成设置'
+            }
+            className="w-full pl-3 pr-10 py-2 rounded-lg border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary placeholder:xq-text-muted focus:outline-none focus:border-[var(--xq-accent-gold)] disabled:opacity-60"
+          />
+
+          {loadingMode !== null ? (
+            <button
+              type="button"
+              onClick={handleCancel}
+              title="停止生成"
+              className="absolute right-1.5 w-7 h-7 rounded-md bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/25 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!configured}
+              onClick={() => handleExplainPosition()}
+              title="发送给 AI 教练"
+              className="absolute right-1.5 w-7 h-7 rounded-md xq-btn-primary flex items-center justify-center cursor-pointer disabled:opacity-40"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

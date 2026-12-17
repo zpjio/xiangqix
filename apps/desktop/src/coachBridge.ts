@@ -254,6 +254,43 @@ const DEFAULT_FALLBACK_CONFIG: CoachConfigDto = {
   mcpUrl: 'http://127.0.0.1:19235/mcp',
 };
 
+
+export function getCoachProviderPreset(providerId: string): CoachProviderPreset | undefined {
+  return COACH_PROVIDER_PRESETS.find((p) => p.id === providerId);
+}
+
+/** Whether the coach config has enough info to make an LLM request without hitting an auth error. */
+export function isCoachConfigured(cfg: CoachConfigDto | null): boolean {
+  if (!cfg) return false;
+  if (!cfg.baseUrl.trim() || !cfg.model.trim()) return false;
+  if (cfg.hasApiKey) return true;
+  const preset = getCoachProviderPreset(cfg.provider);
+  if (preset && !preset.requiresKey) return true;
+  const url = cfg.baseUrl.trim().toLowerCase();
+  return url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost');
+}
+
+type CoachConfigListener = (cfg: CoachConfigDto) => void;
+const coachConfigListeners = new Set<CoachConfigListener>();
+
+/** Subscribe to in-app AI Coach / MCP configuration changes (e.g., saved from Settings modal). */
+export function subscribeCoachConfigChanged(listener: CoachConfigListener): () => void {
+  coachConfigListeners.add(listener);
+  return () => {
+    coachConfigListeners.delete(listener);
+  };
+}
+
+export function emitCoachConfigChanged(cfg: CoachConfigDto): void {
+  for (const listener of coachConfigListeners) {
+    try {
+      listener(cfg);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
 /** Convert UI `MultiPVLine[]` into rule-verifiable `EngineCandidateInput[]` (red-advantage cp). */
 export function multiPvToCoachCandidates(lines: MultiPVLine[], maxLines = 3): EngineCandidateInput[] {
   return lines.slice(0, maxLines).map((line) => {
@@ -358,22 +395,27 @@ export async function coachGetConfig(): Promise<CoachConfigDto> {
 }
 
 export async function coachSetConfig(patch: CoachConfigPatch): Promise<CoachConfigDto> {
-  if (!inTauri()) {
-    return {
-      ...DEFAULT_FALLBACK_CONFIG,
-      provider: patch.provider ?? DEFAULT_FALLBACK_CONFIG.provider,
-      baseUrl: patch.baseUrl ?? DEFAULT_FALLBACK_CONFIG.baseUrl,
-      model: patch.model ?? DEFAULT_FALLBACK_CONFIG.model,
-      style: patch.style ?? DEFAULT_FALLBACK_CONFIG.style,
-      hasApiKey: Boolean(patch.apiKey),
-    };
-  }
-  return invoke<CoachConfigDto>('coach_set_config', { patch });
+  const updated = !inTauri()
+    ? {
+        ...DEFAULT_FALLBACK_CONFIG,
+        provider: patch.provider ?? DEFAULT_FALLBACK_CONFIG.provider,
+        baseUrl: patch.baseUrl ?? DEFAULT_FALLBACK_CONFIG.baseUrl,
+        model: patch.model ?? DEFAULT_FALLBACK_CONFIG.model,
+        style: patch.style ?? DEFAULT_FALLBACK_CONFIG.style,
+        hasApiKey: Boolean(patch.apiKey),
+        mcpPort: patch.mcpPort ?? DEFAULT_FALLBACK_CONFIG.mcpPort,
+      }
+    : await invoke<CoachConfigDto>('coach_set_config', { patch });
+  emitCoachConfigChanged(updated);
+  return updated;
 }
 
 export async function coachClearApiKey(): Promise<CoachConfigDto> {
-  if (!inTauri()) return DEFAULT_FALLBACK_CONFIG;
-  return invoke<CoachConfigDto>('coach_clear_api_key');
+  const updated = !inTauri()
+    ? DEFAULT_FALLBACK_CONFIG
+    : await invoke<CoachConfigDto>('coach_clear_api_key');
+  emitCoachConfigChanged(updated);
+  return updated;
 }
 
 export async function coachCancelRequest(requestId?: string): Promise<boolean> {
@@ -442,5 +484,9 @@ export async function coachMcpSetEnabled(
   if (!inTauri()) {
     throw new Error('本地只读 MCP 服务需要在象棋X桌面端中开启');
   }
-  return invoke<CoachMcpStatusDto>('coach_mcp_set_enabled', { enabled, port });
+  const status = await invoke<CoachMcpStatusDto>('coach_mcp_set_enabled', { enabled, port });
+  coachGetConfig()
+    .then((cfg) => emitCoachConfigChanged(cfg))
+    .catch(() => {});
+  return status;
 }
