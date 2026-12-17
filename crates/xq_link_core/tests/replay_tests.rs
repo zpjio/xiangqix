@@ -7888,3 +7888,198 @@ fn verify_clears_stale_sustained_start_and_guards_opening_rematch_flicker() {
     assert_eq!(sess.tracker.history_len(), 1);
     assert_eq!(sess.tracker.confirmed, ply1);
 }
+
+#[test]
+fn post_capture_multi_frame_banner_noise_does_not_confirm_phantom_move() {
+    // Reproduces session s_1797436960910: Red `g2h0` captures Black Cannon, then a
+    // 400-500ms capture banner spawns 3 noisy frames (`fit == 87`) of phantom `f5d4`.
+    let pre_cap = Position::from_fen(
+        "1rbakc1R1/4a4/2n1b4/p1p1p3p/5n3/2P3C2/P3P3P/2N1B1N1C/9/3AKABc1 w - - 0 14",
+    )
+    .expect("valid pre-capture fen");
+    let cap_mv = Move::from_uci("g2h0").unwrap();
+    let mut after_cap = pre_cap.clone();
+    after_cap.apply(cap_mv).unwrap();
+
+    let phantom_mv = Move::from_uci("f5d4").unwrap();
+    let mut phantom_pos = after_cap.clone();
+    phantom_pos.apply(phantom_mv).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.mintime_ms = 0;
+    let mut sess = Session::new(cfg, 501);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(502),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_cap.to_fen(),
+            our_side: Some("red".into()),
+            orientation: None,
+        }),
+        1100,
+    );
+
+    sess.tracker.start_verify(cap_mv, 1200, 100).unwrap();
+    sess.tracker.on_action_completed(1300);
+    let obs_cap = obs_from_pos(&after_cap, Orientation::RedBottom, 1500, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_cap),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1500,
+    );
+    assert_eq!(sess.tracker.confirmed, after_cap);
+
+    // 3 frames across 360ms (< 550ms banner guard) with Clear visibility but fit == 87.
+    for ts in [1700u64, 1850, 2000] {
+        let obs_phantom = obs_from_pos(
+            &phantom_pos,
+            Orientation::RedBottom,
+            ts,
+            &[
+                (7, 9, CellClass::RedPawn),
+                (3, 5, CellClass::BlackRook),
+                (5, 4, CellClass::BlackAdvisor),
+            ],
+            false,
+        );
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(obs_phantom),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            ts,
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::Emit(LinkEvent::PositionConfirmed { .. }))),
+            "multi-frame capture banner noise (fit=87) at t={ts} must not confirm phantom move: {out:?}"
+        );
+    }
+    assert_eq!(sess.tracker.confirmed, after_cap);
+}
+
+#[test]
+fn fuzzy_undo_recovers_last_ply_with_one_unrelated_misclassified_corner() {
+    let pre_cap = Position::from_fen(
+        "1rbakc1R1/4a4/2n1b4/p1p1p3p/5n3/2P3C2/P3P3P/2N1B1N1C/9/3AKABc1 w - - 0 14",
+    )
+    .expect("valid pre-capture fen");
+    let cap_mv = Move::from_uci("g2h0").unwrap();
+    let mut true_pos = pre_cap.clone();
+    true_pos.apply(cap_mv).unwrap();
+
+    let phantom_mv = Move::from_uci("f5d4").unwrap();
+    let mut wrong_pos = true_pos.clone();
+    wrong_pos.apply(phantom_mv).unwrap();
+
+    let mut cfg = LinkConfig {
+        mode: LinkMode::Observe,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.mintime_ms = 0;
+    let mut sess = Session::new(cfg, 601);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(602),
+            screen_map: ScreenMap::default(),
+        }),
+        1000,
+    );
+    sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_cap.to_fen(),
+            our_side: Some("red".into()),
+            orientation: None,
+        }),
+        1100,
+    );
+
+    // Advance history with `g2h0`, then wrongly confirm `f5d4`.
+    let obs_cap = obs_from_pos(&true_pos, Orientation::RedBottom, 1200, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_cap),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1200,
+    );
+    let obs_wrong = obs_from_pos(&wrong_pos, Orientation::RedBottom, 2500, &[], false);
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_wrong),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2500,
+    );
+    assert_eq!(sess.tracker.confirmed, wrong_pos);
+    assert_eq!(sess.tracker.history_len(), 2);
+
+    // Actual board matches `true_pos` on 89/90 cells, with unrelated corner `h9` misread as RedPawn.
+    let obs_back1 = obs_from_pos(
+        &true_pos,
+        Orientation::RedBottom,
+        2800,
+        &[(7, 9, CellClass::RedPawn)],
+        false,
+    );
+    let out1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_back1),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2800,
+    );
+    assert!(
+        out1.is_empty(),
+        "first fuzzy undo frame should wait for confirmation, got {out1:?}"
+    );
+    assert_eq!(sess.tracker.last_follow_status, "undo_pending");
+
+    let obs_back2 = obs_from_pos(
+        &true_pos,
+        Orientation::RedBottom,
+        2950,
+        &[(7, 9, CellClass::RedPawn)],
+        false,
+    );
+    let out2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_back2),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        2950,
+    );
+    assert!(
+        out2.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                ply: 1,
+                truncate_to_ply: Some(1),
+                ..
+            })
+        )),
+        "second fuzzy undo frame must revert to true_pos despite 1 noisy corner: {out2:?}"
+    );
+    assert_eq!(sess.tracker.confirmed, true_pos);
+    assert_eq!(sess.tracker.history_len(), 1);
+}

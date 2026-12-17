@@ -1,4 +1,4 @@
-use xq_link_vision::{BoardVisibility, Observation, Orientation};
+use xq_link_vision::{BoardVisibility, CellClass, Observation, Orientation};
 use xq_rules::{adjudicate_history, Color, Move, Position};
 
 use crate::decode::{
@@ -41,6 +41,12 @@ pub struct VerifyState {
 
 const MAX_VERIFY_RETRIES: u8 = 2;
 const POST_CLICK_FRAME_MARGIN_MS: u64 = 250;
+
+enum FuzzyUndo {
+    Matched(usize, Position),
+    Pending,
+    None,
+}
 
 #[derive(Clone, Debug)]
 struct PendingCandidate {
@@ -195,6 +201,7 @@ pub struct GameTracker {
     unreachable_candidate: Option<(String, u32)>,
     last_confirmed_was_capture: bool,
     last_confirmed_at_ms: Option<u64>,
+    pending_fuzzy_undo: Option<(usize, u32)>,
     pub verifying: Option<VerifyState>,
 }
 
@@ -232,6 +239,7 @@ impl GameTracker {
             unreachable_candidate: None,
             last_confirmed_was_capture: false,
             last_confirmed_at_ms: None,
+            pending_fuzzy_undo: None,
             verifying: None,
         }
     }
@@ -259,6 +267,7 @@ impl GameTracker {
         self.clear_unreachable_tracking();
         self.last_confirmed_was_capture = false;
         self.last_confirmed_at_ms = None;
+        self.pending_fuzzy_undo = None;
         self.verifying = None;
         self.our_side_override = None;
         self.last_follow_status = "idle";
@@ -283,6 +292,7 @@ impl GameTracker {
         self.clear_unreachable_tracking();
         self.last_confirmed_was_capture = false;
         self.last_confirmed_at_ms = None;
+        self.pending_fuzzy_undo = None;
         self.verifying = None;
         self.stm_uncertain = false;
         self.last_follow_status = "synced";
@@ -347,6 +357,7 @@ impl GameTracker {
         self.pending = None;
         self.sustained_start = None;
         self.sustained_unreachable = None;
+        self.pending_fuzzy_undo = None;
         self.clear_unreachable_tracking();
         self.verifying = Some(VerifyState {
             expected_mv: mv,
@@ -514,6 +525,7 @@ impl GameTracker {
                 self.clear_unreachable_tracking();
                 self.last_confirmed_was_capture = was_capture;
                 self.last_confirmed_at_ms = Some(now_ms);
+                self.pending_fuzzy_undo = None;
                 let wxf = self
                     .confirmed
                     .format_wxf(ver.expected_mv)
@@ -778,7 +790,7 @@ impl GameTracker {
             let matched = one_ply.or_else(|| {
                 best_fit_occluded_mate(&self.confirmed, obs).map(|(mv, pos)| (mv, pos, 90))
             });
-            if let Some((mv, resulting, _fit)) = matched {
+            if let Some((mv, resulting, fit)) = matched {
                 let same = self
                     .pending
                     .as_ref()
@@ -798,18 +810,21 @@ impl GameTracker {
                     && self
                         .last_confirmed_at_ms
                         .is_some_and(|t| now_ms.saturating_sub(t) < 900);
-                let required_streak = if obs.quality.is_animating
-                    || obs.visibility != BoardVisibility::Clear
-                    || in_post_capture_cooldown
-                {
-                    self.debounce_frames.max(2)
+                let (required_streak, required_elapsed_ms) = if in_post_capture_cooldown {
+                    if obs.visibility != BoardVisibility::Clear || fit < 89 {
+                        (self.debounce_frames.max(3), 550)
+                    } else {
+                        (self.debounce_frames.max(2), 0)
+                    }
+                } else if obs.quality.is_animating || obs.visibility != BoardVisibility::Clear {
+                    (self.debounce_frames.max(2), 0)
                 } else {
-                    self.debounce_frames.max(1)
+                    (self.debounce_frames.max(1), 0)
                 };
-                let ready = self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.streak >= required_streak);
+                let ready = self.pending.as_ref().is_some_and(|p| {
+                    p.streak >= required_streak
+                        && now_ms.saturating_sub(p.first_seen_ms) >= required_elapsed_ms
+                });
                 // Always respect debounce — single-frame high fit caused false
                 // confirms during highlight / noise, then a corrective catch-up.
                 if ready {
@@ -861,6 +876,7 @@ impl GameTracker {
                 self.pending = None;
                 self.sustained_start = None;
                 self.sustained_unreachable = None;
+                self.pending_fuzzy_undo = None;
                 self.last_follow_status = "unchanged";
                 TrackerAction::None
             }
@@ -1025,6 +1041,7 @@ impl GameTracker {
                         self.sustained_unreachable = None;
                         self.last_confirmed_was_capture = false;
                         self.last_confirmed_at_ms = None;
+                        self.pending_fuzzy_undo = None;
                         self.clear_unreachable_tracking();
                         self.last_follow_status = "undo";
                         return TrackerAction::UndoDetected {
@@ -1063,12 +1080,38 @@ impl GameTracker {
                     self.sustained_unreachable = None;
                     self.last_confirmed_was_capture = false;
                     self.last_confirmed_at_ms = None;
+                    self.pending_fuzzy_undo = None;
                     self.clear_unreachable_tracking();
                     self.last_follow_status = "undo";
                     return TrackerAction::UndoDetected {
                         to_ply: undo_idx,
                         pos,
                     };
+                }
+
+                // 4b) Tolerate 1..=2 unrelated low-confidence corner cells when reverting
+                //     a single misconfirmed ply across two consecutive clear frames.
+                match self.check_fuzzy_last_ply_undo(obs) {
+                    FuzzyUndo::Matched(undo_idx, pos) => {
+                        self.history.truncate(undo_idx);
+                        self.confirmed = pos.clone();
+                        self.orientation = obs.orientation;
+                        self.sustained_start = None;
+                        self.sustained_unreachable = None;
+                        self.last_confirmed_was_capture = false;
+                        self.last_confirmed_at_ms = None;
+                        self.clear_unreachable_tracking();
+                        self.last_follow_status = "undo";
+                        return TrackerAction::UndoDetected {
+                            to_ply: undo_idx,
+                            pos,
+                        };
+                    }
+                    FuzzyUndo::Pending => {
+                        self.last_follow_status = "undo_pending";
+                        return TrackerAction::None;
+                    }
+                    FuzzyUndo::None => {}
                 }
 
                 // 4) Sustained foreign board (other match / seek) → auto jump.
@@ -1402,6 +1445,7 @@ impl GameTracker {
         self.confirmed = cur;
         self.last_confirmed_was_capture = last_was_capture;
         self.last_confirmed_at_ms = Some(now_ms);
+        self.pending_fuzzy_undo = None;
 
         if let Some(ended) = self.check_game_ended(&steps) {
             return ended;
@@ -1497,6 +1541,51 @@ impl GameTracker {
             }
         }
         None
+    }
+
+    fn check_fuzzy_last_ply_undo(&mut self, obs: &Observation) -> FuzzyUndo {
+        if self.history.is_empty()
+            || obs.visibility != BoardVisibility::Clear
+            || obs.mean_confidence < 0.80
+        {
+            self.pending_fuzzy_undo = None;
+            return FuzzyUndo::None;
+        }
+        let undo_idx = self.history.len() - 1;
+        let last_mv = self.history[undo_idx].mv;
+        let prev_pos = if undo_idx == 0 {
+            &self.start_pos
+        } else {
+            &self.history[undo_idx - 1].resulting
+        };
+        let from_obs = obs.cells[last_mv.from.rank as usize][last_mv.from.file as usize]
+            .argmax()
+            .0;
+        let to_obs = obs.cells[last_mv.to.rank as usize][last_mv.to.file as usize]
+            .argmax()
+            .0;
+        let from_expected = CellClass::from_piece(prev_pos.get(last_mv.from));
+        let to_expected = CellClass::from_piece(prev_pos.get(last_mv.to));
+        if from_obs != from_expected || to_obs != to_expected {
+            self.pending_fuzzy_undo = None;
+            return FuzzyUndo::None;
+        }
+        let prev_fit = count_matching_cells(prev_pos, obs);
+        let conf_fit = count_matching_cells(&self.confirmed, obs);
+        if prev_fit < 88 || prev_fit < conf_fit + 2 {
+            self.pending_fuzzy_undo = None;
+            return FuzzyUndo::None;
+        }
+        let streak = match self.pending_fuzzy_undo {
+            Some((idx, s)) if idx == undo_idx => s.saturating_add(1),
+            _ => 1,
+        };
+        if streak >= 2 {
+            self.pending_fuzzy_undo = None;
+            return FuzzyUndo::Matched(undo_idx, prev_pos.clone());
+        }
+        self.pending_fuzzy_undo = Some((undo_idx, streak));
+        FuzzyUndo::Pending
     }
 
     fn try_revise_last_move(&mut self, obs: &Observation, now_ms: u64) -> Option<TrackerAction> {

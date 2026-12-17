@@ -199,8 +199,34 @@ pub fn run() {
             asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
+            let panic_log_path = app.path().app_data_dir().ok().map(|d| d.join("panic.log"));
             let prev_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
+                if let Some(ref path) = panic_log_path {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(mut file) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                    {
+                        use std::io::Write as _;
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let thread_name = std::thread::current()
+                            .name()
+                            .unwrap_or("<unnamed>")
+                            .to_string();
+                        let bt = std::backtrace::Backtrace::force_capture();
+                        let _ = writeln!(
+                            file,
+                            "=== panic ts={ts} thread={thread_name} ===\n{info}\n{bt}\n"
+                        );
+                    }
+                }
                 link_for_panic.shutdown();
                 engine_for_panic.shutdown_all();
                 prev_hook(info);
