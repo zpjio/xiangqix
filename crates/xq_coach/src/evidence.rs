@@ -380,44 +380,57 @@ fn verify_pv_line(start_pos: &Position, cand: &EngineCandidateInput) -> PvLineEv
     }
 }
 
-fn replay_recent_moves_wxf(
+/// Single-pass replay that collects the last `max_tail` WXF moves and, when
+/// requested, captures the exact board position right before `capture_pre_ply` (1-based).
+fn replay_moves_single_pass(
     start_fen: Option<&str>,
     moves_uci: &[String],
     max_tail: usize,
-) -> Vec<String> {
+    capture_pre_ply: Option<usize>,
+) -> (Vec<String>, Option<Position>) {
     if moves_uci.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let fen = start_fen
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(START_FEN);
     let Ok(mut pos) = Position::from_fen(fen) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let mut all = Vec::with_capacity(moves_uci.len());
+    let target_pre_idx = capture_pre_ply.and_then(|ply| ply.checked_sub(1));
+    let mut pre_pos = None;
+    let tail_start = moves_uci.len().saturating_sub(max_tail);
+    let mut tail = Vec::with_capacity(max_tail.min(moves_uci.len()));
+
     for (idx, raw) in moves_uci.iter().enumerate() {
+        if target_pre_idx == Some(idx) {
+            pre_pos = Some(pos.clone());
+        }
         let Some(mv) = Move::from_uci(raw.trim()) else {
             break;
         };
-        let Ok(wxf) = pos.format_wxf(mv) else {
-            break;
-        };
-        let side = if pos.side_to_move == Color::Red {
-            "红"
-        } else {
-            "黑"
-        };
-        if pos.apply(mv).is_err() {
+        if idx >= tail_start {
+            let Ok(wxf) = pos.format_wxf(mv) else {
+                break;
+            };
+            let side = if pos.side_to_move == Color::Red {
+                "红"
+            } else {
+                "黑"
+            };
+            if pos.apply(mv).is_err() {
+                break;
+            }
+            tail.push(format!("{}.{side}{wxf}", idx + 1));
+        } else if pos.apply(mv).is_err() {
             break;
         }
-        all.push(format!("{}.{side}{wxf}", idx + 1));
     }
-    if all.len() > max_tail {
-        all.split_off(all.len() - max_tail)
-    } else {
-        all
+    if pre_pos.is_none() && target_pre_idx == Some(moves_uci.len()) {
+        pre_pos = Some(pos);
     }
+    (tail, pre_pos)
 }
 
 /// Build a rule-verified `PositionEvidence` bundle for a single position.
@@ -434,7 +447,11 @@ pub fn build_position_evidence(
     let in_check = pos.in_check(pos.side_to_move);
     let material = compute_material(&pos);
     let threats = collect_threats(&pos);
-    let recent_moves_wxf = replay_recent_moves_wxf(start_fen, moves_uci, 10);
+    let capture_pre_ply = move_comparison
+        .filter(|c| c.ply >= 1)
+        .map(|c| (c.ply as usize).min(moves_uci.len()));
+    let (recent_moves_wxf, pre_pos) =
+        replay_moves_single_pass(start_fen, moves_uci, 10, capture_pre_ply);
     let phase_zh = infer_phase_zh(&material, moves_uci.len()).to_string();
 
     let verified_candidates: Vec<PvLineEvidence> = candidates
@@ -444,22 +461,6 @@ pub fn build_position_evidence(
         .collect();
 
     let verified_cmp = move_comparison.map(|cmp| {
-        let pre_pos = if cmp.ply >= 1 && !moves_uci.is_empty() {
-            let base = start_fen
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(START_FEN);
-            Position::from_fen(base).ok().and_then(|mut p| {
-                let target = (cmp.ply as usize).saturating_sub(1).min(moves_uci.len());
-                for raw in moves_uci.iter().take(target) {
-                    let mv = Move::from_uci(raw.trim())?;
-                    p.apply(mv).ok()?;
-                }
-                Some(p)
-            })
-        } else {
-            None
-        };
         let ref_pos = pre_pos.as_ref().unwrap_or(&pos);
         let played_wxf =
             Move::from_uci(cmp.played_uci.trim()).and_then(|mv| ref_pos.format_wxf(mv).ok());
@@ -643,22 +644,30 @@ pub fn build_game_review_evidence(
         .unwrap_or(START_FEN);
     let mut pos = Position::from_fen(base_fen)?;
 
+    // Single forward pass: record pre-move positions and the last 10 WXF moves without replaying twice.
     let mut pre_positions: Vec<Position> = Vec::with_capacity(moves_uci.len());
-    for raw in moves_uci {
+    let tail_start = moves_uci.len().saturating_sub(10);
+    let mut recent_moves_wxf = Vec::with_capacity(10.min(moves_uci.len()));
+    for (idx, raw) in moves_uci.iter().enumerate() {
         pre_positions.push(pos.clone());
-        let mv = Move::from_uci(raw.trim())
-            .ok_or_else(|| format!("棋谱包含非法 UCI 着法：{raw}"))?;
+        let mv =
+            Move::from_uci(raw.trim()).ok_or_else(|| format!("棋谱包含非法 UCI 着法：{raw}"))?;
+        if idx >= tail_start {
+            let wxf = pos.format_wxf(mv)?;
+            let side = if pos.side_to_move == Color::Red {
+                "红"
+            } else {
+                "黑"
+            };
+            recent_moves_wxf.push(format!("{}.{side}{wxf}", idx + 1));
+        }
         pos.apply(mv)?;
     }
 
-    let final_position = build_position_evidence(
-        &pos.to_fen(),
-        Some(base_fen),
-        moves_uci,
-        opening_name_zh,
-        &[],
-        None,
-    )?;
+    let mut final_position =
+        build_position_evidence(&pos.to_fen(), None, &[], opening_name_zh, &[], None)?;
+    final_position.recent_moves_wxf = recent_moves_wxf;
+    final_position.phase_zh = infer_phase_zh(&final_position.material, moves_uci.len()).to_string();
 
     let mut phases = Vec::new();
     let mut turning_points = Vec::new();
@@ -791,7 +800,7 @@ mod tests {
             pv_uci: vec![
                 "h2e2".to_string(),
                 "h9g7".to_string(),
-                "a0a9".to_string(),
+                "a0a9".to_string(), // illegal jump over own pieces -> must stop here
             ],
         }];
         let ev = build_position_evidence(

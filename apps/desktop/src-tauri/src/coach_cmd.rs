@@ -1,18 +1,19 @@
-//! BYOK AI Coach commands (OpenAI-compatible / Ollama) and opt-in local
-//! read-only Streamable HTTP MCP server (`127.0.0.1:<port>/mcp`).
+//! BYOK AI Coach commands (OpenAI-compatible / Ollama with SSE streaming,
+//! HTTP connection pooling, cancellation, and config/key caching) and opt-in
+//! local read-only Streamable HTTP MCP server (`127.0.0.1:<port>/mcp`).
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
     build_game_review_coach_messages, build_game_review_evidence, build_position_coach_messages,
@@ -30,6 +31,25 @@ const KEYRING_ACCOUNT: &str = "byok-api-key";
 pub const DEFAULT_MCP_PORT: u16 = 19235;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_MCP_CONNS: usize = 8;
+const COACH_STREAM_EVENT: &str = "coach://stream-chunk";
+const CANCELLED_ERR: &str = "COACH_REQUEST_CANCELLED";
+
+/// Shared blocking HTTP client so TLS sessions & TCP connections are reused across
+/// consecutive AI coach requests instead of paying 150–400ms handshake latency each time.
+fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(75))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,9 +134,17 @@ pub struct CoachMcpStatusDto {
     pub last_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoachStreamChunkEvent {
+    request_id: String,
+    delta: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplainPositionRequest {
+    pub request_id: Option<String>,
     pub fen: String,
     pub start_fen: Option<String>,
     #[serde(default)]
@@ -135,11 +163,13 @@ pub struct ExplainPositionResponse {
     pub commentary: String,
     pub model: String,
     pub evidence: PositionEvidence,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplainGameReviewRequest {
+    pub request_id: Option<String>,
     pub red_player: Option<String>,
     pub black_player: Option<String>,
     pub event: Option<String>,
@@ -160,6 +190,24 @@ pub struct ExplainGameReviewResponse {
     pub commentary: String,
     pub model: String,
     pub evidence: GameReviewEvidence,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionRequest {
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionResponse {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub model: String,
+    pub message: String,
 }
 
 struct McpServerHandle {
@@ -171,10 +219,18 @@ struct McpServerHandle {
 impl McpServerHandle {
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Wake the blocking `TcpListener::accept()` immediately with a loopback self-connect.
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(150));
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
     }
+}
+
+struct ActiveCoachRequest {
+    request_id: String,
+    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Default)]
@@ -182,10 +238,13 @@ pub struct CoachState {
     live_context: Arc<Mutex<Option<LiveGameContext>>>,
     mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     mcp_last_error: Arc<Mutex<Option<String>>>,
+    cached_config: Arc<Mutex<Option<CoachConfigFile>>>,
+    cached_api_key: Arc<Mutex<Option<Option<String>>>>,
+    active_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
 }
 
 impl CoachState {
-    pub fn shutdown(&self) {
+    pub fn stop_mcp_server(&self) {
         if let Ok(mut guard) = self.mcp_server.lock() {
             if let Some(mut handle) = guard.take() {
                 handle.shutdown();
@@ -193,8 +252,90 @@ impl CoachState {
         }
     }
 
+    pub fn shutdown(&self) {
+        self.cancel_active_request(None);
+        self.stop_mcp_server();
+    }
+
+    fn get_config(&self, app: &AppHandle) -> Result<CoachConfigFile, String> {
+        if let Ok(guard) = self.cached_config.lock() {
+            if let Some(ref cfg) = *guard {
+                return Ok(cfg.clone());
+            }
+        }
+        let loaded = load_config_from_disk(app)?;
+        if let Ok(mut guard) = self.cached_config.lock() {
+            *guard = Some(loaded.clone());
+        }
+        Ok(loaded)
+    }
+
+    fn set_cached_config(&self, cfg: CoachConfigFile) {
+        if let Ok(mut guard) = self.cached_config.lock() {
+            *guard = Some(cfg);
+        }
+    }
+
+    fn get_api_key(&self, app: &AppHandle) -> Option<String> {
+        if let Ok(guard) = self.cached_api_key.lock() {
+            if let Some(ref cached) = *guard {
+                return cached.clone();
+            }
+        }
+        let loaded = ApiKeyVault::load(app);
+        if let Ok(mut guard) = self.cached_api_key.lock() {
+            *guard = Some(loaded.clone());
+        }
+        loaded
+    }
+
+    fn set_cached_api_key(&self, key: Option<String>) {
+        if let Ok(mut guard) = self.cached_api_key.lock() {
+            *guard = Some(key);
+        }
+    }
+
+    fn begin_request(&self, request_id: String) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.active_request.lock() {
+            if let Some(prev) = guard.take() {
+                prev.cancel.store(true, Ordering::SeqCst);
+            }
+            *guard = Some(ActiveCoachRequest {
+                request_id,
+                cancel: Arc::clone(&cancel),
+            });
+        }
+        cancel
+    }
+
+    fn finish_request(&self, request_id: &str) {
+        if let Ok(mut guard) = self.active_request.lock() {
+            if guard
+                .as_ref()
+                .map(|r| r.request_id == request_id)
+                .unwrap_or(false)
+            {
+                *guard = None;
+            }
+        }
+    }
+
+    fn cancel_active_request(&self, request_id: Option<&str>) -> bool {
+        if let Ok(mut guard) = self.active_request.lock() {
+            if let Some(ref active) = *guard {
+                if request_id.is_none() || request_id == Some(active.request_id.as_str()) {
+                    active.cancel.store(true, Ordering::SeqCst);
+                    *guard = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn maybe_autostart_mcp(&self, app: &AppHandle) {
-        if let Ok(cfg) = load_config(app) {
+        if let Ok(cfg) = self.get_config(app) {
             if cfg.mcp_enabled {
                 if let Err(err) = self.start_mcp_server(app.clone(), cfg.mcp_port) {
                     if let Ok(mut e) = self.mcp_last_error.lock() {
@@ -227,11 +368,10 @@ impl CoachState {
             old.shutdown();
         }
 
+        // Blocking accept() gives 0% idle CPU and sub-millisecond local MCP latency;
+        // `McpServerHandle::shutdown()` wakes it immediately with a loopback self-connect.
         let listener = TcpListener::bind(("127.0.0.1", port))
             .map_err(|e| format!("无法在 127.0.0.1:{port} 启动本地只读 MCP 服务：{e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("设置 MCP 监听套接字失败：{e}"))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
@@ -240,36 +380,37 @@ impl CoachState {
 
         let join = thread::Builder::new()
             .name("xq-coach-mcp".to_string())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((mut stream, _addr)) => {
-                            let prev = active_conns.fetch_add(1, Ordering::SeqCst);
-                            if prev >= MAX_CONCURRENT_MCP_CONNS {
-                                active_conns.fetch_sub(1, Ordering::SeqCst);
-                                write_http_response(
-                                    &mut stream,
-                                    "503 Service Unavailable",
-                                    r#"{"error":"too many concurrent requests"}"#,
-                                );
-                                continue;
-                            }
-                            let app_c = app.clone();
-                            let ctx_c = Arc::clone(&live_ctx);
-                            let conns_c = Arc::clone(&active_conns);
-                            let _ = thread::Builder::new()
-                                .name("xq-coach-mcp-req".to_string())
-                                .spawn(move || {
-                                    let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
-                                    conns_c.fetch_sub(1, Ordering::SeqCst);
-                                });
+            .spawn(move || loop {
+                match listener.accept() {
+                    Ok((mut stream, _addr)) => {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
                         }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(40));
+                        let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+                        if prev >= MAX_CONCURRENT_MCP_CONNS {
+                            active_conns.fetch_sub(1, Ordering::SeqCst);
+                            write_http_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                r#"{"error":"too many concurrent requests"}"#,
+                            );
+                            continue;
                         }
-                        Err(_) => {
-                            thread::sleep(Duration::from_millis(80));
+                        let app_c = app.clone();
+                        let ctx_c = Arc::clone(&live_ctx);
+                        let conns_c = Arc::clone(&active_conns);
+                        let _ = thread::Builder::new()
+                            .name("xq-coach-mcp-req".to_string())
+                            .spawn(move || {
+                                let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
+                                conns_c.fetch_sub(1, Ordering::SeqCst);
+                            });
+                    }
+                    Err(_) => {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
                         }
+                        thread::sleep(Duration::from_millis(50));
                     }
                 }
             })
@@ -305,7 +446,7 @@ fn fallback_key_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("coach_api_key.secret"))
 }
 
-fn load_config(app: &AppHandle) -> Result<CoachConfigFile, String> {
+fn load_config_from_disk(app: &AppHandle) -> Result<CoachConfigFile, String> {
     let path = config_path(app)?;
     if !path.exists() {
         return Ok(CoachConfigFile::default());
@@ -427,11 +568,90 @@ fn is_local_llm_url(url: &str) -> bool {
     is_loopback_host(authority)
 }
 
-fn call_openai_compatible_chat(
+#[derive(Debug, PartialEq, Eq)]
+enum SseLineOutcome {
+    Delta(String),
+    Done,
+    Ignore,
+}
+
+/// Parse one OpenAI-compatible SSE `data:` line into an incremental text delta.
+fn parse_sse_line(line: &str) -> SseLineOutcome {
+    let trimmed = line.trim();
+    let Some(payload) = trimmed.strip_prefix("data:") else {
+        return SseLineOutcome::Ignore;
+    };
+    let data = payload.trim();
+    if data.is_empty() {
+        return SseLineOutcome::Ignore;
+    }
+    if data == "[DONE]" {
+        return SseLineOutcome::Done;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(data) else {
+        return SseLineOutcome::Ignore;
+    };
+    if let Some(delta) = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("delta"))
+        .and_then(|d| d.get("content"))
+        .and_then(Value::as_str)
+    {
+        if !delta.is_empty() {
+            return SseLineOutcome::Delta(delta.to_string());
+        }
+    }
+    SseLineOutcome::Ignore
+}
+
+fn extract_non_stream_content(body_text: &str) -> Result<String, String> {
+    let parsed: Value =
+        serde_json::from_str(body_text).map_err(|e| format!("解析模型返回 JSON 失败：{e}"))?;
+    let content = parsed
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "模型未返回有效讲解文本".to_string())?;
+    Ok(content.to_string())
+}
+
+fn format_http_error(status: reqwest::StatusCode, body_text: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body_text)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body_text.chars().take(180).collect());
+    match status.as_u16() {
+        401 => format!("API Key 无效或已过期（HTTP 401）：{detail}"),
+        404 => format!("接口地址或模型名称不存在（HTTP 404）：{detail}"),
+        429 => format!("模型请求频率或额度受限（HTTP 429）：{detail}"),
+        code => format!("模型接口返回错误（HTTP {code}）：{detail}"),
+    }
+}
+
+fn call_openai_compatible_chat_stream(
+    app: &AppHandle,
     cfg: &CoachConfigFile,
     api_key: Option<&str>,
     messages: &[ChatMessage],
+    request_id: Option<&str>,
+    cancel: &AtomicBool,
+    max_tokens: u32,
 ) -> Result<String, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERR.to_string());
+    }
     let endpoint = build_chat_completions_url(&cfg.base_url)?;
     let model = cfg.model.trim();
     if model.is_empty() {
@@ -444,64 +664,119 @@ fn call_openai_compatible_chat(
         );
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
-
+    let client = shared_http_client()?;
     let mut req = client.post(&endpoint).json(&json!({
         "model": model,
         "messages": messages,
         "temperature": 0.4,
-        "max_tokens": 900,
-        "stream": false
+        "max_tokens": max_tokens,
+        "stream": true
     }));
     if let Some(k) = key {
         req = req.bearer_auth(k);
     }
 
     let resp = req.send().map_err(|e| {
-        if e.is_timeout() {
-            "请求模型超时（60 秒），请检查网络或切换更快的模型".to_string()
+        if cancel.load(Ordering::SeqCst) {
+            CANCELLED_ERR.to_string()
+        } else if e.is_timeout() {
+            "请求模型超时，请检查网络或切换更快的模型".to_string()
         } else {
             format!("连接模型接口失败：{e}")
         }
     })?;
 
     let status = resp.status();
-    let body_text = resp.text().unwrap_or_default();
     if !status.is_success() {
-        let detail = serde_json::from_str::<Value>(&body_text)
-            .ok()
-            .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| body_text.chars().take(180).collect());
-        return Err(match status.as_u16() {
-            401 => format!("API Key 无效或已过期（HTTP 401）：{detail}"),
-            404 => format!("接口地址或模型名称不存在（HTTP 404）：{detail}"),
-            429 => format!("模型请求频率或额度受限（HTTP 429）：{detail}"),
-            code => format!("模型接口返回错误（HTTP {code}）：{detail}"),
-        });
+        let body_text = resp.text().unwrap_or_default();
+        return Err(format_http_error(status, &body_text));
     }
 
-    let parsed: Value =
-        serde_json::from_str(&body_text).map_err(|e| format!("解析模型返回 JSON 失败：{e}"))?;
-    let content = parsed
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "模型未返回有效讲解文本".to_string())?;
+    // Some proxies ignore `stream: true` and return `application/json` directly.
+    let is_json_fallback = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
+        .unwrap_or(false);
+    if is_json_fallback {
+        let body_text = resp.text().unwrap_or_default();
+        let content = extract_non_stream_content(&body_text)?;
+        if let Some(rid) = request_id {
+            let _ = app.emit(
+                COACH_STREAM_EVENT,
+                CoachStreamChunkEvent {
+                    request_id: rid.to_string(),
+                    delta: content.clone(),
+                },
+            );
+        }
+        return Ok(content);
+    }
 
-    Ok(content.to_string())
+    let mut reader = BufReader::new(resp);
+    let mut line = String::new();
+    let mut accumulated = String::new();
+    let mut raw_fallback = String::new();
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CANCELLED_ERR.to_string());
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if raw_fallback.len() < 16384 && accumulated.is_empty() {
+                    raw_fallback.push_str(&line);
+                }
+                match parse_sse_line(&line) {
+                    SseLineOutcome::Delta(delta) => {
+                        accumulated.push_str(&delta);
+                        if let Some(rid) = request_id {
+                            let _ = app.emit(
+                                COACH_STREAM_EVENT,
+                                CoachStreamChunkEvent {
+                                    request_id: rid.to_string(),
+                                    delta,
+                                },
+                            );
+                        }
+                    }
+                    SseLineOutcome::Done => break,
+                    SseLineOutcome::Ignore => {}
+                }
+            }
+            Err(e) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(CANCELLED_ERR.to_string());
+                }
+                if !accumulated.trim().is_empty() {
+                    break;
+                }
+                return Err(format!("读取模型流式响应中断：{e}"));
+            }
+        }
+    }
+
+    let trimmed = accumulated.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    // Fallback if a proxy sent plain JSON without `application/json` content-type.
+    if let Ok(content) = extract_non_stream_content(&raw_fallback) {
+        if let Some(rid) = request_id {
+            let _ = app.emit(
+                COACH_STREAM_EVENT,
+                CoachStreamChunkEvent {
+                    request_id: rid.to_string(),
+                    delta: content.clone(),
+                },
+            );
+        }
+        return Ok(content);
+    }
+    Err("模型未返回有效讲解文本".to_string())
 }
 
 struct DesktopCoachBackend<'a> {
@@ -626,7 +901,6 @@ fn handle_http_connection(
     live_ctx: &Arc<Mutex<Option<LiveGameContext>>>,
     port: u16,
 ) -> Result<(), String> {
-    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -752,7 +1026,7 @@ fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> 
         base_url: cfg.base_url.clone(),
         model: cfg.model.clone(),
         style: cfg.style,
-        has_api_key: ApiKeyVault::load(app).is_some(),
+        has_api_key: state.get_api_key(app).is_some(),
         mcp_enabled: cfg.mcp_enabled,
         mcp_port: port,
         mcp_running: running,
@@ -765,7 +1039,7 @@ pub async fn coach_get_config(
     app: AppHandle,
     state: State<'_, CoachState>,
 ) -> Result<CoachConfigDto, String> {
-    let cfg = load_config(&app)?;
+    let cfg = state.get_config(&app)?;
     Ok(config_to_dto(&app, state.inner(), &cfg))
 }
 
@@ -775,7 +1049,7 @@ pub async fn coach_set_config(
     state: State<'_, CoachState>,
     patch: CoachConfigPatch,
 ) -> Result<CoachConfigDto, String> {
-    let mut cfg = load_config(&app)?;
+    let mut cfg = state.get_config(&app)?;
     if let Some(p) = patch.provider {
         cfg.provider = p.trim().to_string();
     }
@@ -799,11 +1073,14 @@ pub async fn coach_set_config(
         state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     }
     if let Some(key) = patch.api_key {
-        if !key.trim().is_empty() {
-            ApiKeyVault::save(&app, &key)?;
+        let trimmed = key.trim().to_string();
+        if !trimmed.is_empty() {
+            ApiKeyVault::save(&app, &trimmed)?;
+            state.set_cached_api_key(Some(trimmed));
         }
     }
     save_config(&app, &cfg)?;
+    state.set_cached_config(cfg.clone());
     Ok(config_to_dto(&app, state.inner(), &cfg))
 }
 
@@ -813,8 +1090,80 @@ pub async fn coach_clear_api_key(
     state: State<'_, CoachState>,
 ) -> Result<CoachConfigDto, String> {
     ApiKeyVault::clear(&app)?;
-    let cfg = load_config(&app)?;
+    state.set_cached_api_key(None);
+    let cfg = state.get_config(&app)?;
     Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_cancel_request(
+    state: State<'_, CoachState>,
+    request_id: Option<String>,
+) -> Result<bool, String> {
+    Ok(state.cancel_active_request(request_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn coach_test_connection(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    req: TestConnectionRequest,
+) -> Result<TestConnectionResponse, String> {
+    let saved_cfg = state.get_config(&app)?;
+    let saved_key = state.get_api_key(&app);
+    let base_url = req
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(saved_cfg.base_url);
+    let model = req
+        .model
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(saved_cfg.model);
+    let api_key = req
+        .api_key
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(saved_key);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let endpoint = build_chat_completions_url(&base_url)?;
+        if model.is_empty() {
+            return Err("请先填写模型名称".to_string());
+        }
+        let key = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if key.is_none() && !is_local_llm_url(&endpoint) {
+            return Err("请先填写 API Key（本地 Ollama 无需密钥）".to_string());
+        }
+        let client = shared_http_client()?;
+        let t0 = Instant::now();
+        let mut http = client.post(&endpoint).json(&json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "stream": false
+        }));
+        if let Some(k) = key {
+            http = http.bearer_auth(k);
+        }
+        let resp = http.send().map_err(|e| format!("连接模型接口失败：{e}"))?;
+        let latency_ms = t0.elapsed().as_millis() as u64;
+        let status = resp.status();
+        if !status.is_success() {
+            let body_text = resp.text().unwrap_or_default();
+            return Err(format_http_error(status, &body_text));
+        }
+        Ok(TestConnectionResponse {
+            ok: true,
+            latency_ms,
+            model,
+            message: format!("连接成功（{latency_ms} ms）"),
+        })
+    })
+    .await
+    .map_err(|e| format!("测试连接任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -850,11 +1199,22 @@ pub async fn coach_build_position_evidence(
 #[tauri::command]
 pub async fn coach_explain_position(
     app: AppHandle,
+    state: State<'_, CoachState>,
     req: ExplainPositionRequest,
 ) -> Result<ExplainPositionResponse, String> {
-    let cfg = load_config(&app)?;
-    let api_key = ApiKeyVault::load(&app);
-    tauri::async_runtime::spawn_blocking(move || {
+    let cfg = state.get_config(&app)?;
+    let api_key = state.get_api_key(&app);
+    let request_id = req
+        .request_id
+        .clone()
+        .unwrap_or_else(|| format!("pos-{}", uuid::Uuid::new_v4()));
+    let finish_id = request_id.clone();
+    let cancel = state.begin_request(request_id.clone());
+    let state_clone = state.inner().clone();
+    let app_clone = app.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let t0 = Instant::now();
         let evidence = build_position_evidence(
             &req.fen,
             req.start_fen.as_deref(),
@@ -864,27 +1224,54 @@ pub async fn coach_explain_position(
             req.move_comparison.as_ref(),
         )?;
         let style = req.style.unwrap_or(cfg.style);
+        let max_tokens = match style {
+            CoachStyle::Concise => 450,
+            CoachStyle::Teaching | CoachStyle::Commentary => 800,
+        };
         let messages =
             build_position_coach_messages(&evidence, style, req.user_question.as_deref());
-        let commentary = call_openai_compatible_chat(&cfg, api_key.as_deref(), &messages)?;
+        let commentary = call_openai_compatible_chat_stream(
+            &app_clone,
+            &cfg,
+            api_key.as_deref(),
+            &messages,
+            Some(&request_id),
+            &cancel,
+            max_tokens,
+        )?;
         Ok(ExplainPositionResponse {
             commentary,
             model: cfg.model,
             evidence,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
         })
     })
     .await
-    .map_err(|e| format!("AI 讲棋任务异常：{e}"))?
+    .map_err(|e| format!("AI 讲棋任务异常：{e}"))?;
+
+    state_clone.finish_request(&finish_id);
+    result
 }
 
 #[tauri::command]
 pub async fn coach_explain_game_review(
     app: AppHandle,
+    state: State<'_, CoachState>,
     req: ExplainGameReviewRequest,
 ) -> Result<ExplainGameReviewResponse, String> {
-    let cfg = load_config(&app)?;
-    let api_key = ApiKeyVault::load(&app);
-    tauri::async_runtime::spawn_blocking(move || {
+    let cfg = state.get_config(&app)?;
+    let api_key = state.get_api_key(&app);
+    let request_id = req
+        .request_id
+        .clone()
+        .unwrap_or_else(|| format!("rev-{}", uuid::Uuid::new_v4()));
+    let finish_id = request_id.clone();
+    let cancel = state.begin_request(request_id.clone());
+    let state_clone = state.inner().clone();
+    let app_clone = app.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let t0 = Instant::now();
         let evidence = build_game_review_evidence(
             req.red_player.as_deref().unwrap_or("红方"),
             req.black_player.as_deref().unwrap_or("黑方"),
@@ -899,15 +1286,27 @@ pub async fn coach_explain_game_review(
         let style = req.style.unwrap_or(cfg.style);
         let messages =
             build_game_review_coach_messages(&evidence, style, req.user_question.as_deref());
-        let commentary = call_openai_compatible_chat(&cfg, api_key.as_deref(), &messages)?;
+        let commentary = call_openai_compatible_chat_stream(
+            &app_clone,
+            &cfg,
+            api_key.as_deref(),
+            &messages,
+            Some(&request_id),
+            &cancel,
+            950,
+        )?;
         Ok(ExplainGameReviewResponse {
             commentary,
             model: cfg.model,
             evidence,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
         })
     })
     .await
-    .map_err(|e| format!("AI 整盘复盘任务异常：{e}"))?
+    .map_err(|e| format!("AI 整盘复盘任务异常：{e}"))?;
+
+    state_clone.finish_request(&finish_id);
+    result
 }
 
 #[tauri::command]
@@ -915,7 +1314,7 @@ pub async fn coach_mcp_status(
     app: AppHandle,
     state: State<'_, CoachState>,
 ) -> Result<CoachMcpStatusDto, String> {
-    let cfg = load_config(&app)?;
+    let cfg = state.get_config(&app)?;
     let (running, active_port) = state.is_mcp_running();
     let port = active_port.unwrap_or(cfg.mcp_port);
     let last_error = state.mcp_last_error.lock().ok().and_then(|g| g.clone());
@@ -936,7 +1335,7 @@ pub async fn coach_mcp_set_enabled(
     enabled: bool,
     port: Option<u16>,
 ) -> Result<CoachMcpStatusDto, String> {
-    let mut cfg = load_config(&app)?;
+    let mut cfg = state.get_config(&app)?;
     if let Some(p) = port {
         if p < 1024 {
             return Err("端口号须在 1024–65535 之间".to_string());
@@ -948,9 +1347,10 @@ pub async fn coach_mcp_set_enabled(
     if enabled {
         state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     } else {
-        state.shutdown();
+        state.stop_mcp_server();
     }
     save_config(&app, &cfg)?;
+    state.set_cached_config(cfg);
     coach_mcp_status(app, state).await
 }
 
@@ -992,5 +1392,27 @@ mod tests {
         assert!(is_local_llm_url("http://localhost:11434/v1"));
         assert!(!is_local_llm_url("http://localhost.evil.com/v1"));
         assert!(!is_local_llm_url("https://api.deepseek.com/v1"));
+    }
+
+    #[test]
+    fn sse_parser_handles_deltas_done_and_empty_reasoning_chunks() {
+        assert_eq!(
+            parse_sse_line(r#"data: {"choices":[{"delta":{"content":"炮二平五"}}]}"#),
+            SseLineOutcome::Delta("炮二平五".to_string())
+        );
+        assert_eq!(
+            parse_sse_line(
+                r#"data: {"choices":[{"delta":{"reasoning_content":"思考中","content":null}}]}"#
+            ),
+            SseLineOutcome::Ignore
+        );
+        assert_eq!(parse_sse_line("data: [DONE]"), SseLineOutcome::Done);
+        assert_eq!(parse_sse_line(": keepalive"), SseLineOutcome::Ignore);
+
+        let fallback = extract_non_stream_content(
+            r#"{"choices":[{"message":{"content":"红方中炮先手"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(fallback, "红方中炮先手");
     }
 }

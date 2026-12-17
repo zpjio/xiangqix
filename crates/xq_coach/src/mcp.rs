@@ -273,7 +273,7 @@ fn err_response(id: Value, code: i32, message: impl Into<String>) -> Value {
 }
 
 fn tool_ok(payload: Value) -> Value {
-    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
     json!({
         "content": [
             {
