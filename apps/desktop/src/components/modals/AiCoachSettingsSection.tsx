@@ -29,6 +29,7 @@ import {
   type CoachProviderId,
   type CoachStyle,
 } from '../../coachBridge';
+import { AiCoachBroadcastSettingsCard } from './AiCoachBroadcastSettingsCard';
 
 const STYLE_CARDS: readonly { id: CoachStyle; label: string; desc: string }[] = [
   { id: 'concise', label: '简洁要点', desc: '结论先行、3 条以内要点，适合快速拆棋' },
@@ -478,6 +479,14 @@ export const AiCoachSettingsSection: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 直播与数字人输出 */}
+      {config && (
+        <AiCoachBroadcastSettingsCard
+          config={config}
+          onConfigUpdated={(next) => setConfig(next)}
+        />
+      )}
 
       {/* 进阶：本地只读 MCP 服务 */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">

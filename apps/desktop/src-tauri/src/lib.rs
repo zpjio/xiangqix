@@ -2,6 +2,7 @@ mod app_update;
 mod asset_catalog;
 pub mod asset_keys;
 mod cloud_sync;
+mod coach_broadcast;
 mod coach_cmd;
 mod download;
 mod engine_cmd;
@@ -30,7 +31,8 @@ use cloud_sync::{
     cloud_refresh_entitlements, cloud_revoke_device, cloud_sync_now, CloudSyncState,
 };
 use coach_cmd::{
-    coach_build_position_evidence, coach_cancel_request, coach_clear_api_key,
+    coach_broadcast_narrate_move, coach_broadcast_set_config, coach_broadcast_status,
+    coach_broadcast_test, coach_build_position_evidence, coach_cancel_request, coach_clear_api_key,
     coach_explain_game_review, coach_explain_position, coach_get_config, coach_mcp_set_enabled,
     coach_mcp_status, coach_set_config, coach_test_connection, coach_update_live_context,
     CoachState,
@@ -423,6 +425,10 @@ pub fn run() {
             coach_test_connection,
             coach_mcp_status,
             coach_mcp_set_enabled,
+            coach_broadcast_set_config,
+            coach_broadcast_status,
+            coach_broadcast_test,
+            coach_broadcast_narrate_move,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
