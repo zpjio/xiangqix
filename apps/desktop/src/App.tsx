@@ -46,6 +46,8 @@ import type {
   GameMetadata,
   GameTerminalState,
   HelpManualTab,
+  SettingsTabId,
+  StudyRightTab,
   ImpactEffect,
   MistakeCardItem,
   MistakeDrillState,
@@ -93,7 +95,14 @@ export default function App() {
     workspaceRef.current = workspace;
   }, [workspace]);
 
-  const [rightTab, setRightTab] = useState<'moves' | 'review' | 'opening'>('moves');
+  const [rightTab, setRightTab] = useState<StudyRightTab>('moves');
+  const setCoreRightTab = useCallback<
+    React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>
+  >((next) => {
+    setRightTab((prev) =>
+      typeof next === 'function' ? next(prev === 'coach' ? 'moves' : prev) : next,
+    );
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(!initialPrefs.sidebarOpen);
   const [statusMessage, setStatusMessage] = useState('');
 
@@ -116,6 +125,7 @@ export default function App() {
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
   const [helpTab, setHelpTab] = useState<HelpManualTab>('quickstart');
   const [linkModalTab, setLinkModalTab] = useState<'setup' | 'calibrate'>('setup');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('engine');
   const [initialLibrarySearch, setInitialLibrarySearch] = useState<string | null>(null);
   const [libraryPositionSearchActive, setLibraryPositionSearchActive] = useState(false);
   const [wasmFallbackHint, setWasmFallbackHint] = useState<string | null>(null);
@@ -197,7 +207,7 @@ export default function App() {
     studyMoveTree: sess.studyMoveTree,
     soundEnabled,
     setWorkspace,
-    setRightTab,
+    setRightTab: setCoreRightTab,
     setIsAnalyzing: eng.setIsAnalyzing,
     setVariationMoves: sess.setVariationMoves,
     setBranchOriginPly: sess.setBranchOriginPly,
@@ -313,7 +323,7 @@ export default function App() {
     setActiveLibraryGameId: sess.setActiveLibraryGameId,
     setMetadata: sess.setMetadata,
     setWorkspace,
-    setRightTab,
+    setRightTab: setCoreRightTab,
     setIsAnalyzing: eng.setIsAnalyzing,
     setFlipped: sess.setFlipped,
     setStudyResetNonce: sess.setStudyResetNonce,
@@ -378,7 +388,7 @@ export default function App() {
     reviewRuntime: review.reviewRuntime,
     soundEnabled,
     commitStudySession,
-    setRightTab,
+    setRightTab: setCoreRightTab,
     setHintArrow,
     setHoveredArrow,
     setIsReplaying,
@@ -403,7 +413,7 @@ export default function App() {
     workspace,
     workspaceRef,
     setWorkspace,
-    setRightTab,
+    setRightTab: setCoreRightTab,
     soundEnabled,
     activeModal,
     engineStatus: eng.engineStatus,
@@ -622,6 +632,7 @@ export default function App() {
         libraryCategory?: string;
         helpTab?: HelpManualTab;
         linkTab?: 'setup' | 'calibrate';
+        settingsTab?: SettingsTabId;
         returnTo?: ActiveModalId;
       },
     ) => {
@@ -635,6 +646,8 @@ export default function App() {
         setHelpTab(opts?.helpTab ?? 'quickstart');
       } else if (id === 'link') {
         setLinkModalTab(opts?.linkTab ?? 'setup');
+      } else if (id === 'settings') {
+        setSettingsTab(opts?.settingsTab ?? 'engine');
       }
       if (id === 'account') {
         setAccountReturnModal(opts?.returnTo ?? null);
@@ -845,6 +858,7 @@ export default function App() {
     exportTab,
     helpTab,
     linkModalTab,
+    settingsTab,
     onUnreadInboxCountChange: setUnreadInboxCount,
     appTheme,
     fontScale,
@@ -902,6 +916,11 @@ export default function App() {
     onStatus: setStatusMessage,
     onToggleLiveAnalysis: handleToggleLiveAnalysis,
     onAnalyzeThisGame: handleAnalyzeThisGame,
+    onOpenAiCoach: () => {
+      setWorkspace('study');
+      setSidebarCollapsed(false);
+      setRightTab('coach');
+    },
   });
 
   const workspacePropsArg = {

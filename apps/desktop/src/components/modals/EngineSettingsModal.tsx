@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CircleHelp,
   Cloud,
+  Cpu,
   Download,
   ExternalLink,
   FolderOpen,
@@ -12,7 +13,9 @@ import {
   Info,
   Lock,
   PackageCheck,
+  Palette,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -37,11 +40,14 @@ import type {
   ExternalOpeningBookDataset,
   FontScale,
   FontScheme,
+  SettingsTabId,
 } from '../../types/xiangqi';
 import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
 import { FONT_SCHEMES, XIANGQI_THEME_LIST } from '../../themes/xiangqiThemes';
+import { AiCoachSettingsSection } from './AiCoachSettingsSection';
 
 export interface EngineSettingsModalProps {
+  settingsTab?: SettingsTabId;
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
@@ -127,6 +133,7 @@ export interface EngineSettingsModalProps {
 }
 
 export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
+  settingsTab = 'engine',
   fontScale,
   soundEnabled,
   boardTheme,
@@ -207,6 +214,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeCloudBookEndpoint,
 }) => {
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(settingsTab);
+  useEffect(() => {
+    setActiveSettingsTab(settingsTab);
+  }, [settingsTab]);
+
   const [assetCatalog, setAssetCatalog] = useState<AssetCatalogListDto | null>(null);
   const [assetLoading, setAssetLoading] = useState(false);
   const [assetBusyId, setAssetBusyId] = useState<string | null>(null);
@@ -358,6 +370,39 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </button>
       </div>
 
+      {/* 分类导航（引擎与棋力 / AI 教练与模型 / 棋具与通用） */}
+      <div className="flex items-center gap-1.5 p-1 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border">
+        {(
+          [
+            { id: 'engine', label: '引擎与棋力', icon: Cpu },
+            { id: 'ai-coach', label: 'AI 教练与模型', icon: Sparkles },
+            { id: 'appearance', label: '棋具与通用', icon: Palette },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeSettingsTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSettingsTab(tab.id)}
+              className={`flex-1 py-1.5 px-3 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-sm border border-[var(--xq-accent-gold)]/40 font-semibold'
+                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] border border-transparent'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeSettingsTab === 'ai-coach' && <AiCoachSettingsSection />}
+
+      {activeSettingsTab === 'engine' && (
+        <>
       {/* 多引擎库管理（UCI + UCCI 协议自适应 · 支持双擎并行对比） */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1037,7 +1082,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         )}
       </div>
 
-      {/* 棋具：套系 + 字形/书法收在同一块（界面主题由顶栏切换） */}
+        </>
+      )}
+
+      {activeSettingsTab === 'appearance' && (
+      /* 棋具：套系 + 字形/书法收在同一块（界面主题由顶栏切换） */
       <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="font-semibold text-xs xq-text-secondary">棋具</span>
@@ -1123,7 +1172,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </div>
       </div>
 
-      {/* 引擎核心算力配置 */}
+      )}
+
+      {activeSettingsTab === 'engine' && (
+      /* 引擎核心算力配置 */
       <div className="grid grid-cols-2 gap-3">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
           <div className="font-semibold text-xs xq-text-secondary">候选变例 (MultiPV)</div>
@@ -1254,7 +1306,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </div>
       </div>
 
-      {/* 字号、路数坐标与音效 */}
+      )}
+
+      {activeSettingsTab === 'appearance' && (
+      /* 字号、路数坐标与音效 */
       <div className="space-y-2.5">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2 flex-wrap">
@@ -1309,6 +1364,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </label>
         </div>
       </div>
+
+      )}
 
       {/* 底部内嵌关于栏 + 完成按钮 */}
       <div className="pt-2.5 border-t xq-border space-y-1.5">

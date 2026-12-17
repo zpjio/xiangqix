@@ -1,8 +1,8 @@
 import React from 'react';
-import { Award, BookMarked, BookOpen, ChevronRight } from 'lucide-react';
+import { Award, BookMarked, BookOpen, ChevronRight, Sparkles } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
-import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates } from '../coachBridge';
+import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
 import type { LinkUiState } from '../types/link';
 import type {
   ActiveModalId,
@@ -34,12 +34,15 @@ import type {
   PieceType,
   PlayOpponentMode,
   Position,
+  SettingsTabId,
+  StudyRightTab,
   WorkspaceMode,
 } from '../types/xiangqi';
 import type { SetupValidationResult } from '../utils/xiangqiRules';
 import { getActiveBranchTimeline } from '../utils/moveTree';
 import { EnginePanel } from './EnginePanel';
 import { MoveList } from './MoveList';
+import type { CoachPendingAction } from './AiCoachPanel';
 
 const GameReviewPanel = React.lazy(() =>
   import('./GameReviewPanel').then((m) => ({ default: m.GameReviewPanel })),
@@ -65,7 +68,7 @@ export interface WorkspaceRightSidebarProps {
   workspace: WorkspaceMode;
   sidebarCollapsed: boolean;
   fontScale: FontScale;
-  rightTab: 'moves' | 'review' | 'opening';
+  rightTab: StudyRightTab;
   turn: Camp;
   pieces: Piece[];
   flipped: boolean;
@@ -162,7 +165,7 @@ export interface WorkspaceRightSidebarProps {
   cloudBookMessage: string | null;
   // Callbacks
   onCollapseSidebar: () => void;
-  onChangeRightTab: (tab: 'moves' | 'review' | 'opening') => void;
+  onChangeRightTab: (tab: StudyRightTab) => void;
   onOpenModal: (
     id: ActiveModalId,
     opts?: {
@@ -171,6 +174,7 @@ export interface WorkspaceRightSidebarProps {
       libraryCategory?: string;
       helpTab?: HelpManualTab;
       linkTab?: 'setup' | 'calibrate';
+      settingsTab?: SettingsTabId;
     },
   ) => void;
   onToggleLectureSpoilerMask: () => void;
@@ -299,6 +303,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     props.lastMatchedOpeningInfo?.openingName ??
     null;
   const [coachMcpRunning, setCoachMcpRunning] = React.useState(false);
+  const [pendingCoachAction, setPendingCoachAction] = React.useState<CoachPendingAction | null>(
+    null,
+  );
   const lastLiveSyncSigRef = React.useRef<string>('');
 
   React.useEffect(() => {
@@ -308,14 +315,26 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
         if (active) setCoachMcpRunning(cfg.mcpRunning);
       })
       .catch(() => {});
+    const unsubscribe = subscribeCoachConfigChanged((cfg) => {
+      if (active) setCoachMcpRunning(cfg.mcpRunning);
+    });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
+  const triggerCoachAction = React.useCallback(
+    (type: 'position' | 'review', question?: string) => {
+      setPendingCoachAction({ type, nonce: Date.now(), question });
+      props.onChangeRightTab('coach');
+    },
+    [props.onChangeRightTab],
+  );
+
   const coachReviewJson = React.useMemo(() => {
     if (props.reviewRuntime?.status !== 'done') return null;
-    if (!coachMcpRunning && rightTab !== 'review') return null;
+    if (!coachMcpRunning && rightTab !== 'coach') return null;
     const snap = snapshotFromRuntime(props.reviewRuntime);
     return snap ? serializeReview(snap) : null;
   }, [props.reviewRuntime, coachMcpRunning, rightTab]);
@@ -557,50 +576,86 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             </div>
           )}
 
-          <div className="px-4 pt-2.5 border-b xq-border flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-5 text-[13px] font-medium">
+          <div className="px-3.5 pt-2.5 border-b xq-border flex items-center justify-between gap-1 shrink-0">
+            <div className="flex items-center gap-3.5 text-[12.5px] font-medium">
               <button
                 type="button"
                 onClick={() => props.onChangeRightTab('moves')}
-                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'moves'
                     ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <BookOpen className="w-4 h-4" />
+                <BookOpen className="w-3.5 h-3.5" />
                 <span>回合棋谱</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => props.onChangeRightTab('review')}
-                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'review'
                     ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <Award className="w-4 h-4" />
+                <Award className="w-3.5 h-3.5" />
                 <span>复盘报告</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => props.onChangeRightTab('opening')}
-                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'opening'
                     ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <BookMarked className="w-4 h-4" />
+                <BookMarked className="w-3.5 h-3.5" />
                 <span>定式参考</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('coach')}
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  rightTab === 'coach'
+                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>AI 教练</span>
               </button>
             </div>
           </div>
 
-          {rightTab === 'opening' ? (
+          {rightTab === 'coach' ? (
+            <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+              <AiCoachPanel
+                currentFen={coachCurrentFen}
+                startFen={coachStartFen}
+                movesUci={coachMovesUci}
+                reviewStartFen={coachMainStartFen}
+                reviewMovesUci={coachMainMovesUci}
+                currentPly={props.currentPly}
+                openingNameZh={coachOpeningName}
+                redPlayer={props.metadata.redPlayer}
+                blackPlayer={props.metadata.blackPlayer}
+                resultText={props.metadata.result}
+                candidates={coachCandidates}
+                moveComparison={coachMoveComparison}
+                reviewJson={coachReviewJson}
+                hasCompletedReview={props.reviewRuntime?.status === 'done'}
+                pendingAction={pendingCoachAction}
+                onConsumePendingAction={() => setPendingCoachAction(null)}
+                onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
+                onMcpRunningChange={setCoachMcpRunning}
+              />
+            </React.Suspense>
+          ) : rightTab === 'opening' ? (
             <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
               <OpeningBookPanel
                 turn={props.turn}
@@ -745,25 +800,41 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                   props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
                 }
                 coachSection={
-                  <React.Suspense fallback={null}>
-                    <AiCoachPanel
-                      currentFen={coachCurrentFen}
-                      startFen={coachStartFen}
-                      movesUci={coachMovesUci}
-                      reviewStartFen={coachMainStartFen}
-                      reviewMovesUci={coachMainMovesUci}
-                      currentPly={props.currentPly}
-                      openingNameZh={coachOpeningName}
-                      redPlayer={props.metadata.redPlayer}
-                      blackPlayer={props.metadata.blackPlayer}
-                      resultText={props.metadata.result}
-                      candidates={coachCandidates}
-                      moveComparison={coachMoveComparison}
-                      reviewJson={coachReviewJson}
-                      hasCompletedReview={props.reviewRuntime?.status === 'done'}
-                      onMcpRunningChange={setCoachMcpRunning}
-                    />
-                  </React.Suspense>
+                  <div className="mt-3 p-3 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold xq-text-primary">
+                        <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                        <span>AI 教练深度解读</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
+                        className="text-[11px] xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
+                      >
+                        模型设置
+                      </button>
+                    </div>
+                    <p className="text-[11px] xq-text-muted leading-relaxed">
+                      结合本局复盘与引擎主变，一键讲清关键失误的棋理与后续计划。
+                    </p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => triggerCoachAction('review')}
+                        className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>总结整盘转折点</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerCoachAction('position')}
+                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>讲解当前第 {props.currentPly} 手</span>
+                      </button>
+                    </div>
+                  </div>
                 }
               />
             </React.Suspense>
