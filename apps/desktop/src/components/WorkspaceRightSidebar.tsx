@@ -1,6 +1,8 @@
 import React from 'react';
 import { Award, BookMarked, BookOpen, ChevronRight } from 'lucide-react';
-import type { GameReviewProfile, GameReviewRuntime } from '../gameReview';
+import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
+import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
+import { coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates } from '../coachBridge';
 import type { LinkUiState } from '../types/link';
 import type {
   ActiveModalId,
@@ -41,6 +43,9 @@ import { MoveList } from './MoveList';
 
 const GameReviewPanel = React.lazy(() =>
   import('./GameReviewPanel').then((m) => ({ default: m.GameReviewPanel })),
+);
+const AiCoachPanel = React.lazy(() =>
+  import('./AiCoachPanel').then((m) => ({ default: m.AiCoachPanel })),
 );
 const OpeningBookPanel = React.lazy(() =>
   import('./OpeningBookPanel').then((m) => ({ default: m.OpeningBookPanel })),
@@ -253,6 +258,68 @@ export interface WorkspaceRightSidebarProps {
 
 export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React.memo((props) => {
   const { workspace, sidebarCollapsed, fontScale, rightTab } = props;
+
+  const coachCurrentFen = React.useMemo(
+    () => boardFen(props.pieces, props.turn),
+    [props.pieces, props.turn],
+  );
+  const coachStartFen = React.useMemo(
+    () => startFenFromMoveList(props.mainMoves, props.pieces, props.turn),
+    [props.mainMoves, props.pieces, props.turn],
+  );
+  const coachMovesUci = React.useMemo(
+    () => props.mainMoves.map((m) => moveToUci(m.from, m.to)),
+    [props.mainMoves],
+  );
+  const coachCandidates = React.useMemo(
+    () => multiPvToCoachCandidates(props.multiPvLines, 3),
+    [props.multiPvLines],
+  );
+  const coachMoveComparison = React.useMemo(
+    () => moveRecordToComparison(props.mainMoves, props.currentPly),
+    [props.mainMoves, props.currentPly],
+  );
+  const coachOpeningName =
+    props.reviewOpeningNameZh ??
+    props.identifiedOpeningName ??
+    props.lastMatchedOpeningInfo?.openingName ??
+    null;
+  const coachReviewJson = React.useMemo(() => {
+    if (props.reviewRuntime?.status !== 'done') return null;
+    const snap = snapshotFromRuntime(props.reviewRuntime);
+    return snap ? serializeReview(snap) : null;
+  }, [props.reviewRuntime]);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void coachUpdateLiveContext({
+        fen: coachCurrentFen,
+        startFen: coachStartFen,
+        movesUci: coachMovesUci,
+        currentPly: props.currentPly,
+        openingNameZh: coachOpeningName,
+        redPlayer: props.metadata.redPlayer,
+        blackPlayer: props.metadata.blackPlayer,
+        result: props.metadata.result,
+        candidates: coachCandidates,
+        moveComparison: coachMoveComparison,
+        reviewJson: coachReviewJson,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    coachCurrentFen,
+    coachStartFen,
+    coachMovesUci,
+    props.currentPly,
+    coachOpeningName,
+    props.metadata.redPlayer,
+    props.metadata.blackPlayer,
+    props.metadata.result,
+    coachCandidates,
+    coachMoveComparison,
+    coachReviewJson,
+  ]);
 
   return (
     <aside
@@ -632,6 +699,24 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 masked={props.isStudySpoilerMasked}
                 onRevealMasked={
                   props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+                }
+                coachSection={
+                  <React.Suspense fallback={null}>
+                    <AiCoachPanel
+                      currentFen={coachCurrentFen}
+                      startFen={coachStartFen}
+                      movesUci={coachMovesUci}
+                      currentPly={props.currentPly}
+                      openingNameZh={coachOpeningName}
+                      redPlayer={props.metadata.redPlayer}
+                      blackPlayer={props.metadata.blackPlayer}
+                      resultText={props.metadata.result}
+                      candidates={coachCandidates}
+                      moveComparison={coachMoveComparison}
+                      reviewJson={coachReviewJson}
+                      hasCompletedReview={props.reviewRuntime?.status === 'done'}
+                    />
+                  </React.Suspense>
                 }
               />
             </React.Suspense>

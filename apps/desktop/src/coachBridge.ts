@@ -1,0 +1,361 @@
+/**
+ * Typed Tauri bridge for the BYOK AI Coach & opt-in local read-only MCP server.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+
+import { moveToUci } from './fenAdapter';
+import type { MoveRecord, MultiPVLine } from './types/xiangqi';
+
+function inTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export type CoachStyle = 'concise' | 'teaching' | 'commentary';
+
+export type CoachProviderId = 'deepseek' | 'qwen' | 'ollama' | 'openai' | 'custom';
+
+export interface CoachProviderPreset {
+  id: CoachProviderId;
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+  requiresKey: boolean;
+  hint: string;
+}
+
+export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    requiresKey: true,
+    hint: '性价比高、中文棋理表达流畅',
+  },
+  {
+    id: 'qwen',
+    label: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    requiresKey: true,
+    hint: '阿里云百炼 OpenAI 兼容接口',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama（本地）',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5:7b',
+    requiresKey: false,
+    hint: '完全离线免费，无需 API Key',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    requiresKey: true,
+    hint: '官方 OpenAI 接口',
+  },
+  {
+    id: 'custom',
+    label: '自定义兼容接口',
+    baseUrl: '',
+    defaultModel: '',
+    requiresKey: true,
+    hint: '任意 OpenAI Chat Completions 兼容服务',
+  },
+];
+
+export interface CoachConfigDto {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  style: CoachStyle;
+  hasApiKey: boolean;
+  mcpEnabled: boolean;
+  mcpPort: number;
+  mcpRunning: boolean;
+  mcpUrl: string;
+}
+
+export interface CoachConfigPatch {
+  provider?: string;
+  baseUrl?: string;
+  model?: string;
+  style?: CoachStyle;
+  apiKey?: string;
+  mcpPort?: number;
+}
+
+export interface CoachMcpStatusDto {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  url: string;
+  readOnly: boolean;
+  lastError?: string | null;
+}
+
+export interface EngineCandidateInput {
+  multipv: number;
+  depth: number;
+  redCp?: number | null;
+  mate?: number | null;
+  pvUci: string[];
+}
+
+export interface MoveComparisonInput {
+  ply: number;
+  playedUci: string;
+  bestUci?: string | null;
+  quality?: string | null;
+  lossCp?: number | null;
+  preRedCp?: number | null;
+  postRedCp?: number | null;
+}
+
+export interface PvLineEvidence {
+  multipv: number;
+  depth: number;
+  scoreTextZh: string;
+  redCp?: number | null;
+  mate?: number | null;
+  pvUci: string[];
+  pvWxf: string[];
+}
+
+export interface ThreatEvidence {
+  kind: string;
+  fromUci: string;
+  toUci: string;
+  gainCp: number;
+  summaryZh: string;
+}
+
+export interface PositionEvidence {
+  fen: string;
+  sideToMove: string;
+  sideToMoveZh: string;
+  inCheck: boolean;
+  legalMoveCount: number;
+  isCheckmateOrStalemate: boolean;
+  insufficientMaterial: boolean;
+  phaseZh: string;
+  openingNameZh?: string | null;
+  material: {
+    redDiffCp: number;
+    summaryZh: string;
+  };
+  threats: ThreatEvidence[];
+  recentMovesWxf: string[];
+  candidates: PvLineEvidence[];
+}
+
+export interface ExplainPositionRequest {
+  fen: string;
+  startFen?: string | null;
+  movesUci: string[];
+  openingNameZh?: string | null;
+  candidates: EngineCandidateInput[];
+  moveComparison?: MoveComparisonInput | null;
+  userQuestion?: string | null;
+  style?: CoachStyle;
+}
+
+export interface ExplainPositionResponse {
+  commentary: string;
+  model: string;
+  evidence: PositionEvidence;
+}
+
+export interface ExplainGameReviewRequest {
+  redPlayer?: string | null;
+  blackPlayer?: string | null;
+  event?: string | null;
+  result?: string | null;
+  openingNameZh?: string | null;
+  startFen?: string | null;
+  movesUci: string[];
+  reviewJson?: string | null;
+  userQuestion?: string | null;
+  style?: CoachStyle;
+  maxTurningPoints?: number;
+}
+
+export interface ExplainGameReviewResponse {
+  commentary: string;
+  model: string;
+  evidence: {
+    totalPlies: number;
+    redMistakeCount: number;
+    blackMistakeCount: number;
+    turningPoints: Array<{
+      ply: number;
+      sideZh: string;
+      quality: string;
+      lossCp: number;
+      playedWxf: string;
+      bestWxf?: string | null;
+    }>;
+  };
+}
+
+export interface LiveGameContextPayload {
+  fen: string;
+  startFen?: string | null;
+  movesUci: string[];
+  currentPly: number;
+  openingNameZh?: string | null;
+  redPlayer?: string | null;
+  blackPlayer?: string | null;
+  result?: string | null;
+  candidates: EngineCandidateInput[];
+  moveComparison?: MoveComparisonInput | null;
+  reviewJson?: string | null;
+  updatedAtMs?: number;
+}
+
+const DEFAULT_FALLBACK_CONFIG: CoachConfigDto = {
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com/v1',
+  model: 'deepseek-chat',
+  style: 'teaching',
+  hasApiKey: false,
+  mcpEnabled: false,
+  mcpPort: 19235,
+  mcpRunning: false,
+  mcpUrl: 'http://127.0.0.1:19235/mcp',
+};
+
+/** Convert UI `MultiPVLine[]` into rule-verifiable `EngineCandidateInput[]` (red-advantage cp). */
+export function multiPvToCoachCandidates(lines: MultiPVLine[], maxLines = 3): EngineCandidateInput[] {
+  return lines.slice(0, maxLines).map((line) => {
+    const pvUci =
+      line.pvSteps && line.pvSteps.length > 0
+        ? line.pvSteps.slice(0, 8).map((s) => moveToUci(s.from, s.to))
+        : line.firstMove
+        ? [moveToUci(line.firstMove.from, line.firstMove.to)]
+        : [];
+    return {
+      multipv: line.multipv,
+      depth: line.depth,
+      redCp: Number.isFinite(line.scoreCp) ? Math.round(line.scoreCp * 100) : null,
+      mate: typeof line.mate === 'number' ? line.mate : null,
+      pvUci,
+    };
+  });
+}
+
+/** Extract a `MoveComparisonInput` from the currently focused reviewed move, when available. */
+export function moveRecordToComparison(
+  moves: MoveRecord[],
+  currentPly: number
+): MoveComparisonInput | null {
+  if (currentPly < 1 || currentPly > moves.length) return null;
+  const cur = moves[currentPly - 1];
+  if (!cur) return null;
+  const prev = currentPly >= 2 ? moves[currentPly - 2] : null;
+  const bestUci = cur.bestFrom && cur.bestTo ? moveToUci(cur.bestFrom, cur.bestTo) : null;
+  if (!bestUci && !cur.quality) return null;
+  return {
+    ply: cur.ply,
+    playedUci: moveToUci(cur.from, cur.to),
+    bestUci,
+    quality: cur.quality ?? null,
+    lossCp: null,
+    preRedCp:
+      prev && typeof prev.evalScore === 'number' ? Math.round(prev.evalScore * 100) : null,
+    postRedCp: typeof cur.evalScore === 'number' ? Math.round(cur.evalScore * 100) : null,
+  };
+}
+
+export function buildMcpClientSnippet(mcpUrl: string): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        xiangqix: {
+          command: 'xq_mcp',
+          args: ['--url', mcpUrl],
+        },
+      },
+    },
+    null,
+    2
+  );
+}
+
+export async function coachGetConfig(): Promise<CoachConfigDto> {
+  if (!inTauri()) return DEFAULT_FALLBACK_CONFIG;
+  return invoke<CoachConfigDto>('coach_get_config');
+}
+
+export async function coachSetConfig(patch: CoachConfigPatch): Promise<CoachConfigDto> {
+  if (!inTauri()) {
+    return {
+      ...DEFAULT_FALLBACK_CONFIG,
+      provider: patch.provider ?? DEFAULT_FALLBACK_CONFIG.provider,
+      baseUrl: patch.baseUrl ?? DEFAULT_FALLBACK_CONFIG.baseUrl,
+      model: patch.model ?? DEFAULT_FALLBACK_CONFIG.model,
+      style: patch.style ?? DEFAULT_FALLBACK_CONFIG.style,
+      hasApiKey: Boolean(patch.apiKey),
+    };
+  }
+  return invoke<CoachConfigDto>('coach_set_config', { patch });
+}
+
+export async function coachClearApiKey(): Promise<CoachConfigDto> {
+  if (!inTauri()) return DEFAULT_FALLBACK_CONFIG;
+  return invoke<CoachConfigDto>('coach_clear_api_key');
+}
+
+export async function coachUpdateLiveContext(context: LiveGameContextPayload): Promise<void> {
+  if (!inTauri()) return;
+  try {
+    await invoke<void>('coach_update_live_context', { context });
+  } catch {
+    // Best-effort live sync for optional MCP readers; never disrupt gameplay/review UI.
+  }
+}
+
+export async function coachExplainPosition(
+  req: ExplainPositionRequest
+): Promise<ExplainPositionResponse> {
+  if (!inTauri()) {
+    throw new Error('AI 讲棋需要在象棋X桌面端中运行');
+  }
+  return invoke<ExplainPositionResponse>('coach_explain_position', { req });
+}
+
+export async function coachExplainGameReview(
+  req: ExplainGameReviewRequest
+): Promise<ExplainGameReviewResponse> {
+  if (!inTauri()) {
+    throw new Error('AI 整盘复盘需要在象棋X桌面端中运行');
+  }
+  return invoke<ExplainGameReviewResponse>('coach_explain_game_review', { req });
+}
+
+export async function coachMcpStatus(): Promise<CoachMcpStatusDto> {
+  if (!inTauri()) {
+    return {
+      enabled: false,
+      running: false,
+      port: 19235,
+      url: 'http://127.0.0.1:19235/mcp',
+      readOnly: true,
+      lastError: null,
+    };
+  }
+  return invoke<CoachMcpStatusDto>('coach_mcp_status');
+}
+
+export async function coachMcpSetEnabled(
+  enabled: boolean,
+  port?: number
+): Promise<CoachMcpStatusDto> {
+  if (!inTauri()) {
+    throw new Error('本地只读 MCP 服务需要在象棋X桌面端中开启');
+  }
+  return invoke<CoachMcpStatusDto>('coach_mcp_set_enabled', { enabled, port });
+}

@@ -48,6 +48,7 @@ interface GameReviewPanelProps {
   onOpenImportModal?: () => void;
   masked?: boolean;
   onRevealMasked?: () => void;
+  coachSection?: React.ReactNode;
 }
 
 type MistakeCampFilter = 'all' | 'red' | 'black';
@@ -92,6 +93,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   onOpenImportModal,
   masked = false,
   onRevealMasked,
+  coachSection,
 }) => {
   const [mistakeCampFilter, setMistakeCampFilter] = useState<MistakeCampFilter>('all');
 
@@ -638,6 +640,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
             );
           })
         )}
+        {coachSection}
       </div>
     </div>
   );
