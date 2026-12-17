@@ -29,6 +29,10 @@
 #   RELEASE_TAG         e.g. v1.0.1 (default: latest release)
 #   RELEASE_NOTES       中文发布说明（写入 version.json 的 notes，供客户端展示；留空则不显示）
 #   CDN_PURGE_URL       optional: CDN refresh URL after upload
+#   INTERNAL_DOWNLOAD_BASE  内网代理下载 base（写入 version.json 的
+#                         internalDownloadBase，客户端优先经
+#                         xiangqix-server /v1/download 从 OSS 内网转发下载，
+#                         避免 OSS 公网流出费用）。留空则不启用（客户端直连 OSS）。
 #   DRY_RUN=1           only print actions, do not upload
 #
 # Usage:
@@ -47,6 +51,11 @@ OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE:-https://www.xiangqix.com}"
 VERSION_JSON_URL="${VERSION_JSON_URL:-https://xiangqix.com/version.json}"
 LATEST_JSON_URL="${LATEST_JSON_URL:-https://xiangqix.com/latest.json}"
 SKIP_UPDATER_MANIFEST="${SKIP_UPDATER_MANIFEST:-0}"
+# 默认留空 = 不启用内网代理下载（客户端直连 OSS 公网）。
+# 只有在 xiangqix-server /v1/download 代理已上线并配置好 OSS 内网 endpoint 后，
+# 才由发布者显式设置，例如：
+#   INTERNAL_DOWNLOAD_BASE=https://api.xiangqix.com/v1/download ./scripts/publish-release.sh
+INTERNAL_DOWNLOAD_BASE="${INTERNAL_DOWNLOAD_BASE:-}"
 OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE%/}"
 WORKBENCH_PROFILE="${WORKBENCH_PROFILE:-}"
 RELEASE_TAG="${RELEASE_TAG:-}"
@@ -178,6 +187,7 @@ while IFS= read -r f; do TARGZ+=("$f"); done < <(find "$DIST" -maxdepth 1 -name 
 
 MACOS_URL="" WINDOWS_URL="" LINUX_URL=""
 MACOS_SHA="" WINDOWS_SHA="" LINUX_SHA=""
+MACOS_KEY="" WINDOWS_KEY="" LINUX_KEY=""
 UPDATER_MACOS_URL="" UPDATER_WINDOWS_URL="" UPDATER_LINUX_URL=""
 upload_one() {
   local src="$1" dst="$2"
@@ -189,18 +199,21 @@ if [[ ${#DMG[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-universal.dmg"
   upload_one "${DMG[0]}" "$DST"
   MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  MACOS_KEY="dl/$VERSION/$DST"
   MACOS_SHA="$(sha_of "${DMG[0]}")"
 fi
 if [[ ${#EXE[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-setup.exe"
   upload_one "${EXE[0]}" "$DST"
   WINDOWS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  WINDOWS_KEY="dl/$VERSION/$DST"
   WINDOWS_SHA="$(sha_of "${EXE[0]}")"
 fi
 if [[ ${#APPIM[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION.AppImage"
   upload_one "${APPIM[0]}" "$DST"
   LINUX_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  LINUX_KEY="dl/$VERSION/$DST"
   LINUX_SHA="$(sha_of "${APPIM[0]}")"
 fi
 for deb in "${DEB[@]}"; do
@@ -232,6 +245,21 @@ for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL" "$UPDATER_MACOS_URL"; do
   echo "  OK $url"
 done
 
+# 内网代理下载 URL 可达性（xiangqix-server /v1/download/<key>）。
+# 代理 503 = 服务端未配置 OSS；404 = 服务端 bucket/key 与本脚本不一致 — 都要 fail-fast。
+if [[ -n "${INTERNAL_DOWNLOAD_BASE// }" ]]; then
+  echo "==> 校验内网代理下载 URL 可达"
+  base="${INTERNAL_DOWNLOAD_BASE%/}"
+  for key in "$MACOS_KEY" "$WINDOWS_KEY" "$LINUX_KEY"; do
+    [[ -n "$key" ]] || continue
+    url="$base/$key"
+    if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
+    [[ "$code" = "200" ]] || { echo "代理 URL 不可达($code): $url（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
+    echo "  OK $url"
+  done
+fi
+
 # 原子更新 version.json：先下载旧清单，合并 platforms，写临时文件，上传覆盖。
 # 保留远端备份 version.json.bak，便于回滚。
 echo "==> 原子更新 version.json"
@@ -256,6 +284,8 @@ else
   fi
   VERSION="$VERSION" MACOS_URL="$MACOS_URL" WINDOWS_URL="$WINDOWS_URL" LINUX_URL="$LINUX_URL" \
   MACOS_SHA="$MACOS_SHA" WINDOWS_SHA="$WINDOWS_SHA" LINUX_SHA="$LINUX_SHA" \
+  MACOS_KEY="$MACOS_KEY" WINDOWS_KEY="$WINDOWS_KEY" LINUX_KEY="$LINUX_KEY" \
+  INTERNAL_DOWNLOAD_BASE="$INTERNAL_DOWNLOAD_BASE" \
   NOTES="$RELEASE_NOTES" OLD="$OLD" NEW="$NEW" python3 - <<'PY'
 import json, os
 old = json.load(open(os.environ["OLD"]))
@@ -275,6 +305,19 @@ out["version"] = os.environ["VERSION"]
 out["platforms"] = platforms
 out["sha256"] = sha256
 out["notes"] = os.environ.get("NOTES", "")[:500]
+# 内网代理下载：客户端优先经 xiangqix-server /v1/download/<key> 从 OSS 内网转发，
+# 避免 OSS 公网流出费用。base 留空则整体移除，客户端回退直连 OSS。
+base = os.environ.get("INTERNAL_DOWNLOAD_BASE", "").strip().rstrip("/")
+if base:
+    object_keys = old.get("objectKeys") or {}
+    setfield(object_keys, "macos", os.environ["MACOS_KEY"])
+    setfield(object_keys, "windows", os.environ["WINDOWS_KEY"])
+    setfield(object_keys, "linux", os.environ["LINUX_KEY"])
+    out["internalDownloadBase"] = base
+    out["objectKeys"] = object_keys
+else:
+    out.pop("internalDownloadBase", None)
+    out.pop("objectKeys", None)
 json.dump(out, open(os.environ["NEW"], "w"), ensure_ascii=False, indent=2)
 print("新清单:", json.dumps(out, ensure_ascii=False))
 PY

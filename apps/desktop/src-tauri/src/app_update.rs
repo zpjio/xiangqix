@@ -69,6 +69,17 @@ struct Sha256Downloads {
     linux: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectKeys {
+    #[serde(default)]
+    macos: Option<String>,
+    #[serde(default)]
+    windows: Option<String>,
+    #[serde(default)]
+    linux: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateManifest {
@@ -81,6 +92,12 @@ struct UpdateManifest {
     sha256: Option<Sha256Downloads>,
     #[serde(default)]
     notes: Option<String>,
+    /// 内网下载代理 base URL，如 `https://api.xiangqix.com/v1/download`
+    #[serde(default)]
+    internal_download_base: Option<String>,
+    /// 各平台在 OSS 中的 object key（不含 bucket）
+    #[serde(default)]
+    object_keys: Option<ObjectKeys>,
 }
 
 /// Only accept a 64-char hex digest; anything else would silently skip verification.
@@ -231,11 +248,29 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
         _ => None,
     });
 
-    let download = platform_url
-        .and_then(trim_https_url)
-        .or_else(|| manifest.download_url.as_deref().and_then(trim_https_url))
-        .or_else(|| trim_https_url(DOWNLOAD_URL))
-        .map(str::to_string);
+    // 优先使用内网代理下载（internal_download_base + object_key），
+    // 避免 OSS 公网流出费用
+    let download = {
+        let proxy_url = manifest.internal_download_base.as_ref().and_then(|base| {
+            let key = manifest.object_keys.as_ref().and_then(|ok| match platform {
+                "macos" => ok.macos.as_deref(),
+                "windows" => ok.windows.as_deref(),
+                "linux" => ok.linux.as_deref(),
+                _ => None,
+            })?;
+            let base = base.trim_end_matches('/');
+            let key = key.trim_start_matches('/');
+            Some(format!("{base}/{key}"))
+        });
+
+        proxy_url
+            .as_deref()
+            .and_then(trim_https_url)
+            .or_else(|| platform_url.and_then(trim_https_url))
+            .or_else(|| manifest.download_url.as_deref().and_then(trim_https_url))
+            .or_else(|| trim_https_url(DOWNLOAD_URL))
+            .map(str::to_string)
+    };
     let hash = manifest_sha256(&manifest, platform);
 
     let has_update = is_newer(&latest, current);

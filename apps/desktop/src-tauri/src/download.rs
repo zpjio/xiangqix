@@ -6,9 +6,19 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+/// 桌面端下载 UA。`XiangqiX-Desktop/` 前缀供 xiangqix-server 下载统计
+/// 区分来源（website / desktop / other），版本号便于后续按客户端版本分析。
+fn desktop_user_agent() -> String {
+    format!(
+        "XiangqiX-Desktop/{} (+{})",
+        env!("CARGO_PKG_VERSION"),
+        xq_rules::origin_host()
+    )
+}
+
 pub fn fetch_text(url: &str, timeout_secs: u64) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("XiangqiX/1.0 (+{})", xq_rules::origin_host()))
+        .user_agent(desktop_user_agent())
         .timeout(std::time::Duration::from_secs(timeout_secs.max(5)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
@@ -31,7 +41,7 @@ where
     F: FnMut(u64, u64),
 {
     let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("XiangqiX/1.0 (+{})", xq_rules::origin_host()))
+        .user_agent(desktop_user_agent())
         .timeout(std::time::Duration::from_secs(timeout_secs.max(15)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;

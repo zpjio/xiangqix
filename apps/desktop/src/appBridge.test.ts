@@ -59,6 +59,42 @@ describe('appBridge version & update helpers', () => {
     expect(res.message).toBe('发现新版本 v1.1.0');
   });
 
+  it('prefers internal proxy download URL over public platforms URL', () => {
+    const res = parseUpdateManifest(
+      '1.0.0',
+      {
+        version: '1.1.0',
+        internalDownloadBase: 'https://api.xiangqix.com/v1/download/',
+        objectKeys: {
+          macos: 'dl/1.1.0/XiangqiX-1.1.0-universal.dmg',
+          windows: 'dl/1.1.0/XiangqiX-1.1.0-setup.exe',
+        },
+        platforms: {
+          macos: 'https://xiangqix.com/dl/1.1.0/XiangqiX-1.1.0-universal.dmg',
+        },
+        sha256: { macos: 'a'.repeat(64) },
+      },
+      'macos',
+    );
+    expect(res.hasUpdate).toBe(true);
+    expect(res.downloadUrl).toBe(
+      'https://api.xiangqix.com/v1/download/dl/1.1.0/XiangqiX-1.1.0-universal.dmg',
+    );
+
+    // 代理 base 非 https 时不启用，回退 platforms URL
+    const fallback = parseUpdateManifest(
+      '1.0.0',
+      {
+        version: '1.1.0',
+        internalDownloadBase: 'http://api.xiangqix.com/v1/download',
+        objectKeys: { macos: 'dl/1.1.0/mac.dmg' },
+        platforms: { macos: 'https://xiangqix.com/dl/mac.dmg' },
+      },
+      'macos',
+    );
+    expect(fallback.downloadUrl).toBe('https://xiangqix.com/dl/mac.dmg');
+  });
+
   it('handles up-to-date manifests, invalid payloads, and non-https fallbacks', () => {
     const upToDate = parseUpdateManifest('1.0.0', { version: '1.0.0' }, 'macos');
     expect(upToDate.hasUpdate).toBe(false);

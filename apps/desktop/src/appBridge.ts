@@ -147,9 +147,24 @@ export function parseUpdateManifest(
     }
   }
 
+  // 内网代理下载优先（与 Rust evaluate_manifest 保持一致）：
+  // internalDownloadBase + objectKeys 拼出代理 URL，避免 OSS 公网流出费用。
+  let proxyDownload: string | null = null;
+  const internalBase =
+    typeof obj.internalDownloadBase === "string"
+      ? obj.internalDownloadBase.trim().replace(/\/+$/, "")
+      : "";
+  if (internalBase.startsWith("https://") && platform && obj.objectKeys && typeof obj.objectKeys === "object" && !Array.isArray(obj.objectKeys)) {
+    const keyObj = obj.objectKeys as Record<string, unknown>;
+    const rawKey = keyObj[platform];
+    if (typeof rawKey === "string" && rawKey.trim()) {
+      proxyDownload = sanitizeHttpsUrl(`${internalBase}/${rawKey.trim().replace(/^\/+/, "")}`);
+    }
+  }
+
   const directDownload =
     typeof obj.downloadUrl === "string" ? sanitizeHttpsUrl(obj.downloadUrl) : null;
-  const downloadUrl = platformDownload ?? directDownload ?? fallbackDownload;
+  const downloadUrl = proxyDownload ?? platformDownload ?? directDownload ?? fallbackDownload;
 
   let sha256: string | null = null;
   if (platform && obj.sha256 && typeof obj.sha256 === "object" && !Array.isArray(obj.sha256)) {
