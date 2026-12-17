@@ -71,6 +71,119 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
   },
 ];
 
+export type BroadcastSafetyMode = 'spectator' | 'self-play-safe';
+export type BroadcastTriggerMode = 'every-move' | 'key-moments';
+export type BroadcastTargetKind = 'live-talking' | 'generic-webhook' | 'local-stream-only';
+export type BroadcastEmotion = 'calm' | 'excited' | 'surprised' | 'tense';
+
+export interface BroadcastTargetPreset {
+  id: BroadcastTargetKind;
+  label: string;
+  badge?: string;
+  defaultEndpoint: string;
+  hint: string;
+}
+
+export const BROADCAST_TARGET_PRESETS: readonly BroadcastTargetPreset[] = [
+  {
+    id: 'live-talking',
+    label: 'LiveTalking 数字人',
+    badge: '推荐',
+    defaultEndpoint: 'http://127.0.0.1:8010/human',
+    hint: '直连 LiveTalking /human 接口（echo 模式），边生成边驱动口型与语音',
+  },
+  {
+    id: 'generic-webhook',
+    label: '通用 HTTP Webhook',
+    defaultEndpoint: 'http://127.0.0.1:8080/speak',
+    hint: '自定义 JSON 模板，适配商业数字人 API、Fay 或自建桥接脚本',
+  },
+  {
+    id: 'local-stream-only',
+    label: '仅本地 OBS 字幕 / SSE',
+    badge: '零配置',
+    defaultEndpoint: '',
+    hint: '通过本机事件流与透明字幕网页直接挂载至 OBS 浏览器源或 VTuber 客户端',
+  },
+];
+
+export const DEFAULT_BROADCAST_WEBHOOK_TEMPLATE =
+  '{"text": {{text}}, "ply": {{ply}}, "interrupt": {{interrupt}}, "emotion": {{emotion}}, "opening": {{opening}}, "evalZh": {{eval_zh}}}';
+
+export interface CoachBroadcastConfigDto {
+  enabled: boolean;
+  autoNarrate: boolean;
+  triggerMode: BroadcastTriggerMode;
+  safetyMode: BroadcastSafetyMode;
+  targetKind: BroadcastTargetKind;
+  endpointUrl: string;
+  sessionId: number;
+  authHeader: string;
+  webhookTemplate: string;
+  debounceMs: number;
+  cooldownMs: number;
+  interruptOnNewMove: boolean;
+  minEvalDeltaCp: number;
+}
+
+export type CoachBroadcastConfigPatch = Partial<CoachBroadcastConfigDto>;
+
+export interface BroadcastRuntimeStats {
+  sentSegments: number;
+  failedSegments: number;
+  lastSentAtMs?: number | null;
+  lastText?: string | null;
+  lastError?: string | null;
+  lastLatencyMs?: number | null;
+}
+
+export interface CoachBroadcastStatusDto {
+  config: CoachBroadcastConfigDto;
+  localServerRunning: boolean;
+  overlayUrl: string;
+  eventsUrl: string;
+  sseClients: number;
+  stats: BroadcastRuntimeStats;
+}
+
+export interface BroadcastTestResponse {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface BroadcastStatusEvent {
+  sentSegments: number;
+  failedSegments: number;
+  lastText?: string | null;
+  lastError?: string | null;
+  lastLatencyMs?: number | null;
+  ply: number;
+  emotion: BroadcastEmotion;
+}
+
+export interface BroadcastNarrateMoveRequest {
+  requestId?: string;
+  ply: number;
+  fen: string;
+  startFen?: string | null;
+  movesUci: string[];
+  openingNameZh?: string | null;
+  candidates: EngineCandidateInput[];
+  moveComparison?: MoveComparisonInput | null;
+  evalDeltaCp?: number | null;
+  interrupt?: boolean;
+  recentUtterances?: string[];
+}
+
+export interface BroadcastNarrateMoveResponse {
+  commentary: string;
+  segmentsPushed: number;
+  emotion: BroadcastEmotion;
+  model: string;
+  elapsedMs: number;
+}
+
 export interface CoachConfigDto {
   provider: string;
   baseUrl: string;
@@ -81,6 +194,10 @@ export interface CoachConfigDto {
   mcpPort: number;
   mcpRunning: boolean;
   mcpUrl: string;
+  broadcast: CoachBroadcastConfigDto;
+  broadcastOverlayUrl: string;
+  broadcastEventsUrl: string;
+  localServerRunning: boolean;
 }
 
 export interface CoachConfigPatch {
@@ -242,6 +359,22 @@ export interface LiveGameContextPayload {
   updatedAtMs?: number;
 }
 
+export const DEFAULT_BROADCAST_CONFIG: CoachBroadcastConfigDto = {
+  enabled: false,
+  autoNarrate: true,
+  triggerMode: 'every-move',
+  safetyMode: 'spectator',
+  targetKind: 'live-talking',
+  endpointUrl: 'http://127.0.0.1:8010/human',
+  sessionId: 0,
+  authHeader: '',
+  webhookTemplate: DEFAULT_BROADCAST_WEBHOOK_TEMPLATE,
+  debounceMs: 900,
+  cooldownMs: 3500,
+  interruptOnNewMove: true,
+  minEvalDeltaCp: 100,
+};
+
 const DEFAULT_FALLBACK_CONFIG: CoachConfigDto = {
   provider: 'deepseek',
   baseUrl: 'https://api.deepseek.com/v1',
@@ -252,6 +385,10 @@ const DEFAULT_FALLBACK_CONFIG: CoachConfigDto = {
   mcpPort: 19235,
   mcpRunning: false,
   mcpUrl: 'http://127.0.0.1:19235/mcp',
+  broadcast: DEFAULT_BROADCAST_CONFIG,
+  broadcastOverlayUrl: 'http://127.0.0.1:19235/live/overlay',
+  broadcastEventsUrl: 'http://127.0.0.1:19235/live/events',
+  localServerRunning: false,
 };
 
 
@@ -489,4 +626,105 @@ export async function coachMcpSetEnabled(
     .then((cfg) => emitCoachConfigChanged(cfg))
     .catch(() => {});
   return status;
+}
+
+/**
+ * Pure gating helper for live auto-narration: decides whether a stabilized move
+ * should trigger an AI broadcast segment and whether it counts as urgent (can bypass cooldown).
+ */
+export function evaluateLiveNarrationTrigger(params: {
+  triggerMode: BroadcastTriggerMode;
+  minEvalDeltaCp: number;
+  ply: number;
+  evalDeltaCp: number | null;
+  topMate: number | null;
+  moveQuality?: string | null;
+  openingChanged: boolean;
+}): { shouldNarrate: boolean; urgent: boolean } {
+  const { triggerMode, minEvalDeltaCp, ply, evalDeltaCp, topMate, moveQuality, openingChanged } =
+    params;
+  if (ply <= 0) {
+    return { shouldNarrate: false, urgent: false };
+  }
+  const absDelta = evalDeltaCp !== null ? Math.abs(evalDeltaCp) : 0;
+  const isMateThreat = topMate !== null && Math.abs(topMate) <= 6;
+  const isCriticalQuality = Boolean(moveQuality && ['败', '妙'].includes(moveQuality));
+  const isNotableQuality = Boolean(moveQuality && ['缓', '疑', '败', '妙'].includes(moveQuality));
+  const urgent = isMateThreat || isCriticalQuality || absDelta >= Math.max(150, minEvalDeltaCp);
+
+  if (triggerMode === 'every-move') {
+    return { shouldNarrate: true, urgent };
+  }
+  const isKeyMoment =
+    urgent ||
+    isNotableQuality ||
+    absDelta >= minEvalDeltaCp ||
+    (ply <= 8 && openingChanged);
+  return { shouldNarrate: isKeyMoment, urgent };
+}
+
+export function onCoachBroadcastStatus(
+  cb: (ev: BroadcastStatusEvent) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) {
+    return Promise.resolve(() => {});
+  }
+  return listen<BroadcastStatusEvent>('coach://broadcast-status', (ev) => {
+    if (ev.payload) {
+      cb(ev.payload);
+    }
+  });
+}
+
+export async function coachBroadcastSetConfig(
+  patch: CoachBroadcastConfigPatch,
+): Promise<CoachConfigDto> {
+  const updated = !inTauri()
+    ? {
+        ...DEFAULT_FALLBACK_CONFIG,
+        broadcast: { ...DEFAULT_BROADCAST_CONFIG, ...patch },
+        localServerRunning: Boolean(patch.enabled),
+      }
+    : await invoke<CoachConfigDto>('coach_broadcast_set_config', { patch });
+  emitCoachConfigChanged(updated);
+  return updated;
+}
+
+export async function coachBroadcastStatus(): Promise<CoachBroadcastStatusDto> {
+  if (!inTauri()) {
+    return {
+      config: DEFAULT_BROADCAST_CONFIG,
+      localServerRunning: false,
+      overlayUrl: 'http://127.0.0.1:19235/live/overlay',
+      eventsUrl: 'http://127.0.0.1:19235/live/events',
+      sseClients: 0,
+      stats: {
+        sentSegments: 0,
+        failedSegments: 0,
+      },
+    };
+  }
+  return invoke<CoachBroadcastStatusDto>('coach_broadcast_status');
+}
+
+export async function coachBroadcastTest(
+  text?: string,
+  overrideConfig?: CoachBroadcastConfigPatch,
+): Promise<BroadcastTestResponse> {
+  if (!inTauri()) {
+    throw new Error('直播数字人推送测试需要在象棋X桌面端中运行');
+  }
+  return invoke<BroadcastTestResponse>('coach_broadcast_test', {
+    text: text ?? null,
+    overrideConfig: overrideConfig ?? null,
+  });
+}
+
+export async function coachBroadcastNarrateMove(
+  req: BroadcastNarrateMoveRequest,
+): Promise<BroadcastNarrateMoveResponse> {
+  if (!inTauri()) {
+    throw new Error('直播自动讲棋需要在象棋X桌面端中运行');
+  }
+  return invoke<BroadcastNarrateMoveResponse>('coach_broadcast_narrate_move', { req });
 }

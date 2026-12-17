@@ -5,7 +5,10 @@ import {
   buildPositionCacheKey,
   COACH_PROVIDER_PRESETS,
   coachGetConfig,
+  BROADCAST_TARGET_PRESETS,
+  coachBroadcastSetConfig,
   coachSetConfig,
+  evaluateLiveNarrationTrigger,
   isCoachConfigured,
   moveRecordToComparison,
   subscribeCoachConfigChanged,
@@ -138,5 +141,52 @@ describe('coachBridge helpers', () => {
     await coachSetConfig({ provider: 'deepseek', model: 'deepseek-reasoner', apiKey: 'sk-test' });
     unsub();
     expect(notifiedModel).toBe('deepseek-reasoner');
+  });
+
+  it('evaluates live narration trigger gating for every-move vs key-moments modes', async () => {
+    expect(BROADCAST_TARGET_PRESETS.map((p) => p.id)).toEqual([
+      'live-talking',
+      'generic-webhook',
+      'local-stream-only',
+    ]);
+
+    expect(
+      evaluateLiveNarrationTrigger({
+        triggerMode: 'every-move',
+        minEvalDeltaCp: 100,
+        ply: 0,
+        evalDeltaCp: 0,
+        topMate: null,
+        openingChanged: false,
+      }),
+    ).toEqual({ shouldNarrate: false, urgent: false });
+
+    expect(
+      evaluateLiveNarrationTrigger({
+        triggerMode: 'key-moments',
+        minEvalDeltaCp: 100,
+        ply: 12,
+        evalDeltaCp: 35,
+        topMate: null,
+        moveQuality: '好',
+        openingChanged: false,
+      }),
+    ).toEqual({ shouldNarrate: false, urgent: false });
+
+    expect(
+      evaluateLiveNarrationTrigger({
+        triggerMode: 'key-moments',
+        minEvalDeltaCp: 100,
+        ply: 14,
+        evalDeltaCp: -190,
+        topMate: null,
+        moveQuality: '败',
+        openingChanged: false,
+      }),
+    ).toEqual({ shouldNarrate: true, urgent: true });
+
+    const updated = await coachBroadcastSetConfig({ enabled: true, safetyMode: 'self-play-safe' });
+    expect(updated.broadcast.enabled).toBe(true);
+    expect(updated.broadcast.safetyMode).toBe('self-play-safe');
   });
 });
