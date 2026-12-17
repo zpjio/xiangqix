@@ -1,0 +1,17 @@
+[package]
+name = "xq_coach"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Rule-verified Xiangqi position/review evidence builder, anti-hallucination LLM prompt generator, and read-only MCP JSON-RPC 2.0 router"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xq_pgn = { path = "../xq_pgn" }
+xq_rules = { path = "../xq_rules" }
+xq_storage = { path = "../xq_storage" }
+
+[[bin]]
+name = "xq_mcp"
+path = "src/bin/xq_mcp.rs"

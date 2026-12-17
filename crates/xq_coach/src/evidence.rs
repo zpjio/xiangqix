@@ -1,0 +1,890 @@
+//! Deterministic, rule-verified position and game-review evidence builders.
+//!
+//! Every move, principal variation (PV), threat, and turning point emitted here
+//! is checked against `xq_rules::Position` so downstream LLMs only see legal,
+//! grounded chess facts.
+
+use serde::{Deserialize, Serialize};
+use xq_rules::{Color, Move, Piece, PieceKind, Position, Square, FILES, RANKS, START_FEN};
+
+/// Piece count breakdown for one side.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialSide {
+    pub rooks: u8,
+    pub knights: u8,
+    pub cannons: u8,
+    pub advisors: u8,
+    pub elephants: u8,
+    pub pawns: u8,
+    pub total_cp: i32,
+}
+
+/// Material comparison between Red and Black.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialSummary {
+    pub red: MaterialSide,
+    pub black: MaterialSide,
+    /// `red.total_cp - black.total_cp` (positive favors Red).
+    pub red_diff_cp: i32,
+    pub summary_zh: String,
+}
+
+/// Immediate tactical threat derived from `xq_rules::Position::analyze_tactical_threats`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreatEvidence {
+    pub kind: String,
+    pub from_uci: String,
+    pub to_uci: String,
+    pub gain_cp: i32,
+    pub summary_zh: String,
+}
+
+/// Engine candidate input passed in from desktop UI or UCI search.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCandidateInput {
+    pub multipv: u32,
+    pub depth: u32,
+    /// Red-advantage score in centipawns (positive favors Red).
+    pub red_cp: Option<i32>,
+    /// Mate in N plies/moves from Red's perspective (positive = Red mates, negative = Black mates).
+    pub mate: Option<i32>,
+    /// UCI move sequence for this principal variation (e.g. `["h2e2", "h9g7"]`).
+    #[serde(default)]
+    pub pv_uci: Vec<String>,
+}
+
+/// Rule-verified principal variation line with Chinese WXF notation.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PvLineEvidence {
+    pub multipv: u32,
+    pub depth: u32,
+    pub score_text_zh: String,
+    pub red_cp: Option<i32>,
+    pub mate: Option<i32>,
+    pub pv_uci: Vec<String>,
+    pub pv_wxf: Vec<String>,
+}
+
+/// Optional comparison between the played move and the engine's recommended move at the same position.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveComparisonInput {
+    pub ply: u32,
+    pub played_uci: String,
+    pub best_uci: Option<String>,
+    pub quality: Option<String>,
+    pub loss_cp: Option<i32>,
+    pub pre_red_cp: Option<i32>,
+    pub post_red_cp: Option<i32>,
+}
+
+/// Rule-verified comparison between a played move and engine best move.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveComparisonEvidence {
+    pub ply: u32,
+    pub played_uci: String,
+    pub played_wxf: Option<String>,
+    pub best_uci: Option<String>,
+    pub best_wxf: Option<String>,
+    pub quality: Option<String>,
+    pub loss_cp: Option<i32>,
+    pub pre_score_zh: Option<String>,
+    pub post_score_zh: Option<String>,
+}
+
+/// Structured, anti-hallucination evidence bundle for a single Xiangqi position.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionEvidence {
+    pub fen: String,
+    pub side_to_move: String,
+    pub side_to_move_zh: String,
+    pub in_check: bool,
+    pub legal_move_count: usize,
+    pub is_checkmate_or_stalemate: bool,
+    pub insufficient_material: bool,
+    pub phase_zh: String,
+    pub opening_name_zh: Option<String>,
+    pub material: MaterialSummary,
+    pub threats: Vec<ThreatEvidence>,
+    pub recent_moves_wxf: Vec<String>,
+    pub candidates: Vec<PvLineEvidence>,
+    pub move_comparison: Option<MoveComparisonEvidence>,
+}
+
+/// One validated step returned by `validate_and_apply_moves`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveValidationStep {
+    pub index: usize,
+    pub input: String,
+    pub uci: String,
+    pub wxf: String,
+    pub side_zh: String,
+    pub captured_zh: Option<String>,
+    pub gives_check: bool,
+    pub fen_after: String,
+}
+
+/// Result of step-by-step move sequence validation against `xq_rules`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveValidationResult {
+    pub valid: bool,
+    pub start_fen: String,
+    pub final_fen: String,
+    pub steps: Vec<MoveValidationStep>,
+    pub error: Option<String>,
+    pub final_in_check: bool,
+    pub final_legal_move_count: usize,
+    pub final_threats: Vec<ThreatEvidence>,
+}
+
+/// Phase score summary inside `GameReviewEvidence`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhaseReviewSummary {
+    pub phase: String,
+    pub label: String,
+    pub red_score: Option<f64>,
+    pub black_score: Option<f64>,
+    pub red_mistakes: u32,
+    pub black_mistakes: u32,
+}
+
+/// One key turning point / blunder extracted from a completed whole-game review.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurningPointEvidence {
+    pub ply: u32,
+    pub side_zh: String,
+    pub quality: String,
+    pub loss_cp: i32,
+    pub played_uci: String,
+    pub played_wxf: String,
+    pub best_uci: Option<String>,
+    pub best_wxf: Option<String>,
+    pub fen_before: String,
+    pub pre_score_zh: Option<String>,
+    pub post_score_zh: Option<String>,
+    pub motif_labels_zh: Vec<String>,
+}
+
+/// Structured evidence bundle for a whole-game review.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameReviewEvidence {
+    pub red_player: String,
+    pub black_player: String,
+    pub event: String,
+    pub result: String,
+    pub opening_name_zh: Option<String>,
+    pub total_plies: usize,
+    pub phases: Vec<PhaseReviewSummary>,
+    pub red_mistake_count: usize,
+    pub black_mistake_count: usize,
+    pub turning_points: Vec<TurningPointEvidence>,
+    pub final_position: PositionEvidence,
+}
+
+fn piece_name_zh(piece: Piece) -> &'static str {
+    match (piece.color, piece.kind) {
+        (Color::Red, PieceKind::King) => "红帅",
+        (Color::Black, PieceKind::King) => "黑将",
+        (Color::Red, PieceKind::Advisor) => "红仕",
+        (Color::Black, PieceKind::Advisor) => "黑士",
+        (Color::Red, PieceKind::Elephant) => "红相",
+        (Color::Black, PieceKind::Elephant) => "黑象",
+        (Color::Red, PieceKind::Knight) => "红马",
+        (Color::Black, PieceKind::Knight) => "黑马",
+        (Color::Red, PieceKind::Rook) => "红车",
+        (Color::Black, PieceKind::Rook) => "黑车",
+        (Color::Red, PieceKind::Cannon) => "红炮",
+        (Color::Black, PieceKind::Cannon) => "黑炮",
+        (Color::Red, PieceKind::Pawn) => "红兵",
+        (Color::Black, PieceKind::Pawn) => "黑卒",
+    }
+}
+
+fn side_zh(color: Color) -> &'static str {
+    match color {
+        Color::Red => "红方",
+        Color::Black => "黑方",
+    }
+}
+
+fn approx_piece_cp(piece: Piece, sq: Square) -> i32 {
+    match piece.kind {
+        PieceKind::King => 0,
+        PieceKind::Rook => 900,
+        PieceKind::Cannon => 450,
+        PieceKind::Knight => 400,
+        PieceKind::Advisor => 200,
+        PieceKind::Elephant => 200,
+        PieceKind::Pawn => {
+            let crossed = match piece.color {
+                Color::Red => sq.rank >= 5,
+                Color::Black => sq.rank <= 4,
+            };
+            if crossed {
+                200
+            } else {
+                100
+            }
+        }
+    }
+}
+
+pub fn format_red_score_zh(red_cp: Option<i32>, mate: Option<i32>) -> String {
+    if let Some(m) = mate {
+        if m > 0 {
+            return format!("红方杀棋（{}步）", m);
+        } else if m < 0 {
+            return format!("黑方杀棋（{}步）", m.unsigned_abs());
+        }
+    }
+    if let Some(cp) = red_cp {
+        let abs = cp.abs();
+        if abs <= 25 {
+            return format!("均势（{:+.2}）", cp as f64 / 100.0);
+        }
+        let side = if cp > 0 { "红优" } else { "黑优" };
+        return format!("{side}（{:+.2}）", cp as f64 / 100.0);
+    }
+    "未评分".to_string()
+}
+
+fn compute_material(pos: &Position) -> MaterialSummary {
+    let mut red = MaterialSide::default();
+    let mut black = MaterialSide::default();
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).expect("valid board square");
+            let Some(p) = pos.get(sq) else {
+                continue;
+            };
+            let side = match p.color {
+                Color::Red => &mut red,
+                Color::Black => &mut black,
+            };
+            match p.kind {
+                PieceKind::Rook => side.rooks += 1,
+                PieceKind::Knight => side.knights += 1,
+                PieceKind::Cannon => side.cannons += 1,
+                PieceKind::Advisor => side.advisors += 1,
+                PieceKind::Elephant => side.elephants += 1,
+                PieceKind::Pawn => side.pawns += 1,
+                PieceKind::King => {}
+            }
+            side.total_cp += approx_piece_cp(p, sq);
+        }
+    }
+    let red_diff_cp = red.total_cp - black.total_cp;
+    let summary_zh = format!(
+        "红方 {}车{}马{}炮{}仕{}相{}兵；黑方 {}车{}马{}炮{}士{}象{}卒（子力差 {:+} 分）",
+        red.rooks,
+        red.knights,
+        red.cannons,
+        red.advisors,
+        red.elephants,
+        red.pawns,
+        black.rooks,
+        black.knights,
+        black.cannons,
+        black.advisors,
+        black.elephants,
+        black.pawns,
+        red_diff_cp
+    );
+    MaterialSummary {
+        red,
+        black,
+        red_diff_cp,
+        summary_zh,
+    }
+}
+
+fn infer_phase_zh(material: &MaterialSummary, recent_ply_count: usize) -> &'static str {
+    let red_major = material.red.rooks + material.red.knights + material.red.cannons;
+    let black_major = material.black.rooks + material.black.knights + material.black.cannons;
+    if red_major <= 3 && black_major <= 3 {
+        "残局"
+    } else if recent_ply_count > 0 && recent_ply_count <= 16 && red_major >= 5 && black_major >= 5 {
+        "开局"
+    } else {
+        "中局"
+    }
+}
+
+fn collect_threats(pos: &Position) -> Vec<ThreatEvidence> {
+    pos.analyze_tactical_threats()
+        .into_iter()
+        .take(5)
+        .map(|t| {
+            let attacker_zh = piece_name_zh(t.attacker);
+            let target_zh = piece_name_zh(t.target);
+            let from_uci = t.from.to_uci();
+            let to_uci = t.to.to_uci();
+            let summary_zh = match t.kind {
+                "check" => format!("{attacker_zh}({from_uci})正在将军{target_zh}({to_uci})"),
+                "hanging" => {
+                    format!("{attacker_zh}({from_uci})威胁无根吃{target_zh}({to_uci})")
+                }
+                _ => format!(
+                    "{attacker_zh}({from_uci})威胁以小换大吃{target_zh}({to_uci})（净得约 {} 分）",
+                    t.gain_cp
+                ),
+            };
+            ThreatEvidence {
+                kind: t.kind.to_string(),
+                from_uci,
+                to_uci,
+                gain_cp: t.gain_cp,
+                summary_zh,
+            }
+        })
+        .collect()
+}
+
+fn verify_pv_line(start_pos: &Position, cand: &EngineCandidateInput) -> PvLineEvidence {
+    let mut cur = start_pos.clone();
+    let mut pv_uci = Vec::new();
+    let mut pv_wxf = Vec::new();
+    for raw in cand.pv_uci.iter().take(8) {
+        let Some(mv) = Move::from_uci(raw.trim()) else {
+            break;
+        };
+        let Ok(wxf) = cur.format_wxf(mv) else {
+            break;
+        };
+        if cur.apply(mv).is_err() {
+            break;
+        }
+        pv_uci.push(mv.to_uci());
+        pv_wxf.push(wxf);
+    }
+    PvLineEvidence {
+        multipv: cand.multipv.max(1),
+        depth: cand.depth,
+        score_text_zh: format_red_score_zh(cand.red_cp, cand.mate),
+        red_cp: cand.red_cp,
+        mate: cand.mate,
+        pv_uci,
+        pv_wxf,
+    }
+}
+
+fn replay_recent_moves_wxf(
+    start_fen: Option<&str>,
+    moves_uci: &[String],
+    max_tail: usize,
+) -> Vec<String> {
+    if moves_uci.is_empty() {
+        return Vec::new();
+    }
+    let fen = start_fen
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(START_FEN);
+    let Ok(mut pos) = Position::from_fen(fen) else {
+        return Vec::new();
+    };
+    let mut all = Vec::with_capacity(moves_uci.len());
+    for (idx, raw) in moves_uci.iter().enumerate() {
+        let Some(mv) = Move::from_uci(raw.trim()) else {
+            break;
+        };
+        let Ok(wxf) = pos.format_wxf(mv) else {
+            break;
+        };
+        let side = if pos.side_to_move == Color::Red {
+            "红"
+        } else {
+            "黑"
+        };
+        if pos.apply(mv).is_err() {
+            break;
+        }
+        all.push(format!("{}.{side}{wxf}", idx + 1));
+    }
+    if all.len() > max_tail {
+        all.split_off(all.len() - max_tail)
+    } else {
+        all
+    }
+}
+
+/// Build a rule-verified `PositionEvidence` bundle for a single position.
+pub fn build_position_evidence(
+    fen: &str,
+    start_fen: Option<&str>,
+    moves_uci: &[String],
+    opening_name_zh: Option<&str>,
+    candidates: &[EngineCandidateInput],
+    move_comparison: Option<&MoveComparisonInput>,
+) -> Result<PositionEvidence, String> {
+    let pos = Position::from_fen(fen.trim())?;
+    let legal_move_count = pos.legal_moves().len();
+    let in_check = pos.in_check(pos.side_to_move);
+    let material = compute_material(&pos);
+    let threats = collect_threats(&pos);
+    let recent_moves_wxf = replay_recent_moves_wxf(start_fen, moves_uci, 10);
+    let phase_zh = infer_phase_zh(&material, moves_uci.len()).to_string();
+
+    let verified_candidates: Vec<PvLineEvidence> = candidates
+        .iter()
+        .take(3)
+        .map(|c| verify_pv_line(&pos, c))
+        .collect();
+
+    let verified_cmp = move_comparison.map(|cmp| {
+        let pre_pos = if cmp.ply >= 1 && !moves_uci.is_empty() {
+            let base = start_fen
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(START_FEN);
+            Position::from_fen(base).ok().and_then(|mut p| {
+                let target = (cmp.ply as usize).saturating_sub(1).min(moves_uci.len());
+                for raw in moves_uci.iter().take(target) {
+                    let mv = Move::from_uci(raw.trim())?;
+                    p.apply(mv).ok()?;
+                }
+                Some(p)
+            })
+        } else {
+            None
+        };
+        let ref_pos = pre_pos.as_ref().unwrap_or(&pos);
+        let played_wxf =
+            Move::from_uci(cmp.played_uci.trim()).and_then(|mv| ref_pos.format_wxf(mv).ok());
+        let best_wxf = cmp
+            .best_uci
+            .as_deref()
+            .and_then(|u| Move::from_uci(u.trim()))
+            .and_then(|mv| ref_pos.format_wxf(mv).ok());
+
+        MoveComparisonEvidence {
+            ply: cmp.ply,
+            played_uci: cmp.played_uci.clone(),
+            played_wxf,
+            best_uci: cmp.best_uci.clone(),
+            best_wxf,
+            quality: cmp.quality.clone(),
+            loss_cp: cmp.loss_cp,
+            pre_score_zh: cmp.pre_red_cp.map(|cp| format_red_score_zh(Some(cp), None)),
+            post_score_zh: cmp
+                .post_red_cp
+                .map(|cp| format_red_score_zh(Some(cp), None)),
+        }
+    });
+
+    Ok(PositionEvidence {
+        fen: pos.to_fen(),
+        side_to_move: match pos.side_to_move {
+            Color::Red => "red".to_string(),
+            Color::Black => "black".to_string(),
+        },
+        side_to_move_zh: side_zh(pos.side_to_move).to_string(),
+        in_check,
+        legal_move_count,
+        is_checkmate_or_stalemate: legal_move_count == 0,
+        insufficient_material: pos.has_insufficient_material(),
+        phase_zh,
+        opening_name_zh: opening_name_zh
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        material,
+        threats,
+        recent_moves_wxf,
+        candidates: verified_candidates,
+        move_comparison: verified_cmp,
+    })
+}
+
+/// Step-by-step rule validation for hypothetical move sequences (supports both UCI and WXF tokens).
+pub fn validate_and_apply_moves(
+    fen: &str,
+    moves: &[String],
+) -> Result<MoveValidationResult, String> {
+    let start_pos = Position::from_fen(fen.trim())?;
+    let start_fen = start_pos.to_fen();
+    let mut cur = start_pos;
+    let mut steps = Vec::with_capacity(moves.len());
+    let mut error = None;
+
+    for (idx, raw) in moves.iter().enumerate() {
+        let token = raw.trim();
+        let mv = Move::from_uci(token).or_else(|| cur.parse_wxf_move(token));
+        let Some(mv) = mv else {
+            error = Some(format!("第 {} 步无法解析着法「{token}」", idx + 1));
+            break;
+        };
+        let wxf = match cur.format_wxf(mv) {
+            Ok(w) => w,
+            Err(_) => {
+                error = Some(format!("第 {} 步「{token}」在当前局面下不合法", idx + 1));
+                break;
+            }
+        };
+        let mover_side = side_zh(cur.side_to_move).to_string();
+        let captured_zh = cur.get(mv.to).map(|p| piece_name_zh(p).to_string());
+        if let Err(e) = cur.apply(mv) {
+            error = Some(format!("第 {} 步「{token}」应用失败：{e}", idx + 1));
+            break;
+        }
+        let gives_check = cur.in_check(cur.side_to_move);
+        steps.push(MoveValidationStep {
+            index: idx + 1,
+            input: token.to_string(),
+            uci: mv.to_uci(),
+            wxf,
+            side_zh: mover_side,
+            captured_zh,
+            gives_check,
+            fen_after: cur.to_fen(),
+        });
+    }
+
+    let final_in_check = cur.in_check(cur.side_to_move);
+    let final_legal_move_count = cur.legal_moves().len();
+    let final_threats = collect_threats(&cur);
+
+    Ok(MoveValidationResult {
+        valid: error.is_none(),
+        start_fen,
+        final_fen: cur.to_fen(),
+        steps,
+        error,
+        final_in_check,
+        final_legal_move_count,
+        final_threats,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewSnapshot {
+    #[serde(default)]
+    evals: Vec<RawPlyEval>,
+    #[serde(default)]
+    annotations: Vec<RawMoveAnnotation>,
+    report: Option<RawReviewReport>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPlyEval {
+    red_cp: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMoveAnnotation {
+    ply: u32,
+    played: String,
+    #[serde(default)]
+    bestmove: String,
+    quality: String,
+    #[serde(default)]
+    loss_cp: f64,
+    #[serde(default)]
+    motifs: Vec<RawMotif>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMotif {
+    label_zh: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewReport {
+    #[serde(default)]
+    phases: Vec<RawPhaseScore>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPhaseScore {
+    phase: String,
+    label: String,
+    red: Option<f64>,
+    black: Option<f64>,
+    #[serde(default)]
+    red_mistakes: u32,
+    #[serde(default)]
+    black_mistakes: u32,
+}
+
+/// Build a structured `GameReviewEvidence` from a game's moves and serialized `GameReviewSnapshot` JSON.
+#[allow(clippy::too_many_arguments)]
+pub fn build_game_review_evidence(
+    red_player: &str,
+    black_player: &str,
+    event: &str,
+    result: &str,
+    opening_name_zh: Option<&str>,
+    start_fen: Option<&str>,
+    moves_uci: &[String],
+    review_json: Option<&str>,
+    max_turning_points: usize,
+) -> Result<GameReviewEvidence, String> {
+    let base_fen = start_fen
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(START_FEN);
+    let mut pos = Position::from_fen(base_fen)?;
+
+    let mut pre_positions: Vec<Position> = Vec::with_capacity(moves_uci.len());
+    for raw in moves_uci {
+        pre_positions.push(pos.clone());
+        let mv = Move::from_uci(raw.trim())
+            .ok_or_else(|| format!("棋谱包含非法 UCI 着法：{raw}"))?;
+        pos.apply(mv)?;
+    }
+
+    let final_position = build_position_evidence(
+        &pos.to_fen(),
+        Some(base_fen),
+        moves_uci,
+        opening_name_zh,
+        &[],
+        None,
+    )?;
+
+    let mut phases = Vec::new();
+    let mut turning_points = Vec::new();
+    let mut red_mistake_count = 0usize;
+    let mut black_mistake_count = 0usize;
+
+    if let Some(raw_json) = review_json.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(snap) = serde_json::from_str::<RawReviewSnapshot>(raw_json) {
+            if let Some(rep) = snap.report {
+                phases = rep
+                    .phases
+                    .into_iter()
+                    .map(|p| PhaseReviewSummary {
+                        phase: p.phase,
+                        label: p.label,
+                        red_score: p.red,
+                        black_score: p.black,
+                        red_mistakes: p.red_mistakes,
+                        black_mistakes: p.black_mistakes,
+                    })
+                    .collect();
+            }
+
+            let mut mistakes: Vec<&RawMoveAnnotation> = snap
+                .annotations
+                .iter()
+                .filter(|a| matches!(a.quality.as_str(), "缓" | "败") || a.loss_cp >= 80.0)
+                .collect();
+
+            for a in &mistakes {
+                if let Some(pre) = pre_positions.get(a.ply.saturating_sub(1) as usize) {
+                    if pre.side_to_move == Color::Red {
+                        red_mistake_count += 1;
+                    } else {
+                        black_mistake_count += 1;
+                    }
+                }
+            }
+
+            mistakes.sort_by(|a, b| {
+                b.loss_cp
+                    .partial_cmp(&a.loss_cp)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.ply.cmp(&b.ply))
+            });
+
+            let cap = max_turning_points.clamp(1, 10);
+            for ann in mistakes.into_iter().take(cap) {
+                let idx = ann.ply.saturating_sub(1) as usize;
+                let Some(pre) = pre_positions.get(idx) else {
+                    continue;
+                };
+                let played_wxf = Move::from_uci(ann.played.trim())
+                    .and_then(|mv| pre.format_wxf(mv).ok())
+                    .unwrap_or_else(|| ann.played.clone());
+                let best_uci = if ann.bestmove.trim().is_empty() {
+                    None
+                } else {
+                    Some(ann.bestmove.trim().to_string())
+                };
+                let best_wxf = best_uci
+                    .as_deref()
+                    .and_then(Move::from_uci)
+                    .and_then(|mv| pre.format_wxf(mv).ok());
+                let pre_score_zh = snap
+                    .evals
+                    .get(idx)
+                    .map(|e| format_red_score_zh(Some(e.red_cp.round() as i32), None));
+                let post_score_zh = snap
+                    .evals
+                    .get(idx + 1)
+                    .map(|e| format_red_score_zh(Some(e.red_cp.round() as i32), None));
+
+                turning_points.push(TurningPointEvidence {
+                    ply: ann.ply,
+                    side_zh: side_zh(pre.side_to_move).to_string(),
+                    quality: ann.quality.clone(),
+                    loss_cp: ann.loss_cp.round() as i32,
+                    played_uci: ann.played.clone(),
+                    played_wxf,
+                    best_uci,
+                    best_wxf,
+                    fen_before: pre.to_fen(),
+                    pre_score_zh,
+                    post_score_zh,
+                    motif_labels_zh: ann.motifs.iter().map(|m| m.label_zh.clone()).collect(),
+                });
+            }
+            turning_points.sort_by_key(|tp| tp.ply);
+        }
+    }
+
+    Ok(GameReviewEvidence {
+        red_player: if red_player.trim().is_empty() {
+            "红方".to_string()
+        } else {
+            red_player.trim().to_string()
+        },
+        black_player: if black_player.trim().is_empty() {
+            "黑方".to_string()
+        } else {
+            black_player.trim().to_string()
+        },
+        event: event.trim().to_string(),
+        result: result.trim().to_string(),
+        opening_name_zh: opening_name_zh
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        total_plies: moves_uci.len(),
+        phases,
+        red_mistake_count,
+        black_mistake_count,
+        turning_points,
+        final_position,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_evidence_verifies_pv_and_stops_on_illegal_move() {
+        let candidates = vec![EngineCandidateInput {
+            multipv: 1,
+            depth: 18,
+            red_cp: Some(35),
+            mate: None,
+            pv_uci: vec![
+                "h2e2".to_string(),
+                "h9g7".to_string(),
+                "a0a9".to_string(),
+            ],
+        }];
+        let ev = build_position_evidence(
+            START_FEN,
+            Some(START_FEN),
+            &[],
+            Some("中炮对屏风马"),
+            &candidates,
+            None,
+        )
+        .expect("valid start fen");
+
+        assert_eq!(ev.side_to_move, "red");
+        assert!(!ev.in_check);
+        assert_eq!(ev.legal_move_count, 44);
+        assert_eq!(ev.material.red_diff_cp, 0);
+        assert_eq!(ev.candidates.len(), 1);
+        assert_eq!(ev.candidates[0].pv_uci, vec!["h2e2", "h9g7"]);
+        assert_eq!(ev.candidates[0].pv_wxf, vec!["炮二平五", "马8进7"]);
+    }
+
+    #[test]
+    fn validate_and_apply_moves_supports_both_uci_and_wxf_and_rejects_illegal() {
+        let res = validate_and_apply_moves(
+            START_FEN,
+            &[
+                "炮二平五".to_string(),
+                "h9g7".to_string(),
+                "马二进三".to_string(),
+            ],
+        )
+        .expect("validation succeeds");
+        assert!(res.valid);
+        assert_eq!(res.steps.len(), 3);
+        assert_eq!(res.steps[0].uci, "h2e2");
+        assert_eq!(res.steps[0].wxf, "炮二平五");
+        assert_eq!(res.steps[1].wxf, "马8进7");
+        assert_eq!(res.steps[2].uci, "h0g2");
+
+        let bad = validate_and_apply_moves(START_FEN, &["h2e2".to_string(), "e9e0".to_string()])
+            .expect("returns structured error");
+        assert!(!bad.valid);
+        assert_eq!(bad.steps.len(), 1);
+        assert!(bad.error.is_some());
+    }
+
+    #[test]
+    fn game_review_evidence_extracts_turning_points_and_wxf() {
+        let review_json = r#"{
+            "profile": "standard",
+            "evals": [
+                { "redCp": 20, "scoreCp": 20 },
+                { "redCp": 30, "scoreCp": -30 },
+                { "redCp": 260, "scoreCp": 260 }
+            ],
+            "annotations": [
+                { "ply": 1, "played": "h2e2", "bestmove": "h2e2", "quality": "妙", "lossCp": 0 },
+                {
+                    "ply": 2,
+                    "played": "a9a8",
+                    "bestmove": "h9g7",
+                    "quality": "败",
+                    "lossCp": 230,
+                    "motifs": [{ "labelZh": "丢先失势" }]
+                }
+            ],
+            "report": {
+                "phases": [
+                    { "phase": "opening", "label": "开局", "red": 98, "black": 62, "redMistakes": 0, "blackMistakes": 1 }
+                ]
+            }
+        }"#;
+
+        let ev = build_game_review_evidence(
+            "红棋友",
+            "黑棋友",
+            "测试对局",
+            "红胜",
+            Some("中炮局"),
+            Some(START_FEN),
+            &["h2e2".to_string(), "a9a8".to_string()],
+            Some(review_json),
+            5,
+        )
+        .expect("review evidence built");
+
+        assert_eq!(ev.total_plies, 2);
+        assert_eq!(ev.red_mistake_count, 0);
+        assert_eq!(ev.black_mistake_count, 1);
+        assert_eq!(ev.turning_points.len(), 1);
+        assert_eq!(ev.turning_points[0].ply, 2);
+        assert_eq!(ev.turning_points[0].played_wxf, "车1进1");
+        assert_eq!(ev.turning_points[0].best_wxf.as_deref(), Some("马8进7"));
+        assert_eq!(ev.turning_points[0].motif_labels_zh, vec!["丢先失势"]);
+    }
+}
