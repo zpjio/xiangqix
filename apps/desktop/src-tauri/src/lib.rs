@@ -2,6 +2,7 @@ mod app_update;
 mod asset_catalog;
 pub mod asset_keys;
 mod cloud_sync;
+mod coach_cmd;
 mod download;
 mod engine_cmd;
 mod engine_install;
@@ -27,6 +28,11 @@ use cloud_sync::{
     cloud_messages_delete, cloud_messages_list, cloud_messages_mark_read,
     cloud_messages_unread_count, cloud_qr_create, cloud_qr_poll, cloud_redeem_code,
     cloud_refresh_entitlements, cloud_revoke_device, cloud_sync_now, CloudSyncState,
+};
+use coach_cmd::{
+    coach_build_position_evidence, coach_clear_api_key, coach_explain_game_review,
+    coach_explain_position, coach_get_config, coach_mcp_set_enabled, coach_mcp_status,
+    coach_set_config, coach_update_live_context, CoachState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream,
@@ -95,6 +101,7 @@ pub fn run() {
         .manage(LinkState::default())
         .manage(GamesState::default())
         .manage(CloudSyncState::default())
+        .manage(CoachState::default())
         .manage(window_state::WindowStateStore::default())
         .setup(|app| {
             apply_window_icons(app.handle());
@@ -197,8 +204,10 @@ pub fn run() {
                 }
             }
             asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
+            app.state::<CoachState>().maybe_autostart_mcp(app.handle());
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
+            let coach_for_panic = app.state::<CoachState>().inner().clone();
             let panic_log_path = app.path().app_data_dir().ok().map(|d| d.join("panic.log"));
             let prev_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
@@ -227,6 +236,7 @@ pub fn run() {
                         );
                     }
                 }
+                coach_for_panic.shutdown();
                 link_for_panic.shutdown();
                 engine_for_panic.shutdown_all();
                 prev_hook(info);
@@ -401,6 +411,15 @@ pub fn run() {
             cloud_logout,
             cloud_list_content_packs,
             cloud_download_content_pack,
+            coach_get_config,
+            coach_set_config,
+            coach_clear_api_key,
+            coach_update_live_context,
+            coach_build_position_evidence,
+            coach_explain_position,
+            coach_explain_game_review,
+            coach_mcp_status,
+            coach_mcp_set_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -408,6 +427,7 @@ pub fn run() {
             RunEvent::Ready => apply_window_icons(app_handle),
             RunEvent::Exit => {
                 window_state::save_window_state(app_handle);
+                app_handle.state::<CoachState>().shutdown();
                 app_handle.state::<LinkState>().shutdown();
                 app_handle.state::<Arc<EngineState>>().shutdown_all();
             }

@@ -1,0 +1,944 @@
+//! BYOK AI Coach commands (OpenAI-compatible / Ollama) and opt-in local
+//! read-only Streamable HTTP MCP server (`127.0.0.1:<port>/mcp`).
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager, State};
+use xq_coach::mcp::SavedGameItem;
+use xq_coach::{
+    build_game_review_coach_messages, build_game_review_evidence, build_position_coach_messages,
+    build_position_evidence, handle_mcp_request, ChatMessage, CoachBackend, CoachStyle,
+    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
+    PositionEvidence,
+};
+use xq_storage::GamesListFilter;
+
+use crate::games_cmd::{with_db, GamesState};
+use crate::link::LinkState;
+
+const KEYRING_SERVICE: &str = "com.xiangqix.desktop.coach";
+const KEYRING_ACCOUNT: &str = "byok-api-key";
+pub const DEFAULT_MCP_PORT: u16 = 19235;
+const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoachConfigFile {
+    #[serde(default = "default_provider")]
+    provider: String,
+    #[serde(default = "default_base_url")]
+    base_url: String,
+    #[serde(default = "default_model")]
+    model: String,
+    #[serde(default)]
+    style: CoachStyle,
+    #[serde(default)]
+    mcp_enabled: bool,
+    #[serde(default = "default_mcp_port")]
+    mcp_port: u16,
+}
+
+fn default_provider() -> String {
+    "deepseek".to_string()
+}
+
+fn default_base_url() -> String {
+    "https://api.deepseek.com/v1".to_string()
+}
+
+fn default_model() -> String {
+    "deepseek-chat".to_string()
+}
+
+fn default_mcp_port() -> u16 {
+    DEFAULT_MCP_PORT
+}
+
+impl Default for CoachConfigFile {
+    fn default() -> Self {
+        Self {
+            provider: default_provider(),
+            base_url: default_base_url(),
+            model: default_model(),
+            style: CoachStyle::Teaching,
+            mcp_enabled: false,
+            mcp_port: DEFAULT_MCP_PORT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachConfigDto {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub style: CoachStyle,
+    pub has_api_key: bool,
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
+    pub mcp_running: bool,
+    pub mcp_url: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachConfigPatch {
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub style: Option<CoachStyle>,
+    /// When `Some(non_empty)`, updates the stored API key; `None` leaves it unchanged.
+    pub api_key: Option<String>,
+    pub mcp_port: Option<u16>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachMcpStatusDto {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub url: String,
+    pub read_only: bool,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainPositionRequest {
+    pub fen: String,
+    pub start_fen: Option<String>,
+    #[serde(default)]
+    pub moves_uci: Vec<String>,
+    pub opening_name_zh: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<EngineCandidateInput>,
+    pub move_comparison: Option<MoveComparisonInput>,
+    pub user_question: Option<String>,
+    pub style: Option<CoachStyle>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainPositionResponse {
+    pub commentary: String,
+    pub model: String,
+    pub evidence: PositionEvidence,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainGameReviewRequest {
+    pub red_player: Option<String>,
+    pub black_player: Option<String>,
+    pub event: Option<String>,
+    pub result: Option<String>,
+    pub opening_name_zh: Option<String>,
+    pub start_fen: Option<String>,
+    #[serde(default)]
+    pub moves_uci: Vec<String>,
+    pub review_json: Option<String>,
+    pub user_question: Option<String>,
+    pub style: Option<CoachStyle>,
+    pub max_turning_points: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainGameReviewResponse {
+    pub commentary: String,
+    pub model: String,
+    pub evidence: GameReviewEvidence,
+}
+
+struct McpServerHandle {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl McpServerHandle {
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CoachState {
+    live_context: Arc<Mutex<Option<LiveGameContext>>>,
+    mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
+    mcp_last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl CoachState {
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.mcp_server.lock() {
+            if let Some(mut handle) = guard.take() {
+                handle.shutdown();
+            }
+        }
+    }
+
+    pub fn maybe_autostart_mcp(&self, app: &AppHandle) {
+        if let Ok(cfg) = load_config(app) {
+            if cfg.mcp_enabled {
+                if let Err(err) = self.start_mcp_server(app.clone(), cfg.mcp_port) {
+                    if let Ok(mut e) = self.mcp_last_error.lock() {
+                        *e = Some(err);
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_mcp_running(&self) -> (bool, Option<u16>) {
+        if let Ok(guard) = self.mcp_server.lock() {
+            if let Some(ref h) = *guard {
+                if !h.stop.load(Ordering::SeqCst) {
+                    return (true, Some(h.port));
+                }
+            }
+        }
+        (false, None)
+    }
+
+    fn start_mcp_server(&self, app: AppHandle, port: u16) -> Result<u16, String> {
+        let mut guard = self.mcp_server.lock().map_err(|e| e.to_string())?;
+        if let Some(ref h) = *guard {
+            if h.port == port && !h.stop.load(Ordering::SeqCst) {
+                return Ok(port);
+            }
+        }
+        if let Some(mut old) = guard.take() {
+            old.shutdown();
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|e| format!("无法在 127.0.0.1:{port} 启动本地只读 MCP 服务：{e}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("设置 MCP 监听套接字失败：{e}"))?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let live_ctx = Arc::clone(&self.live_context);
+
+        let join = thread::Builder::new()
+            .name("xq-coach-mcp".to_string())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _addr)) => {
+                            let app_c = app.clone();
+                            let ctx_c = Arc::clone(&live_ctx);
+                            let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(40));
+                        }
+                        Err(_) => {
+                            thread::sleep(Duration::from_millis(80));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("启动 MCP 服务线程失败：{e}"))?;
+
+        *guard = Some(McpServerHandle {
+            port,
+            stop,
+            join: Some(join),
+        });
+        if let Ok(mut err) = self.mcp_last_error.lock() {
+            *err = None;
+        }
+        Ok(port)
+    }
+}
+
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("coach_config.json"))
+}
+
+fn fallback_key_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("coach_api_key.secret"))
+}
+
+fn load_config(app: &AppHandle) -> Result<CoachConfigFile, String> {
+    let path = config_path(app)?;
+    if !path.exists() {
+        return Ok(CoachConfigFile::default());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+fn save_config(app: &AppHandle, cfg: &CoachConfigFile) -> Result<(), String> {
+    let path = config_path(app)?;
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&path, text).map_err(|e| e.to_string())
+}
+
+struct ApiKeyVault;
+
+impl ApiKeyVault {
+    #[cfg(target_os = "macos")]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        if cfg!(debug_assertions) {
+            None
+        } else {
+            keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()
+    }
+
+    fn save(app: &AppHandle, key: &str) -> Result<(), String> {
+        let trimmed = key.trim();
+        let fallback = fallback_key_path(app)?;
+        if trimmed.is_empty() {
+            return Self::clear(app);
+        }
+        if let Some(entry) = Self::keyring_entry() {
+            if entry.set_password(trimmed).is_ok() {
+                let _ = fs::remove_file(&fallback);
+                return Ok(());
+            }
+        }
+        fs::write(&fallback, trimmed).map_err(|e| format!("保存 API Key 失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&fallback, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    fn load(app: &AppHandle) -> Option<String> {
+        if let Some(entry) = Self::keyring_entry() {
+            if let Ok(pw) = entry.get_password() {
+                let trimmed = pw.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+        let fallback = fallback_key_path(app).ok()?;
+        let raw = fs::read_to_string(&fallback).ok()?;
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    fn clear(app: &AppHandle) -> Result<(), String> {
+        if let Some(entry) = Self::keyring_entry() {
+            let _ = entry.delete_credential();
+        }
+        if let Ok(fallback) = fallback_key_path(app) {
+            let _ = fs::remove_file(fallback);
+        }
+        Ok(())
+    }
+}
+
+fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("请先配置模型接口地址（Base URL）".to_string());
+    }
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("模型接口地址必须以 https:// 或 http:// 开头".to_string());
+    }
+    if trimmed.ends_with("/chat/completions") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}/chat/completions"))
+    }
+}
+
+fn is_local_llm_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+}
+
+fn call_openai_compatible_chat(
+    cfg: &CoachConfigFile,
+    api_key: Option<&str>,
+    messages: &[ChatMessage],
+) -> Result<String, String> {
+    let endpoint = build_chat_completions_url(&cfg.base_url)?;
+    let model = cfg.model.trim();
+    if model.is_empty() {
+        return Err("请先配置模型名称（例如 deepseek-chat / qwen-plus / qwen2.5）".to_string());
+    }
+    let key = api_key.map(str::trim).filter(|s| !s.is_empty());
+    if key.is_none() && !is_local_llm_url(&endpoint) {
+        return Err(
+            "尚未配置 API Key，请先在 AI 讲棋设置中填写密钥（本地 Ollama 无需密钥）".to_string(),
+        );
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
+
+    let mut req = client.post(&endpoint).json(&json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.4,
+        "max_tokens": 900,
+        "stream": false
+    }));
+    if let Some(k) = key {
+        req = req.bearer_auth(k);
+    }
+
+    let resp = req.send().map_err(|e| {
+        if e.is_timeout() {
+            "请求模型超时（60 秒），请检查网络或切换更快的模型".to_string()
+        } else {
+            format!("连接模型接口失败：{e}")
+        }
+    })?;
+
+    let status = resp.status();
+    let body_text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| body_text.chars().take(180).collect());
+        return Err(match status.as_u16() {
+            401 => format!("API Key 无效或已过期（HTTP 401）：{detail}"),
+            404 => format!("接口地址或模型名称不存在（HTTP 404）：{detail}"),
+            429 => format!("模型请求频率或额度受限（HTTP 429）：{detail}"),
+            code => format!("模型接口返回错误（HTTP {code}）：{detail}"),
+        });
+    }
+
+    let parsed: Value =
+        serde_json::from_str(&body_text).map_err(|e| format!("解析模型返回 JSON 失败：{e}"))?;
+    let content = parsed
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "模型未返回有效讲解文本".to_string())?;
+
+    Ok(content.to_string())
+}
+
+struct DesktopCoachBackend<'a> {
+    app: &'a AppHandle,
+    live_ctx: &'a Arc<Mutex<Option<LiveGameContext>>>,
+}
+
+impl<'a> CoachBackend for DesktopCoachBackend<'a> {
+    fn current_game(&self) -> Result<Option<LiveGameContext>, String> {
+        let guard = self.live_ctx.lock().map_err(|e| e.to_string())?;
+        Ok(guard.clone())
+    }
+
+    fn list_saved_games(
+        &self,
+        limit: usize,
+        source: Option<String>,
+        pinned_only: bool,
+    ) -> Result<Vec<SavedGameItem>, String> {
+        let games_state = self.app.state::<GamesState>();
+        let filter = GamesListFilter {
+            source,
+            pinned_only: if pinned_only { Some(true) } else { None },
+            limit: Some(limit.clamp(1, 50) as i64),
+            ..Default::default()
+        };
+        let rows = with_db(self.app, games_state.inner(), |db| {
+            db.list_games(Some(filter))
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|r| SavedGameItem {
+                id: r.id,
+                red: r.red,
+                black: r.black,
+                event: r.event,
+                date: r.date,
+                result: r.result,
+                ply_count: r.ply_count,
+                source: r.source,
+                pinned: r.pinned,
+                has_review: !r.review_json.trim().is_empty(),
+            })
+            .collect())
+    }
+
+    fn get_game_review(
+        &self,
+        game_id: i64,
+        max_turning_points: usize,
+    ) -> Result<GameReviewEvidence, String> {
+        let games_state = self.app.state::<GamesState>();
+        let rec = with_db(self.app, games_state.inner(), |db| db.get_game(game_id))?;
+        let moves: Vec<String> = rec
+            .moves_uci
+            .split_whitespace()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let opening = rec.headers.get("Opening").map(String::as_str);
+        build_game_review_evidence(
+            &rec.red,
+            &rec.black,
+            &rec.event,
+            &rec.result,
+            opening,
+            Some(&rec.start_fen),
+            &moves,
+            Some(&rec.review_json),
+            max_turning_points,
+        )
+    }
+
+    fn get_link_status(&self) -> Result<LinkStatusView, String> {
+        let link_state = self.app.state::<LinkState>();
+        let snap = link_state.status_snapshot();
+        let vision = link_state.last_snapshot();
+        Ok(LinkStatusView {
+            active: snap.active,
+            status: format!("{:?}", snap.state),
+            mode: if snap.autoplay_active {
+                "autoplay-active (readonly-view)".to_string()
+            } else {
+                "readonly-monitor".to_string()
+            },
+            recognized_fen: vision.and_then(|v| v.recognized_fen),
+            note: Some("只读状态视图，外部 MCP 不可触发任何落子或窗口控制操作。".to_string()),
+        })
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(bare.as_str(), "127.0.0.1" | "localhost")
+}
+
+fn is_allowed_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("tauri://localhost")
+        || lower.starts_with("https://tauri.localhost")
+}
+
+fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_http_connection(
+    mut stream: TcpStream,
+    app: &AppHandle,
+    live_ctx: &Arc<Mutex<Option<LiveGameContext>>>,
+    port: u16,
+) -> Result<(), String> {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: usize = 0;
+
+    while raw.len() < MAX_HTTP_BODY_BYTES + 8192 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_text = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr_text.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if content_length > MAX_HTTP_BODY_BYTES {
+                            write_http_response(
+                                &mut stream,
+                                "413 Payload Too Large",
+                                r#"{"error":"payload too large"}"#,
+                            );
+                            return Ok(());
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_length {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    let Some(end) = header_end else {
+        write_http_response(&mut stream, "400 Bad Request", r#"{"error":"bad request"}"#);
+        return Ok(());
+    };
+
+    let hdr_text = String::from_utf8_lossy(&raw[..end - 4]);
+    let mut lines = hdr_text.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("host") && !is_loopback_host(v) {
+                write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    r#"{"error":"forbidden host"}"#,
+                );
+                return Ok(());
+            }
+            if k.trim().eq_ignore_ascii_case("origin") && !is_allowed_origin(v) {
+                write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    r#"{"error":"forbidden origin"}"#,
+                );
+                return Ok(());
+            }
+        }
+    }
+
+    if method == "GET" && path == "/health" {
+        let body = json!({
+            "ok": true,
+            "server": "xiangqix-coach-mcp",
+            "readOnly": true,
+            "url": format!("http://127.0.0.1:{port}/mcp")
+        })
+        .to_string();
+        write_http_response(&mut stream, "200 OK", &body);
+        return Ok(());
+    }
+
+    if method != "POST" || path != "/mcp" {
+        write_http_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+        return Ok(());
+    }
+
+    let body_slice = &raw[end..(end + content_length).min(raw.len())];
+    let req_val: Value = match serde_json::from_slice(body_slice) {
+        Ok(v) => v,
+        Err(e) => {
+            let err = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("parse error: {e}") }
+            })
+            .to_string();
+            write_http_response(&mut stream, "400 Bad Request", &err);
+            return Ok(());
+        }
+    };
+
+    let backend = DesktopCoachBackend { app, live_ctx };
+    match handle_mcp_request(&req_val, &backend) {
+        Some(reply) => write_http_response(&mut stream, "200 OK", &reply.to_string()),
+        None => write_http_response(&mut stream, "202 Accepted", "{}"),
+    }
+    Ok(())
+}
+
+fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> CoachConfigDto {
+    let (running, active_port) = state.is_mcp_running();
+    let port = active_port.unwrap_or(cfg.mcp_port);
+    CoachConfigDto {
+        provider: cfg.provider.clone(),
+        base_url: cfg.base_url.clone(),
+        model: cfg.model.clone(),
+        style: cfg.style,
+        has_api_key: ApiKeyVault::load(app).is_some(),
+        mcp_enabled: cfg.mcp_enabled,
+        mcp_port: port,
+        mcp_running: running,
+        mcp_url: format!("http://127.0.0.1:{port}/mcp"),
+    }
+}
+
+#[tauri::command]
+pub async fn coach_get_config(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+) -> Result<CoachConfigDto, String> {
+    let cfg = load_config(&app)?;
+    Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_set_config(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    patch: CoachConfigPatch,
+) -> Result<CoachConfigDto, String> {
+    let mut cfg = load_config(&app)?;
+    if let Some(p) = patch.provider {
+        cfg.provider = p.trim().to_string();
+    }
+    if let Some(u) = patch.base_url {
+        cfg.base_url = u.trim().to_string();
+    }
+    if let Some(m) = patch.model {
+        cfg.model = m.trim().to_string();
+    }
+    if let Some(s) = patch.style {
+        cfg.style = s;
+    }
+    if let Some(port) = patch.mcp_port {
+        if port >= 1024 {
+            cfg.mcp_port = port;
+        }
+    }
+    if let Some(key) = patch.api_key {
+        if !key.trim().is_empty() {
+            ApiKeyVault::save(&app, &key)?;
+        }
+    }
+    save_config(&app, &cfg)?;
+    Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_clear_api_key(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+) -> Result<CoachConfigDto, String> {
+    ApiKeyVault::clear(&app)?;
+    let cfg = load_config(&app)?;
+    Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_update_live_context(
+    state: State<'_, CoachState>,
+    mut context: LiveGameContext,
+) -> Result<(), String> {
+    if context.updated_at_ms == 0 {
+        context.updated_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+    }
+    let mut guard = state.live_context.lock().map_err(|e| e.to_string())?;
+    *guard = Some(context);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn coach_build_position_evidence(
+    req: ExplainPositionRequest,
+) -> Result<PositionEvidence, String> {
+    build_position_evidence(
+        &req.fen,
+        req.start_fen.as_deref(),
+        &req.moves_uci,
+        req.opening_name_zh.as_deref(),
+        &req.candidates,
+        req.move_comparison.as_ref(),
+    )
+}
+
+#[tauri::command]
+pub async fn coach_explain_position(
+    app: AppHandle,
+    req: ExplainPositionRequest,
+) -> Result<ExplainPositionResponse, String> {
+    let cfg = load_config(&app)?;
+    let api_key = ApiKeyVault::load(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let evidence = build_position_evidence(
+            &req.fen,
+            req.start_fen.as_deref(),
+            &req.moves_uci,
+            req.opening_name_zh.as_deref(),
+            &req.candidates,
+            req.move_comparison.as_ref(),
+        )?;
+        let style = req.style.unwrap_or(cfg.style);
+        let messages =
+            build_position_coach_messages(&evidence, style, req.user_question.as_deref());
+        let commentary = call_openai_compatible_chat(&cfg, api_key.as_deref(), &messages)?;
+        Ok(ExplainPositionResponse {
+            commentary,
+            model: cfg.model,
+            evidence,
+        })
+    })
+    .await
+    .map_err(|e| format!("AI 讲棋任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn coach_explain_game_review(
+    app: AppHandle,
+    req: ExplainGameReviewRequest,
+) -> Result<ExplainGameReviewResponse, String> {
+    let cfg = load_config(&app)?;
+    let api_key = ApiKeyVault::load(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let evidence = build_game_review_evidence(
+            req.red_player.as_deref().unwrap_or("红方"),
+            req.black_player.as_deref().unwrap_or("黑方"),
+            req.event.as_deref().unwrap_or(""),
+            req.result.as_deref().unwrap_or(""),
+            req.opening_name_zh.as_deref(),
+            req.start_fen.as_deref(),
+            &req.moves_uci,
+            req.review_json.as_deref(),
+            req.max_turning_points.unwrap_or(5),
+        )?;
+        let style = req.style.unwrap_or(cfg.style);
+        let messages =
+            build_game_review_coach_messages(&evidence, style, req.user_question.as_deref());
+        let commentary = call_openai_compatible_chat(&cfg, api_key.as_deref(), &messages)?;
+        Ok(ExplainGameReviewResponse {
+            commentary,
+            model: cfg.model,
+            evidence,
+        })
+    })
+    .await
+    .map_err(|e| format!("AI 整盘复盘任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn coach_mcp_status(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+) -> Result<CoachMcpStatusDto, String> {
+    let cfg = load_config(&app)?;
+    let (running, active_port) = state.is_mcp_running();
+    let port = active_port.unwrap_or(cfg.mcp_port);
+    let last_error = state.mcp_last_error.lock().ok().and_then(|g| g.clone());
+    Ok(CoachMcpStatusDto {
+        enabled: cfg.mcp_enabled,
+        running,
+        port,
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        read_only: true,
+        last_error,
+    })
+}
+
+#[tauri::command]
+pub async fn coach_mcp_set_enabled(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<CoachMcpStatusDto, String> {
+    let mut cfg = load_config(&app)?;
+    if let Some(p) = port {
+        if p < 1024 {
+            return Err("端口号须在 1024–65535 之间".to_string());
+        }
+        cfg.mcp_port = p;
+    }
+    cfg.mcp_enabled = enabled;
+
+    if enabled {
+        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
+    } else {
+        state.shutdown();
+    }
+    save_config(&app, &cfg)?;
+    coach_mcp_status(app, state).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_completions_url_normalizes_cleanly() {
+        assert_eq!(
+            build_chat_completions_url("https://api.deepseek.com/v1/").unwrap(),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            build_chat_completions_url("http://127.0.0.1:11434/v1/chat/completions").unwrap(),
+            "http://127.0.0.1:11434/v1/chat/completions"
+        );
+        assert!(build_chat_completions_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn loopback_host_and_origin_guards_block_external_hosts() {
+        assert!(is_loopback_host("127.0.0.1:19235"));
+        assert!(is_loopback_host("localhost:19235"));
+        assert!(!is_loopback_host("evil.example.com:19235"));
+        assert!(is_allowed_origin("http://127.0.0.1:1420"));
+        assert!(is_allowed_origin("tauri://localhost"));
+        assert!(!is_allowed_origin("https://evil.example.com"));
+    }
+}
