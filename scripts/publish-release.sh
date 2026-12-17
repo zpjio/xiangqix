@@ -255,7 +255,7 @@ if [[ -n "${INTERNAL_DOWNLOAD_BASE// }" ]]; then
     url="$base/$key"
     if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
     code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
-    [[ "$code" = "200" ]] || { echo "代理 URL 不可达($code): $url（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
+    [[ "$code" = "200" ]] || { echo "代理 URL 不可达(${code}): ${url}（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
     echo "  OK $url"
   done
 fi
