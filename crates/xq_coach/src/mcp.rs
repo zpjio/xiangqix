@@ -349,10 +349,16 @@ fn dispatch_tool(name: &str, args: &Value, backend: &dyn CoachBackend) -> Value 
     match name {
         "get_current_game" => match backend.current_game() {
             Ok(Some(ctx)) => {
+                let prefix_len = ctx.current_ply.min(ctx.moves_uci.len());
+                let has_review = ctx
+                    .review_json
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
                 let ev = build_position_evidence(
                     &ctx.fen,
                     ctx.start_fen.as_deref(),
-                    &ctx.moves_uci,
+                    &ctx.moves_uci[..prefix_len],
                     ctx.opening_name_zh.as_deref(),
                     &ctx.candidates,
                     ctx.move_comparison.as_ref(),
@@ -365,6 +371,7 @@ fn dispatch_tool(name: &str, args: &Value, backend: &dyn CoachBackend) -> Value 
                         "result": ctx.result,
                         "currentPly": ctx.current_ply,
                         "totalPlies": ctx.moves_uci.len(),
+                        "hasReview": has_review,
                         "updatedAtMs": ctx.updated_at_ms,
                         "evidence": evidence
                     })),
@@ -398,6 +405,9 @@ fn dispatch_tool(name: &str, args: &Value, backend: &dyn CoachBackend) -> Value 
                 .filter_map(Value::as_str)
                 .map(str::to_string)
                 .collect();
+            if moves.len() > 60 {
+                return tool_err("单次最多校验 60 步着法");
+            }
             match validate_and_apply_moves(fen, &moves) {
                 Ok(res) => tool_ok(serde_json::to_value(res).unwrap_or(Value::Null)),
                 Err(e) => tool_err(format!("着法校验失败：{e}")),
@@ -539,5 +549,78 @@ mod tests {
         .expect("review reply");
         assert_eq!(review["result"]["isError"], false);
         assert_eq!(review["result"]["structuredContent"]["totalPlies"], 2);
+
+        // Overlong move list must be rejected cleanly.
+        let too_many: Vec<&str> = vec!["h2e2"; 61];
+        let capped = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "validate_and_apply_moves",
+                    "arguments": { "fen": START_FEN, "moves": too_many }
+                }
+            }),
+            &backend,
+        )
+        .expect("capped reply");
+        assert_eq!(capped["result"]["isError"], true);
+    }
+
+    #[test]
+    fn get_current_game_slices_moves_to_current_ply() {
+        struct MockLiveBackend;
+        impl CoachBackend for MockLiveBackend {
+            fn current_game(&self) -> Result<Option<LiveGameContext>, String> {
+                Ok(Some(LiveGameContext {
+                    fen: "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR b - - 1 1"
+                        .to_string(),
+                    start_fen: Some(START_FEN.to_string()),
+                    moves_uci: vec!["h2e2".to_string(), "h9g7".to_string(), "h0g2".to_string()],
+                    current_ply: 1,
+                    opening_name_zh: Some("中炮局".to_string()),
+                    red_player: Some("红".to_string()),
+                    black_player: Some("黑".to_string()),
+                    result: None,
+                    candidates: vec![],
+                    move_comparison: None,
+                    review_json: None,
+                    updated_at_ms: 123,
+                }))
+            }
+            fn list_saved_games(
+                &self,
+                _: usize,
+                _: Option<String>,
+                _: bool,
+            ) -> Result<Vec<SavedGameItem>, String> {
+                Ok(vec![])
+            }
+            fn get_game_review(&self, _: i64, _: usize) -> Result<GameReviewEvidence, String> {
+                Err("unused".to_string())
+            }
+            fn get_link_status(&self) -> Result<LinkStatusView, String> {
+                Ok(LinkStatusView::default())
+            }
+        }
+
+        let resp = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "get_current_game", "arguments": {} }
+            }),
+            &MockLiveBackend,
+        )
+        .expect("live reply");
+        let sc = &resp["result"]["structuredContent"];
+        assert_eq!(sc["available"], true);
+        assert_eq!(sc["currentPly"], 1);
+        assert_eq!(sc["totalPlies"], 3);
+        let recent = sc["evidence"]["recentMovesWxf"].as_array().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert!(recent[0].as_str().unwrap().contains("炮二平五"));
     }
 }

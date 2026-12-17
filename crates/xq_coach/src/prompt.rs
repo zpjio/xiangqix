@@ -94,12 +94,16 @@ pub fn build_position_coach_messages(
             .as_deref()
             .or(cmp.best_uci.as_deref())
             .unwrap_or("无");
+        let loss_part = match cmp.loss_cp {
+            Some(cp) => format!("，失分约 {cp} 分"),
+            None => String::new(),
+        };
         lines.push(format!(
-            "- 本步复盘对比：第 {} 手实战走「{}」（评级：{}，失分约 {} 分），引擎推荐正着「{}」（走前：{} → 走后：{}）",
+            "- 本步复盘对比：第 {} 手实战走「{}」（评级：{}{}），引擎推荐正着「{}」（走前：{} → 走后：{}）",
             cmp.ply,
             played,
             cmp.quality.as_deref().unwrap_or("未评级"),
-            cmp.loss_cp.unwrap_or(0),
+            loss_part,
             best,
             cmp.pre_score_zh.as_deref().unwrap_or("未知"),
             cmp.post_score_zh.as_deref().unwrap_or("未知"),
@@ -277,5 +281,31 @@ mod tests {
         assert!(msgs[0].content.contains("反幻觉"));
         assert!(msgs[1].content.contains("炮二平五 → 马8进7"));
         assert!(msgs[1].content.contains("开局走中炮好吗？"));
+    }
+
+    #[test]
+    fn move_comparison_omits_zero_loss_when_loss_cp_is_none() {
+        use crate::evidence::MoveComparisonInput;
+        let cmp = MoveComparisonInput {
+            ply: 1,
+            played_uci: "h2e2".to_string(),
+            best_uci: Some("b2e2".to_string()),
+            quality: Some("缓".to_string()),
+            loss_cp: None,
+            pre_red_cp: Some(20),
+            post_red_cp: Some(-80),
+        };
+        let ev = build_position_evidence(
+            START_FEN,
+            Some(START_FEN),
+            &["h2e2".to_string()],
+            None,
+            &[],
+            Some(&cmp),
+        )
+        .unwrap();
+        let msgs = build_position_coach_messages(&ev, CoachStyle::Concise, None);
+        assert!(!msgs[1].content.contains("失分约 0 分"));
+        assert!(msgs[1].content.contains("评级：缓）"));
     }
 }

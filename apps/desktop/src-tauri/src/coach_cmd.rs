@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,7 @@ const KEYRING_SERVICE: &str = "com.xiangqix.desktop.coach";
 const KEYRING_ACCOUNT: &str = "byok-api-key";
 pub const DEFAULT_MCP_PORT: u16 = 19235;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_MCP_CONNS: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,16 +236,33 @@ impl CoachState {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let live_ctx = Arc::clone(&self.live_context);
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         let join = thread::Builder::new()
             .name("xq-coach-mcp".to_string())
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _addr)) => {
+                        Ok((mut stream, _addr)) => {
+                            let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+                            if prev >= MAX_CONCURRENT_MCP_CONNS {
+                                active_conns.fetch_sub(1, Ordering::SeqCst);
+                                write_http_response(
+                                    &mut stream,
+                                    "503 Service Unavailable",
+                                    r#"{"error":"too many concurrent requests"}"#,
+                                );
+                                continue;
+                            }
                             let app_c = app.clone();
                             let ctx_c = Arc::clone(&live_ctx);
-                            let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
+                            let conns_c = Arc::clone(&active_conns);
+                            let _ = thread::Builder::new()
+                                .name("xq-coach-mcp-req".to_string())
+                                .spawn(move || {
+                                    let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
+                                    conns_c.fetch_sub(1, Ordering::SeqCst);
+                                });
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(40));
@@ -385,11 +403,28 @@ fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
     }
 }
 
+fn extract_authority_host(authority: &str) -> &str {
+    let trimmed = authority.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return &trimmed[..=end + 1];
+        }
+    }
+    trimmed.split(':').next().unwrap_or("")
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = extract_authority_host(host).to_ascii_lowercase();
+    matches!(bare.as_str(), "127.0.0.1" | "localhost" | "[::1]")
+}
+
 fn is_local_llm_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("http://[::1]")
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    is_loopback_host(authority)
 }
 
 fn call_openai_compatible_chat(
@@ -559,22 +594,21 @@ impl<'a> CoachBackend for DesktopCoachBackend<'a> {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let bare = host
-        .trim()
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(bare.as_str(), "127.0.0.1" | "localhost")
-}
-
 fn is_allowed_origin(origin: &str) -> bool {
     let lower = origin.trim().to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("tauri://localhost")
-        || lower.starts_with("https://tauri.localhost")
+    if let Some(rest) = lower.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        return is_loopback_host(authority);
+    }
+    if let Some(rest) = lower.strip_prefix("tauri://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        return extract_authority_host(authority) == "localhost";
+    }
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        return extract_authority_host(authority) == "tauri.localhost";
+    }
+    false
 }
 
 fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -754,10 +788,15 @@ pub async fn coach_set_config(
     if let Some(s) = patch.style {
         cfg.style = s;
     }
+    let prev_port = cfg.mcp_port;
     if let Some(port) = patch.mcp_port {
-        if port >= 1024 {
-            cfg.mcp_port = port;
+        if port < 1024 {
+            return Err("端口号须在 1024–65535 之间".to_string());
         }
+        cfg.mcp_port = port;
+    }
+    if cfg.mcp_enabled && cfg.mcp_port != prev_port {
+        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     }
     if let Some(key) = patch.api_key {
         if !key.trim().is_empty() {
@@ -933,12 +972,25 @@ mod tests {
     }
 
     #[test]
-    fn loopback_host_and_origin_guards_block_external_hosts() {
+    fn loopback_host_and_origin_guards_block_external_and_spoofed_hosts() {
         assert!(is_loopback_host("127.0.0.1:19235"));
         assert!(is_loopback_host("localhost:19235"));
+        assert!(is_loopback_host("[::1]:19235"));
         assert!(!is_loopback_host("evil.example.com:19235"));
+        assert!(!is_loopback_host("localhost.evil.com:19235"));
+
         assert!(is_allowed_origin("http://127.0.0.1:1420"));
+        assert!(is_allowed_origin("http://localhost:1420"));
         assert!(is_allowed_origin("tauri://localhost"));
+        assert!(is_allowed_origin("https://tauri.localhost"));
         assert!(!is_allowed_origin("https://evil.example.com"));
+        assert!(!is_allowed_origin("http://localhost.evil.com"));
+        assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
+        assert!(!is_allowed_origin("https://tauri.localhost.evil.com"));
+
+        assert!(is_local_llm_url("http://127.0.0.1:11434/v1"));
+        assert!(is_local_llm_url("http://localhost:11434/v1"));
+        assert!(!is_local_llm_url("http://localhost.evil.com/v1"));
+        assert!(!is_local_llm_url("https://api.deepseek.com/v1"));
     }
 }

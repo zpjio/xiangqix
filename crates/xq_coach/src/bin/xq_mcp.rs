@@ -53,10 +53,24 @@ fn post_loopback_json(host: &str, port: u16, path: &str, body: &str) -> Result<S
     stream
         .read_to_string(&mut raw)
         .map_err(|e| format!("读取响应失败：{e}"))?;
-    let Some((_, resp_body)) = raw.split_once("\r\n\r\n") else {
+    parse_http_json_response(&raw)
+}
+
+fn parse_http_json_response(raw: &str) -> Result<String, String> {
+    let Some((headers, resp_body)) = raw.split_once("\r\n\r\n") else {
         return Err("桌面端 MCP 返回格式无效".to_string());
     };
-    Ok(resp_body.trim().to_string())
+    let status_line = headers.lines().next().unwrap_or("");
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body = resp_body.trim();
+    if !(200..300).contains(&status_code) {
+        return Err(format!("桌面端 MCP 返回 HTTP {status_code}：{body}"));
+    }
+    Ok(body.to_string())
 }
 
 fn main() {
@@ -171,5 +185,32 @@ fn main() {
                 let _ = stdout.flush();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_url_rejects_external_hosts() {
+        assert_eq!(
+            parse_loopback_url("http://127.0.0.1:19235/mcp").unwrap(),
+            ("127.0.0.1".to_string(), 19235, "/mcp".to_string())
+        );
+        assert!(parse_loopback_url("http://localhost.evil.com:19235/mcp").is_err());
+        assert!(parse_loopback_url("https://127.0.0.1:19235/mcp").is_err());
+    }
+
+    #[test]
+    fn http_response_parser_rejects_non_2xx() {
+        assert_eq!(
+            parse_http_json_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap(),
+            "{}"
+        );
+        assert!(parse_http_json_response(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 26\r\n\r\n{\"error\":\"forbidden host\"}"
+        )
+        .is_err());
     }
 }
