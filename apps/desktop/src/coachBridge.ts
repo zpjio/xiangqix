@@ -1,8 +1,10 @@
 /**
- * Typed Tauri bridge for the BYOK AI Coach & opt-in local read-only MCP server.
+ * Typed Tauri bridge for the BYOK AI Coach (with SSE streaming, cancellation,
+ * connection testing, and cache keys) & opt-in local read-only MCP server.
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import { moveToUci } from './fenAdapter';
 import type { MoveRecord, MultiPVLine } from './types/xiangqi';
@@ -10,6 +12,8 @@ import type { MoveRecord, MultiPVLine } from './types/xiangqi';
 function inTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
+
+export const COACH_REQUEST_CANCELLED = 'COACH_REQUEST_CANCELLED';
 
 export type CoachStyle = 'concise' | 'teaching' | 'commentary';
 
@@ -97,6 +101,24 @@ export interface CoachMcpStatusDto {
   lastError?: string | null;
 }
 
+export interface CoachStreamChunkEvent {
+  requestId: string;
+  delta: string;
+}
+
+export interface TestConnectionRequest {
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+}
+
+export interface TestConnectionResponse {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  message: string;
+}
+
 export interface EngineCandidateInput {
   multipv: number;
   depth: number;
@@ -153,6 +175,7 @@ export interface PositionEvidence {
 }
 
 export interface ExplainPositionRequest {
+  requestId?: string;
   fen: string;
   startFen?: string | null;
   movesUci: string[];
@@ -167,9 +190,11 @@ export interface ExplainPositionResponse {
   commentary: string;
   model: string;
   evidence: PositionEvidence;
+  elapsedMs: number;
 }
 
 export interface ExplainGameReviewRequest {
+  requestId?: string;
   redPlayer?: string | null;
   blackPlayer?: string | null;
   event?: string | null;
@@ -199,6 +224,7 @@ export interface ExplainGameReviewResponse {
       bestWxf?: string | null;
     }>;
   };
+  elapsedMs: number;
 }
 
 export interface LiveGameContextPayload {
@@ -280,6 +306,24 @@ export function moveRecordToComparison(
   };
 }
 
+/** Build a deterministic session cache key for a position explanation. */
+export function buildPositionCacheKey(
+  fen: string,
+  style: CoachStyle,
+  question: string,
+  candidates: readonly EngineCandidateInput[],
+  moveComparison: MoveComparisonInput | null
+): string {
+  const topPv = candidates
+    .slice(0, 2)
+    .map((c) => `${c.pvUci[0] ?? ''}:${c.mate ?? c.redCp ?? ''}`)
+    .join(',');
+  const cmpSig = moveComparison
+    ? `${moveComparison.ply}:${moveComparison.playedUci}:${moveComparison.bestUci ?? ''}`
+    : '';
+  return `${fen.trim()}|${style}|${question.trim()}|${topPv}|${cmpSig}`;
+}
+
 export function buildMcpClientSnippet(mcpUrl: string): string {
   return JSON.stringify(
     {
@@ -293,6 +337,19 @@ export function buildMcpClientSnippet(mcpUrl: string): string {
     null,
     2
   );
+}
+
+export function onCoachStreamChunk(
+  cb: (chunk: CoachStreamChunkEvent) => void
+): Promise<UnlistenFn> {
+  if (!inTauri()) {
+    return Promise.resolve(() => {});
+  }
+  return listen<CoachStreamChunkEvent>('coach://stream-chunk', (ev) => {
+    if (ev.payload && typeof ev.payload.delta === 'string') {
+      cb(ev.payload);
+    }
+  });
 }
 
 export async function coachGetConfig(): Promise<CoachConfigDto> {
@@ -317,6 +374,24 @@ export async function coachSetConfig(patch: CoachConfigPatch): Promise<CoachConf
 export async function coachClearApiKey(): Promise<CoachConfigDto> {
   if (!inTauri()) return DEFAULT_FALLBACK_CONFIG;
   return invoke<CoachConfigDto>('coach_clear_api_key');
+}
+
+export async function coachCancelRequest(requestId?: string): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    return await invoke<boolean>('coach_cancel_request', { requestId: requestId ?? null });
+  } catch {
+    return false;
+  }
+}
+
+export async function coachTestConnection(
+  req: TestConnectionRequest
+): Promise<TestConnectionResponse> {
+  if (!inTauri()) {
+    throw new Error('连接测试需要在象棋X桌面端中运行');
+  }
+  return invoke<TestConnectionResponse>('coach_test_connection', { req });
 }
 
 export async function coachUpdateLiveContext(context: LiveGameContextPayload): Promise<void> {

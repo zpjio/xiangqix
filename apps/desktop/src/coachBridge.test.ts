@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildMcpClientSnippet,
+  buildPositionCacheKey,
   COACH_PROVIDER_PRESETS,
   coachGetConfig,
   moveRecordToComparison,
@@ -79,6 +80,22 @@ describe('coachBridge helpers', () => {
 
     const cmpWithAnn = moveRecordToComparison(moves, 2, [{ ply: 2, lossCp: 265 }]);
     expect(cmpWithAnn?.lossCp).toBe(265);
+  });
+
+  it('builds deterministic position cache keys that invalidate on style, question, or PV change', () => {
+    const fen = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
+    const c1 = [{ multipv: 1, depth: 16, redCp: 35, mate: null, pvUci: ['h2e2'] }];
+    const c2 = [{ multipv: 1, depth: 18, redCp: 35, mate: null, pvUci: ['h2e2'] }];
+    const c3 = [{ multipv: 1, depth: 18, redCp: 45, mate: null, pvUci: ['b2e2'] }];
+
+    const k1 = buildPositionCacheKey(fen, 'teaching', '', c1, null);
+    const k2 = buildPositionCacheKey(fen, 'teaching', '  ', c2, null);
+    const k3 = buildPositionCacheKey(fen, 'concise', '', c1, null);
+    const k4 = buildPositionCacheKey(fen, 'teaching', '', c3, null);
+
+    expect(k1).toBe(k2);
+    expect(k1).not.toBe(k3);
+    expect(k1).not.toBe(k4);
   });
 
   it('includes DeepSeek, Qwen, and Ollama presets and valid MCP client snippet', async () => {

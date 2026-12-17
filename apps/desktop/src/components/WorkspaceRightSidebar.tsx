@@ -2,7 +2,7 @@ import React from 'react';
 import { Award, BookMarked, BookOpen, ChevronRight } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
-import { coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates } from '../coachBridge';
+import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates } from '../coachBridge';
 import type { LinkUiState } from '../types/link';
 import type {
   ActiveModalId,
@@ -298,14 +298,43 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     props.identifiedOpeningName ??
     props.lastMatchedOpeningInfo?.openingName ??
     null;
-  const coachReviewJson = React.useMemo(() => {
-    if (props.reviewRuntime?.status !== 'done') return null;
-    const snap = snapshotFromRuntime(props.reviewRuntime);
-    return snap ? serializeReview(snap) : null;
-  }, [props.reviewRuntime]);
+  const [coachMcpRunning, setCoachMcpRunning] = React.useState(false);
+  const lastLiveSyncSigRef = React.useRef<string>('');
 
   React.useEffect(() => {
+    let active = true;
+    coachGetConfig()
+      .then((cfg) => {
+        if (active) setCoachMcpRunning(cfg.mcpRunning);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const coachReviewJson = React.useMemo(() => {
+    if (props.reviewRuntime?.status !== 'done') return null;
+    if (!coachMcpRunning && rightTab !== 'review') return null;
+    const snap = snapshotFromRuntime(props.reviewRuntime);
+    return snap ? serializeReview(snap) : null;
+  }, [props.reviewRuntime, coachMcpRunning, rightTab]);
+
+  // Only push live board/engine snapshots over IPC when the opt-in local MCP server is running,
+  // avoiding unnecessary IPC + reviewJson serialization overhead during normal gameplay/analysis.
+  React.useEffect(() => {
+    if (!coachMcpRunning) {
+      lastLiveSyncSigRef.current = '';
+      return;
+    }
+    const topSig = coachCandidates
+      .map((c) => `${c.pvUci[0] ?? ''}:${c.mate ?? c.redCp ?? ''}:${c.depth}`)
+      .join(',');
+    const sig = `${coachCurrentFen}|${props.currentPly}|${coachMovesUci.length}|${topSig}|${coachMoveComparison?.ply ?? ''}|${coachReviewJson ? coachReviewJson.length : 0}`;
+    if (sig === lastLiveSyncSigRef.current) return;
+
     const timer = window.setTimeout(() => {
+      lastLiveSyncSigRef.current = sig;
       void coachUpdateLiveContext({
         fen: coachCurrentFen,
         startFen: coachStartFen,
@@ -319,9 +348,10 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
         moveComparison: coachMoveComparison,
         reviewJson: coachReviewJson,
       });
-    }, 250);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [
+    coachMcpRunning,
     coachCurrentFen,
     coachStartFen,
     coachMovesUci,
@@ -731,6 +761,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                       moveComparison={coachMoveComparison}
                       reviewJson={coachReviewJson}
                       hasCompletedReview={props.reviewRuntime?.status === 'done'}
+                      onMcpRunningChange={setCoachMcpRunning}
                     />
                   </React.Suspense>
                 }
