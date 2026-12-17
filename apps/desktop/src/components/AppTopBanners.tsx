@@ -16,8 +16,10 @@ export interface AppTopBannersProps {
   linkUiState?: LinkUiState;
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
+  linkResyncing?: boolean;
   onPauseLink?: () => void;
   onResumeLink?: () => void;
+  onResyncLink?: () => void;
   onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
   onDisconnectLink?: () => void;
   onReturnToStudy?: () => void;
@@ -73,8 +75,10 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   linkUiState,
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
+  linkResyncing = false,
   onPauseLink,
   onResumeLink,
+  onResyncLink,
   onOpenLinkModal,
   onDisconnectLink,
   onReturnToStudy,
@@ -197,8 +201,10 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         uiState={linkUiState}
         emergencyHotkey={emergencyHotkey}
         workspace={workspace}
+        resyncing={linkResyncing}
         onPause={() => onPauseLink?.()}
         onResume={() => onResumeLink?.()}
+        onQuickResync={onResyncLink ? () => onResyncLink() : undefined}
         onOpenModal={(tab) => onOpenLinkModal?.(tab)}
         onDisconnect={() => onDisconnectLink?.()}
         onReturnToStudy={onReturnToStudy}

@@ -1,5 +1,13 @@
 import React from 'react';
-import { Crosshair, Pause, Play, ShieldAlert, SlidersHorizontal, Unplug } from 'lucide-react';
+import {
+  Crosshair,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+  Unplug,
+} from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
 import type { LinkUiState, SessionState } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
@@ -10,6 +18,7 @@ export interface LinkBannerPresentation {
   isPaused: boolean;
   isAutoPlay: boolean;
   needsResync: boolean;
+  quickResyncMode: boolean;
   tone: LinkBannerTone;
   modeLabel: string;
   stateLabel: string;
@@ -41,6 +50,7 @@ export function deriveLinkBannerPresentation(
   const isPaused = uiState.sessionState === 'paused';
   const isAutoPlay = uiState.mode === 'auto_play';
   const needsResync = Boolean(uiState.resyncPrompt) || uiState.sessionState === 'reacquiring';
+  const quickResyncMode = isPaused || needsResync;
 
   const tone: LinkBannerTone =
     uiState.autoplayActive && !isPaused
@@ -61,6 +71,7 @@ export function deriveLinkBannerPresentation(
     isPaused,
     isAutoPlay,
     needsResync,
+    quickResyncMode,
     tone,
     modeLabel,
     stateLabel,
@@ -72,7 +83,7 @@ export function deriveLinkBannerPresentation(
       : isAutoPlay
         ? '暂停走棋'
         : '暂停跟踪',
-    calibrateLabel: needsResync ? '去校准' : '校准',
+    calibrateLabel: quickResyncMode ? '重新识别' : '校准',
   };
 }
 
@@ -80,8 +91,10 @@ export interface LinkSessionBarProps {
   uiState: LinkUiState;
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
+  resyncing?: boolean;
   onPause: () => void;
   onResume: () => void;
+  onQuickResync?: () => void;
   onOpenModal: (tab?: 'setup' | 'calibrate') => void;
   onDisconnect: () => void;
   onReturnToStudy?: () => void;
@@ -105,8 +118,10 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   uiState,
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
+  resyncing = false,
   onPause,
   onResume,
+  onQuickResync,
   onOpenModal,
   onDisconnect,
   onReturnToStudy,
@@ -210,12 +225,21 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
         {p.isPaused ? (
           <button
             type="button"
+            disabled={resyncing}
             onClick={onResume}
-            title={p.isAutoPlay ? '恢复自动走棋与外部跟谱' : '恢复外部棋盘跟踪'}
-            className="h-6 px-2.5 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            title={
+              p.isAutoPlay
+                ? '重新识别当前棋盘并恢复自动走棋'
+                : '重新识别当前棋盘并恢复跟踪'
+            }
+            className="h-6 px-2.5 rounded-md xq-btn-engine-on text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap shrink-0"
           >
-            <Play className="w-3 h-3 fill-current shrink-0" />
-            <span>{p.primaryActionLabel}</span>
+            {resyncing ? (
+              <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+            ) : (
+              <Play className="w-3 h-3 fill-current shrink-0" />
+            )}
+            <span>{resyncing ? '识别中…' : p.primaryActionLabel}</span>
           </button>
         ) : (
           <button
@@ -237,22 +261,32 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onOpenModal('calibrate')}
-          aria-label="校准与重新识别"
-          title={
-            p.needsResync
-              ? uiState.resyncPrompt?.message || '当前局面不同步，点击前往校准'
-              : '校准与重新识别'
-          }
-          className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-            p.needsResync ? 'xq-btn-option-active font-medium' : 'xq-btn-secondary'
-          }`}
-        >
-          <Crosshair className="w-3 h-3 shrink-0" />
-          <span>{p.calibrateLabel}</span>
-        </button>
+        {p.quickResyncMode && onQuickResync ? (
+          <button
+            type="button"
+            disabled={resyncing}
+            onClick={onQuickResync}
+            aria-label="重新识别当前外部棋盘"
+            title="直接重新识别当前外部棋盘；识别失败时自动打开校准页"
+            className={`h-6 px-2 rounded-md text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap shrink-0 ${
+              p.needsResync ? 'xq-btn-option-active font-medium' : 'xq-btn-secondary'
+            }`}
+          >
+            <RefreshCw className={`w-3 h-3 shrink-0 ${resyncing ? 'animate-spin' : ''}`} />
+            <span>{resyncing ? '识别中…' : p.calibrateLabel}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onOpenModal('calibrate')}
+            aria-label="校准与重新识别"
+            title="校准与重新识别"
+            className="h-6 px-2 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Crosshair className="w-3 h-3 shrink-0" />
+            <span>{p.calibrateLabel}</span>
+          </button>
+        )}
 
         <button
           type="button"

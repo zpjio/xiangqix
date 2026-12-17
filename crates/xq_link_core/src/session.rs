@@ -937,6 +937,7 @@ impl Session {
                                 {
                                     if matches!(action, TrackerAction::None) {
                                         self.state = SessionState::Tracking;
+                                        self.paused_from = None;
                                         self.sync_wait_frames = 0;
                                         self.sync_nudge_emitted = false;
                                         self.sync_auto_reidentify_attempts = 0;
@@ -972,6 +973,8 @@ impl Session {
                                             self.begin_our_turn(now_ms, effects);
                                         }
                                     } else {
+                                        self.state = SessionState::Tracking;
+                                        self.paused_from = None;
                                         self.handle_tracker_action(
                                             action, &last_obs, now_ms, effects,
                                         );
@@ -1147,6 +1150,7 @@ impl Session {
                 self.tracker.our_side_override = side_override;
                 self.tracker.force_resync(pos.clone(), side, orient);
                 self.state = SessionState::Tracking;
+                self.paused_from = None;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
                 self.sync_auto_reidentify_attempts = 0;

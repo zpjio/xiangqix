@@ -8,6 +8,7 @@ import {
   linkGetConfig,
   linkPause,
   linkResume,
+  linkResyncVision,
   linkSetConfig,
   linkSetMode,
   linkStart,
@@ -600,6 +601,8 @@ export function useLinkController({
 }: UseLinkControllerParams) {
   const [uiState, dispatch] = useReducer(linkReducer, initialLinkUiState);
   const [config, setConfig] = useState<LinkConfig>(defaultLinkConfig);
+  const [resyncing, setResyncing] = useState(false);
+  const resyncingRef = useRef(false);
   const configRef = useRef<LinkConfig>(config);
   configRef.current = config;
   const activeRef = useRef<boolean>(uiState.active);
@@ -983,13 +986,37 @@ export function useLinkController({
     }
   }, [setStatusMessage]);
 
-  const resumeSession = useCallback(async () => {
-    try {
-      await linkResume();
-    } catch (e) {
-      setStatusMessage(`继续连线失败：${String(e)}`);
-    }
-  }, [setStatusMessage]);
+  const resyncSession = useCallback(
+    async (options?: { resumeAfter?: boolean }): Promise<boolean> => {
+      if (resyncingRef.current) return true;
+      resyncingRef.current = true;
+      setResyncing(true);
+      try {
+        const { orientationMode, ourSideChoice } = orientationPrefRef.current;
+        const orient = orientationMode === 'auto' ? null : orientationMode;
+        const side = ourSideChoice === 'auto' ? undefined : ourSideChoice;
+        await linkResyncVision(side, orient, false);
+        if (options?.resumeAfter) {
+          await linkResume();
+          setStatusMessage('已重新识别并继续');
+        } else {
+          setStatusMessage('已重新识别并同步当前画面');
+        }
+        return true;
+      } catch (e) {
+        setStatusMessage(`重新识别未就绪，已打开校准页：${String(e)}`);
+        return false;
+      } finally {
+        resyncingRef.current = false;
+        setResyncing(false);
+      }
+    },
+    [setStatusMessage],
+  );
+
+  const resumeSession = useCallback(async (): Promise<boolean> => {
+    return resyncSession({ resumeAfter: true });
+  }, [resyncSession]);
 
   const updateConfig = useCallback(
     async (next: LinkConfig) => {
@@ -1052,6 +1079,7 @@ export function useLinkController({
   return {
     uiState,
     config,
+    resyncing,
     drainPaused,
     liveTipNodeId,
     liveTipPly,
@@ -1060,6 +1088,7 @@ export function useLinkController({
     stopSession,
     pauseSession,
     resumeSession,
+    resyncSession,
     setOrientationPref,
     updateConfig,
     changeMode,

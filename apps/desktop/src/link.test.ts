@@ -755,6 +755,19 @@ describe('link modal close and post-login return helpers', () => {
 
     expect(
       deriveLinkBannerPresentation({
+        sessionState: 'tracking',
+        mode: 'observe',
+        autoplayActive: false,
+        resyncPrompt: null,
+      }),
+    ).toMatchObject({
+      tone: 'observe',
+      quickResyncMode: false,
+      calibrateLabel: '校准',
+    });
+
+    expect(
+      deriveLinkBannerPresentation({
         sessionState: 'paused',
         mode: 'auto_play',
         autoplayActive: false,
@@ -764,8 +777,10 @@ describe('link modal close and post-login return helpers', () => {
       tone: 'paused',
       isPaused: true,
       isAutoPlay: true,
+      quickResyncMode: true,
       badgeText: '自动走棋 · 已暂停',
       primaryActionLabel: '继续走棋',
+      calibrateLabel: '重新识别',
     });
 
     expect(
@@ -779,8 +794,10 @@ describe('link modal close and post-login return helpers', () => {
       tone: 'paused',
       isPaused: true,
       isAutoPlay: false,
+      quickResyncMode: true,
       badgeText: '观棋 · 已暂停',
       primaryActionLabel: '继续跟踪',
+      calibrateLabel: '重新识别',
     });
 
     expect(
@@ -793,7 +810,8 @@ describe('link modal close and post-login return helpers', () => {
     ).toMatchObject({
       tone: 'warning',
       needsResync: true,
-      calibrateLabel: '去校准',
+      quickResyncMode: true,
+      calibrateLabel: '重新识别',
     });
 
     expect(
@@ -806,7 +824,8 @@ describe('link modal close and post-login return helpers', () => {
     ).toMatchObject({
       tone: 'autoplay',
       needsResync: true,
-      calibrateLabel: '去校准',
+      quickResyncMode: true,
+      calibrateLabel: '重新识别',
     });
   });
 

@@ -1010,11 +1010,23 @@ export default function App() {
         linkUiState={link.uiState}
         emergencyHotkey={link.config.advanced.emergencyHotkey}
         workspace={workspace}
+        linkResyncing={link.resyncing}
         onPauseLink={() => {
           void link.pauseSession();
         }}
         onResumeLink={() => {
-          void link.resumeSession();
+          void link.resumeSession().then((ok) => {
+            if (!ok) {
+              handleOpenModal('link', { linkTab: 'calibrate' });
+            }
+          });
+        }}
+        onResyncLink={() => {
+          void link.resyncSession().then((ok) => {
+            if (!ok) {
+              handleOpenModal('link', { linkTab: 'calibrate' });
+            }
+          });
         }}
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
         onDisconnectLink={() => {
