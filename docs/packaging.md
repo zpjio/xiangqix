@@ -2,7 +2,7 @@
 
 **内置** `xiangqix-engine` 与钉扎资产——自训评估网 `xiangqix_v7_0.xqnn`、官方开局库 `xiangqix_book_v7.xqbook` 与去重残局库分片 `xiangqix_tb_v7`（25 个 `.xqtb`）均打进安装包（见 [licensing.md](licensing.md)）；外部引擎与权重仍外置。发版前执行 `./scripts/fetch-engine-net.sh`（`dev-desktop.sh` / `build-desktop.sh` / CI 已自动调用；本地快速跳过残局库可设 `XIANGQIX_SKIP_TB=1`）。
 
-版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.5.2**。
+版本号与 `apps/desktop/package.json`、`src-tauri/tauri.conf.json` 对齐为 **1.5.3**。
 
 ## 发版流程（三层）
 
@@ -31,21 +31,26 @@
 
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
-2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.5.2 && git push origin v1.5.2`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
+2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.5.3 && git push origin v1.5.3`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
 3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
 4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
 
 > 注意：当前 `https://xiangqix.com/version.json` 会 301 到 `https://www.xiangqix.com/version.json`，而官网桶里还没有 `version.json`，访问时回落到官网 `index.html`。发布脚本会把真正的 JSON 放到该桶；发布前客户端更新检查会静默失败。
 
-### 下载统一走 OSS（version.json + latest.json）
+### 下载链路（version.json + latest.json）
 
-所有下载都走 `https://www.xiangqix.com/dl/<version>/`，不走 GitHub：
+所有下载都不走 GitHub。安装包本体存 OSS `https://www.xiangqix.com/dl/<version>/`，桌面端优先经内网代理下载：
 
-- **官网手动下载**：`version.json` 的 `platforms` 指向 OSS 上的 `XiangqiX-<version>-universal.dmg` / `-setup.exe` / `.AppImage`。
-- **应用内一键更新**（tauri-plugin-updater，客户端主 endpoint 为 `https://xiangqix.com/latest.json`）：`latest.json` 的四个平台 URL 也指向 OSS：
+- **桌面端手动下载 / 应用内检查更新**（v1.5.3 起）：`version.json` 的 `internalDownloadBase`（`https://api.xiangqix.com/v1/download`）+ `objectKeys.<os>` 拼出代理 URL（`GET /v1/download/dl/<version>/<file>`），由 xiangqix-server 用 OSS **内网 endpoint** 流式转发；带 `XiangqiX-Desktop/<version>` UA 供服务端统计来源。代理不可用（非 https / 服务未配置）时回退 `platforms` 的 OSS 公网直链。`publish-release.sh` 需带 `INTERNAL_DOWNLOAD_BASE=https://api.xiangqix.com/v1/download` 才会写入这两个字段。
+- **官网手动下载**：`version.json` 的 `platforms` 指向 OSS 直链 `XiangqiX-<version>-universal.dmg` / `-setup.exe` / `.AppImage`（作为代理回退 + 官网入口）。
+- **应用内自动更新**（tauri-plugin-updater，客户端主 endpoint 为 `https://xiangqix.com/latest.json`）：`latest.json` 四个平台 URL 指向 OSS：
   - macOS → `X.app.tar.gz`（**updater 专用 bundle，与 `.dmg` 字节不同**，发布脚本单独上传）
   - Windows → `XiangqiX-<version>-setup.exe`
   - Linux → `XiangqiX-<version>.AppImage`
+
+> 区分：`/v1/download/{key}` = 内网下载代理（安装包字节流，客户端用）；`/v1/admin/downloads` = 管理员下载**统计**接口（需 admin 鉴权、返回 JSON 汇总，供后台看板用）。二者不可混用。
+
+> tauri-plugin-updater 的 `latest.json` 下载仍走 OSS 公网直链（插件内部行为，不经过 version.json 代理字段）；内网代理仅作用于 version.json 链路的手动下载与检查更新。
 
 `release.yml` 生成 `latest.json` 时已直接写 OSS URL；`publish-release.sh` 还会**再次强制改写**各平台 URL 为 OSS（即使 CI 生成的是旧 GitHub URL 也能纠正），并逐个 HEAD 校验可达。minisign 签名绑定的是**文件字节而非 URL**，OSS 上放的是同字节文件，故签名仍有效；`.sig` 由 CI 用签名私钥生成，随 Release 上传。
 
@@ -141,19 +146,26 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 
 ```json
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://www.xiangqix.com/dl/1.5.2/XiangqiX-1.5.2-universal.dmg",
-    "windows": "https://www.xiangqix.com/dl/1.5.2/XiangqiX-1.5.2-setup.exe",
-    "linux": "https://www.xiangqix.com/dl/1.5.2/XiangqiX-1.5.2.AppImage"
+    "macos": "https://www.xiangqix.com/dl/1.5.3/XiangqiX-1.5.3-universal.dmg",
+    "windows": "https://www.xiangqix.com/dl/1.5.3/XiangqiX-1.5.3-setup.exe",
+    "linux": "https://www.xiangqix.com/dl/1.5.3/XiangqiX-1.5.3.AppImage"
   },
-  "notes": ""
+  "notes": "",
+  "internalDownloadBase": "https://api.xiangqix.com/v1/download",
+  "objectKeys": {
+    "macos": "dl/1.5.3/XiangqiX-1.5.3-universal.dmg",
+    "windows": "dl/1.5.3/XiangqiX-1.5.3-setup.exe",
+    "linux": "dl/1.5.3/XiangqiX-1.5.3.AppImage"
+  }
 }
 ```
 
 - `version`：最新 semver；高于本机则触发顶部横幅与关于页下载提示
 - `platforms.<os>` / `downloadUrl`：可选 `https://` 下载地址（按 `platforms.<当前系统>` → `downloadUrl` → 默认 `DOWNLOAD_URL` `https://xiangqix.com` 顺序回退；非 `https://` 地址会被忽略）
 - `notes`：可选短说明
+- `internalDownloadBase` + `objectKeys`：**内网下载代理**（v1.5.3 起客户端支持）。客户端优先以 `internalDownloadBase/<objectKeys.<当前系统>>` 下载安装包，经 xiangqix-server 的 `/v1/download/{key}` 从 OSS **内网 endpoint** 流式转发，规避 OSS 公网流出费用；代理不可用时回退 `platforms` 的 OSS 公网直链。两个字段由 `publish-release.sh` 在设置 `INTERNAL_DOWNLOAD_BASE` 时写入。注意 `/v1/admin/downloads` 是管理员**下载统计**接口（需鉴权、返回 JSON），不是安装包下载地址。
 
 官网与默认下载页常量均已指向 `https://xiangqix.com`；客服通道 `SUPPORT_URL` 仍留空占位。
