@@ -16,13 +16,18 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
-    build_game_review_coach_messages, build_game_review_evidence, build_position_coach_messages,
-    build_position_evidence, handle_mcp_request, ChatMessage, CoachBackend, CoachStyle,
-    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
-    PositionEvidence,
+    build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
+    build_position_coach_messages, build_position_evidence, handle_mcp_request,
+    infer_broadcast_emotion, BroadcastEmotion, BroadcastPayload, ChatMessage, CoachBackend,
+    CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext,
+    MoveComparisonInput, PositionEvidence, SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
+use crate::coach_broadcast::{
+    serve_sse_connection, BroadcastConfigFile, BroadcastDispatcher, BroadcastSseHub,
+    BroadcastTestResponse, CoachBroadcastConfigPatch, CoachBroadcastStatusDto, OBS_OVERLAY_HTML,
+};
 use crate::games_cmd::{with_db, GamesState};
 use crate::link::LinkState;
 
@@ -66,6 +71,8 @@ struct CoachConfigFile {
     mcp_enabled: bool,
     #[serde(default = "default_mcp_port")]
     mcp_port: u16,
+    #[serde(default)]
+    broadcast: BroadcastConfigFile,
 }
 
 fn default_provider() -> String {
@@ -93,6 +100,7 @@ impl Default for CoachConfigFile {
             style: CoachStyle::Teaching,
             mcp_enabled: false,
             mcp_port: DEFAULT_MCP_PORT,
+            broadcast: BroadcastConfigFile::default(),
         }
     }
 }
@@ -109,6 +117,10 @@ pub struct CoachConfigDto {
     pub mcp_port: u16,
     pub mcp_running: bool,
     pub mcp_url: String,
+    pub broadcast: BroadcastConfigFile,
+    pub broadcast_overlay_url: String,
+    pub broadcast_events_url: String,
+    pub local_server_running: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -210,6 +222,36 @@ pub struct TestConnectionResponse {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastNarrateMoveRequest {
+    pub request_id: Option<String>,
+    pub ply: u32,
+    pub fen: String,
+    pub start_fen: Option<String>,
+    #[serde(default)]
+    pub moves_uci: Vec<String>,
+    pub opening_name_zh: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<EngineCandidateInput>,
+    pub move_comparison: Option<MoveComparisonInput>,
+    pub eval_delta_cp: Option<i32>,
+    #[serde(default)]
+    pub interrupt: bool,
+    #[serde(default)]
+    pub recent_utterances: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastNarrateMoveResponse {
+    pub commentary: String,
+    pub segments_pushed: usize,
+    pub emotion: BroadcastEmotion,
+    pub model: String,
+    pub elapsed_ms: u64,
+}
+
 struct McpServerHandle {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -237,10 +279,12 @@ struct ActiveCoachRequest {
 pub struct CoachState {
     live_context: Arc<Mutex<Option<LiveGameContext>>>,
     mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
+    mcp_allowed: Arc<AtomicBool>,
     mcp_last_error: Arc<Mutex<Option<String>>>,
     cached_config: Arc<Mutex<Option<CoachConfigFile>>>,
     cached_api_key: Arc<Mutex<Option<Option<String>>>>,
     active_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
+    broadcast: Arc<BroadcastDispatcher>,
 }
 
 impl CoachState {
@@ -254,6 +298,7 @@ impl CoachState {
 
     pub fn shutdown(&self) {
         self.cancel_active_request(None);
+        self.broadcast.shutdown();
         self.stop_mcp_server();
     }
 
@@ -336,7 +381,8 @@ impl CoachState {
 
     pub fn maybe_autostart_mcp(&self, app: &AppHandle) {
         if let Ok(cfg) = self.get_config(app) {
-            if cfg.mcp_enabled {
+            self.mcp_allowed.store(cfg.mcp_enabled, Ordering::SeqCst);
+            if cfg.mcp_enabled || cfg.broadcast.enabled {
                 if let Err(err) = self.start_mcp_server(app.clone(), cfg.mcp_port) {
                     if let Ok(mut e) = self.mcp_last_error.lock() {
                         *e = Some(err);
@@ -376,6 +422,8 @@ impl CoachState {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let live_ctx = Arc::clone(&self.live_context);
+        let mcp_allowed = Arc::clone(&self.mcp_allowed);
+        let sse_hub = Arc::clone(&self.broadcast.sse_hub);
         let active_conns = Arc::new(AtomicUsize::new(0));
 
         let join = thread::Builder::new()
@@ -398,12 +446,26 @@ impl CoachState {
                         }
                         let app_c = app.clone();
                         let ctx_c = Arc::clone(&live_ctx);
+                        let mcp_c = Arc::clone(&mcp_allowed);
+                        let hub_c = Arc::clone(&sse_hub);
+                        let stop_c = Arc::clone(&stop_flag);
                         let conns_c = Arc::clone(&active_conns);
                         let _ = thread::Builder::new()
                             .name("xq-coach-mcp-req".to_string())
                             .spawn(move || {
-                                let _ = handle_http_connection(stream, &app_c, &ctx_c, port);
-                                conns_c.fetch_sub(1, Ordering::SeqCst);
+                                let released = handle_http_connection(
+                                    stream,
+                                    &app_c,
+                                    &ctx_c,
+                                    &mcp_c,
+                                    &hub_c,
+                                    &stop_c,
+                                    &conns_c,
+                                    port,
+                                );
+                                if !released {
+                                    conns_c.fetch_sub(1, Ordering::SeqCst);
+                                }
                             });
                     }
                     Err(_) => {
@@ -648,6 +710,7 @@ fn call_openai_compatible_chat_stream(
     request_id: Option<&str>,
     cancel: &AtomicBool,
     max_tokens: u32,
+    on_delta: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     if cancel.load(Ordering::SeqCst) {
         return Err(CANCELLED_ERR.to_string());
@@ -702,6 +765,7 @@ fn call_openai_compatible_chat_stream(
     if is_json_fallback {
         let body_text = resp.text().unwrap_or_default();
         let content = extract_non_stream_content(&body_text)?;
+        on_delta(&content);
         if let Some(rid) = request_id {
             let _ = app.emit(
                 COACH_STREAM_EVENT,
@@ -733,6 +797,7 @@ fn call_openai_compatible_chat_stream(
                 match parse_sse_line(&line) {
                     SseLineOutcome::Delta(delta) => {
                         accumulated.push_str(&delta);
+                        on_delta(&delta);
                         if let Some(rid) = request_id {
                             let _ = app.emit(
                                 COACH_STREAM_EVENT,
@@ -765,6 +830,7 @@ fn call_openai_compatible_chat_stream(
     }
     // Fallback if a proxy sent plain JSON without `application/json` content-type.
     if let Ok(content) = extract_non_stream_content(&raw_fallback) {
+        on_delta(&content);
         if let Some(rid) = request_id {
             let _ = app.emit(
                 COACH_STREAM_EVENT,
@@ -895,12 +961,17 @@ fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_http_connection(
     mut stream: TcpStream,
     app: &AppHandle,
     live_ctx: &Arc<Mutex<Option<LiveGameContext>>>,
+    mcp_allowed: &Arc<AtomicBool>,
+    sse_hub: &Arc<BroadcastSseHub>,
+    stop_flag: &Arc<AtomicBool>,
+    active_conns: &Arc<AtomicUsize>,
     port: u16,
-) -> Result<(), String> {
+) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -931,7 +1002,7 @@ fn handle_http_connection(
                                 "413 Payload Too Large",
                                 r#"{"error":"payload too large"}"#,
                             );
-                            return Ok(());
+                            return false;
                         }
                     }
                 }
@@ -947,7 +1018,7 @@ fn handle_http_connection(
 
     let Some(end) = header_end else {
         write_http_response(&mut stream, "400 Bad Request", r#"{"error":"bad request"}"#);
-        return Ok(());
+        return false;
     };
 
     let hdr_text = String::from_utf8_lossy(&raw[..end - 4]);
@@ -965,7 +1036,7 @@ fn handle_http_connection(
                     "403 Forbidden",
                     r#"{"error":"forbidden host"}"#,
                 );
-                return Ok(());
+                return false;
             }
             if k.trim().eq_ignore_ascii_case("origin") && !is_allowed_origin(v) {
                 write_http_response(
@@ -973,7 +1044,7 @@ fn handle_http_connection(
                     "403 Forbidden",
                     r#"{"error":"forbidden origin"}"#,
                 );
-                return Ok(());
+                return false;
             }
         }
     }
@@ -981,18 +1052,48 @@ fn handle_http_connection(
     if method == "GET" && path == "/health" {
         let body = json!({
             "ok": true,
-            "server": "xiangqix-coach-mcp",
+            "server": "xiangqix-coach-local",
             "readOnly": true,
-            "url": format!("http://127.0.0.1:{port}/mcp")
+            "mcpEnabled": mcp_allowed.load(Ordering::SeqCst),
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "overlayUrl": format!("http://127.0.0.1:{port}/live/overlay"),
+            "eventsUrl": format!("http://127.0.0.1:{port}/live/events")
         })
         .to_string();
         write_http_response(&mut stream, "200 OK", &body);
-        return Ok(());
+        return false;
+    }
+
+    if method == "GET" && (path == "/live/overlay" || path.starts_with("/live/overlay?")) {
+        let body = OBS_OVERLAY_HTML;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+        return false;
+    }
+
+    if method == "GET" && (path == "/live/events" || path.starts_with("/live/events?")) {
+        // Release MCP request slot before entering long-lived SSE loop (hub enforces its own cap).
+        active_conns.fetch_sub(1, Ordering::SeqCst);
+        serve_sse_connection(stream, sse_hub, stop_flag);
+        return true;
     }
 
     if method != "POST" || path != "/mcp" {
         write_http_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
-        return Ok(());
+        return false;
+    }
+
+    if !mcp_allowed.load(Ordering::SeqCst) {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"error":"local MCP server is disabled"}"#,
+        );
+        return false;
     }
 
     let body_slice = &raw[end..(end + content_length).min(raw.len())];
@@ -1006,7 +1107,7 @@ fn handle_http_connection(
             })
             .to_string();
             write_http_response(&mut stream, "400 Bad Request", &err);
-            return Ok(());
+            return false;
         }
     };
 
@@ -1015,11 +1116,11 @@ fn handle_http_connection(
         Some(reply) => write_http_response(&mut stream, "200 OK", &reply.to_string()),
         None => write_http_response(&mut stream, "202 Accepted", "{}"),
     }
-    Ok(())
+    false
 }
 
 fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> CoachConfigDto {
-    let (running, active_port) = state.is_mcp_running();
+    let (server_running, active_port) = state.is_mcp_running();
     let port = active_port.unwrap_or(cfg.mcp_port);
     CoachConfigDto {
         provider: cfg.provider.clone(),
@@ -1029,8 +1130,12 @@ fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> 
         has_api_key: state.get_api_key(app).is_some(),
         mcp_enabled: cfg.mcp_enabled,
         mcp_port: port,
-        mcp_running: running,
+        mcp_running: server_running && cfg.mcp_enabled,
         mcp_url: format!("http://127.0.0.1:{port}/mcp"),
+        broadcast: cfg.broadcast.clone(),
+        broadcast_overlay_url: format!("http://127.0.0.1:{port}/live/overlay"),
+        broadcast_events_url: format!("http://127.0.0.1:{port}/live/events"),
+        local_server_running: server_running,
     }
 }
 
@@ -1069,7 +1174,7 @@ pub async fn coach_set_config(
         }
         cfg.mcp_port = port;
     }
-    if cfg.mcp_enabled && cfg.mcp_port != prev_port {
+    if (cfg.mcp_enabled || cfg.broadcast.enabled) && cfg.mcp_port != prev_port {
         state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     }
     if let Some(key) = patch.api_key {
@@ -1238,6 +1343,7 @@ pub async fn coach_explain_position(
             Some(&request_id),
             &cancel,
             max_tokens,
+            &mut |_| {},
         )?;
         Ok(ExplainPositionResponse {
             commentary,
@@ -1294,6 +1400,7 @@ pub async fn coach_explain_game_review(
             Some(&request_id),
             &cancel,
             950,
+            &mut |_| {},
         )?;
         Ok(ExplainGameReviewResponse {
             commentary,
@@ -1315,12 +1422,12 @@ pub async fn coach_mcp_status(
     state: State<'_, CoachState>,
 ) -> Result<CoachMcpStatusDto, String> {
     let cfg = state.get_config(&app)?;
-    let (running, active_port) = state.is_mcp_running();
+    let (server_running, active_port) = state.is_mcp_running();
     let port = active_port.unwrap_or(cfg.mcp_port);
     let last_error = state.mcp_last_error.lock().ok().and_then(|g| g.clone());
     Ok(CoachMcpStatusDto {
         enabled: cfg.mcp_enabled,
-        running,
+        running: server_running && cfg.mcp_enabled,
         port,
         url: format!("http://127.0.0.1:{port}/mcp"),
         read_only: true,
@@ -1343,8 +1450,9 @@ pub async fn coach_mcp_set_enabled(
         cfg.mcp_port = p;
     }
     cfg.mcp_enabled = enabled;
+    state.mcp_allowed.store(enabled, Ordering::SeqCst);
 
-    if enabled {
+    if enabled || cfg.broadcast.enabled {
         state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     } else {
         state.stop_mcp_server();
@@ -1352,6 +1460,178 @@ pub async fn coach_mcp_set_enabled(
     save_config(&app, &cfg)?;
     state.set_cached_config(cfg);
     coach_mcp_status(app, state).await
+}
+
+#[tauri::command]
+pub async fn coach_broadcast_set_config(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    patch: CoachBroadcastConfigPatch,
+) -> Result<CoachConfigDto, String> {
+    let mut cfg = state.get_config(&app)?;
+    cfg.broadcast.apply_patch(patch)?;
+    if cfg.broadcast.enabled || cfg.mcp_enabled {
+        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
+    } else {
+        state.stop_mcp_server();
+    }
+    save_config(&app, &cfg)?;
+    state.set_cached_config(cfg.clone());
+    Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_broadcast_status(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+) -> Result<CoachBroadcastStatusDto, String> {
+    let cfg = state.get_config(&app)?;
+    let (local_server_running, active_port) = state.is_mcp_running();
+    let port = active_port.unwrap_or(cfg.mcp_port);
+    Ok(CoachBroadcastStatusDto {
+        config: cfg.broadcast,
+        local_server_running,
+        overlay_url: format!("http://127.0.0.1:{port}/live/overlay"),
+        events_url: format!("http://127.0.0.1:{port}/live/events"),
+        sse_clients: state.broadcast.sse_hub.client_count(),
+        stats: state.broadcast.stats_snapshot(),
+    })
+}
+
+#[tauri::command]
+pub async fn coach_broadcast_test(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    text: Option<String>,
+    override_config: Option<CoachBroadcastConfigPatch>,
+) -> Result<BroadcastTestResponse, String> {
+    let mut cfg = state.get_config(&app)?.broadcast;
+    if let Some(patch) = override_config {
+        cfg.apply_patch(patch)?;
+    }
+    let dispatcher = Arc::clone(&state.broadcast);
+    tauri::async_runtime::spawn_blocking(move || dispatcher.send_test(&cfg, text.as_deref()))
+        .await
+        .map_err(|e| format!("测试直播数字人推送任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn coach_broadcast_narrate_move(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    req: BroadcastNarrateMoveRequest,
+) -> Result<BroadcastNarrateMoveResponse, String> {
+    let cfg = state.get_config(&app)?;
+    if !cfg.broadcast.enabled {
+        return Err("直播数字人推送尚未开启".to_string());
+    }
+    let api_key = state.get_api_key(&app);
+    let request_id = req
+        .request_id
+        .clone()
+        .unwrap_or_else(|| format!("live-{}", uuid::Uuid::new_v4()));
+    let finish_id = request_id.clone();
+    let cancel = state.begin_request(request_id.clone());
+    let epoch = if req.interrupt {
+        state.broadcast.bump_epoch()
+    } else {
+        state.broadcast.current_epoch()
+    };
+    let dispatcher = Arc::clone(&state.broadcast);
+    let state_clone = state.inner().clone();
+    let app_clone = app.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let t0 = Instant::now();
+        let evidence = build_position_evidence(
+            &req.fen,
+            req.start_fen.as_deref(),
+            &req.moves_uci,
+            req.opening_name_zh.as_deref(),
+            &req.candidates,
+            req.move_comparison.as_ref(),
+        )?;
+        let emotion = infer_broadcast_emotion(&evidence, req.eval_delta_cp);
+        let messages = build_live_broadcast_messages(
+            &evidence,
+            cfg.broadcast.safety_mode,
+            emotion,
+            req.eval_delta_cp,
+            &req.recent_utterances,
+        );
+        let opening = evidence.opening_name_zh.clone();
+        let eval_zh = evidence.candidates.first().map(|c| c.score_text_zh.clone());
+        let broadcast_cfg = cfg.broadcast.clone();
+        let ply = req.ply;
+        let want_interrupt = req.interrupt;
+
+        let mut chunker = SentenceChunker::default();
+        let mut segments_pushed = 0usize;
+        let commentary = {
+            let mut on_delta = |delta: &str| {
+                for seg in chunker.push(delta) {
+                    let is_first = segments_pushed == 0;
+                    dispatcher.push_segment(
+                        &app_clone,
+                        &broadcast_cfg,
+                        epoch,
+                        BroadcastPayload {
+                            text: seg,
+                            ply,
+                            interrupt: is_first && want_interrupt,
+                            emotion,
+                            opening: opening.clone(),
+                            eval_zh: eval_zh.clone(),
+                            is_final: false,
+                        },
+                    );
+                    segments_pushed += 1;
+                }
+            };
+            call_openai_compatible_chat_stream(
+                &app_clone,
+                &cfg,
+                api_key.as_deref(),
+                &messages,
+                Some(&request_id),
+                &cancel,
+                200,
+                &mut on_delta,
+            )?
+        };
+
+        if let Some(tail) = chunker.flush() {
+            let is_first = segments_pushed == 0;
+            dispatcher.push_segment(
+                &app_clone,
+                &broadcast_cfg,
+                epoch,
+                BroadcastPayload {
+                    text: tail,
+                    ply,
+                    interrupt: is_first && want_interrupt,
+                    emotion,
+                    opening,
+                    eval_zh,
+                    is_final: true,
+                },
+            );
+            segments_pushed += 1;
+        }
+
+        Ok(BroadcastNarrateMoveResponse {
+            commentary,
+            segments_pushed,
+            emotion,
+            model: cfg.model,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| format!("直播自动讲棋任务异常：{e}"))?;
+
+    state_clone.finish_request(&finish_id);
+    result
 }
 
 #[cfg(test)]
