@@ -1,0 +1,572 @@
+//! Live broadcast commentary engine for external digital humans (LiveTalking,
+//! generic HTTP webhooks, and OBS/SSE overlays).
+//!
+//! Pure, deterministic logic with zero I/O:
+//! - Anti-cheating safety modes (`Spectator` vs `SelfPlaySafe`)
+//! - Engine-eval-driven emotion inference (`calm` / `excited` / `surprised` / `tense`)
+//! - Oral, Markdown-free short-sentence prompt builder
+//! - Streaming `SentenceChunker` for low-latency incremental TTS/avatar push
+//! - Safe JSON payload builders for LiveTalking (`/human`) and custom webhooks
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::evidence::PositionEvidence;
+use crate::prompt::ChatMessage;
+
+/// Compliance & fairness boundary for live streaming.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BroadcastSafetyMode {
+    /// Commentary for tournaments, replays, or spectating (best moves & PV allowed).
+    #[default]
+    Spectator,
+    /// Commentary during the streamer's own live game: strictly strips engine
+    /// candidate moves & best-move hints so next-move suggestions are never leaked.
+    SelfPlaySafe,
+}
+
+/// Which moves should trigger automatic live narration.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BroadcastTriggerMode {
+    /// Narrate every stabilized move (subject to debounce & cooldown).
+    #[default]
+    EveryMove,
+    /// Only narrate significant eval swings, tactical blunders/brilliancies, checks/mates, or opening transitions.
+    KeyMoments,
+}
+
+/// External digital human / live-stream output target.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BroadcastTargetKind {
+    /// Open-source LiveTalking HTTP `/human` API (`type: "echo"`).
+    #[default]
+    LiveTalking,
+    /// Any commercial or custom digital-human HTTP POST webhook with JSON template.
+    GenericWebhook,
+    /// Broadcast only to the built-in local SSE `/live/events` and OBS `/live/overlay`.
+    LocalStreamOnly,
+}
+
+/// Emotion hint inferred from chess dynamics, forwarded to digital humans for expression/tone control.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BroadcastEmotion {
+    #[default]
+    Calm,
+    Excited,
+    Surprised,
+    Tense,
+}
+
+impl BroadcastEmotion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BroadcastEmotion::Calm => "calm",
+            BroadcastEmotion::Excited => "excited",
+            BroadcastEmotion::Surprised => "surprised",
+            BroadcastEmotion::Tense => "tense",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            BroadcastEmotion::Calm => "沉稳",
+            BroadcastEmotion::Excited => "振奋",
+            BroadcastEmotion::Surprised => "惊叹",
+            BroadcastEmotion::Tense => "紧张",
+        }
+    }
+}
+
+/// Structured payload for one spoken broadcast segment.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastPayload {
+    pub text: String,
+    pub ply: u32,
+    pub interrupt: bool,
+    pub emotion: BroadcastEmotion,
+    pub opening: Option<String>,
+    pub eval_zh: Option<String>,
+    pub is_final: bool,
+}
+
+pub const DEFAULT_LIVETALKING_URL: &str = "http://127.0.0.1:8010/human";
+pub const DEFAULT_WEBHOOK_TEMPLATE: &str = r#"{"text": {{text}}, "ply": {{ply}}, "interrupt": {{interrupt}}, "emotion": {{emotion}}, "opening": {{opening}}, "evalZh": {{eval_zh}}}"#;
+
+/// Infer an appropriate digital-human emotion from verified chess evidence & eval swing.
+pub fn infer_broadcast_emotion(
+    evidence: &PositionEvidence,
+    eval_delta_cp: Option<i32>,
+) -> BroadcastEmotion {
+    if evidence.is_checkmate_or_stalemate {
+        return BroadcastEmotion::Excited;
+    }
+    if evidence.in_check {
+        return BroadcastEmotion::Tense;
+    }
+    if let Some(top) = evidence.candidates.first() {
+        if let Some(m) = top.mate {
+            if m.abs() <= 6 {
+                return BroadcastEmotion::Tense;
+            }
+        }
+    }
+    if let Some(ref cmp) = evidence.move_comparison {
+        if cmp.loss_cp.unwrap_or(0) >= 150
+            || matches!(cmp.quality.as_deref(), Some("败"))
+        {
+            return BroadcastEmotion::Surprised;
+        }
+        if matches!(cmp.quality.as_deref(), Some("妙")) {
+            return BroadcastEmotion::Excited;
+        }
+    }
+    if let Some(delta) = eval_delta_cp {
+        let abs = delta.abs();
+        if abs >= 180 {
+            return BroadcastEmotion::Surprised;
+        }
+        if abs >= 90 {
+            return BroadcastEmotion::Excited;
+        }
+    }
+    BroadcastEmotion::Calm
+}
+
+const LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH: &str = r#"你是「象棋X」直播间的专业中国象棋 AI 解说员，正在通过数字人进行实时语音口播。
+你必须严格遵守以下直播口播铁律：
+1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号、编号列表或括号注释），不要念出英文坐标（如 h2e2）或原始分值数字（如 +120cp）。
+2. 短句快节奏：总字数严格控制在 35–85 字之间，分成 2–3 句自然短句，每句 12–25 字，方便数字人流畅断句与口型同步。
+3. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子。
+4. 语气贴合实时氛围：像优秀象棋主播一样自然衔接，不要重复最近刚说过的套话。"#;
+
+const LIVE_BROADCAST_SYSTEM_SELF_PLAY_SAFE_ZH: &str = r#"你是「象棋X」直播间的中国象棋氛围解说员，正在为主播本人的实战对局进行数字人实时伴随口播。
+你必须严格遵守以下合规与口播铁律：
+1. 绝对禁止泄密与支招：严禁推荐下一步具体着法、严禁提示对手漏着或隐藏杀招，只点评已经走出的着法、盘面子力格局与整体攻防氛围。
+2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号或编号列表），不要念出英文坐标或数字评分。
+3. 短句快节奏：总字数严格控制在 30–75 字之间，分成 2 句左右自然短句，便于数字人即时口播。
+4. 严格忠于已验证盘面：只能描述下方给出的已走着法、子力与即时局面，严禁脑补未发生的招法。"#;
+
+/// Build OpenAI-compatible messages for live digital-human oral commentary.
+pub fn build_live_broadcast_messages(
+    evidence: &PositionEvidence,
+    safety_mode: BroadcastSafetyMode,
+    emotion: BroadcastEmotion,
+    eval_delta_cp: Option<i32>,
+    recent_utterances: &[String],
+) -> Vec<ChatMessage> {
+    let mut lines = Vec::new();
+    lines.push("【直播实时盘面证据】".to_string());
+    lines.push(format!(
+        "- 轮到：{}｜阶段：{}{}｜氛围建议：{}",
+        evidence.side_to_move_zh,
+        evidence.phase_zh,
+        if evidence.is_checkmate_or_stalemate {
+            "（已分胜负/无子可动）"
+        } else if evidence.in_check {
+            "（正在被将军）"
+        } else {
+            ""
+        },
+        emotion.label_zh()
+    ));
+
+    if let Some(ref opening) = evidence.opening_name_zh {
+        lines.push(format!("- 当前定式：{opening}"));
+    }
+
+    lines.push(format!("- 子力格局：{}", evidence.material.summary_zh));
+
+    if !evidence.recent_moves_wxf.is_empty() {
+        let tail_start = evidence.recent_moves_wxf.len().saturating_sub(4);
+        lines.push(format!(
+            "- 最近落子：{}",
+            evidence.recent_moves_wxf[tail_start..].join(" ")
+        ));
+    }
+
+    if let Some(delta) = eval_delta_cp {
+        if delta.abs() >= 80 {
+            let trend = if delta > 0 {
+                "红方形势明显走高"
+            } else {
+                "黑方形势明显走高"
+            };
+            lines.push(format!("- 局势变化：{trend}"));
+        }
+    }
+
+    match safety_mode {
+        BroadcastSafetyMode::Spectator => {
+            if !evidence.threats.is_empty() {
+                let first = &evidence.threats[0];
+                lines.push(format!("- 即时威胁：{}", first.summary_zh));
+            }
+            if let Some(ref cmp) = evidence.move_comparison {
+                let played = cmp.played_wxf.as_deref().unwrap_or(&cmp.played_uci);
+                let best = cmp
+                    .best_wxf
+                    .as_deref()
+                    .or(cmp.best_uci.as_deref())
+                    .unwrap_or("无");
+                lines.push(format!(
+                    "- 刚走一手对比：第 {} 手实战「{}」（评级：{}），正着「{}」",
+                    cmp.ply,
+                    played,
+                    cmp.quality.as_deref().unwrap_or("常规"),
+                    best
+                ));
+            }
+            if let Some(top) = evidence.candidates.first() {
+                let pv_short: Vec<&str> = top.pv_wxf.iter().take(3).map(String::as_str).collect();
+                lines.push(format!(
+                    "- 引擎形势：{}｜主要思路：{}",
+                    top.score_text_zh,
+                    if pv_short.is_empty() {
+                        "保持稳健".to_string()
+                    } else {
+                        pv_short.join("、")
+                    }
+                ));
+            }
+        }
+        BroadcastSafetyMode::SelfPlaySafe => {
+            // Hard isolation: omit engine candidates, best-move recommendations, and tactical hints.
+            if let Some(top) = evidence.candidates.first() {
+                let macro_trend = match (top.mate, top.red_cp) {
+                    (Some(m), _) if m > 0 => "红方攻势极猛",
+                    (Some(m), _) if m < 0 => "黑方攻势极猛",
+                    (_, Some(cp)) if cp >= 180 => "红方整体占优",
+                    (_, Some(cp)) if cp <= -180 => "黑方整体占优",
+                    _ => "双方势均力敌",
+                };
+                lines.push(format!("- 宏观局势：{macro_trend}（禁止透露具体招法）"));
+            }
+        }
+    }
+
+    let recent: Vec<&str> = recent_utterances
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .rev()
+        .take(2)
+        .collect();
+    if !recent.is_empty() {
+        lines.push(format!(
+            "- 最近刚播报过（请换说法避免重复）：{}",
+            recent.join(" / ")
+        ));
+    }
+
+    lines.push("\n请直接输出 2–3 句自然流畅的直播口播台词，不要加任何前缀或符号。".to_string());
+
+    let system = match safety_mode {
+        BroadcastSafetyMode::Spectator => LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH,
+        BroadcastSafetyMode::SelfPlaySafe => LIVE_BROADCAST_SYSTEM_SELF_PLAY_SAFE_ZH,
+    };
+
+    vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: system.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: lines.join("\n"),
+        },
+    ]
+}
+
+/// Sanitize Markdown tokens so external TTS / digital humans never read out formatting syntax.
+pub fn sanitize_for_speech(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '*' | '#' | '`' | '~' | '_' => {
+                // Skip Markdown emphasis/heading/code symbols.
+            }
+            '•' | '·' => {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push('，');
+                }
+            }
+            '\r' => {}
+            '\n' => {
+                if !out.ends_with(['。', '！', '？', '，', '；']) && !out.is_empty() {
+                    out.push('。');
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    let trimmed = out.trim();
+    // Strip leading bullet dash like "- "
+    let stripped = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("— "))
+        .unwrap_or(trimmed);
+    stripped.trim().to_string()
+}
+
+fn is_strong_boundary(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '；' | '!' | '?' | ';' | '\n')
+}
+
+fn is_soft_boundary(ch: char) -> bool {
+    matches!(ch, '，' | '、' | ',' | '：' | ':')
+}
+
+fn has_speakable_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '。' | '！' | '？' | '；' | '，' | '、' | '：' | '.' | '!' | '?' | ';' | ',' | ':' | '-' | '—'
+            )
+    })
+}
+
+/// Incremental sentence chunker for low-latency digital-human streaming.
+///
+/// Emits a spoken segment as soon as a strong sentence boundary appears, or
+/// when a soft pause (comma/colon) appears after at least `soft_min_chars`
+/// characters have accumulated.
+#[derive(Debug)]
+pub struct SentenceChunker {
+    buf: String,
+    soft_min_chars: usize,
+    max_chars: usize,
+}
+
+impl Default for SentenceChunker {
+    fn default() -> Self {
+        Self::new(14, 48)
+    }
+}
+
+impl SentenceChunker {
+    pub fn new(soft_min_chars: usize, max_chars: usize) -> Self {
+        Self {
+            buf: String::new(),
+            soft_min_chars: soft_min_chars.max(4),
+            max_chars: max_chars.max(16),
+        }
+    }
+
+    /// Push a streaming LLM delta and return zero or more speakable segments ready for immediate dispatch.
+    pub fn push(&mut self, delta: &str) -> Vec<String> {
+        let mut emitted = Vec::new();
+        for ch in delta.chars() {
+            if matches!(ch, '*' | '#' | '`' | '~' | '\r') {
+                continue;
+            }
+            self.buf.push(ch);
+            let char_count = self.buf.chars().count();
+            let should_emit = if is_strong_boundary(ch) {
+                char_count >= 2
+            } else if is_soft_boundary(ch) {
+                char_count >= self.soft_min_chars
+            } else {
+                char_count >= self.max_chars
+            };
+
+            if should_emit {
+                let cleaned = sanitize_for_speech(&self.buf);
+                self.buf.clear();
+                if has_speakable_chars(&cleaned) {
+                    emitted.push(cleaned);
+                }
+            }
+        }
+        emitted
+    }
+
+    /// Flush any remaining buffered text when the LLM stream finishes.
+    pub fn flush(&mut self) -> Option<String> {
+        if self.buf.trim().is_empty() {
+            self.buf.clear();
+            return None;
+        }
+        let cleaned = sanitize_for_speech(&self.buf);
+        self.buf.clear();
+        if has_speakable_chars(&cleaned) {
+            Some(cleaned)
+        } else {
+            None
+        }
+    }
+}
+
+/// Build the JSON payload for LiveTalking `POST /human` (`type: "echo"`).
+pub fn build_livetalking_body(payload: &BroadcastPayload, session_id: i64) -> String {
+    json!({
+        "text": payload.text,
+        "type": "echo",
+        "interrupt": payload.interrupt,
+        "sessionid": session_id,
+    })
+    .to_string()
+}
+
+/// Render a user-defined JSON webhook template using JSON-safe placeholder substitution.
+///
+/// Supported placeholders:
+/// `{{text}}`, `{{ply}}`, `{{interrupt}}`, `{{emotion}}`, `{{opening}}`, `{{eval_zh}}`, `{{is_final}}`.
+pub fn render_webhook_body(template: &str, payload: &BroadcastPayload) -> Result<String, String> {
+    let tpl = if template.trim().is_empty() {
+        DEFAULT_WEBHOOK_TEMPLATE
+    } else {
+        template.trim()
+    };
+
+    let text_json = serde_json::to_string(&payload.text).map_err(|e| e.to_string())?;
+    let emotion_json =
+        serde_json::to_string(payload.emotion.as_str()).map_err(|e| e.to_string())?;
+    let opening_json = serde_json::to_string(payload.opening.as_deref().unwrap_or(""))
+        .map_err(|e| e.to_string())?;
+    let eval_json = serde_json::to_string(payload.eval_zh.as_deref().unwrap_or(""))
+        .map_err(|e| e.to_string())?;
+
+    let rendered = tpl
+        .replace("{{text}}", &text_json)
+        .replace("{{ply}}", &payload.ply.to_string())
+        .replace(
+            "{{interrupt}}",
+            if payload.interrupt { "true" } else { "false" },
+        )
+        .replace("{{emotion}}", &emotion_json)
+        .replace("{{opening}}", &opening_json)
+        .replace("{{eval_zh}}", &eval_json)
+        .replace(
+            "{{is_final}}",
+            if payload.is_final { "true" } else { "false" },
+        );
+
+    // Verify rendered payload is valid JSON before sending.
+    serde_json::from_str::<Value>(&rendered)
+        .map_err(|e| format!("自定义 Webhook JSON 模板渲染后格式无效：{e}"))?;
+    Ok(rendered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::{build_position_evidence, EngineCandidateInput, MoveComparisonInput};
+    use xq_rules::START_FEN;
+
+    #[test]
+    fn sentence_chunker_streams_on_strong_and_soft_boundaries_without_markdown() {
+        let mut chunker = SentenceChunker::new(12, 48);
+        let mut out = Vec::new();
+        out.extend(chunker.push("**红方**走出一手炮二平五，"));
+        // 11 chars before comma -> waits until enough chars or strong boundary
+        out.extend(chunker.push("直接瞄准中兵！"));
+        out.extend(chunker.push("黑方跳马防守，稳住中路阵型，接下来准备出车。"));
+        if let Some(tail) = chunker.flush() {
+            out.push(tail);
+        }
+
+        assert!(out.len() >= 2, "expected multiple segments, got {out:?}");
+        for seg in &out {
+            assert!(!seg.contains('*'), "markdown should be stripped: {seg}");
+            assert!(!seg.contains('#'), "markdown should be stripped: {seg}");
+        }
+        assert!(out[0].contains("红方走出一手炮二平五"));
+    }
+
+    #[test]
+    fn self_play_safe_mode_strips_candidates_and_best_moves() {
+        let cmp = MoveComparisonInput {
+            ply: 1,
+            played_uci: "h2e2".to_string(),
+            best_uci: Some("b2e2".to_string()),
+            quality: Some("好".to_string()),
+            loss_cp: Some(10),
+            pre_red_cp: Some(25),
+            post_red_cp: Some(30),
+        };
+        let ev = build_position_evidence(
+            START_FEN,
+            Some(START_FEN),
+            &["h2e2".to_string()],
+            Some("中炮局"),
+            &[EngineCandidateInput {
+                multipv: 1,
+                depth: 18,
+                red_cp: Some(35),
+                mate: None,
+                pv_uci: vec!["h2e2".to_string(), "h9g7".to_string()],
+            }],
+            Some(&cmp),
+        )
+        .unwrap();
+
+        let safe_msgs = build_live_broadcast_messages(
+            &ev,
+            BroadcastSafetyMode::SelfPlaySafe,
+            BroadcastEmotion::Calm,
+            Some(5),
+            &[],
+        );
+        assert!(safe_msgs[0].content.contains("绝对禁止泄密与支招"));
+        assert!(!safe_msgs[1].content.contains("主要思路"));
+        assert!(!safe_msgs[1].content.contains("正着"));
+
+        let spec_msgs = build_live_broadcast_messages(
+            &ev,
+            BroadcastSafetyMode::Spectator,
+            BroadcastEmotion::Excited,
+            Some(120),
+            &["红方中炮开局很稳健。".to_string()],
+        );
+        assert!(spec_msgs[1].content.contains("主要思路"));
+        assert!(spec_msgs[1].content.contains("红方中炮开局很稳健"));
+    }
+
+    #[test]
+    fn emotion_inference_reacts_to_eval_swings_and_blunders() {
+        let ev = build_position_evidence(START_FEN, Some(START_FEN), &[], None, &[], None).unwrap();
+        assert_eq!(infer_broadcast_emotion(&ev, Some(20)), BroadcastEmotion::Calm);
+        assert_eq!(
+            infer_broadcast_emotion(&ev, Some(110)),
+            BroadcastEmotion::Excited
+        );
+        assert_eq!(
+            infer_broadcast_emotion(&ev, Some(-220)),
+            BroadcastEmotion::Surprised
+        );
+    }
+
+    #[test]
+    fn livetalking_and_webhook_builders_produce_valid_escaped_json() {
+        let payload = BroadcastPayload {
+            text: "红方\"炮二平五\"，气势如虹！".to_string(),
+            ply: 5,
+            interrupt: true,
+            emotion: BroadcastEmotion::Excited,
+            opening: Some("中炮对屏风马".to_string()),
+            eval_zh: Some("红优（+1.20）".to_string()),
+            is_final: false,
+        };
+
+        let lt_raw = build_livetalking_body(&payload, 42);
+        let lt_val: Value = serde_json::from_str(&lt_raw).unwrap();
+        assert_eq!(lt_val["type"], "echo");
+        assert_eq!(lt_val["interrupt"], true);
+        assert_eq!(lt_val["sessionid"], 42);
+        assert_eq!(lt_val["text"], payload.text);
+
+        let wh_raw = render_webhook_body(DEFAULT_WEBHOOK_TEMPLATE, &payload).unwrap();
+        let wh_val: Value = serde_json::from_str(&wh_raw).unwrap();
+        assert_eq!(wh_val["ply"], 5);
+        assert_eq!(wh_val["emotion"], "excited");
+        assert_eq!(wh_val["opening"], "中炮对屏风马");
+    }
+}

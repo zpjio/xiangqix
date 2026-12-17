@@ -1,7 +1,8 @@
 //! Rule-verified Xiangqi coaching evidence, anti-hallucination prompt builders,
-//! and a read-only MCP JSON-RPC 2.0 protocol engine.
+//! live digital-human broadcast commentary engine, and a read-only MCP JSON-RPC 2.0 protocol engine.
 
 pub mod evidence;
+pub mod live_broadcast;
 pub mod mcp;
 pub mod prompt;
 
@@ -10,6 +11,12 @@ pub use evidence::{
     EngineCandidateInput, GameReviewEvidence, MaterialSide, MaterialSummary,
     MoveComparisonEvidence, MoveComparisonInput, MoveValidationResult, MoveValidationStep,
     PhaseReviewSummary, PositionEvidence, PvLineEvidence, ThreatEvidence, TurningPointEvidence,
+};
+pub use live_broadcast::{
+    build_live_broadcast_messages, build_livetalking_body, infer_broadcast_emotion,
+    render_webhook_body, sanitize_for_speech, BroadcastEmotion, BroadcastPayload,
+    BroadcastSafetyMode, BroadcastTargetKind, BroadcastTriggerMode, SentenceChunker,
+    DEFAULT_LIVETALKING_URL, DEFAULT_WEBHOOK_TEMPLATE,
 };
 pub use mcp::{
     handle_mcp_request, CoachBackend, LinkStatusView, LiveGameContext, OfflineStorageBackend,
