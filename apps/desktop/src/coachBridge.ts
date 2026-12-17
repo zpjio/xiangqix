@@ -250,7 +250,8 @@ export function multiPvToCoachCandidates(lines: MultiPVLine[], maxLines = 3): En
 /** Extract a `MoveComparisonInput` from the currently focused reviewed move, when available. */
 export function moveRecordToComparison(
   moves: MoveRecord[],
-  currentPly: number
+  currentPly: number,
+  reviewAnnotations?: ReadonlyArray<{ ply: number; lossCp: number }>
 ): MoveComparisonInput | null {
   if (currentPly < 1 || currentPly > moves.length) return null;
   const cur = moves[currentPly - 1];
@@ -258,15 +259,24 @@ export function moveRecordToComparison(
   const prev = currentPly >= 2 ? moves[currentPly - 2] : null;
   const bestUci = cur.bestFrom && cur.bestTo ? moveToUci(cur.bestFrom, cur.bestTo) : null;
   if (!bestUci && !cur.quality) return null;
+  const preRedCp =
+    prev && typeof prev.evalScore === 'number' ? Math.round(prev.evalScore * 100) : null;
+  const postRedCp = typeof cur.evalScore === 'number' ? Math.round(cur.evalScore * 100) : null;
+  const matchedAnn = reviewAnnotations?.find((a) => a.ply === cur.ply);
+  const lossCp =
+    matchedAnn && Number.isFinite(matchedAnn.lossCp)
+      ? Math.max(0, Math.round(matchedAnn.lossCp))
+      : preRedCp != null && postRedCp != null
+      ? Math.max(0, cur.piece.camp === 'red' ? preRedCp - postRedCp : postRedCp - preRedCp)
+      : null;
   return {
     ply: cur.ply,
     playedUci: moveToUci(cur.from, cur.to),
     bestUci,
     quality: cur.quality ?? null,
-    lossCp: null,
-    preRedCp:
-      prev && typeof prev.evalScore === 'number' ? Math.round(prev.evalScore * 100) : null,
-    postRedCp: typeof cur.evalScore === 'number' ? Math.round(cur.evalScore * 100) : null,
+    lossCp,
+    preRedCp,
+    postRedCp,
   };
 }
 

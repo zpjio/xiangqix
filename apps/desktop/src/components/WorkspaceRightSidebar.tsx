@@ -263,11 +263,20 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     () => boardFen(props.pieces, props.turn),
     [props.pieces, props.turn],
   );
+  const coachIsVariation = getActiveBranchTimeline(props.studyMoveTree).isVariationActive;
   const coachStartFen = React.useMemo(
+    () => startFenFromMoveList(props.activeMovesList, props.pieces, props.turn),
+    [props.activeMovesList, props.pieces, props.turn],
+  );
+  const coachMovesUci = React.useMemo(
+    () => props.activeMovesList.map((m) => moveToUci(m.from, m.to)),
+    [props.activeMovesList],
+  );
+  const coachMainStartFen = React.useMemo(
     () => startFenFromMoveList(props.mainMoves, props.pieces, props.turn),
     [props.mainMoves, props.pieces, props.turn],
   );
-  const coachMovesUci = React.useMemo(
+  const coachMainMovesUci = React.useMemo(
     () => props.mainMoves.map((m) => moveToUci(m.from, m.to)),
     [props.mainMoves],
   );
@@ -276,8 +285,13 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     [props.multiPvLines],
   );
   const coachMoveComparison = React.useMemo(
-    () => moveRecordToComparison(props.mainMoves, props.currentPly),
-    [props.mainMoves, props.currentPly],
+    () =>
+      moveRecordToComparison(
+        props.activeMovesList,
+        props.currentPly,
+        coachIsVariation ? undefined : props.reviewRuntime?.annotations,
+      ),
+    [props.activeMovesList, props.currentPly, coachIsVariation, props.reviewRuntime?.annotations],
   );
   const coachOpeningName =
     props.reviewOpeningNameZh ??
@@ -706,6 +720,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                       currentFen={coachCurrentFen}
                       startFen={coachStartFen}
                       movesUci={coachMovesUci}
+                      reviewStartFen={coachMainStartFen}
+                      reviewMovesUci={coachMainMovesUci}
                       currentPly={props.currentPly}
                       openingNameZh={coachOpeningName}
                       redPlayer={props.metadata.redPlayer}

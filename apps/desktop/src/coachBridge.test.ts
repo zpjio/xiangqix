@@ -72,10 +72,13 @@ describe('coachBridge helpers', () => {
       playedUci: 'a9a8',
       bestUci: 'h9g7',
       quality: '败',
-      lossCp: null,
+      lossCp: 210,
       preRedCp: 30,
       postRedCp: 240,
     });
+
+    const cmpWithAnn = moveRecordToComparison(moves, 2, [{ ply: 2, lossCp: 265 }]);
+    expect(cmpWithAnn?.lossCp).toBe(265);
   });
 
   it('includes DeepSeek, Qwen, and Ollama presets and valid MCP client snippet', async () => {

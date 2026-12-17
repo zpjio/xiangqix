@@ -32,6 +32,8 @@ export interface AiCoachPanelProps {
   currentFen: string;
   startFen: string;
   movesUci: string[];
+  reviewStartFen?: string;
+  reviewMovesUci?: string[];
   currentPly: number;
   openingNameZh?: string | null;
   redPlayer?: string;
@@ -53,6 +55,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   currentFen,
   startFen,
   movesUci,
+  reviewStartFen,
+  reviewMovesUci,
   currentPly,
   openingNameZh,
   redPlayer,
@@ -176,8 +180,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         blackPlayer: blackPlayer ?? '黑方',
         result: resultText ?? '',
         openingNameZh: openingNameZh ?? null,
-        startFen,
-        movesUci,
+        startFen: reviewStartFen ?? startFen,
+        movesUci: reviewMovesUci ?? movesUci,
         reviewJson: reviewJson ?? null,
         userQuestion: question.trim() ? question.trim() : null,
         style,
