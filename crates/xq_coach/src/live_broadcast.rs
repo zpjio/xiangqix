@@ -145,7 +145,7 @@ pub fn infer_broadcast_emotion(
 
 const LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH: &str = r#"你是「象棋X」直播间的专业中国象棋 AI 解说员，正在通过数字人进行实时语音口播。
 你必须严格遵守以下直播口播铁律：
-1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号、编号列表或括号注释），不要念出英文坐标（如 h2e2）或原始分值数字（如 +120cp）。
+1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号、编号列表或括号注释），严禁念出任何英文格子坐标或 UCI 记谱（如 b7、g3、f4、h2e2），棋子位置一律用中文路数表述（如「三路红兵」「6路黑马」），也不要念出原始分值数字（如 +120cp）。
 2. 短句快节奏：总字数严格控制在 35–85 字之间，分成 2–3 句自然短句，每句 12–25 字，方便数字人流畅断句与口型同步。
 3. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子。
 4. 语气贴合实时氛围：像优秀象棋主播一样自然衔接，不要重复最近刚说过的套话。"#;
@@ -153,7 +153,7 @@ const LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH: &str = r#"你是「象棋X」直播间
 const LIVE_BROADCAST_SYSTEM_SELF_PLAY_SAFE_ZH: &str = r#"你是「象棋X」直播间的中国象棋氛围解说员，正在为主播本人的实战对局进行数字人实时伴随口播。
 你必须严格遵守以下合规与口播铁律：
 1. 绝对禁止泄密与支招：严禁推荐下一步具体着法、严禁提示对手漏着或隐藏杀招，只点评已经走出的着法、盘面子力格局与整体攻防氛围。
-2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号或编号列表），不要念出英文坐标或数字评分。
+2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号或编号列表），严禁念出任何英文格子坐标（如 b7、g3、h2e2）或数字评分，棋子位置一律用中文路数表述。
 3. 短句快节奏：总字数严格控制在 30–75 字之间，分成 2 句左右自然短句，便于数字人即时口播。
 4. 严格忠于已验证盘面：只能描述下方给出的已走着法、子力与即时局面，严禁脑补未发生的招法。"#;
 
@@ -212,12 +212,8 @@ pub fn build_live_broadcast_messages(
                 lines.push(format!("- 即时威胁：{}", first.summary_zh));
             }
             if let Some(ref cmp) = evidence.move_comparison {
-                let played = cmp.played_wxf.as_deref().unwrap_or(&cmp.played_uci);
-                let best = cmp
-                    .best_wxf
-                    .as_deref()
-                    .or(cmp.best_uci.as_deref())
-                    .unwrap_or("无");
+                let played = cmp.played_wxf.as_deref().unwrap_or("本手实战着法");
+                let best = cmp.best_wxf.as_deref().unwrap_or("无");
                 lines.push(format!(
                     "- 刚走一手对比：第 {} 手实战「{}」（评级：{}），正着「{}」",
                     cmp.ply,

@@ -44,7 +44,7 @@ const ANTI_HALLUCINATION_SYSTEM_ZH: &str = r#"你是「象棋X」内置的中国
 你必须严格遵守以下反幻觉铁律：
 1. 只能引用下方「已验证局面证据」中提供的着法、中文纵线记谱、主变（PV）、子力对比、战术威胁与引擎评分。
 2. 严禁自行脑补或编造未在证据中出现的后续着法、吃子或杀棋；如果证据里没有给出某步变化，就不要猜测。
-3. 所有着法优先使用证据中的中文纵线记谱（如「炮二平五」「马8进7」），不要把红黑行棋方搞反。
+3. 所有着法与棋子位置必须使用中国象棋中文纵线/路数表述（如「炮二平五」「马8进7」「八路红炮」「三路红兵」「6路黑马」），严禁出现任何英文格子坐标或 UCI 记谱（如 b7、g3、e2、f4、h2e2 等），也不要把红黑行棋方搞反。
 4. 重点讲人话、讲棋理：说明为什么好、为什么错、对手威胁在哪里、推荐着法的战略或战术目的，不要机械复读 FEN 字符串。"#;
 
 /// Build OpenAI-compatible system + user messages for single-position coaching.
@@ -88,12 +88,8 @@ pub fn build_position_coach_messages(
     }
 
     if let Some(ref cmp) = evidence.move_comparison {
-        let played = cmp.played_wxf.as_deref().unwrap_or(&cmp.played_uci);
-        let best = cmp
-            .best_wxf
-            .as_deref()
-            .or(cmp.best_uci.as_deref())
-            .unwrap_or("无");
+        let played = cmp.played_wxf.as_deref().unwrap_or("本手实战着法");
+        let best = cmp.best_wxf.as_deref().unwrap_or("无");
         let loss_part = match cmp.loss_cp {
             Some(cp) => format!("，失分约 {cp} 分"),
             None => String::new(),

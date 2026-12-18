@@ -322,22 +322,86 @@ fn infer_phase_zh(material: &MaterialSummary, recent_ply_count: usize) -> &'stat
     }
 }
 
+fn road_label_zh(color: Color, file: u8) -> &'static str {
+    match color {
+        Color::Red => match 9u8.saturating_sub(file) {
+            1 => "一路",
+            2 => "二路",
+            3 => "三路",
+            4 => "四路",
+            5 => "五路",
+            6 => "六路",
+            7 => "七路",
+            8 => "八路",
+            _ => "九路",
+        },
+        Color::Black => match file + 1 {
+            1 => "1路",
+            2 => "2路",
+            3 => "3路",
+            4 => "4路",
+            5 => "5路",
+            6 => "6路",
+            7 => "7路",
+            8 => "8路",
+            _ => "9路",
+        },
+    }
+}
+
+/// Describe a piece's location using authentic Chinese Xiangqi road notation
+/// (e.g. `八路红炮`, `三路红兵`, `6路黑马`, `前八路红炮`) without any English ICCS/UCI coordinates.
+fn describe_piece_pos_zh(pos: &Position, piece: Piece, sq: Square) -> String {
+    let name = piece_name_zh(piece);
+    if piece.kind == PieceKind::King {
+        return name.to_string();
+    }
+    let road = road_label_zh(piece.color, sq.file);
+    let mut same_file_ranks: Vec<u8> = (0..RANKS)
+        .filter(|&r| {
+            Square::new(sq.file, r)
+                .and_then(|s| pos.get(s))
+                .is_some_and(|p| p == piece)
+        })
+        .collect();
+    if same_file_ranks.len() >= 2 {
+        match piece.color {
+            Color::Red => same_file_ranks.sort_by(|a, b| b.cmp(a)),
+            Color::Black => same_file_ranks.sort(),
+        }
+        if let Some(idx) = same_file_ranks.iter().position(|&r| r == sq.rank) {
+            let prefix = match (same_file_ranks.len(), idx) {
+                (2, 0) => "前",
+                (2, 1) => "后",
+                (3, 0) => "前",
+                (3, 1) => "中",
+                (3, 2) => "后",
+                _ => "",
+            };
+            if !prefix.is_empty() {
+                return format!("{prefix}{road}{name}");
+            }
+        }
+    }
+    format!("{road}{name}")
+}
+
 fn collect_threats(pos: &Position) -> Vec<ThreatEvidence> {
     pos.analyze_tactical_threats()
         .into_iter()
         .take(5)
         .map(|t| {
-            let attacker_zh = piece_name_zh(t.attacker);
-            let target_zh = piece_name_zh(t.target);
+            let attacker_desc = describe_piece_pos_zh(pos, t.attacker, t.from);
+            let target_desc = describe_piece_pos_zh(pos, t.target, t.to);
             let from_uci = t.from.to_uci();
             let to_uci = t.to.to_uci();
             let summary_zh = match t.kind {
-                "check" => format!("{attacker_zh}({from_uci})正在将军{target_zh}({to_uci})"),
+                "check" => format!("{attacker_desc}正在将军{target_desc}"),
                 "hanging" => {
-                    format!("{attacker_zh}({from_uci})威胁无根吃{target_zh}({to_uci})")
+                    format!("{attacker_desc}威胁无根吃{target_desc}")
                 }
                 _ => format!(
-                    "{attacker_zh}({from_uci})威胁以小换大吃{target_zh}({to_uci})（净得约 {} 分）",
+                    "{attacker_desc}威胁以小换大吃{target_desc}（净得约 {} 分）",
                     t.gain_cp
                 ),
             };
@@ -895,5 +959,52 @@ mod tests {
         assert_eq!(ev.turning_points[0].played_wxf, "车1进1");
         assert_eq!(ev.turning_points[0].best_wxf.as_deref(), Some("马8进7"));
         assert_eq!(ev.turning_points[0].motif_labels_zh, vec!["丢先失势"]);
+    }
+
+    #[test]
+    fn threat_summary_uses_chinese_road_notation_without_uci_squares() {
+        // Black rook on e5 (5路黑车) directly threatens undefended Red cannon on e2 (五路红炮)
+        // and Black knight on f4 (6路黑马) threatens Red pawn on g3 (三路红兵) / Red cannon on e2.
+        let fen = "4k4/9/9/9/4r4/5n3/6P2/4C4/9/4K4 b - - 0 1";
+        let pos = Position::from_fen(fen).expect("valid fen");
+        assert_eq!(
+            describe_piece_pos_zh(
+                &pos,
+                Piece {
+                    color: Color::Red,
+                    kind: PieceKind::Pawn
+                },
+                Square::from_uci("g3").unwrap()
+            ),
+            "三路红兵"
+        );
+        assert_eq!(
+            describe_piece_pos_zh(
+                &pos,
+                Piece {
+                    color: Color::Black,
+                    kind: PieceKind::Knight
+                },
+                Square::from_uci("f4").unwrap()
+            ),
+            "6路黑马"
+        );
+
+        let threats = collect_threats(&pos);
+        assert!(!threats.is_empty());
+        for t in &threats {
+            assert!(
+                !t.summary_zh.contains(&t.from_uci) && !t.summary_zh.contains(&t.to_uci),
+                "threat summary leaked UCI coordinate: {}",
+                t.summary_zh
+            );
+            assert!(
+                !t.summary_zh
+                    .chars()
+                    .any(|c| ('a'..='i').contains(&c) || ('A'..='I').contains(&c)),
+                "threat summary contained English file letter: {}",
+                t.summary_zh
+            );
+        }
     }
 }
