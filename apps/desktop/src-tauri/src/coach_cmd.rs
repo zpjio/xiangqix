@@ -18,9 +18,9 @@ use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
     build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
     build_position_coach_messages, build_position_evidence, handle_mcp_request,
-    infer_broadcast_emotion, BroadcastEmotion, BroadcastPayload, ChatMessage, CoachBackend,
-    CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext,
-    MoveComparisonInput, PositionEvidence, SentenceChunker,
+    infer_broadcast_emotion, BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage,
+    CoachBackend, CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView,
+    LiveGameContext, MoveComparisonInput, PositionEvidence, SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
@@ -284,6 +284,7 @@ pub struct CoachState {
     cached_config: Arc<Mutex<Option<CoachConfigFile>>>,
     cached_api_key: Arc<Mutex<Option<Option<String>>>>,
     active_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
+    active_broadcast_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
     broadcast: Arc<BroadcastDispatcher>,
 }
 
@@ -298,6 +299,7 @@ impl CoachState {
 
     pub fn shutdown(&self) {
         self.cancel_active_request(None);
+        self.cancel_active_broadcast_request(None);
         self.broadcast.shutdown();
         self.stop_mcp_server();
     }
@@ -368,6 +370,45 @@ impl CoachState {
 
     fn cancel_active_request(&self, request_id: Option<&str>) -> bool {
         if let Ok(mut guard) = self.active_request.lock() {
+            if let Some(ref active) = *guard {
+                if request_id.is_none() || request_id == Some(active.request_id.as_str()) {
+                    active.cancel.store(true, Ordering::SeqCst);
+                    *guard = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn begin_broadcast_request(&self, request_id: String) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.active_broadcast_request.lock() {
+            if let Some(prev) = guard.take() {
+                prev.cancel.store(true, Ordering::SeqCst);
+            }
+            *guard = Some(ActiveCoachRequest {
+                request_id,
+                cancel: Arc::clone(&cancel),
+            });
+        }
+        cancel
+    }
+
+    fn finish_broadcast_request(&self, request_id: &str) {
+        if let Ok(mut guard) = self.active_broadcast_request.lock() {
+            if guard
+                .as_ref()
+                .map(|r| r.request_id == request_id)
+                .unwrap_or(false)
+            {
+                *guard = None;
+            }
+        }
+    }
+
+    fn cancel_active_broadcast_request(&self, request_id: Option<&str>) -> bool {
+        if let Ok(mut guard) = self.active_broadcast_request.lock() {
             if let Some(ref active) = *guard {
                 if request_id.is_none() || request_id == Some(active.request_id.as_str()) {
                     active.cancel.store(true, Ordering::SeqCst);
@@ -1469,7 +1510,15 @@ pub async fn coach_broadcast_set_config(
     patch: CoachBroadcastConfigPatch,
 ) -> Result<CoachConfigDto, String> {
     let mut cfg = state.get_config(&app)?;
+    let prev_safety = cfg.broadcast.safety_mode;
     cfg.broadcast.apply_patch(patch)?;
+    if !cfg.broadcast.enabled
+        || (prev_safety != BroadcastSafetyMode::SelfPlaySafe
+            && cfg.broadcast.safety_mode == BroadcastSafetyMode::SelfPlaySafe)
+    {
+        state.cancel_active_broadcast_request(None);
+        state.broadcast.bump_epoch();
+    }
     if cfg.broadcast.enabled || cfg.mcp_enabled {
         state.start_mcp_server(app.clone(), cfg.mcp_port)?;
     } else {
@@ -1478,6 +1527,14 @@ pub async fn coach_broadcast_set_config(
     save_config(&app, &cfg)?;
     state.set_cached_config(cfg.clone());
     Ok(config_to_dto(&app, state.inner(), &cfg))
+}
+
+#[tauri::command]
+pub async fn coach_broadcast_stop(state: State<'_, CoachState>) -> Result<bool, String> {
+    let cancelled = state.cancel_active_broadcast_request(None);
+    state.broadcast.bump_epoch();
+    state.broadcast.sse_hub.publish_event("clear", "{}");
+    Ok(cancelled)
 }
 
 #[tauri::command]
@@ -1531,7 +1588,7 @@ pub async fn coach_broadcast_narrate_move(
         .clone()
         .unwrap_or_else(|| format!("live-{}", uuid::Uuid::new_v4()));
     let finish_id = request_id.clone();
-    let cancel = state.begin_request(request_id.clone());
+    let cancel = state.begin_broadcast_request(request_id.clone());
     let epoch = if req.interrupt {
         state.broadcast.bump_epoch()
     } else {
@@ -1551,7 +1608,11 @@ pub async fn coach_broadcast_narrate_move(
             &req.candidates,
             req.move_comparison.as_ref(),
         )?;
-        let emotion = infer_broadcast_emotion(&evidence, req.eval_delta_cp);
+        let emotion = infer_broadcast_emotion(
+            &evidence,
+            cfg.broadcast.safety_mode,
+            req.eval_delta_cp,
+        );
         let messages = build_live_broadcast_messages(
             &evidence,
             cfg.broadcast.safety_mode,
@@ -1560,7 +1621,12 @@ pub async fn coach_broadcast_narrate_move(
             &req.recent_utterances,
         );
         let opening = evidence.opening_name_zh.clone();
-        let eval_zh = evidence.candidates.first().map(|c| c.score_text_zh.clone());
+        // Never leak engine centipawn/mate evaluation to OBS overlay or webhooks in SelfPlaySafe mode.
+        let eval_zh = if cfg.broadcast.safety_mode == BroadcastSafetyMode::SelfPlaySafe {
+            None
+        } else {
+            evidence.candidates.first().map(|c| c.score_text_zh.clone())
+        };
         let broadcast_cfg = cfg.broadcast.clone();
         let ply = req.ply;
         let want_interrupt = req.interrupt;
@@ -1593,7 +1659,7 @@ pub async fn coach_broadcast_narrate_move(
                 &cfg,
                 api_key.as_deref(),
                 &messages,
-                Some(&request_id),
+                None,
                 &cancel,
                 200,
                 &mut on_delta,
@@ -1630,7 +1696,7 @@ pub async fn coach_broadcast_narrate_move(
     .await
     .map_err(|e| format!("直播自动讲棋任务异常：{e}"))?;
 
-    state_clone.finish_request(&finish_id);
+    state_clone.finish_broadcast_request(&finish_id);
     result
 }
 
