@@ -8086,13 +8086,15 @@ fn fuzzy_undo_recovers_last_ply_with_one_unrelated_misclassified_corner() {
 
 #[test]
 fn switching_autoplay_to_observe_aborts_inflight_and_tracks_cleanly() {
-    let mut cfg = LinkConfig::default();
-    cfg.mode = LinkMode::AutoPlay;
-    cfg.autoplay_risk_ack = AutoPlayRiskAck::Accepted {
-        version: CURRENT_RISK_NOTICE_VERSION,
-        accepted_at_unix_ms: 1,
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        use_opening_book: false,
+        ..LinkConfig::default()
     };
-    cfg.use_opening_book = false;
     cfg.advanced.use_cloud_book = false;
     cfg.advanced.debounce_frames = 1;
     let mut sess = Session::new(cfg, 42);
