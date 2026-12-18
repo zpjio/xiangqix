@@ -122,9 +122,7 @@ pub fn infer_broadcast_emotion(
         }
     }
     if let Some(ref cmp) = evidence.move_comparison {
-        if cmp.loss_cp.unwrap_or(0) >= 150
-            || matches!(cmp.quality.as_deref(), Some("败"))
-        {
+        if cmp.loss_cp.unwrap_or(0) >= 150 || matches!(cmp.quality.as_deref(), Some("败")) {
             return BroadcastEmotion::Surprised;
         }
         if matches!(cmp.quality.as_deref(), Some("妙")) {
@@ -368,7 +366,10 @@ pub fn build_live_broadcast_messages(
         lines.push(format!("- 当前定式：{opening}"));
     }
 
-    lines.push(format!("- 子力格局：{}", format_oral_material_zh(&evidence.material)));
+    lines.push(format!(
+        "- 子力格局：{}",
+        format_oral_material_zh(&evidence.material)
+    ));
 
     if !evidence.recent_moves_wxf.is_empty() {
         let tail_start = evidence.recent_moves_wxf.len().saturating_sub(4);
@@ -392,7 +393,10 @@ pub fn build_live_broadcast_messages(
             }
             if !evidence.threats.is_empty() {
                 let first = &evidence.threats[0];
-                lines.push(format!("- 即时威胁：{}", strip_score_annotations(&first.summary_zh)));
+                lines.push(format!(
+                    "- 即时威胁：{}",
+                    strip_score_annotations(&first.summary_zh)
+                ));
             }
             if let Some(ref cmp) = evidence.move_comparison {
                 let played = cmp.played_wxf.as_deref().unwrap_or("本手实战着法");
@@ -534,9 +538,15 @@ pub fn render_template_broadcast_narration(
             parts.push(format!("{moved_side_zh}走出{last_move}。"));
         }
     } else if let Some(ref opening) = evidence.opening_name_zh {
-        parts.push(format!("当前进入{opening}，轮到{}行棋。", evidence.side_to_move_zh));
+        parts.push(format!(
+            "当前进入{opening}，轮到{}行棋。",
+            evidence.side_to_move_zh
+        ));
     } else {
-        parts.push(format!("当前处于{}阶段，轮到{}行棋。", evidence.phase_zh, evidence.side_to_move_zh));
+        parts.push(format!(
+            "当前处于{}阶段，轮到{}行棋。",
+            evidence.phase_zh, evidence.side_to_move_zh
+        ));
     }
 
     if evidence.is_checkmate_or_stalemate {
@@ -583,7 +593,10 @@ pub fn render_template_broadcast_narration(
                     parts.push(format!("目前{oral_eval}。"));
                 }
             } else if !evidence.in_check {
-                parts.push(format!("当前{}。", format_oral_material_zh(&evidence.material)));
+                parts.push(format!(
+                    "当前{}。",
+                    format_oral_material_zh(&evidence.material)
+                ));
             }
         }
     }
@@ -603,8 +616,7 @@ pub fn sanitize_for_speech(raw: &str) -> String {
         .replace("...", "，");
 
     let mut out = String::with_capacity(normalized.len());
-    let mut chars = normalized.chars().peekable();
-    while let Some(ch) = chars.next() {
+    for ch in normalized.chars() {
         match ch {
             '*' | '#' | '`' | '~' | '_' | '【' | '】' => {
                 // Skip Markdown emphasis/heading/code and prompt bracket symbols.
@@ -695,7 +707,20 @@ fn has_speakable_chars(s: &str) -> bool {
         !c.is_whitespace()
             && !matches!(
                 c,
-                '。' | '！' | '？' | '；' | '，' | '、' | '：' | '.' | '!' | '?' | ';' | ',' | ':' | '-' | '—'
+                '。' | '！'
+                    | '？'
+                    | '；'
+                    | '，'
+                    | '、'
+                    | '：'
+                    | '.'
+                    | '!'
+                    | '?'
+                    | ';'
+                    | ','
+                    | ':'
+                    | '-'
+                    | '—'
             )
     })
 }
@@ -766,7 +791,8 @@ impl SentenceChunker {
                     if lower == "</think>" || lower == "</thinking>" {
                         self.in_think = false;
                         self.tag_buf.clear();
-                    } else if !"</think>".starts_with(&lower) && !"</thinking>".starts_with(&lower) {
+                    } else if !"</think>".starts_with(&lower) && !"</thinking>".starts_with(&lower)
+                    {
                         self.tag_buf.clear();
                         if ch == '<' {
                             self.tag_buf.push('<');
@@ -986,7 +1012,10 @@ mod tests {
             out.push(tail);
         }
         let joined = out.join("");
-        assert!(!joined.contains("内部思考"), "think content leaked: {joined}");
+        assert!(
+            !joined.contains("内部思考"),
+            "think content leaked: {joined}"
+        );
         assert!(!joined.contains("think"), "think tag leaked: {joined}");
         assert_eq!(joined, "红方炮二平五，直接架起中炮！");
 
@@ -1027,13 +1056,15 @@ mod tests {
         )
         .unwrap();
 
-        let safe_text = render_template_broadcast_narration(&ev, BroadcastSafetyMode::SelfPlaySafe, Some(-260));
+        let safe_text =
+            render_template_broadcast_narration(&ev, BroadcastSafetyMode::SelfPlaySafe, Some(-260));
         assert!(safe_text.contains("炮二平五"));
         assert!(!safe_text.contains("漏着"));
         assert!(!safe_text.contains("可关注"));
         assert!(!safe_text.contains("马8进7"));
 
-        let spec_text = render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(-260));
+        let spec_text =
+            render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(-260));
         assert!(spec_text.contains("炮二平五"));
         assert!(spec_text.contains("漏着"));
     }
@@ -1044,10 +1075,7 @@ mod tests {
             sanitize_for_speech("1. **红方**炮二平五！！"),
             "红方炮二平五！"
         );
-        assert_eq!(
-            sanitize_for_speech("2、黑方跳马防守。。"),
-            "黑方跳马防守。"
-        );
+        assert_eq!(sanitize_for_speech("2、黑方跳马防守。。"), "黑方跳马防守。");
     }
 
     #[test]
@@ -1114,12 +1142,24 @@ mod tests {
             Some(300),
             &[],
         );
-        assert!(!msgs[1].content.contains("9.93"), "raw decimal score in prompt: {}", msgs[1].content);
-        assert!(!msgs[1].content.contains("子力差"), "raw cp diff in prompt: {}", msgs[1].content);
+        assert!(
+            !msgs[1].content.contains("9.93"),
+            "raw decimal score in prompt: {}",
+            msgs[1].content
+        );
+        assert!(
+            !msgs[1].content.contains("子力差"),
+            "raw cp diff in prompt: {}",
+            msgs[1].content
+        );
         assert!(msgs[1].content.contains("红方胜势已定"));
 
-        let tpl = render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(300));
-        assert!(!tpl.contains("9.93"), "raw decimal score in template: {tpl}");
+        let tpl =
+            render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(300));
+        assert!(
+            !tpl.contains("9.93"),
+            "raw decimal score in template: {tpl}"
+        );
         assert!(!tpl.contains("子力差"), "raw cp diff in template: {tpl}");
         assert!(tpl.contains("红方胜势已定"));
     }

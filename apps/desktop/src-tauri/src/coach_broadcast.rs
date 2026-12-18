@@ -255,7 +255,12 @@ impl BroadcastSseHub {
     pub fn subscribe(&self) -> Result<mpsc::Receiver<String>, String> {
         let mut guard = self.clients.lock().map_err(|e| e.to_string())?;
         // Prune disconnected clients first.
-        guard.retain(|tx| !matches!(tx.try_send(String::new()), Err(mpsc::TrySendError::Disconnected(_))));
+        guard.retain(|tx| {
+            !matches!(
+                tx.try_send(String::new()),
+                Err(mpsc::TrySendError::Disconnected(_))
+            )
+        });
         if guard.len() >= MAX_SSE_CLIENTS {
             return Err("本地直播事件流连接数已达上限".to_string());
         }
@@ -341,10 +346,7 @@ impl BroadcastDispatcher {
     }
 
     pub fn stats_snapshot(&self) -> BroadcastRuntimeStats {
-        self.stats
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.stats.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn shutdown(&self) {
@@ -562,7 +564,10 @@ fn send_external_http(
     let t0 = Instant::now();
     let mut req = client
         .post(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
         .body(body);
     let auth = cfg.auth_header.trim();
     if !auth.is_empty() {
@@ -580,17 +585,17 @@ fn send_external_http(
     if !status.is_success() {
         let detail = resp.text().unwrap_or_default();
         let brief: String = detail.chars().take(140).collect();
-        return Err(format!("数字人接口返回 HTTP {}：{}", status.as_u16(), brief));
+        return Err(format!(
+            "数字人接口返回 HTTP {}：{}",
+            status.as_u16(),
+            brief
+        ));
     }
     Ok(latency_ms)
 }
 
 /// Serve a long-lived SSE stream on `GET /live/events` until the client disconnects or server stops.
-pub fn serve_sse_connection(
-    mut stream: TcpStream,
-    hub: &BroadcastSseHub,
-    stop_flag: &AtomicBool,
-) {
+pub fn serve_sse_connection(mut stream: TcpStream, hub: &BroadcastSseHub, stop_flag: &AtomicBool) {
     let rx = match hub.subscribe() {
         Ok(rx) => rx,
         Err(msg) => {
