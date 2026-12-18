@@ -4,8 +4,8 @@ use xq_rules::{Move, Position};
 
 use crate::config::{LinkConfig, LinkMode};
 use crate::event::{
-    ActuatorEvent, Command, DecisionSource, Effect, EngineEvent, Input,
-    LinkEvent, PauseReason, SearchReq, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent, PauseReason,
+    SearchReq, SessionState, SourceKind, TurnPhase,
 };
 use crate::pacing::Pacer;
 use crate::schedule::{adaptive_frame_rate, Watchdog};

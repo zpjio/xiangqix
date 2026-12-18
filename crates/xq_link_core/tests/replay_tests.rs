@@ -3,8 +3,8 @@ use xq_link_core::config::{
 };
 use xq_link_core::decode::{best_fit_one_ply, decode_observation, DecodeConfig, DecodeOutcome};
 use xq_link_core::event::{
-    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent,
-    Input, LinkEvent, PauseReason, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
+    PauseReason, SessionState, SourceKind, TurnPhase,
 };
 use xq_link_core::session::Session;
 use xq_link_core::time::{ComplexityInputs, TimeControl, TimeManager};
@@ -7114,9 +7114,7 @@ fn stop_persists_unfinished_tracked_or_paused_game_once() {
 
     // Calling Stop again while already Idle must not double-persist.
     let second = sess.handle(Input::Command(Command::Stop), 2_500);
-    assert!(!second
-        .iter()
-        .any(|e| matches!(e, Effect::PersistGame(_))));
+    assert!(!second.iter().any(|e| matches!(e, Effect::PersistGame(_))));
 }
 
 #[test]
@@ -7156,7 +7154,13 @@ fn stop_after_game_over_does_not_double_persist() {
     );
     let mate_effs = sess.handle(
         Input::Observation {
-            obs: Box::new(obs_from_pos(&mated, Orientation::RedBottom, 2_000, &[], false)),
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                2_000,
+                &[],
+                false,
+            )),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
