@@ -5,6 +5,7 @@ pub mod decode;
 pub mod event;
 pub mod pacing;
 pub mod schedule;
+mod self_heal;
 pub mod session;
 pub mod time;
 pub mod tracker;
@@ -15,8 +16,8 @@ pub use config::{
 };
 pub use decode::{decode_observation, is_start_board_fen, DecodeConfig, DecodeOutcome};
 pub use event::{
-    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, GameRecordDraft,
-    Input, LinkEvent, PauseReason, SearchReq, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
+    PauseReason, SearchReq, SessionState, SourceKind, TurnPhase,
 };
 pub use pacing::{Pacer, PacingParams};
 pub use schedule::{adaptive_frame_rate, FrameRate, Watchdog};

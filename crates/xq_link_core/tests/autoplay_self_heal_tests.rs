@@ -1,0 +1,426 @@
+use xq_link_core::config::{AutoPlayRiskAck, LinkConfig, LinkMode, CURRENT_RISK_NOTICE_VERSION};
+use xq_link_core::event::{
+    ActuatorEvent, Command, Effect, EngineEvent, Input, LinkEvent, SessionState, SourceKind,
+    TurnPhase,
+};
+use xq_link_core::session::Session;
+use xq_link_vision::{
+    BoardGeometry, BoardVisibility, CellClass, CellDist, FrameQuality, Observation, Orientation,
+    RecognizerUsed, ScreenMap,
+};
+use xq_rules::{Position, Square, FILES, RANKS};
+
+fn obs_from_pos_with_conf(pos: &Position, ts_ms: u64, conf: f32) -> Observation {
+    let mut cells = [[CellDist::uniform(); 9]; 10];
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let sq = Square::new(file, rank).unwrap();
+            let cls = CellClass::from_piece(pos.get(sq));
+            let mut scores = [0.0f32; 15];
+            scores[cls.index()] = 4.5;
+            cells[rank as usize][file as usize] = CellDist::from_scores(&scores, 1.0);
+        }
+    }
+    Observation {
+        frame_ts_ms: ts_ms,
+        geometry: BoardGeometry::from_affine(100.0, 80.0, 50.0, 50.0),
+        cells,
+        orientation: Orientation::RedBottom,
+        quality: FrameQuality {
+            blur_score: 120.0,
+            mean_luma: 130.0,
+            is_exposed_bad: false,
+            motion_energy: 0.0,
+            is_animating: false,
+        },
+        source: RecognizerUsed::Template,
+        mean_confidence: conf,
+        min_confidence: conf,
+        drifted_cells: 0,
+        drifted_squares: 0,
+        visibility: BoardVisibility::Clear,
+        skin_fingerprint: None,
+    }
+}
+
+fn setup_synced_autoplay_session(pos: &Position, auto_continue_new_game: bool) -> Session {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.auto_continue_new_game = auto_continue_new_game;
+    let mut sess = Session::new(cfg, 42);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(7),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        120,
+    );
+    sess.handle(Input::BoardAcquired, 150);
+    // Feed initial observation so geometry + tracker are synced cleanly.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(pos, 200, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    sess
+}
+
+#[test]
+fn illegal_engine_move_triggers_silent_reidentify_and_resumes_on_changed_board() {
+    let start = Position::start();
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    // Engine outputs an illegal move on `start`.
+    let ep = sess.epoch;
+    let eff = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        eff.iter().any(|e| matches!(
+            e,
+            Effect::AutoReidentify {
+                reset_templates: false
+            }
+        )),
+        "expected silent AutoReidentify on illegal engine move: {eff:?}"
+    );
+
+    // Post-reidentify observation with high confidence and a different board silently realigns.
+    let eff_recover = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&shifted, 1_150, 0.95)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_150,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.phase, Some(TurnPhase::Deciding));
+    assert!(
+        eff_recover
+            .iter()
+            .any(|e| matches!(e, Effect::Search { .. } | Effect::QueryBook { .. })),
+        "expected resumed decision after silent self-heal: {eff_recover:?}"
+    );
+    assert!(
+        eff_recover.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { fen, .. })
+                if fen.starts_with("r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R")
+        )),
+        "expected PositionConfirmed with shifted board: {eff_recover:?}"
+    );
+}
+
+#[test]
+fn illegal_engine_move_pauses_immediately_when_reidentified_board_is_unchanged() {
+    let start = Position::start();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    let ep = sess.epoch;
+    let eff = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert!(eff
+        .iter()
+        .any(|e| matches!(e, Effect::AutoReidentify { .. })));
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // Fresh post-reidentify observation shows the exact same board -> not a desync -> pause immediately.
+    let eff_same = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&start, 1_150, 0.95)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_150,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(
+        !eff_same.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "must never click after unchanged-board self-heal: {eff_same:?}"
+    );
+}
+
+#[test]
+fn self_heal_is_bounded_to_once_per_turn_until_move_confirms() {
+    let start = Position::start();
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    // 1st illegal engine move triggers self-heal.
+    let ep1 = sess.epoch;
+    let eff1 = sess.handle(
+        Input::Engine {
+            epoch: ep1,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert!(eff1
+        .iter()
+        .any(|e| matches!(e, Effect::AutoReidentify { .. })));
+
+    // Recover to shifted board.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&shifted, 1_150, 0.95)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_150,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // 2nd illegal engine move on the same turn (no move confirmed yet) must NOT re-trigger AutoReidentify.
+    let ep2 = sess.epoch;
+    let eff2 = sess.handle(
+        Input::Engine {
+            epoch: ep2,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_300,
+    );
+    assert!(
+        !eff2
+            .iter()
+            .any(|e| matches!(e, Effect::AutoReidentify { .. })),
+        "must not trigger a second silent AutoReidentify in the same turn: {eff2:?}"
+    );
+    assert!(
+        eff2.iter().any(|e| matches!(e, Effect::RestartEngine)),
+        "expected fallback to RestartEngine after self-heal budget exhausted: {eff2:?}"
+    );
+}
+
+#[test]
+fn self_heal_timeout_pauses_cleanly_when_only_low_conf_frames_arrive() {
+    let start = Position::start();
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    let ep = sess.epoch;
+    sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // Low-confidence (< 0.85) observation must NOT silently realign AutoPlay.
+    sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&shifted, 1_500, 0.78)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_500,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert_eq!(sess.tracker.confirmed.to_fen(), start.to_fen());
+
+    // Once the 4s self-heal deadline elapses, session pauses cleanly.
+    sess.handle(Input::Tick, 5_100);
+    assert_eq!(sess.state, SessionState::Paused);
+}
+
+#[test]
+fn self_heal_preserves_new_game_ready_pause_guard() {
+    let mid = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let start = Position::start();
+    let mut sess = setup_synced_autoplay_session(&mid, false);
+
+    let ep = sess.epoch;
+    sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+
+    // Re-identified board is a fresh start position while auto_continue_new_game = false.
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&start, 1_200, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_200,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(
+        eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::StateChanged { reason: Some(r), .. }) if r.contains("新对局")
+        )),
+        "expected NewGameReady pause when self-heal sees start board: {eff:?}"
+    );
+}
+
+#[test]
+fn verify_move_rejected_on_degraded_obs_triggers_silent_reidentify_and_recovers() {
+    let start = Position::start();
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    // Engine picks a legal move (h2e2) -> enters Acting + Verifying.
+    let ep = sess.epoch;
+    let eff_act = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    let act_ep = eff_act
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("expected Effect::Act");
+    sess.handle(
+        Input::Actuator {
+            epoch: act_ep,
+            ev: ActuatorEvent::Completed,
+        },
+        1_100,
+    );
+
+    // Simulate origin still occupied with degraded confidence (< 0.85) + dest flash -> VerifyMoveRejected.
+    let mut rejected_obs = obs_from_pos_with_conf(&start, 1_500, 0.78);
+    let dest = Square::new(4, 2).unwrap();
+    rejected_obs.drifted_squares = Observation::square_bit(dest);
+
+    // Exhaust retries up to VerifyMoveRejected.
+    let timeout = sess.tracker.verify_timeout_ms;
+    let mut saw_reidentify = false;
+    let mut t = 1_500u64;
+    for _ in 0..5 {
+        t += timeout + 1_600;
+        rejected_obs.frame_ts_ms = t;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(rejected_obs.clone()),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            t,
+        );
+        if out.iter().any(|e| {
+            matches!(
+                e,
+                Effect::AutoReidentify {
+                    reset_templates: false
+                }
+            )
+        }) {
+            saw_reidentify = true;
+            break;
+        }
+        // Complete any retry click so verify timer advances.
+        if let Some(retry_ep) = out.iter().find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        }) {
+            t += 100;
+            sess.handle(
+                Input::Actuator {
+                    epoch: retry_ep,
+                    ev: ActuatorEvent::Completed,
+                },
+                t,
+            );
+        }
+    }
+    assert!(
+        saw_reidentify,
+        "expected degraded VerifyMoveRejected to trigger silent AutoReidentify"
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    // High-confidence re-identified board differs from pre-heal -> silently recovers and resumes!
+    let eff_rec = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&shifted, t + 200, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t + 200,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        eff_rec
+            .iter()
+            .any(|e| matches!(e, Effect::Search { .. } | Effect::QueryBook { .. })),
+        "expected resumed decision after VerifyMoveRejected silent self-heal: {eff_rec:?}"
+    );
+}
