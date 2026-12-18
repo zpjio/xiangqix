@@ -12,8 +12,8 @@ import type {
   BoardTheme,
   ChessClockPresetId,
   DepthCeiling,
-  EngineSearchMode,
   FontScale,
+  SyncStudyStrength,
   FontScheme,
 } from "./types/xiangqi";
 
@@ -35,7 +35,6 @@ export function isLegacyExternalEnginePath(path: string): boolean {
 
 export type UiScale = FontScale;
 export type UiTheme = AppTheme;
-export type ThinkMode = "infinite" | "movetime" | "depth";
 export type ReviewSpeed = "slow" | "normal" | "fast";
 export type EngineProtocolPref = "auto" | "uci" | "ucci";
 
@@ -49,7 +48,6 @@ export type EngineProfilePref = {
 
 export type DesktopPrefs = {
   multipv: number;
-  thinkMode: ThinkMode;
   thinktimeSec: number;
   thinkdepth: number;
   ponder: boolean;
@@ -78,7 +76,7 @@ export type DesktopPrefs = {
   engineDepthPreset: 18 | 24 | 30;
   /** `null` keeps the study engine searching. A number stops at that depth. */
   depthCeiling: DepthCeiling;
-  engineSearchMode: EngineSearchMode;
+  syncStudyStrength: SyncStudyStrength;
   engineMoveTimeMs: 3000 | 5000;
   /** User-picked second UCI/UCCI binary. Absent or empty means no second engine. */
   secondaryEnginePath: string;
@@ -95,7 +93,6 @@ export type DesktopPrefs = {
 
 export const DEFAULT_PREFS: DesktopPrefs = {
   multipv: 3,
-  thinkMode: "infinite",
   thinktimeSec: 1,
   thinkdepth: 12,
   ponder: false,
@@ -123,7 +120,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   useTraditionalChar: false,
   engineDepthPreset: 24,
   depthCeiling: null,
-  engineSearchMode: "infinite",
+  syncStudyStrength: "standard",
   engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
   compareMode: false,
@@ -202,6 +199,11 @@ function parseDepthCeiling(raw: Partial<DesktopPrefs>): DepthCeiling {
   return null;
 }
 
+function parseSyncStudyStrength(v: unknown): SyncStudyStrength {
+  if (v === "off" || v === "fast" || v === "standard" || v === "deep") return v;
+  return DEFAULT_PREFS.syncStudyStrength;
+}
+
 function parseClockPresetId(v: unknown): ChessClockPresetId {
   if (v === "none" || v === "blitz-5-3" || v === "rapid-10-5" || v === "classical-20-10") {
     return v;
@@ -233,12 +235,6 @@ export function loadPrefs(): DesktopPrefs {
       multipv: Number(parsed.multipv) || DEFAULT_PREFS.multipv,
       thinktimeSec: Number(parsed.thinktimeSec) || DEFAULT_PREFS.thinktimeSec,
       thinkdepth: Number(parsed.thinkdepth) || DEFAULT_PREFS.thinkdepth,
-      thinkMode:
-        parsed.thinkMode === "movetime" ||
-        parsed.thinkMode === "depth" ||
-        parsed.thinkMode === "infinite"
-          ? parsed.thinkMode
-          : DEFAULT_PREFS.thinkMode,
       ponder: Boolean(parsed.ponder),
       flipped: Boolean(parsed.flipped),
       enginePath,
@@ -281,12 +277,7 @@ export function loadPrefs(): DesktopPrefs {
       useTraditionalChar: Boolean(parsed.useTraditionalChar),
       engineDepthPreset: parseDepthPreset(parsed.engineDepthPreset),
       depthCeiling: parseDepthCeiling(parsed),
-      engineSearchMode:
-        parsed.engineSearchMode === "depth" ||
-        parsed.engineSearchMode === "movetime" ||
-        parsed.engineSearchMode === "infinite"
-          ? parsed.engineSearchMode
-          : DEFAULT_PREFS.engineSearchMode,
+      syncStudyStrength: parseSyncStudyStrength(parsed.syncStudyStrength),
       engineMoveTimeMs: parsed.engineMoveTimeMs === 5000 ? 5000 : 3000,
       secondaryEnginePath,
       compareMode: Boolean(parsed.compareMode && secondaryEnginePath),

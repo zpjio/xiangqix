@@ -9,6 +9,7 @@ import {
   modelListCatalog,
   onModelInstallProgress,
 } from '../../linkBridge';
+import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
   BookSummaryDto,
   LinkConfig,
@@ -89,6 +90,8 @@ export interface LinkModalProps {
   onAcceptAutoplayRisk: () => Promise<LinkConfig>;
   onConfirmAutoplaySession: (confirmed: boolean) => Promise<void>;
   onOpenCloudAccountModal: () => void;
+  syncStudyStrength?: SyncStudyStrength;
+  onChangeSyncStudyStrength?: (strength: SyncStudyStrength) => void;
   onStatus: (msg: string) => void;
   onClose: () => void;
 }
@@ -108,6 +111,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   onAcceptAutoplayRisk,
   onConfirmAutoplaySession,
   onOpenCloudAccountModal,
+  syncStudyStrength = 'standard',
+  onChangeSyncStudyStrength,
   onStatus,
   onClose,
 }) => {
@@ -608,6 +613,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               onRefreshModels={refreshModels}
               onRefreshBooks={refreshBooks}
               onRefreshProfiles={refreshProfiles}
+              syncStudyStrength={syncStudyStrength}
+              onChangeSyncStudyStrength={onChangeSyncStudyStrength}
               onStatus={onStatus}
             />
           </div>

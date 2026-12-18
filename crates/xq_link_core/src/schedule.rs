@@ -29,15 +29,15 @@ pub fn adaptive_frame_rate(
         SessionState::Tracking => {
             if observe {
                 match phase {
-                    Some(TurnPhase::Verifying) => 18,
-                    Some(TurnPhase::OpponentTurn) => 16,
+                    Some(TurnPhase::Verifying) => 15,
+                    Some(TurnPhase::OpponentTurn) => 12,
                     Some(
                         TurnPhase::OurTurn
                         | TurnPhase::Deciding
                         | TurnPhase::Pacing
                         | TurnPhase::Acting,
-                    ) => 14,
-                    None => 14,
+                    ) => 10,
+                    None => 10,
                 }
             } else {
                 match phase {
@@ -133,5 +133,41 @@ impl Watchdog {
             self.engine_silence_timeout_ms
         };
         now_ms.saturating_sub(last) > limit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observe_frame_rates_are_bounded_for_low_end_machines() {
+        assert_eq!(
+            adaptive_frame_rate(
+                SessionState::Tracking,
+                Some(TurnPhase::OpponentTurn),
+                LinkMode::Observe,
+            )
+            .fps,
+            12
+        );
+        assert_eq!(
+            adaptive_frame_rate(
+                SessionState::Tracking,
+                Some(TurnPhase::Verifying),
+                LinkMode::Observe,
+            )
+            .fps,
+            15
+        );
+        assert_eq!(
+            adaptive_frame_rate(
+                SessionState::Tracking,
+                Some(TurnPhase::OurTurn),
+                LinkMode::Observe,
+            )
+            .fps,
+            10
+        );
     }
 }

@@ -20,7 +20,8 @@ const bridgeMocks = vi.hoisted(() => ({
 vi.mock('./engineBridge', () => bridgeMocks);
 
 import { BUILTIN_ENGINE_PATH } from './engineBridge';
-import { resolveInitialEngineStatus } from './hostEngine';
+import { resolveInitialEngineStatus, startLiveAnalysis } from './hostEngine';
+import { createInitialPieces } from './utils/xiangqiRules';
 
 describe('resolveInitialEngineStatus', () => {
   beforeEach(() => {
@@ -112,5 +113,61 @@ describe('resolveInitialEngineStatus', () => {
     expect(status).toBe('ready');
     expect(bridgeMocks.useBuiltinEngine).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.setEngineConfig).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('startLiveAnalysis budget mode & bestmove settle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bridgeMocks.isTauriRuntime.mockReturnValue(true);
+    vi.stubGlobal('window', {
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+    });
+  });
+
+  it('maps mode="budget" to thinktype=3 and invokes onDone on matching bestmove', async () => {
+    let capturedHandlers: {
+      onInfo?: (p: unknown) => void;
+      onBestmove?: (bm: { slot: string; gen: number; fen?: string; bestmove: string }) => void;
+    } = {};
+    bridgeMocks.analyzeFenChannel.mockImplementationOnce(async (_opts, handlers) => {
+      capturedHandlers = handlers;
+      return 7;
+    });
+
+    const onUpdate = vi.fn();
+    const onDone = vi.fn();
+    const pieces = createInitialPieces();
+
+    const stop = await startLiveAnalysis({
+      pieces,
+      turn: 'red',
+      mode: 'budget',
+      thinkdepth: 18,
+      moveTimeMs: 1200,
+      multipv: 2,
+      onUpdate,
+      onDone,
+    });
+
+    expect(bridgeMocks.analyzeFenChannel).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.analyzeFenChannel.mock.calls[0][0]).toMatchObject({
+      thinktype: 3,
+      thinkdepth: 18,
+      movetimeMs: 1200,
+      multipv: 2,
+    });
+
+    // Stale generation bestmove should be ignored
+    capturedHandlers.onBestmove?.({ slot: 'primary', gen: 6, bestmove: 'h2e2' });
+    expect(onDone).not.toHaveBeenCalled();
+
+    // Matching generation bestmove settles cleanly
+    capturedHandlers.onBestmove?.({ slot: 'primary', gen: 7, bestmove: 'h2e2' });
+    expect(onDone).toHaveBeenCalledTimes(1);
+
+    stop();
   });
 });

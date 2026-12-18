@@ -72,6 +72,13 @@ export interface WorkspaceRightSidebarProps {
   isAnalyzing: boolean;
   depthCeiling: DepthCeiling;
   scrubGlance: boolean;
+  isSettled?: boolean;
+  secondarySettled?: boolean;
+  linkObserveActive?: boolean;
+  syncStudyStrength?: 'off' | 'fast' | 'standard' | 'deep';
+  observeDeepOverride?: boolean;
+  backpressureActive?: boolean;
+  onToggleObserveDeep?: () => void;
   streamTelemetry: { depth: number; selDepth: number; nodes: number; nps: number; elapsedMs: number };
   analysisFresh: boolean;
   multiPvLines: MultiPVLine[];
@@ -280,6 +287,13 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           isAnalyzing={props.isAnalyzing}
           depthCeiling={props.depthCeiling}
           scrubGlance={props.scrubGlance}
+          isSettled={props.isSettled}
+          secondarySettled={props.secondarySettled}
+          linkObserveActive={props.linkObserveActive}
+          syncStudyStrength={props.syncStudyStrength}
+          observeDeepOverride={props.observeDeepOverride}
+          backpressureActive={props.backpressureActive}
+          onToggleObserveDeep={props.onToggleObserveDeep}
           streamTelemetry={props.streamTelemetry}
           currentTurn={props.turn}
           lines={props.analysisFresh ? props.multiPvLines : []}

@@ -119,8 +119,9 @@ export function computeDualQuotaPreview(opts: {
         : 4),
   );
 
+  const defaultFairT = Math.min(4, Math.max(1, Math.floor(cpus / 2)));
   if (opts.dualActive && opts.splitOnDual) {
-    const baseT = Math.max(1, explicitT ?? cpus);
+    const baseT = Math.max(1, explicitT ?? defaultFairT);
     const baseH = Math.max(32, explicitH ?? 256);
     return {
       threadsPerSlot: Math.max(1, Math.floor(baseT / 2)),

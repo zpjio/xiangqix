@@ -1,4 +1,4 @@
-import type { DepthCeiling, EngineSearchMode } from './types/xiangqi';
+import type { DepthCeiling, EngineSearchMode, SyncStudyStrength } from './types/xiangqi';
 
 /** How long a position must sit still before a scrub glance upgrades to a deep search. */
 export const SCRUB_SETTLE_MS = 1000;
@@ -6,22 +6,83 @@ export const SCRUB_SETTLE_MS = 1000;
 /** Short movetime used only while the user is stepping through moves. */
 export const SCRUB_MOVETIME_MS = 800;
 
+/** Debounce window (ms) for Link Observe position sync before launching budgeted analysis. */
+export const SYNC_STUDY_DEBOUNCE_MS = 250;
+
+/** Standard budgeted search cap for Link Observe sync analysis. */
+export const SYNC_STUDY_STANDARD_MOVETIME_MS = 1200;
+export const SYNC_STUDY_STANDARD_DEPTH = 18;
+
+/** Fast budgeted search cap for low-end machines or backpressure step-down. */
+export const SYNC_STUDY_FAST_MOVETIME_MS = 600;
+export const SYNC_STUDY_FAST_DEPTH = 14;
+
+/** Vision latency p95 hysteresis thresholds (ms) for automatic backpressure protection. */
+export const OBSERVE_BACKPRESSURE_HIGH_MS = 120;
+export const OBSERVE_BACKPRESSURE_LOW_MS = 60;
+export const OBSERVE_BACKPRESSURE_TRIGGER_MS = 4000;
+export const OBSERVE_BACKPRESSURE_RECOVER_MS = 10000;
+
 export type StudyLiveSearch = {
   mode: EngineSearchMode;
   thinkdepth: number;
   moveTimeMs: number;
+  /** Optional MultiPV ceiling applied in budgeted Observe modes to curb CPU load. */
+  multipvCap?: 1 | 2 | 3;
 };
 
 /**
  * Study analysis budget.
- * Sitting on a position searches without a depth cap.
- * A ceiling stops at that depth so two positions can be compared.
- * Fast move scrubbing uses a short movetime, then settles back.
+ * - Normal Study: sitting on a position searches without a depth cap unless `depthCeiling` is set;
+ *   fast move scrubbing uses a short movetime, then settles back.
+ * - Link Observe: defaults to budgeted search (`budget` = movetime + depth cap + soft early stop)
+ *   so the engine finishes cleanly per position without saturating CPU or starving vision.
  */
 export function resolveStudyLiveSearch(opts: {
   depthCeiling: DepthCeiling;
   scrubGlance: boolean;
-}): StudyLiveSearch {
+  linkObserveActive?: boolean;
+  syncStudyStrength?: SyncStudyStrength;
+  observeDeepOverride?: boolean;
+  backpressureActive?: boolean;
+}): StudyLiveSearch | null {
+  if (opts.linkObserveActive) {
+    const strength = opts.syncStudyStrength ?? 'standard';
+    if (strength === 'off' && !opts.observeDeepOverride) {
+      return null;
+    }
+    if (opts.backpressureActive) {
+      return {
+        mode: 'budget',
+        thinkdepth: strength === 'fast' ? 12 : SYNC_STUDY_FAST_DEPTH,
+        moveTimeMs: strength === 'fast' ? 350 : SYNC_STUDY_FAST_MOVETIME_MS,
+        multipvCap: 1,
+      };
+    }
+    if (opts.observeDeepOverride || strength === 'deep') {
+      return {
+        mode: 'infinite',
+        thinkdepth: 24,
+        moveTimeMs: SCRUB_MOVETIME_MS,
+        multipvCap: 3,
+      };
+    }
+    if (strength === 'fast') {
+      return {
+        mode: 'budget',
+        thinkdepth: SYNC_STUDY_FAST_DEPTH,
+        moveTimeMs: SYNC_STUDY_FAST_MOVETIME_MS,
+        multipvCap: 1,
+      };
+    }
+    return {
+      mode: 'budget',
+      thinkdepth: SYNC_STUDY_STANDARD_DEPTH,
+      moveTimeMs: SYNC_STUDY_STANDARD_MOVETIME_MS,
+      multipvCap: 2,
+    };
+  }
+
   if (opts.scrubGlance) {
     return {
       mode: 'movetime',

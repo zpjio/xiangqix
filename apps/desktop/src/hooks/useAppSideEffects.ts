@@ -11,6 +11,7 @@ import type {
   Camp,
   ChessClockPresetId,
   DepthCeiling,
+  SyncStudyStrength,
   FontScale,
   FontScheme,
   GameMetadata,
@@ -34,6 +35,7 @@ export interface UseAppSideEffectsArgs {
   showBoardCoordinates: boolean;
   multiPvCount: number;
   depthCeiling: DepthCeiling;
+  syncStudyStrength: SyncStudyStrength;
   engineThreads: string;
   engineHashMb: string;
   enginePath: string;
@@ -75,7 +77,7 @@ export interface UseAppSideEffectsArgs {
 export function useAppSideEffects(args: UseAppSideEffectsArgs) {
   const {
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
-    multiPvCount, depthCeiling, engineThreads, engineHashMb,
+    multiPvCount, depthCeiling, syncStudyStrength, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
@@ -105,7 +107,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       multipv: multiPvCount,
       depthCeiling,
       engineDepthPreset: depthCeiling ?? 24,
-      engineSearchMode: depthCeiling == null ? 'infinite' : 'depth',
+      syncStudyStrength,
       threads: engineThreads,
       hashMb: engineHashMb,
       enginePath,
@@ -128,7 +130,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     });
   }, [
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
-    multiPvCount, depthCeiling, engineThreads, engineHashMb,
+    multiPvCount, depthCeiling, syncStudyStrength, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,

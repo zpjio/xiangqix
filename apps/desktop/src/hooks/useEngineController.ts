@@ -13,7 +13,7 @@ import {
   stopSecondaryEngine,
   useBuiltinEngine,
 } from '../engineBridge';
-import { boardFenWithHistory, moveToUci } from '../fenAdapter';
+import { boardFen, boardFenWithHistory, moveToUci } from '../fenAdapter';
 import { lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
@@ -26,7 +26,15 @@ import {
   stopSecondaryLiveAnalysis,
 } from '../hostEngine';
 import type { EngineProfilePref, EngineProtocolPref, DesktopPrefs } from '../prefs';
-import { resolveStudyLiveSearch, SCRUB_SETTLE_MS } from '../studyAnalysis';
+import {
+  OBSERVE_BACKPRESSURE_HIGH_MS,
+  OBSERVE_BACKPRESSURE_LOW_MS,
+  OBSERVE_BACKPRESSURE_RECOVER_MS,
+  OBSERVE_BACKPRESSURE_TRIGGER_MS,
+  resolveStudyLiveSearch,
+  SCRUB_SETTLE_MS,
+  SYNC_STUDY_DEBOUNCE_MS,
+} from '../studyAnalysis';
 import {
   patchEngineElapsed,
   publishEngineTelemetry,
@@ -41,6 +49,7 @@ import type {
   MultiPVArrow,
   MultiPVLine,
   Piece,
+  SyncStudyStrength,
   WorkspaceMode,
 } from '../types/xiangqi';
 import { fenClocksFromLinearMoves } from '../utils/xiangqiRules';
@@ -58,6 +67,10 @@ export interface UseEngineControllerParams {
   currentPly: number;
   sessionStartTurn: Camp;
   linkActive?: boolean;
+  /** True while Link Observe / Assist mode is actively syncing the board. */
+  linkObserveActive?: boolean;
+  /** Live vision recognition p95 latency (ms) used for cross-platform backpressure. */
+  linkLatencyP95Ms?: number | null;
   /** Whole-game review owns the primary engine while running. */
   reviewBusy?: boolean;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
@@ -78,6 +91,8 @@ export function useEngineController({
   currentPly,
   sessionStartTurn,
   linkActive = false,
+  linkObserveActive = false,
+  linkLatencyP95Ms = null,
   reviewBusy = false,
   setMainMoves,
   setVariationMoves,
@@ -133,6 +148,14 @@ export function useEngineController({
     Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3,
   );
   const [depthCeiling, setDepthCeiling] = useState<DepthCeiling>(initialPrefs.depthCeiling);
+  const [syncStudyStrength, setSyncStudyStrength] = useState<SyncStudyStrength>(
+    initialPrefs.syncStudyStrength,
+  );
+  const [observeDeepOverride, setObserveDeepOverride] = useState<boolean>(false);
+  const [backpressureActive, setBackpressureActive] = useState<boolean>(false);
+  const [isSettled, setIsSettled] = useState<boolean>(false);
+  const [secondarySettled, setSecondarySettled] = useState<boolean>(false);
+  const [effectiveThreads, setEffectiveThreads] = useState<number | null>(null);
   const [scrubGlance, setScrubGlance] = useState(false);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
 
@@ -676,9 +699,12 @@ export function useEngineController({
     !reviewBusy;
   const effectiveDualSplit = dualStreamActive && splitDualResources;
 
-  // Resource budget allocation & dual-engine automatic half split (only while both slots actively stream)
+  // Resource budget allocation, Observe headroom, and idle worker release when Study is idle or AutoPlay runs
+  const shouldReleaseIdleWorkers =
+    (linkActive || !isAnalyzing || workspace !== 'study') && !reviewBusy;
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    let alive = true;
     const parsedT = Number.parseInt(engineThreads.trim(), 10);
     const parsedH = Number.parseInt(engineHashMb.trim(), 10);
     void setEngineResourceBudget({
@@ -686,8 +712,24 @@ export function useEngineController({
       hashMb: Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
       splitOnDual: splitDualResources,
       dualActive: dualStreamActive,
+      linkObserveActive,
+      releaseIdleWorkers: shouldReleaseIdleWorkers,
+    }).then((res) => {
+      if (alive && res) {
+        setEffectiveThreads(res.threadsPerSlot ?? null);
+      }
     });
-  }, [engineThreads, engineHashMb, splitDualResources, dualStreamActive]);
+    return () => {
+      alive = false;
+    };
+  }, [
+    engineThreads,
+    engineHashMb,
+    splitDualResources,
+    dualStreamActive,
+    linkObserveActive,
+    shouldReleaseIdleWorkers,
+  ]);
 
   // Configure & warm-start secondary engine when path or protocol preference changes
   useEffect(() => {
@@ -742,14 +784,128 @@ export function useEngineController({
     setStatusMessage,
   ]);
 
-  const liveSearch = useMemo(
-    () => resolveStudyLiveSearch({ depthCeiling, scrubGlance }),
-    [depthCeiling, scrubGlance],
+  const currentFenClock = useMemo(
+    () => fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
+    [mainMoves, currentPly, sessionStartTurn],
   );
+  const currentAnalysisFen = useMemo(
+    () => boardFen(deferredPieces, deferredTurn, currentFenClock),
+    [deferredPieces, deferredTurn, currentFenClock],
+  );
+  const currentAnalysisPiecesRef = useRef({
+    pieces: deferredPieces,
+    turn: deferredTurn,
+    fenClock: currentFenClock,
+  });
+  currentAnalysisPiecesRef.current = {
+    pieces: deferredPieces,
+    turn: deferredTurn,
+    fenClock: currentFenClock,
+  };
+
+  // Bounded LRU cache of settled budgeted/depth analysis results keyed by FEN + search params
+  const settledCacheRef = useRef<
+    Map<string, { fen: string; lines: MultiPVLine[]; arrows: MultiPVArrow[] }>
+  >(new Map());
+
+  // Cross-platform vision latency p95 backpressure hysteresis during Link Observe
+  const highLatencySinceRef = useRef<number | null>(null);
+  const lowLatencySinceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!linkObserveActive) {
+      highLatencySinceRef.current = null;
+      lowLatencySinceRef.current = null;
+      setBackpressureActive(false);
+      setObserveDeepOverride(false);
+      return;
+    }
+    if (linkLatencyP95Ms == null) return;
+    const now = Date.now();
+    if (!backpressureActive) {
+      lowLatencySinceRef.current = null;
+      if (linkLatencyP95Ms > OBSERVE_BACKPRESSURE_HIGH_MS) {
+        if (highLatencySinceRef.current === null) {
+          highLatencySinceRef.current = now;
+        }
+        const remaining = OBSERVE_BACKPRESSURE_TRIGGER_MS - (now - highLatencySinceRef.current);
+        if (remaining <= 0) {
+          highLatencySinceRef.current = null;
+          setBackpressureActive(true);
+          setObserveDeepOverride(false);
+          setStatusMessage('识别延迟偏高，已临时降低观棋拆棋强度以保证同步流畅');
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          highLatencySinceRef.current = null;
+          setBackpressureActive(true);
+          setObserveDeepOverride(false);
+          setStatusMessage('识别延迟偏高，已临时降低观棋拆棋强度以保证同步流畅');
+        }, remaining);
+        return () => window.clearTimeout(timer);
+      } else {
+        highLatencySinceRef.current = null;
+      }
+    } else {
+      highLatencySinceRef.current = null;
+      if (linkLatencyP95Ms < OBSERVE_BACKPRESSURE_LOW_MS) {
+        if (lowLatencySinceRef.current === null) {
+          lowLatencySinceRef.current = now;
+        }
+        const remaining = OBSERVE_BACKPRESSURE_RECOVER_MS - (now - lowLatencySinceRef.current);
+        if (remaining <= 0) {
+          lowLatencySinceRef.current = null;
+          setBackpressureActive(false);
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          lowLatencySinceRef.current = null;
+          setBackpressureActive(false);
+        }, remaining);
+        return () => window.clearTimeout(timer);
+      } else {
+        lowLatencySinceRef.current = null;
+      }
+    }
+  }, [linkObserveActive, linkLatencyP95Ms, backpressureActive, setStatusMessage]);
+
+  // One-shot deep analysis override in Observe auto-resets when the board advances
+  useEffect(() => {
+    if (linkObserveActive) {
+      setObserveDeepOverride(false);
+    }
+  }, [currentAnalysisFen, linkObserveActive]);
+
+  const liveSearch = useMemo(
+    () =>
+      resolveStudyLiveSearch({
+        depthCeiling,
+        scrubGlance: linkObserveActive ? false : scrubGlance,
+        linkObserveActive,
+        syncStudyStrength,
+        observeDeepOverride,
+        backpressureActive,
+      }),
+    [
+      depthCeiling,
+      scrubGlance,
+      linkObserveActive,
+      syncStudyStrength,
+      observeDeepOverride,
+      backpressureActive,
+    ],
+  );
+  const effectiveMultiPv = useMemo<1 | 2 | 3>(() => {
+    const cap = liveSearch?.multipvCap;
+    if (cap != null) {
+      return Math.min(multiPvCount, cap) as 1 | 2 | 3;
+    }
+    return multiPvCount;
+  }, [multiPvCount, liveSearch?.multipvCap]);
   const scrubPlyRef = useRef(currentPly);
 
   useEffect(() => {
-    if (workspace !== 'study' || !isAnalyzing) {
+    // Skip scrub-glance 1s upgrade during Link Observe to avoid double-searching every move
+    if (workspace !== 'study' || !isAnalyzing || linkObserveActive) {
       scrubPlyRef.current = currentPly;
       setScrubGlance(false);
       return;
@@ -759,9 +915,9 @@ export function useEngineController({
     setScrubGlance(true);
     const timer = window.setTimeout(() => setScrubGlance(false), SCRUB_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [currentPly, workspace, isAnalyzing]);
+  }, [currentPly, workspace, isAnalyzing, linkObserveActive]);
 
-  // Primary engine live MultiPV stream
+  // Primary engine live MultiPV stream (keyed by stable FEN string so background mainMoves updates do not restart)
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
@@ -770,10 +926,12 @@ export function useEngineController({
       !isAnalyzing ||
       workspace !== 'study' ||
       linkActive ||
-      reviewBusy
+      reviewBusy ||
+      !liveSearch
     ) {
       setMultiPvData({ lines: [], arrows: [] });
       setAnalysisFen('');
+      setIsSettled(false);
       resetEngineTelemetry('primary');
       // Only stop a stream this effect started. A blanket stop on every play-mode
       // position change aborts the in-flight 大师 search and returns a depth-1 move.
@@ -783,22 +941,45 @@ export function useEngineController({
       }
       return;
     }
+
+    const cacheable = liveSearch.mode === 'budget' || liveSearch.mode === 'depth';
+    const cacheKey = `${currentAnalysisFen}|${effectiveMultiPv}|${liveSearch.mode}|${liveSearch.thinkdepth}|${liveSearch.moveTimeMs}|${primaryConfigNonce}`;
+    if (cacheable) {
+      const cached = settledCacheRef.current.get(cacheKey);
+      if (cached) {
+        setAnalysisFen(cached.fen);
+        setMultiPvData({ lines: cached.lines, arrows: cached.arrows });
+        setIsSettled(true);
+        if (studyStreamActiveRef.current) {
+          studyStreamActiveRef.current = false;
+          void stopLiveAnalysis();
+        }
+        return;
+      }
+    }
+
     analysisStartedAtRef.current = Date.now();
     studyStreamActiveRef.current = true;
+    setIsSettled(false);
     resetEngineTelemetry('primary');
+    const debounceMs = linkObserveActive ? SYNC_STUDY_DEBOUNCE_MS : 25;
+    let latestData: { fen: string; lines: MultiPVLine[]; arrows: MultiPVArrow[] } | null = null;
+
     const timer = window.setTimeout(() => {
+      const snap = currentAnalysisPiecesRef.current;
       void (async () => {
         try {
           const stopFn = await startLiveAnalysis({
-            pieces: deferredPieces,
-            turn: deferredTurn,
-            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
-            multipv: multiPvCount,
+            pieces: snap.pieces,
+            turn: snap.turn,
+            fenClock: snap.fenClock,
+            multipv: effectiveMultiPv,
             mode: liveSearch.mode,
             thinkdepth: liveSearch.thinkdepth,
             moveTimeMs: liveSearch.moveTimeMs,
             onUpdate: (data) => {
               if (cancelled) return;
+              latestData = data;
               if (data.lines.length > 0) {
                 publishEngineTelemetry('primary', {
                   depth: Math.max(...data.lines.map((l) => l.depth)),
@@ -830,8 +1011,25 @@ export function useEngineController({
                 setMultiPvData({ lines: data.lines, arrows: data.arrows });
               }
             },
+            onDone: () => {
+              if (cancelled) return;
+              studyStreamActiveRef.current = false;
+              setIsSettled(true);
+              patchEngineElapsed('primary', Date.now() - analysisStartedAtRef.current);
+              if (cacheable && latestData && latestData.lines.length > 0) {
+                const map = settledCacheRef.current;
+                map.delete(cacheKey);
+                map.set(cacheKey, latestData);
+                if (map.size > 32) {
+                  const oldest = map.keys().next().value;
+                  if (oldest !== undefined) map.delete(oldest);
+                }
+              }
+            },
             onError: (msg) => {
               if (cancelled) return;
+              studyStreamActiveRef.current = false;
+              setIsSettled(false);
               setIsAnalyzing(false);
               setMultiPvData({ lines: [], arrows: [] });
               setAnalysisFen('');
@@ -850,6 +1048,8 @@ export function useEngineController({
           void refreshEngineLabel();
         } catch (e) {
           if (!cancelled) {
+            studyStreamActiveRef.current = false;
+            setIsSettled(false);
             setIsAnalyzing(false);
             setMultiPvData({ lines: [], arrows: [] });
             setAnalysisFen('');
@@ -860,7 +1060,7 @@ export function useEngineController({
           }
         }
       })();
-    }, 25);
+    }, debounceMs);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -871,13 +1071,10 @@ export function useEngineController({
     isAnalyzing,
     workspace,
     linkActive,
+    linkObserveActive,
     reviewBusy,
-    deferredPieces,
-    deferredTurn,
-    mainMoves,
-    currentPly,
-    sessionStartTurn,
-    multiPvCount,
+    currentAnalysisFen,
+    effectiveMultiPv,
     liveSearch,
     engineThreads,
     engineHashMb,
@@ -888,23 +1085,39 @@ export function useEngineController({
   ]);
 
   useEffect(() => {
+    const primaryRunning = !isSettled;
+    const secondaryRunning = compareMode && secondaryStarted && !secondarySettled;
     if (
       !isAnalyzing ||
+      (!primaryRunning && !secondaryRunning) ||
       engineStatus !== 'ready' ||
       workspace !== 'study' ||
       linkActive ||
       reviewBusy
-    )
+    ) {
       return;
+    }
     const timer = window.setInterval(() => {
       const now = Date.now();
-      patchEngineElapsed('primary', now - analysisStartedAtRef.current);
-      if (compareMode && secondaryStarted) {
+      if (primaryRunning) {
+        patchEngineElapsed('primary', now - analysisStartedAtRef.current);
+      }
+      if (secondaryRunning) {
         patchEngineElapsed('secondary', now - secondaryStartedAtRef.current);
       }
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isAnalyzing, engineStatus, workspace, linkActive, reviewBusy, compareMode, secondaryStarted]);
+  }, [
+    isAnalyzing,
+    isSettled,
+    secondarySettled,
+    engineStatus,
+    workspace,
+    linkActive,
+    reviewBusy,
+    compareMode,
+    secondaryStarted,
+  ]);
 
   // Secondary compare stream
   useEffect(() => {
@@ -914,10 +1127,12 @@ export function useEngineController({
       workspace !== 'study' ||
       !secondaryStarted ||
       linkActive ||
-      reviewBusy
+      reviewBusy ||
+      !liveSearch
     ) {
       setSecondaryLines([]);
       setSecondaryAnalysisFen('');
+      setSecondarySettled(false);
       resetEngineTelemetry('secondary');
       if (!reviewBusy) {
         void stopSecondaryLiveAnalysis();
@@ -927,15 +1142,18 @@ export function useEngineController({
     let stop: (() => void) | undefined;
     let cancelled = false;
     secondaryStartedAtRef.current = Date.now();
+    setSecondarySettled(false);
     resetEngineTelemetry('secondary');
+    const debounceMs = linkObserveActive ? SYNC_STUDY_DEBOUNCE_MS : 25;
     const timer = window.setTimeout(() => {
+      const snap = currentAnalysisPiecesRef.current;
       void (async () => {
         try {
           const stopFn = await startSecondaryLiveAnalysis({
-            pieces: deferredPieces,
-            turn: deferredTurn,
-            fenClock: fenClocksFromLinearMoves(mainMoves, currentPly, sessionStartTurn),
-            multipv: multiPvCount,
+            pieces: snap.pieces,
+            turn: snap.turn,
+            fenClock: snap.fenClock,
+            multipv: effectiveMultiPv,
             mode: liveSearch.mode,
             thinkdepth: liveSearch.thinkdepth,
             moveTimeMs: liveSearch.moveTimeMs,
@@ -973,8 +1191,14 @@ export function useEngineController({
                 setSecondaryLines(data.lines);
               }
             },
+            onDone: () => {
+              if (cancelled) return;
+              setSecondarySettled(true);
+              patchEngineElapsed('secondary', Date.now() - secondaryStartedAtRef.current);
+            },
             onError: (msg) => {
               if (cancelled) return;
+              setSecondarySettled(false);
               setSecondaryLines([]);
               setSecondaryAnalysisFen('');
               resetEngineTelemetry('secondary');
@@ -1005,7 +1229,7 @@ export function useEngineController({
           }
         }
       })();
-    }, 25);
+    }, debounceMs);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -1017,13 +1241,10 @@ export function useEngineController({
     workspace,
     secondaryStarted,
     linkActive,
+    linkObserveActive,
     reviewBusy,
-    deferredPieces,
-    deferredTurn,
-    mainMoves,
-    currentPly,
-    sessionStartTurn,
-    multiPvCount,
+    currentAnalysisFen,
+    effectiveMultiPv,
     liveSearch,
     engineThreads,
     engineHashMb,
@@ -1185,6 +1406,14 @@ export function useEngineController({
     setMultiPvCount,
     depthCeiling,
     setDepthCeiling,
+    syncStudyStrength,
+    setSyncStudyStrength,
+    observeDeepOverride,
+    setObserveDeepOverride,
+    backpressureActive,
+    isSettled,
+    secondarySettled,
+    effectiveThreads,
     scrubGlance,
     threatRadarEnabled,
     setThreatRadarEnabled,

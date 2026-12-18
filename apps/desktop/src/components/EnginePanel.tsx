@@ -44,6 +44,13 @@ interface EnginePanelProps {
   isAnalyzing: boolean;
   depthCeiling: DepthCeiling;
   scrubGlance: boolean;
+  isSettled?: boolean;
+  secondarySettled?: boolean;
+  linkObserveActive?: boolean;
+  syncStudyStrength?: 'off' | 'fast' | 'standard' | 'deep';
+  observeDeepOverride?: boolean;
+  backpressureActive?: boolean;
+  onToggleObserveDeep?: () => void;
   streamTelemetry: EngineStreamTelemetry;
   currentTurn?: Camp;
   lines: MultiPVLine[];
@@ -93,6 +100,13 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   isAnalyzing,
   depthCeiling,
   scrubGlance,
+  isSettled = false,
+  secondarySettled = false,
+  linkObserveActive = false,
+  syncStudyStrength = 'standard',
+  observeDeepOverride = false,
+  backpressureActive = false,
+  onToggleObserveDeep,
   streamTelemetry,
   currentTurn = 'red',
   lines,
@@ -181,12 +195,23 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     Math.max(secondaryTelemetry.depth, secondaryTop?.depth ?? 0) >= depthCap;
   const depthReached = primaryDepthReached && secondaryDepthReached;
   const timeReached = scrubGlance && activeTelemetry.elapsedMs >= SCRUB_MOVETIME_MS;
-  const budgetTitle = scrubGlance
-    ? '连续翻谱时先给出短时结果，停住约 1 秒后继续深算'
-    : depthCeiling != null
-      ? `算到 ${depthCeiling} 层后停止，便于按同一深度对比局面`
-      : '持续深算，直到停止分析或局面变化';
-  const isSearchingNow = isAnalyzing && !depthReached && !timeReached;
+  const isPermanentDeepObserve = linkObserveActive && syncStudyStrength === 'deep';
+  const isDeepObserveNow = linkObserveActive && (observeDeepOverride || isPermanentDeepObserve) && !backpressureActive;
+  const budgetTitle = linkObserveActive
+    ? backpressureActive
+      ? '识别延迟偏高，已临时降档预算拆棋以保持同步流畅'
+      : observeDeepOverride
+        ? '当前局面正在深度无限拆棋，落子后自动恢复预算模式'
+        : isPermanentDeepObserve
+          ? '观棋深度拆棋：当前已设为无限深算，持续加深直到局面变化'
+          : '观棋预算拆棋：按时间与深度上限先到先停，降低发热与卡顿'
+    : scrubGlance
+      ? '连续翻谱时先给出短时结果，停住约 1 秒后继续深算'
+      : depthCeiling != null
+        ? `算到 ${depthCeiling} 层后停止，便于按同一深度对比局面`
+        : '持续深算，直到停止分析或局面变化';
+  const allSettled = isSettled && (!compareMode || !secondaryStarted || secondarySettled);
+  const isSearchingNow = isAnalyzing && !allSettled && !depthReached && !timeReached;
 
   const isConsensus =
     compareMode &&
@@ -439,7 +464,15 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     aria-hidden="true"
                   />
                   <span>{isSearchingNow ? '推演中' : '已完成'}</span>
-                  {scrubGlance ? (
+                  {linkObserveActive ? (
+                    backpressureActive ? (
+                      <span className="text-[var(--xq-accent-gold)]">降速</span>
+                    ) : isDeepObserveNow ? (
+                      <span className="text-[var(--xq-accent-gold)]">深拆</span>
+                    ) : (
+                      <span className="xq-text-muted">预算</span>
+                    )
+                  ) : scrubGlance ? (
                     <span className="xq-text-muted">速览</span>
                   ) : depthCeiling != null ? (
                     <span className="xq-text-muted">封顶{depthCeiling}</span>
@@ -473,6 +506,23 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {linkObserveActive && isAnalyzing && !isPermanentDeepObserve && onToggleObserveDeep && (
+                <button
+                  type="button"
+                  onClick={onToggleObserveDeep}
+                  disabled={backpressureActive && !observeDeepOverride}
+                  title={
+                    observeDeepOverride
+                      ? '停止当前局面的无限深拆，恢复观棋预算模式'
+                      : '对当前局面开启无限深度拆棋（落子后自动恢复预算模式）'
+                  }
+                  className={`px-2 py-1 rounded-md text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    observeDeepOverride ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                  }`}
+                >
+                  {observeDeepOverride ? '停止深拆' : '深度拆棋'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onToggleCompare}

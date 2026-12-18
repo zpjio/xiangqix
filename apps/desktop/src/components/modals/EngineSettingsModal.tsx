@@ -60,6 +60,7 @@ export interface EngineSettingsModalProps {
   builtinTbReady?: boolean;
   installProgressMessage?: string;
   threads?: string;
+  effectiveThreads?: number;
   hashMb?: string;
   primaryError?: string | null;
   secondaryEnginePath?: string;
@@ -145,6 +146,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   builtinTbReady: _builtinTbReady = false,
   installProgressMessage,
   threads = '',
+  effectiveThreads,
   hashMb = '',
   primaryError = null,
   secondaryEnginePath = '',
@@ -1283,7 +1285,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             <div className="grid grid-cols-4 gap-1">
               {(
                 [
-                  { value: '', label: '自动' },
+                  { value: '', label: effectiveThreads ? `自动 (${effectiveThreads})` : '自动' },
                   { value: '4', label: '4' },
                   { value: '8', label: '8' },
                   { value: '16', label: '16' },

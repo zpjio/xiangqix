@@ -18,6 +18,7 @@ import {
   modelSetActive,
   modelUninstall,
 } from '../../linkBridge';
+import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
   BookSummaryDto,
   LinkConfig,
@@ -154,6 +155,8 @@ export interface LinkSettingsProps {
   onRefreshModels: (remote: boolean) => Promise<void>;
   onRefreshBooks: () => Promise<void>;
   onRefreshProfiles: () => Promise<void>;
+  syncStudyStrength?: SyncStudyStrength;
+  onChangeSyncStudyStrength?: (strength: SyncStudyStrength) => void;
   onStatus: (msg: string) => void;
 }
 
@@ -167,6 +170,8 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
   onRefreshModels,
   onRefreshBooks,
   onRefreshProfiles,
+  syncStudyStrength = 'standard',
+  onChangeSyncStudyStrength,
   onStatus,
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -328,6 +333,32 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
           <span>同步拆棋分析</span>
         </label>
       </div>
+
+      {effectiveStudyAnalysis && onChangeSyncStudyStrength && (
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium xq-text-primary shrink-0">同步分析强度</span>
+          <div className="grid grid-cols-3 gap-1.5 w-48">
+            {(
+              [
+                { id: 'fast', label: '快速' },
+                { id: 'standard', label: '标准' },
+                { id: 'deep', label: '深度' },
+              ] as Array<{ id: SyncStudyStrength; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeSyncStudyStrength(opt.id)}
+                className={`px-2 py-1 rounded-md border text-xs text-center cursor-pointer ${
+                  syncStudyStrength === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="border-t xq-border pt-2.5">
         <button

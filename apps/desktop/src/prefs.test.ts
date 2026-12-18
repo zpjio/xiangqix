@@ -72,6 +72,16 @@ describe('loadPrefs legacy engine migration', () => {
     localStorage.setItem(KEY, JSON.stringify({ playUseOpeningBook: false }));
     expect(loadPrefs().playUseOpeningBook).toBe(false);
   });
+
+  it('defaults syncStudyStrength to standard and validates persisted values', () => {
+    expect(loadPrefs().syncStudyStrength).toBe('standard');
+
+    localStorage.setItem(KEY, JSON.stringify({ syncStudyStrength: 'fast' }));
+    expect(loadPrefs().syncStudyStrength).toBe('fast');
+
+    localStorage.setItem(KEY, JSON.stringify({ syncStudyStrength: 'invalid_tier' }));
+    expect(loadPrefs().syncStudyStrength).toBe('standard');
+  });
 });
 
 describe('playVsEngine opening book contract', () => {

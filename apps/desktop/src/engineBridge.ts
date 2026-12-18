@@ -291,6 +291,8 @@ export async function setEngineResourceBudget(opts: {
   hashMb?: number | null;
   splitOnDual: boolean;
   dualActive: boolean;
+  linkObserveActive?: boolean;
+  releaseIdleWorkers?: boolean;
 }): Promise<ResourceBudgetResultDto | null> {
   if (!inTauri()) return null;
   try {
@@ -300,6 +302,8 @@ export async function setEngineResourceBudget(opts: {
         hashMb: opts.hashMb ?? null,
         splitOnDual: opts.splitOnDual,
         dualActive: opts.dualActive,
+        linkObserveActive: opts.linkObserveActive ?? false,
+        releaseIdleWorkers: opts.releaseIdleWorkers ?? false,
       },
     });
   } catch {

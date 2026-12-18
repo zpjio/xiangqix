@@ -168,6 +168,8 @@ export default function App() {
   // 3. 分域控制器 hooks
   const engineScheduler = useEngineScheduler();
   const [linkActiveForEngine, setLinkActiveForEngine] = useState(false);
+  const [linkObserveForEngine, setLinkObserveForEngine] = useState(false);
+  const [linkLatencyP95ForEngine, setLinkLatencyP95ForEngine] = useState<number | null>(null);
   const [reviewBusyForEngine, setReviewBusyForEngine] = useState(false);
   const eng = useEngineController({
     initialPrefs,
@@ -181,6 +183,8 @@ export default function App() {
     currentPly: sess.currentPly,
     sessionStartTurn: sess.sessionStartTurn,
     linkActive: linkActiveForEngine,
+    linkObserveActive: linkObserveForEngine,
+    linkLatencyP95Ms: linkLatencyP95ForEngine,
     reviewBusy: reviewBusyForEngine,
     setMainMoves: sess.setMainMoves,
     setVariationMoves: sess.setVariationMoves,
@@ -536,13 +540,20 @@ export default function App() {
 
   // Observe uses study MultiPV; only AutoPlay occupies the Link UCI slot.
   useEffect(() => {
-    setLinkActiveForEngine(link.uiState.active && link.uiState.mode === 'auto_play');
-  }, [link.uiState.active, link.uiState.mode]);
+    const isAutoPlay = link.uiState.active && link.uiState.mode === 'auto_play';
+    const isObserve = link.uiState.active && link.uiState.mode !== 'auto_play';
+    setLinkActiveForEngine(isAutoPlay);
+    setLinkObserveForEngine(isObserve);
+    setLinkLatencyP95ForEngine(
+      isObserve ? (link.uiState.diagnostics?.latencyP95Ms ?? null) : null,
+    );
+  }, [link.uiState.active, link.uiState.mode, link.uiState.diagnostics?.latencyP95Ms]);
 
   useEffect(() => {
     if (
       link.uiState.active &&
       resolveEffectiveStudyAnalysis(link.config, link.uiState.mode) &&
+      eng.syncStudyStrength !== 'off' &&
       workspace === 'study' &&
       eng.engineStatus === 'ready'
     ) {
@@ -553,6 +564,7 @@ export default function App() {
     link.uiState.mode,
     link.config.syncBoard,
     link.config.syncStudyAnalysis,
+    eng.syncStudyStrength,
     workspace,
     eng.engineStatus,
     eng.setIsAnalyzing,
@@ -569,6 +581,7 @@ export default function App() {
     showBoardCoordinates,
     multiPvCount: eng.multiPvCount,
     depthCeiling: eng.depthCeiling,
+    syncStudyStrength: eng.syncStudyStrength,
     engineThreads: eng.engineThreads,
     engineHashMb: eng.engineHashMb,
     enginePath: eng.enginePath,
