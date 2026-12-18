@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::evidence::PositionEvidence;
+use crate::evidence::{MaterialSummary, PositionEvidence};
 use crate::prompt::ChatMessage;
 
 /// Compliance & fairness boundary for live streaming.
@@ -145,17 +145,200 @@ pub fn infer_broadcast_emotion(
 
 const LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH: &str = r#"你是「象棋X」直播间的专业中国象棋 AI 解说员，正在通过数字人进行实时语音口播。
 你必须严格遵守以下直播口播铁律：
-1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号、编号列表或括号注释），严禁念出任何英文格子坐标或 UCI 记谱（如 b7、g3、f4、h2e2），棋子位置一律用中文路数表述（如「三路红兵」「6路黑马」），也不要念出原始分值数字（如 +120cp）。
-2. 短句快节奏：总字数严格控制在 35–85 字之间，分成 2–3 句自然短句，每句 12–25 字，方便数字人流畅断句与口型同步。
-3. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子。
-4. 语气贴合实时氛围：像优秀象棋主播一样自然衔接，不要重复最近刚说过的套话。"#;
+1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号、编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出任何英文格子坐标（如 b7、g3、f4、h2e2），棋子位置一律用中文路数表述（如「三路红兵」「6路黑马」）。
+2. 严禁念出引擎数字评分与子力分值：绝对不要说出「+100分」「评分高达+9.93」「+1.20」「cp」等机械数值，一律改用自然象棋口语（如「多一兵」「多一大子」「略占先手」「明显占优」「胜势已定」）。
+3. 短句快节奏：总字数严格控制在 35–85 字之间，分成 2–3 句自然短句，每句 12–25 字，方便数字人流畅断句与口型同步。
+4. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子，不要重复最近刚说过的套话。"#;
 
 const LIVE_BROADCAST_SYSTEM_SELF_PLAY_SAFE_ZH: &str = r#"你是「象棋X」直播间的中国象棋氛围解说员，正在为主播本人的实战对局进行数字人实时伴随口播。
 你必须严格遵守以下合规与口播铁律：
 1. 绝对禁止泄密与支招：严禁推荐下一步具体着法、严禁提示对手漏着或隐藏杀招，只点评已经走出的着法、盘面子力格局与整体攻防氛围。
-2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 #、*、-、•、反引号或编号列表），严禁念出任何英文格子坐标（如 b7、g3、h2e2）或数字评分，棋子位置一律用中文路数表述。
+2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号或编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出英文格子坐标（如 b7、g3、h2e2）或任何数字评分/子力分值（如 +100分、+9.93），一律用自然中文象棋口语表述。
 3. 短句快节奏：总字数严格控制在 30–75 字之间，分成 2 句左右自然短句，便于数字人即时口播。
 4. 严格忠于已验证盘面：只能描述下方给出的已走着法、子力与即时局面，严禁脑补未发生的招法。"#;
+
+/// Convert engine evaluation into natural spoken Chinese Xiangqi commentary (zero raw decimal/cp numbers).
+pub fn format_oral_eval_zh(red_cp: Option<i32>, mate: Option<i32>) -> String {
+    if let Some(m) = mate {
+        if m > 0 {
+            return if m <= 3 {
+                "红方即将绝杀".to_string()
+            } else {
+                "红方暗藏绝杀之势".to_string()
+            };
+        } else if m < 0 {
+            return if m.unsigned_abs() <= 3 {
+                "黑方即将绝杀".to_string()
+            } else {
+                "黑方暗藏绝杀之势".to_string()
+            };
+        }
+    }
+    if let Some(cp) = red_cp {
+        let abs = cp.abs();
+        if abs <= 35 {
+            return "双方势均力敌".to_string();
+        }
+        let side = if cp > 0 { "红方" } else { "黑方" };
+        return match abs {
+            36..=120 => format!("{side}略占先手"),
+            121..=280 => format!("{side}明显占优"),
+            281..=550 => format!("{side}优势很大"),
+            _ => format!("{side}胜势已定"),
+        };
+    }
+    "局势胶着".to_string()
+}
+
+/// Convert material counts into a concise, human-sounding Chinese Xiangqi summary (no `+100分` or full inventory dumps).
+pub fn format_oral_material_zh(material: &MaterialSummary) -> String {
+    let dr = material.red.rooks as i32 - material.black.rooks as i32;
+    let d_minor = (material.red.knights as i32 + material.red.cannons as i32)
+        - (material.black.knights as i32 + material.black.cannons as i32);
+    let dp = material.red.pawns as i32 - material.black.pawns as i32;
+
+    if dr == 0 && d_minor == 0 {
+        return match dp {
+            0 => "双方子力大体相当".to_string(),
+            1 => "双方大子相当，红方多一兵".to_string(),
+            -1 => "双方大子相当，黑方多一卒".to_string(),
+            n if n > 1 => format!("双方大子相当，红方多{}兵", n),
+            n => format!("双方大子相当，黑方多{}卒", -n),
+        };
+    }
+    if dr > 0 && d_minor >= 0 {
+        return "红方多车占优".to_string();
+    }
+    if dr < 0 && d_minor <= 0 {
+        return "黑方多车占优".to_string();
+    }
+    if dr == 0 && d_minor > 0 {
+        return if d_minor == 1 {
+            "红方多一大子".to_string()
+        } else {
+            "红方大子占优".to_string()
+        };
+    }
+    if dr == 0 && d_minor < 0 {
+        return if d_minor == -1 {
+            "黑方多一大子".to_string()
+        } else {
+            "黑方大子占优".to_string()
+        };
+    }
+    if material.red_diff_cp >= 150 {
+        "红方子力占优".to_string()
+    } else if material.red_diff_cp <= -150 {
+        "黑方子力占优".to_string()
+    } else {
+        "双方子力各有千秋".to_string()
+    }
+}
+
+fn is_score_parenthetical(inner: &str) -> bool {
+    let s = inner.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let has_digit = s.chars().any(|c| c.is_ascii_digit());
+    if !has_digit {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    lower.contains("cp")
+        || s.contains('+')
+        || s.contains('-')
+        || s.contains("净得")
+        || s.contains("子力差")
+        || s.contains("评分")
+        || s.contains("分值")
+        || s.ends_with('分')
+}
+
+/// Remove engine score/centipawn annotations such as `（+100分）`, `(+9.93)`, `（净得约 50 分）`,
+/// `评分高达+9.93`, and standalone `+120cp` / `+9.93` tokens so TTS never reads raw numbers aloud.
+fn strip_score_annotations(raw: &str) -> String {
+    // Pass 1: drop parenthetical score annotations like `（+100分）` or `(+9.93)`
+    let chars: Vec<char> = raw.chars().collect();
+    let mut pass1 = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let open = chars[i];
+        if open == '（' || open == '(' {
+            let close = if open == '（' { '）' } else { ')' };
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
+                let end = i + 1 + rel_end;
+                let inner: String = chars[i + 1..end].iter().collect();
+                if is_score_parenthetical(&inner) {
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        pass1.push(open);
+        i += 1;
+    }
+
+    // Pass 2: strip inline signed score phrases like `评分高达+9.93` or standalone `+100分` / `+9.93` / `+120cp`
+    let pchars: Vec<char> = pass1.chars().collect();
+    let mut pass2 = String::with_capacity(pass1.len());
+    let mut j = 0;
+    while j < pchars.len() {
+        let ch = pchars[j];
+        if (ch == '+' || ch == '-' || ch == '＋' || ch == '－')
+            && j + 1 < pchars.len()
+            && pchars[j + 1].is_ascii_digit()
+        {
+            let mut k = j + 1;
+            let mut has_dot = false;
+            while k < pchars.len() && (pchars[k].is_ascii_digit() || pchars[k] == '.') {
+                if pchars[k] == '.' {
+                    has_dot = true;
+                }
+                k += 1;
+            }
+            // Optional trailing unit: `分`, `cp`, `CP`
+            let mut has_unit = false;
+            if k < pchars.len() && pchars[k] == '分' {
+                k += 1;
+                has_unit = true;
+            } else if k + 1 < pchars.len()
+                && pchars[k].eq_ignore_ascii_case(&'c')
+                && pchars[k + 1].eq_ignore_ascii_case(&'p')
+            {
+                k += 2;
+                has_unit = true;
+            }
+            if has_dot || has_unit || ch == '+' || ch == '＋' {
+                // Also trim dangling lead-in phrase like `评分高达` / `评分达` / `评分约` / `评分为` / `评分`
+                for prefix in [
+                    "评分高达",
+                    "评分已达",
+                    "评分达",
+                    "评分约",
+                    "评分为",
+                    "引擎评分",
+                    "评分",
+                    "评估高达",
+                    "评估为",
+                    "子力差",
+                ] {
+                    if let Some(trimmed) = pass2.strip_suffix(prefix) {
+                        let new_len = trimmed.len();
+                        pass2.truncate(new_len);
+                        break;
+                    }
+                }
+                j = k;
+                continue;
+            }
+        }
+        pass2.push(ch);
+        j += 1;
+    }
+
+    pass2
+}
 
 /// Build OpenAI-compatible messages for live digital-human oral commentary.
 pub fn build_live_broadcast_messages(
@@ -185,7 +368,7 @@ pub fn build_live_broadcast_messages(
         lines.push(format!("- 当前定式：{opening}"));
     }
 
-    lines.push(format!("- 子力格局：{}", evidence.material.summary_zh));
+    lines.push(format!("- 子力格局：{}", format_oral_material_zh(&evidence.material)));
 
     if !evidence.recent_moves_wxf.is_empty() {
         let tail_start = evidence.recent_moves_wxf.len().saturating_sub(4);
@@ -209,7 +392,7 @@ pub fn build_live_broadcast_messages(
             }
             if !evidence.threats.is_empty() {
                 let first = &evidence.threats[0];
-                lines.push(format!("- 即时威胁：{}", first.summary_zh));
+                lines.push(format!("- 即时威胁：{}", strip_score_annotations(&first.summary_zh)));
             }
             if let Some(ref cmp) = evidence.move_comparison {
                 let played = cmp.played_wxf.as_deref().unwrap_or("本手实战着法");
@@ -226,7 +409,7 @@ pub fn build_live_broadcast_messages(
                 let pv_short: Vec<&str> = top.pv_wxf.iter().take(3).map(String::as_str).collect();
                 lines.push(format!(
                     "- 引擎形势：{}｜主要思路：{}",
-                    top.score_text_zh,
+                    format_oral_eval_zh(top.red_cp, top.mate),
                     if pv_short.is_empty() {
                         "保持稳健".to_string()
                     } else {
@@ -367,8 +550,12 @@ pub fn render_template_broadcast_narration(
 
     match safety_mode {
         BroadcastSafetyMode::SelfPlaySafe => {
-            if !evidence.in_check && !evidence.material.summary_zh.trim().is_empty() {
-                parts.push(format!("目前{}，轮到{}应对。", evidence.material.summary_zh, evidence.side_to_move_zh));
+            if !evidence.in_check {
+                parts.push(format!(
+                    "目前{}，轮到{}应对。",
+                    format_oral_material_zh(&evidence.material),
+                    evidence.side_to_move_zh
+                ));
             }
         }
         BroadcastSafetyMode::Spectator => {
@@ -389,13 +576,14 @@ pub fn render_template_broadcast_narration(
             }
 
             if let Some(top) = evidence.candidates.first() {
+                let oral_eval = format_oral_eval_zh(top.red_cp, top.mate);
                 if let Some(first_pv) = top.pv_wxf.first() {
-                    parts.push(format!("目前{}，接下来可关注{}。", top.score_text_zh, first_pv));
+                    parts.push(format!("目前{oral_eval}，接下来可关注{first_pv}。"));
                 } else {
-                    parts.push(format!("目前{}。", top.score_text_zh));
+                    parts.push(format!("目前{oral_eval}。"));
                 }
-            } else if !evidence.in_check && !evidence.material.summary_zh.trim().is_empty() {
-                parts.push(format!("当前{}。", evidence.material.summary_zh));
+            } else if !evidence.in_check {
+                parts.push(format!("当前{}。", format_oral_material_zh(&evidence.material)));
             }
         }
     }
@@ -403,15 +591,26 @@ pub fn render_template_broadcast_narration(
     sanitize_for_speech(&parts.join(""))
 }
 
-/// Sanitize Markdown tokens and `<think>` blocks so external TTS / digital humans never read out syntax.
+/// Sanitize Markdown tokens, `<think>` blocks, raw engine score numbers (`+100分`, `+9.93`, `cp`),
+/// and TTS-unfriendly punctuation (`——`, `……`) so external digital humans sound like a natural broadcaster.
 pub fn sanitize_for_speech(raw: &str) -> String {
-    let stripped = strip_think_tags(raw);
-    let mut out = String::with_capacity(stripped.len());
-    let mut chars = stripped.chars().peekable();
+    let no_think = strip_think_tags(raw);
+    let stripped = strip_score_annotations(&no_think);
+    let normalized = stripped
+        .replace("——", "，")
+        .replace("--", "，")
+        .replace("……", "，")
+        .replace("...", "，");
+
+    let mut out = String::with_capacity(normalized.len());
+    let mut chars = normalized.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '*' | '#' | '`' | '~' | '_' => {
-                // Skip Markdown emphasis/heading/code symbols.
+            '*' | '#' | '`' | '~' | '_' | '【' | '】' => {
+                // Skip Markdown emphasis/heading/code and prompt bracket symbols.
+            }
+            '>' if out.is_empty() || out.ends_with(['。', '！', '？', '，']) => {
+                // Skip Markdown blockquote markers.
             }
             '•' | '·' => {
                 if !out.ends_with(' ') && !out.is_empty() {
@@ -434,6 +633,7 @@ pub fn sanitize_for_speech(raw: &str) -> String {
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("— "))
             .or_else(|| trimmed.strip_prefix("• "))
+            .or_else(|| trimmed.strip_prefix("> "))
         {
             trimmed = rest.trim_start();
             continue;
@@ -458,15 +658,26 @@ pub fn sanitize_for_speech(raw: &str) -> String {
         break;
     }
 
-    // Collapse duplicate adjacent Chinese sentence punctuation (e.g. "。。" -> "。")
+    // Collapse duplicate or awkward adjacent Chinese punctuation (e.g. "。。" -> "。", "，！" -> "！")
     let mut compact = String::with_capacity(trimmed.len());
-    let mut prev: Option<char> = None;
     for ch in trimmed.chars() {
-        let is_dup_punct = matches!(ch, '。' | '！' | '？' | '，' | '；') && prev == Some(ch);
-        if !is_dup_punct {
-            compact.push(ch);
-            prev = Some(ch);
+        let is_punct = matches!(ch, '。' | '！' | '？' | '，' | '；');
+        if is_punct {
+            if compact.is_empty() {
+                continue;
+            }
+            if let Some(last) = compact.chars().last() {
+                if last == ch {
+                    continue;
+                }
+                if last == '，' && matches!(ch, '。' | '！' | '？' | '；') {
+                    compact.pop();
+                } else if matches!(last, '。' | '！' | '？' | '；') && ch == '，' {
+                    continue;
+                }
+            }
         }
+        compact.push(ch);
     }
     compact.trim().to_string()
 }
@@ -863,5 +1074,53 @@ mod tests {
         assert_eq!(wh_val["ply"], 5);
         assert_eq!(wh_val["emotion"], "excited");
         assert_eq!(wh_val["opening"], "中炮对屏风马");
+    }
+
+    #[test]
+    fn sanitize_for_speech_strips_engine_scores_markdown_and_dashes() {
+        let raw = "红方中局占优，子力多一卒（+100分）！看主变首选：**炮四进七**！黑马1退3都难救危局，评分高达+9.93！——**不贪快，以势压人！**";
+        let cleaned = sanitize_for_speech(raw);
+        assert!(!cleaned.contains("+100"), "cp leaked: {cleaned}");
+        assert!(!cleaned.contains("9.93"), "decimal score leaked: {cleaned}");
+        assert!(!cleaned.contains('*'), "markdown leaked: {cleaned}");
+        assert!(!cleaned.contains("——"), "em-dash leaked: {cleaned}");
+        assert!(cleaned.contains("子力多一卒！"));
+        assert!(cleaned.contains("炮四进七！"));
+        assert!(cleaned.contains("不贪快，以势压人！"));
+    }
+
+    #[test]
+    fn live_broadcast_prompt_and_template_never_emit_raw_cp_or_decimal_scores() {
+        let ev = build_position_evidence(
+            START_FEN,
+            Some(START_FEN),
+            &["h2e2".to_string()],
+            Some("中炮局"),
+            &[EngineCandidateInput {
+                multipv: 1,
+                depth: 20,
+                red_cp: Some(993),
+                mate: None,
+                pv_uci: vec!["h9g7".to_string()],
+            }],
+            None,
+        )
+        .unwrap();
+
+        let msgs = build_live_broadcast_messages(
+            &ev,
+            BroadcastSafetyMode::Spectator,
+            BroadcastEmotion::Excited,
+            Some(300),
+            &[],
+        );
+        assert!(!msgs[1].content.contains("9.93"), "raw decimal score in prompt: {}", msgs[1].content);
+        assert!(!msgs[1].content.contains("子力差"), "raw cp diff in prompt: {}", msgs[1].content);
+        assert!(msgs[1].content.contains("红方胜势已定"));
+
+        let tpl = render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(300));
+        assert!(!tpl.contains("9.93"), "raw decimal score in template: {tpl}");
+        assert!(!tpl.contains("子力差"), "raw cp diff in template: {tpl}");
+        assert!(tpl.contains("红方胜势已定"));
     }
 }
