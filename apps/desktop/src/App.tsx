@@ -3,10 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopBanners } from './components/AppTopBanners';
 import { StatusBar } from './components/StatusBar';
+import { ActivityRail } from './components/ActivityRail';
 import { Titlebar } from './components/Titlebar';
+
+const OpeningBookPanel = lazy(() =>
+  import('./components/OpeningBookPanel').then((m) => ({ default: m.OpeningBookPanel })),
+);
 import { WorkspaceCenterStage } from './components/WorkspaceCenterStage';
 import { WorkspaceRightSidebar } from './components/WorkspaceRightSidebar';
 import { buildCenterStageProps, buildRightSidebarProps } from './components/buildWorkspaceProps';
@@ -104,6 +109,8 @@ export default function App() {
     );
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(!initialPrefs.sidebarOpen);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(initialPrefs.sidebarWidth);
+  const [wideThreeCol, setWideThreeCol] = useState<boolean>(initialPrefs.wideThreeCol);
   const [statusMessage, setStatusMessage] = useState('');
 
   const sess = useStudySessionState({
@@ -606,6 +613,8 @@ export default function App() {
     threatRadarEnabled: eng.threatRadarEnabled,
     flipped: sess.flipped,
     sidebarCollapsed,
+    sidebarWidth,
+    wideThreeCol,
     gameReviewProfile: review.gameReviewProfile,
     clockPresetId: sess.clockPresetId,
     cloudBookEnabled,
@@ -942,6 +951,9 @@ export default function App() {
     workspace,
     rightTab,
     sidebarCollapsed,
+    sidebarWidth,
+    setSidebarWidth,
+    wideThreeCol,
     appTheme,
     fontScale,
     soundEnabled,
@@ -1011,8 +1023,6 @@ export default function App() {
     >
       <Titlebar
         workspace={workspace}
-        appTheme={appTheme}
-        soundEnabled={soundEnabled}
         isConnected={link.uiState.active}
         linkTone={
           !link.uiState.active
@@ -1024,22 +1034,14 @@ export default function App() {
                 : 'observe'
         }
         unreadConnectCount={link.uiState.unreadCount}
-        libraryCount={lib.libraryGames.length}
         cloudSignedIn={Boolean(cloud.status?.signedIn)}
         cloudSyncing={cloud.syncing}
         cloudNickname={cloud.status?.user?.nickname}
         cloudEmailBound={Boolean(cloud.status?.user?.providers?.includes('email'))}
         cloudMaskedEmail={cloud.status?.maskedEmail}
         unreadInboxCount={unreadInboxCount}
-        hasUpdate={appUpdate.hasUpdate}
-        latestVersion={appUpdate.updateInfo?.latest ?? null}
         onChangeWorkspace={gameplay.handleSwitchWorkspace}
         onOpenModal={(id) => handleOpenModal(id)}
-        onToggleSound={() => {
-          unlockAudioContext();
-          setSoundEnabled((prev) => !prev);
-        }}
-        onToggleTheme={() => setAppTheme((p) => (p === 'dark' ? 'light' : p === 'light' ? 'eyecare' : 'dark'))}
       />
 
       <AppTopBanners
@@ -1122,13 +1124,115 @@ export default function App() {
       />
 
       <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
+        <ActivityRail
+          workspace={workspace}
+          appTheme={appTheme}
+          soundEnabled={soundEnabled}
+          libraryCount={lib.libraryGames.length}
+          hasUpdate={appUpdate.hasUpdate}
+          latestVersion={appUpdate.updateInfo?.latest ?? null}
+          wideThreeCol={wideThreeCol}
+          onToggleWideThreeCol={() => {
+            setWideThreeCol((prev) => {
+              const next = !prev;
+              if (next && rightTab === 'opening') {
+                setRightTab('moves');
+              }
+              return next;
+            });
+          }}
+          onOpenModal={(id) => handleOpenModal(id)}
+          onToggleSound={() => {
+            unlockAudioContext();
+            setSoundEnabled((prev) => !prev);
+          }}
+          onChangeTheme={setAppTheme}
+        />
+
+        {workspace === 'study' && wideThreeCol && (
+          <aside
+            aria-label="宽屏定式参考栏"
+            className="hidden xl:flex w-[300px] h-full min-h-0 border-r xq-surface flex-col shrink-0 overflow-hidden"
+          >
+            <div className="h-9 px-3 border-b xq-border flex items-center justify-between gap-2 shrink-0 select-none">
+              <span className="text-xs font-semibold xq-text-primary">定式参考 · 三栏研棋</span>
+              <button
+                type="button"
+                onClick={() => setWideThreeCol(false)}
+                title="收起左侧定式栏"
+                className="px-1.5 py-0.5 rounded text-xs xq-btn-ghost cursor-pointer"
+              >
+                收起
+              </button>
+            </div>
+            <Suspense fallback={<div className="p-4 text-xs xq-text-muted">加载定式库中…</div>}>
+              <OpeningBookPanel
+                turn={rightSidebarProps.turn}
+                currentPly={rightSidebarProps.currentPly}
+                activeMoves={rightSidebarProps.activeMovesList}
+                matchedNode={rightSidebarProps.matchedOpeningNode}
+                lastMatchedInfo={rightSidebarProps.lastMatchedOpeningInfo}
+                matchedLibraryCount={rightSidebarProps.matchedLibraryCount}
+                activeMatchKeyword={rightSidebarProps.activeMatchKeyword}
+                isMirroredMatch={rightSidebarProps.isMirroredOpeningMatch}
+                positionHitsCount={rightSidebarProps.positionHitsCount}
+                sourceMode={rightSidebarProps.openingSourceMode}
+                onChangeSourceMode={rightSidebarProps.onChangeOpeningSourceMode}
+                privateTreeFolderId={rightSidebarProps.privateTreeFolderId}
+                onChangePrivateTreeFolderId={rightSidebarProps.onChangePrivateTreeFolderId}
+                libraryFolders={rightSidebarProps.libraryFolders}
+                personalTreeStats={rightSidebarProps.personalTreeStats}
+                personalMatchedNode={rightSidebarProps.personalMatchedNode}
+                isPersonalMirrored={rightSidebarProps.isPersonalMirrored}
+                externalBooks={rightSidebarProps.externalBooks}
+                externalMatchedMoves={rightSidebarProps.externalMatchedMoves}
+                isExternalMirrored={rightSidebarProps.isExternalMirrored}
+                externalMatchedBookNames={rightSidebarProps.externalMatchedBookNames}
+                onMountExternalBookFiles={rightSidebarProps.onMountExternalBookFiles}
+                onRemoveExternalBook={rightSidebarProps.onRemoveExternalBook}
+                cloudBookEnabled={rightSidebarProps.cloudBookEnabled}
+                onEnableCloudBook={rightSidebarProps.onEnableCloudBook}
+                cloudBookStatus={rightSidebarProps.cloudBookStatus}
+                cloudBookMoves={rightSidebarProps.cloudBookMoves}
+                cloudBookMessage={rightSidebarProps.cloudBookMessage}
+                onRefreshCloudBook={rightSidebarProps.onRefreshCloudBook}
+                onOpenSettingsModal={() => handleOpenModal('settings')}
+                onSelectOpeningMove={rightSidebarProps.onExecuteMoveOnBoard}
+                onHoverOpeningMove={rightSidebarProps.onHoverArrow}
+                onJumpToPly={(ply) => rightSidebarProps.onJumpPly(ply, false)}
+                onApplyOpeningPreset={rightSidebarProps.onApplyOpeningPreset}
+                onOpenMatchingLibrary={rightSidebarProps.onOpenMatchingLibrary}
+                onOpenPositionSearch={rightSidebarProps.onOpenPositionSearch}
+                masked={rightSidebarProps.isStudySpoilerMasked}
+                onRevealMasked={
+                  rightSidebarProps.mistakeDrillState?.active
+                    ? undefined
+                    : rightSidebarProps.onToggleLectureSpoilerMask
+                }
+              />
+            </Suspense>
+          </aside>
+        )}
+
         <WorkspaceCenterStage {...centerStageProps} />
         <WorkspaceRightSidebar {...rightSidebarProps} />
       </main>
 
       {statusMessage && (
-        <div className="px-4 py-1 text-xs xq-text-secondary border-t xq-border bg-[var(--xq-bg-elevated)] truncate">
-          {statusMessage}
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-9 right-4 z-40 max-w-md px-3 py-1.5 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)]/95 backdrop-blur-xs shadow-lg flex items-center gap-2 text-xs xq-text-primary animate-endgame-seal"
+        >
+          <span className="truncate">{statusMessage}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage('')}
+            aria-label="关闭提示"
+            className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0 leading-none px-0.5"
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -1171,6 +1275,7 @@ export default function App() {
           void appUpdate.openWebsite();
         }}
         onOpenVersionAbout={() => handleOpenModal('help', { helpTab: 'about' })}
+        onOpenEngineSettings={() => handleOpenModal('settings', { settingsTab: 'engine' })}
         onOneClickUpdateDownload={() => {
           void appUpdate.oneClickUpdate();
         }}
