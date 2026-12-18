@@ -552,7 +552,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onExpand={handleToggleEngineCompact}
         />
       ) : workspace === 'study' ? (
-        <div className="relative flex flex-col shrink-0 max-h-[48%] min-h-0">
+        <div className="relative flex flex-col shrink-0 max-h-[48%] min-h-0 overflow-hidden">
         <EnginePanel
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}

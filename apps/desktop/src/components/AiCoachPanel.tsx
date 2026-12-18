@@ -279,12 +279,16 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         prompt: `为什么第 ${moveComparison.ply} 手被评为「${moveComparison.quality}」？和引擎推荐着法的核心区别是什么？`,
       });
     }
-    list.push({ label: '攻防重点', prompt: '当前盘面双方最紧迫的攻防矛盾是什么？' });
-    list.push({ label: '下一步计划', prompt: '轮到当前行棋方，接下来的中局/残局战略计划应该是什么？' });
     if (candidates.length >= 2) {
       list.push({ label: '对比前两变着', prompt: '对比引擎前两条候选主变的优劣与适用风格。' });
     }
-    return list;
+    if (list.length === 0) {
+      list.push({
+        label: '分析当前攻防计划',
+        prompt: '结合当前盘面，简述双方最紧迫的攻防矛盾与下一步计划。',
+      });
+    }
+    return list.slice(0, 2);
   }, [moveComparison, candidates.length]);
 
   const handleCancel = useCallback(async () => {
@@ -908,7 +912,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
       {/* 3. 底部固定对话输入坞（快捷芯片 + 圆角输入框 + 发送/停止内嵌按钮） */}
       <div className="px-3.5 py-2.5 border-t xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
-        {canUseAiCoach && configured && (
+        {canUseAiCoach && configured && loadingMode === null && (commentary === null || isStalePly) && (
           <div className="flex flex-wrap gap-1">
             {quickPrompts.map((chip) => (
               <button
