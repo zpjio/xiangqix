@@ -98,7 +98,9 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           <span className="truncate">命令、棋谱或快捷操作…</span>
         </span>
         <kbd className="font-mono-tabular text-xs px-1 rounded bg-[var(--xq-bg-surface)] border xq-border xq-text-secondary shrink-0">
-          ⌘K
+          {typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+            ? '⌘K'
+            : 'Ctrl K'}
         </kbd>
       </button>
 

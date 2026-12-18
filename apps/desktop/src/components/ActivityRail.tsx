@@ -16,6 +16,7 @@ import type { ActiveModalId, AppTheme, WorkspaceMode } from '../types/xiangqi';
 
 interface ActivityRailProps {
   workspace: WorkspaceMode;
+  activeModal?: ActiveModalId;
   appTheme: AppTheme;
   soundEnabled: boolean;
   libraryCount: number;
@@ -36,6 +37,7 @@ const THEME_OPTIONS: { id: AppTheme; label: string; desc: string }[] = [
 
 export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
   workspace,
+  activeModal = null,
   appTheme,
   soundEnabled,
   libraryCount,
@@ -80,8 +82,13 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
           onClick={() => onOpenModal('library')}
           title={`棋谱库（共 ${libraryCount} 局）· 浏览经典名局、古谱与自存复盘`}
           aria-label="棋谱库"
-          className="relative w-9 h-9 rounded-lg xq-btn-ghost flex items-center justify-center cursor-pointer"
+          className={`relative w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+            activeModal === 'library' ? 'xq-btn-option-active' : 'xq-btn-ghost'
+          }`}
         >
+          {activeModal === 'library' && (
+            <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--xq-accent-gold)]" aria-hidden="true" />
+          )}
           <BookOpen className="w-[18px] h-[18px] text-[var(--xq-accent-gold)]" />
           {libraryCount > 0 && (
             <span
@@ -98,8 +105,13 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
           onClick={() => onOpenModal('fen-pgn')}
           title="导入 / 导出 FEN · PGN · XQF 棋谱或图片识别局面"
           aria-label="导入或导出棋谱"
-          className="w-9 h-9 rounded-lg xq-btn-ghost flex items-center justify-center cursor-pointer"
+          className={`relative w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+            activeModal === 'fen-pgn' ? 'xq-btn-option-active' : 'xq-btn-ghost'
+          }`}
         >
+          {activeModal === 'fen-pgn' && (
+            <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--xq-accent-gold)]" aria-hidden="true" />
+          )}
           <FileCode2 className="w-[18px] h-[18px]" />
         </button>
 
@@ -114,7 +126,7 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
             }
             aria-label="切换宽屏三栏模式"
             aria-pressed={wideThreeCol}
-            className={`hidden xl:flex w-9 h-9 rounded-lg items-center justify-center cursor-pointer ${
+            className={`hidden min-[1440px]:flex w-9 h-9 rounded-lg items-center justify-center cursor-pointer ${
               wideThreeCol ? 'xq-btn-option-active' : 'xq-btn-ghost'
             }`}
           >
@@ -202,8 +214,13 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
           onClick={() => onOpenModal('help')}
           title="帮助与用户手册 (F1 / ?)"
           aria-label="帮助与用户手册"
-          className="w-9 h-9 rounded-lg xq-btn-ghost flex items-center justify-center cursor-pointer"
+          className={`relative w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+            activeModal === 'help' ? 'xq-btn-option-active' : 'xq-btn-ghost'
+          }`}
         >
+          {activeModal === 'help' && (
+            <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--xq-accent-gold)]" aria-hidden="true" />
+          )}
           <CircleHelp className="w-[18px] h-[18px]" />
         </button>
 
@@ -216,8 +233,13 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
               : '外观、引擎与关于设置'
           }
           aria-label="设置"
-          className="relative w-9 h-9 rounded-lg xq-btn-ghost flex items-center justify-center cursor-pointer"
+          className={`relative w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+            activeModal === 'settings' ? 'xq-btn-option-active' : 'xq-btn-ghost'
+          }`}
         >
+          {activeModal === 'settings' && (
+            <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--xq-accent-gold)]" aria-hidden="true" />
+          )}
           <Settings className="w-[18px] h-[18px]" />
           {hasUpdate && (
             <span
