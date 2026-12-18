@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { canUseAiCoach, canUseLiveBroadcast, type CloudAccountStatus } from './cloudBridge';
 
 import {
   buildMcpClientSnippet,
@@ -253,5 +254,75 @@ describe('coachBridge helpers', () => {
       model: 'custom-model',
       autoSelected: false,
     });
+  });
+});
+
+describe('membership entitlement gating for AI coach and live broadcast', () => {
+  const makeStatus = (
+    signedIn: boolean,
+    planCode: string,
+    features?: Partial<NonNullable<CloudAccountStatus['entitlements']>['features']>,
+  ): CloudAccountStatus => ({
+    signedIn,
+    apiBase: 'https://api.example.com',
+    deviceId: 'dev-1',
+    platform: 'macos',
+    deviceName: 'Mac',
+    user: null,
+    entitlements: {
+      planCode,
+      planName: planCode,
+      features: {
+        maxSyncedGames: 200,
+        maxDevices: 3,
+        syncReview: false,
+        cloudBookChannel: 'free',
+        visionDaily: 5,
+        snapshotDays: 0,
+        linkAutoPlay: false,
+        ...features,
+      },
+      usage: { syncedGames: 0, activeDevices: 1, visionUsedToday: 0 },
+    },
+    serverMeta: null,
+    syncCursor: 0,
+    lastSyncAt: null,
+    dirtyCount: 0,
+    localLibraryCount: 0,
+    syncing: false,
+    lastError: null,
+  });
+
+  it('blocks signed-out and free accounts from both AI coach and live broadcast', () => {
+    expect(canUseAiCoach(null)).toBe(false);
+    expect(canUseLiveBroadcast(null)).toBe(false);
+    expect(canUseAiCoach(makeStatus(false, 'pro_yearly', { linkAutoPlay: true }))).toBe(false);
+    expect(canUseLiveBroadcast(makeStatus(false, 'pro_yearly', { linkAutoPlay: true }))).toBe(false);
+    expect(canUseAiCoach(makeStatus(true, 'free'))).toBe(false);
+    expect(canUseLiveBroadcast(makeStatus(true, 'free'))).toBe(false);
+  });
+
+  it('unlocks AI coach for monthly Pro while restricting live broadcast to Annual/Lifetime', () => {
+    const monthly = makeStatus(true, 'pro_monthly', { linkAutoPlay: false });
+    expect(canUseAiCoach(monthly)).toBe(true);
+    expect(canUseLiveBroadcast(monthly)).toBe(false);
+
+    const annual = makeStatus(true, 'pro_yearly', { linkAutoPlay: true });
+    expect(canUseAiCoach(annual)).toBe(true);
+    expect(canUseLiveBroadcast(annual)).toBe(true);
+  });
+
+  it('honors explicit server feature flags when provided', () => {
+    const custom = makeStatus(true, 'free', { aiCoach: true, liveBroadcast: true });
+    expect(canUseAiCoach(custom)).toBe(true);
+    expect(canUseLiveBroadcast(custom)).toBe(true);
+
+    const revoked = makeStatus(true, 'pro_yearly', {
+      linkAutoPlay: true,
+      aiCoach: false,
+      liveBroadcast: false,
+    });
+    expect(canUseAiCoach(revoked)).toBe(false);
+    expect(canUseLiveBroadcast(revoked)).toBe(false);
   });
 });

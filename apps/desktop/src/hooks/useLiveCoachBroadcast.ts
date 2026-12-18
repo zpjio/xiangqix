@@ -56,6 +56,8 @@ export interface UseLiveCoachBroadcastParams {
   moveComparison: MoveComparisonInput | null;
   /** Suspend automatic narration in non-gameplay workspaces (e.g., board setup). */
   pausedByWorkspace?: boolean;
+  /** Whether the user holds Annual / Lifetime membership required for live broadcast. */
+  entitled?: boolean;
 }
 
 const MAX_RECENT_LOGS = 6;
@@ -69,7 +71,7 @@ const MAX_RECENT_LOGS = 6;
 export function useLiveCoachBroadcast(
   params: UseLiveCoachBroadcastParams,
 ): LiveCoachBroadcastState {
-  const { currentFen, currentPly, pausedByWorkspace = false } = params;
+  const { currentFen, currentPly, pausedByWorkspace = false, entitled = true } = params;
 
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
   const [narrating, setNarrating] = useState(false);
@@ -140,12 +142,12 @@ export function useLiveCoachBroadcast(
 
   const configured = isCoachConfigured(config);
   const broadcast = config?.broadcast;
-  const enabled = Boolean(broadcast?.enabled);
+  const enabled = Boolean(entitled && broadcast?.enabled);
   const autoNarrate = Boolean(broadcast?.autoNarrate);
 
   const runNarration = useCallback(
     async (opts: { force?: boolean; interrupt?: boolean }) => {
-      if (!config || !config.broadcast.enabled) return;
+      if (!entitled || !config || !config.broadcast.enabled) return;
       const cur = latestRef.current;
       const top = cur.candidates[0];
       const topRedCp = typeof top?.redCp === 'number' ? top.redCp : null;
@@ -245,7 +247,7 @@ export function useLiveCoachBroadcast(
         }
       }
     },
-    [config],
+    [config, entitled],
   );
 
   // Watch stabilized board moves when live auto-narration is active.
@@ -276,19 +278,19 @@ export function useLiveCoachBroadcast(
   }, [enabled, autoNarrate, pausedByWorkspace, currentPly, currentFen, broadcast?.debounceMs, runNarration]);
 
   const toggleAutoNarrate = useCallback(async () => {
-    if (!config) return;
+    if (!entitled || !config) return;
     const next = !config.broadcast.autoNarrate;
     const updated = await coachBroadcastSetConfig({ autoNarrate: next });
     setConfig(updated);
-  }, [config]);
+  }, [config, entitled]);
 
   const toggleSafetyMode = useCallback(async () => {
-    if (!config) return;
+    if (!entitled || !config) return;
     const next: BroadcastSafetyMode =
       config.broadcast.safetyMode === 'spectator' ? 'self-play-safe' : 'spectator';
     const updated = await coachBroadcastSetConfig({ safetyMode: next });
     setConfig(updated);
-  }, [config]);
+  }, [config, entitled]);
 
   const narrateNow = useCallback(async () => {
     await runNarration({ force: true, interrupt: true });
