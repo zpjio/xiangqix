@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Crown,
   Loader2,
   Radio,
   Send,
@@ -26,16 +27,22 @@ import {
 
 export interface AiCoachBroadcastSettingsCardProps {
   config: CoachConfigDto;
+  cloudSignedIn?: boolean;
+  canUseLiveBroadcast?: boolean;
+  onOpenMembership?: () => void;
   onConfigUpdated: (next: CoachConfigDto) => void;
 }
 
 export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCardProps> = ({
   config,
+  cloudSignedIn = false,
+  canUseLiveBroadcast = true,
+  onOpenMembership,
   onConfigUpdated,
 }) => {
   const b = config.broadcast;
 
-  const [expanded, setExpanded] = useState<boolean>(b.enabled);
+  const [expanded, setExpanded] = useState<boolean>(canUseLiveBroadcast && b.enabled);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const [targetKind, setTargetKind] = useState<BroadcastTargetKind>(b.targetKind);
@@ -74,7 +81,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
     setCooldownDraft(String(b.cooldownMs));
     setInterruptOnNewMove(b.interruptOnNewMove);
     setMinDeltaDraft(String(b.minEvalDeltaCp));
-    if (b.enabled) setExpanded(true);
+    if (canUseLiveBroadcast && b.enabled) setExpanded(true);
   }, [b]);
 
   const buildDraftPatch = (): Partial<CoachBroadcastConfigDto> => {
@@ -113,6 +120,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   };
 
   const handleToggleEnabled = async () => {
+    if (!canUseLiveBroadcast) {
+      onOpenMembership?.();
+      return;
+    }
     setToggling(true);
     setErrorMsg(null);
     try {
@@ -131,6 +142,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   };
 
   const handleSave = async () => {
+    if (!canUseLiveBroadcast) {
+      onOpenMembership?.();
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setSaveNotice(null);
@@ -147,6 +162,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   };
 
   const handleTest = async () => {
+    if (!canUseLiveBroadcast) {
+      onOpenMembership?.();
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     setErrorMsg(null);
@@ -181,20 +200,27 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
         >
           <Radio className="w-4 h-4 text-[var(--xq-accent-crimson)] shrink-0" />
           <span className="font-semibold text-[0.8125rem] xq-text-primary">直播数字人讲棋</span>
-          <span
-            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium ${
-              b.enabled
-                ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
-                : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
-            }`}
-          >
+          {!canUseLiveBroadcast ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+              <Crown className="w-3 h-3" />
+              <span>年卡 / 终身专属</span>
+            </span>
+          ) : (
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                b.enabled ? 'bg-[var(--xq-accent-jade)] animate-pulse' : 'bg-current opacity-50'
+              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium ${
+                b.enabled
+                  ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                  : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
               }`}
-            />
-            <span>{b.enabled ? '已开启' : '未开启'}</span>
-          </span>
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  b.enabled ? 'bg-[var(--xq-accent-jade)] animate-pulse' : 'bg-current opacity-50'
+                }`}
+              />
+              <span>{b.enabled ? '已开启' : '未开启'}</span>
+            </span>
+          )}
           {expanded ? (
             <ChevronUp className="w-3.5 h-3.5 xq-text-muted" />
           ) : (
@@ -202,16 +228,26 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           )}
         </button>
 
-        <button
-          type="button"
-          disabled={toggling}
-          onClick={handleToggleEnabled}
-          className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer disabled:opacity-60 ${
-            b.enabled ? 'xq-btn-option-active' : 'xq-btn-secondary'
-          }`}
-        >
-          {toggling ? '切换中…' : b.enabled ? '关闭' : '开启'}
-        </button>
+        {canUseLiveBroadcast ? (
+          <button
+            type="button"
+            disabled={toggling}
+            onClick={handleToggleEnabled}
+            className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer disabled:opacity-60 ${
+              b.enabled ? 'xq-btn-option-active' : 'xq-btn-secondary'
+            }`}
+          >
+            {toggling ? '切换中…' : b.enabled ? '关闭' : '开启'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onOpenMembership?.()}
+            className="px-2.5 py-1 rounded-md xq-btn-primary text-xs font-medium cursor-pointer"
+          >
+            {cloudSignedIn ? '升级年卡解锁' : '登录 / 升级年卡'}
+          </button>
+        )}
       </div>
 
       {!expanded && (
@@ -222,6 +258,20 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
 
       {expanded && (
         <div className="pt-2 border-t xq-border space-y-3">
+          {!canUseLiveBroadcast && (
+            <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+              <span className="xq-text-secondary">
+                数字人直播讲棋与「自动走棋」同为 <strong className="xq-text-primary">年卡 / 早鸟终身版</strong> 专属功能
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenMembership?.()}
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] font-medium cursor-pointer shrink-0"
+              >
+                {cloudSignedIn ? '升级年卡 / 终身版' : '登录并升级'}
+              </button>
+            </div>
+          )}
           {!isCoachConfigured(config) && (
             <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 text-[11px] xq-text-secondary">
               未配置模型，当前使用<strong className="xq-text-primary mx-0.5">本地模板播报</strong>（免 Key 零延迟）；配置上方快模型后自动升级为 AI 拟人解说。
@@ -513,7 +563,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={saving}
+                disabled={!canUseLiveBroadcast || saving}
                 onClick={handleSave}
                 className="px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
@@ -523,7 +573,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
 
               <button
                 type="button"
-                disabled={testing}
+                disabled={!canUseLiveBroadcast || testing}
                 onClick={handleTest}
                 className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >

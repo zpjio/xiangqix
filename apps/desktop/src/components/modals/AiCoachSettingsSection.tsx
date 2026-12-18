@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Crown,
   Eye,
   EyeOff,
   KeyRound,
@@ -44,7 +45,19 @@ const STYLE_OPTIONS: readonly { id: CoachStyle; label: string; title: string }[]
   { id: 'commentary', label: '讲棋解说', title: '主播口播风格，生动拆解攻防' },
 ];
 
-export const AiCoachSettingsSection: React.FC = () => {
+export interface AiCoachSettingsSectionProps {
+  cloudSignedIn?: boolean;
+  canUseAiCoach?: boolean;
+  canUseLiveBroadcast?: boolean;
+  onOpenMembership?: () => void;
+}
+
+export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
+  cloudSignedIn = false,
+  canUseAiCoach = true,
+  canUseLiveBroadcast = true,
+  onOpenMembership,
+}) => {
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -125,6 +138,10 @@ export const AiCoachSettingsSection: React.FC = () => {
     currentModel?: string;
     silent?: boolean;
   }) => {
+    if (!canUseAiCoach) {
+      if (!opts?.silent) onOpenMembership?.();
+      return;
+    }
     const targetUrl = (opts?.overrideBaseUrl ?? baseUrl).trim();
     if (!targetUrl) {
       if (!opts?.silent) {
@@ -188,6 +205,10 @@ export const AiCoachSettingsSection: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!canUseAiCoach) {
+      onOpenMembership?.();
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setSaveNotice(null);
@@ -219,6 +240,10 @@ export const AiCoachSettingsSection: React.FC = () => {
   };
 
   const handleTest = async () => {
+    if (!canUseAiCoach) {
+      onOpenMembership?.();
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     setErrorMsg(null);
@@ -313,7 +338,12 @@ export const AiCoachSettingsSection: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">AI 模型配置</span>
-            {configured ? (
+            {!canUseAiCoach ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+                <Crown className="w-3 h-3" />
+                <span>Pro 会员</span>
+              </span>
+            ) : configured ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                 <CheckCircle2 className="w-3 h-3" />
                 <span className="font-mono-tabular truncate max-w-[180px]">{config?.model}</span>
@@ -326,6 +356,21 @@ export const AiCoachSettingsSection: React.FC = () => {
           </div>
           <span className="text-[11px] xq-text-muted">直连服务商 · 密钥仅存本机</span>
         </div>
+
+        {!canUseAiCoach && (
+          <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <span className="xq-text-secondary">
+              AI 教练讲棋为 <strong className="xq-text-primary">Pro 会员</strong> 专属功能
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenMembership?.()}
+              className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] font-medium cursor-pointer shrink-0"
+            >
+              {cloudSignedIn ? '升级 Pro 会员' : '登录 / 升级会员'}
+            </button>
+          </div>
+        )}
 
         {/* 服务商切换（紧凑单行分段胶囊） */}
         <div className="flex flex-wrap gap-1.5">
@@ -382,7 +427,7 @@ export const AiCoachSettingsSection: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  disabled={fetchingModels || !baseUrl.trim()}
+                  disabled={!canUseAiCoach || fetchingModels || !baseUrl.trim()}
                   onClick={() => void handleFetchModels()}
                   title="拉取可用对话模型，优先推荐响应快的中文模型"
                   className="text-[11px] font-medium text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
@@ -635,7 +680,7 @@ export const AiCoachSettingsSection: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={saving}
+              disabled={!canUseAiCoach || saving}
               onClick={handleSave}
               className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
@@ -645,7 +690,7 @@ export const AiCoachSettingsSection: React.FC = () => {
 
             <button
               type="button"
-              disabled={testing || !baseUrl.trim() || !model.trim()}
+              disabled={!canUseAiCoach || testing || !baseUrl.trim() || !model.trim()}
               onClick={handleTest}
               className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
@@ -694,6 +739,9 @@ export const AiCoachSettingsSection: React.FC = () => {
       {config && (
         <AiCoachBroadcastSettingsCard
           config={config}
+          cloudSignedIn={cloudSignedIn}
+          canUseLiveBroadcast={canUseLiveBroadcast}
+          onOpenMembership={onOpenMembership}
           onConfigUpdated={(next) => setConfig(next)}
         />
       )}
