@@ -603,6 +603,10 @@ export function useLinkController({
   const [config, setConfig] = useState<LinkConfig>(defaultLinkConfig);
   const [resyncing, setResyncing] = useState(false);
   const resyncingRef = useRef(false);
+  const [modeSwitching, setModeSwitching] = useState(false);
+  const modeSwitchingRef = useRef(false);
+  const uiStateRef = useRef<LinkUiState>(uiState);
+  uiStateRef.current = uiState;
   const configRef = useRef<LinkConfig>(config);
   configRef.current = config;
   const activeRef = useRef<boolean>(uiState.active);
@@ -1070,20 +1074,151 @@ export function useLinkController({
     [setIsAnalyzing],
   );
 
+  const snapToLiveTip = useCallback(() => {
+    setHintArrow?.(null);
+    setDrainPaused(false);
+    const tipId = liveTipNodeIdRef.current;
+    const tree = studyMoveTreeRef.current;
+    if (!tipId || !tree.nodes[tipId] || tree.activeNodeId === tipId) {
+      return;
+    }
+    const snappedTree: MoveTreeState = { ...tree, activeNodeId: tipId };
+    const tipBoard = getBoardStateAtNode(
+      snappedTree,
+      tipId,
+      sessionStartRef.current.pieces,
+      sessionStartRef.current.turn,
+    );
+    studyMoveTreeRef.current = snappedTree;
+    boardStateRef.current = { pieces: tipBoard.pieces, turn: tipBoard.turn };
+    applyStudyMoveTree(snappedTree, undefined, undefined);
+    setSelectedPieceId(null);
+  }, [applyStudyMoveTree, setHintArrow, setSelectedPieceId]);
+
+  /**
+   * Atomic mode switch between Observe and AutoPlay:
+   * - Confirms risk & session BEFORE SetMode(AutoPlay) to avoid spurious warning/flicker.
+   * - Snaps detached Study board back to the live external tip.
+   * - Reconciles live vision (non-destructive history-preserving) so the tracker FEN &
+   *   side-to-move are verified against the screen immediately after switching.
+   */
+  const switchMode = useCallback(
+    async (targetMode: LinkMode): Promise<boolean> => {
+      const normalized: LinkMode = targetMode === 'auto_play' ? 'auto_play' : 'observe';
+      if (modeSwitchingRef.current) return false;
+      if (activeRef.current && uiModeRef.current === normalized) {
+        snapToLiveTip();
+        return true;
+      }
+      modeSwitchingRef.current = true;
+      setModeSwitching(true);
+      setHintArrow?.(null);
+      try {
+        const wasActive = activeRef.current;
+        const wasPaused = uiStateRef.current.sessionState === 'paused';
+        const neededResync =
+          Boolean(uiStateRef.current.resyncPrompt) ||
+          uiStateRef.current.sessionState === 'reacquiring';
+
+        if (normalized === 'observe') {
+          const updated = await linkSetMode('observe');
+          setConfig(updated);
+          configRef.current = updated;
+          if (wasActive) {
+            setIsAnalyzing?.(resolveEffectiveStudyAnalysis(updated, 'observe'));
+            snapToLiveTip();
+            if (neededResync) {
+              const { orientationMode, ourSideChoice } = orientationPrefRef.current;
+              const orient = orientationMode === 'auto' ? null : orientationMode;
+              const side = ourSideChoice === 'auto' ? undefined : ourSideChoice;
+              try {
+                await linkResyncVision(side, orient, false);
+              } catch {
+                // Non-fatal: Observe will continue tracking on next clean frame.
+              }
+            }
+          }
+          setStatusMessage('已切换为观棋模式');
+          return true;
+        }
+
+        // Switching to AutoPlay: accept risk & confirm session BEFORE SetMode so backend
+        // never rejects SetMode with a transient warning.
+        const riskUpdated = await linkAcceptAutoplayRisk();
+        setConfig(riskUpdated);
+        configRef.current = riskUpdated;
+
+        if (wasActive) {
+          await linkConfirmAutoplaySession(true);
+          dispatch({ type: 'set_autoplay_confirmed', confirmed: true });
+        }
+        const updated = await linkSetMode('auto_play');
+        setConfig(updated);
+        configRef.current = updated;
+
+        if (wasActive) {
+          setIsAnalyzing?.(resolveEffectiveStudyAnalysis(updated, 'auto_play'));
+          snapToLiveTip();
+          const { orientationMode, ourSideChoice } = orientationPrefRef.current;
+          const orient = orientationMode === 'auto' ? null : orientationMode;
+          const side = ourSideChoice === 'auto' ? undefined : ourSideChoice;
+          let reconciled = false;
+          try {
+            await linkResyncVision(side, orient, false);
+            reconciled = true;
+            if (wasPaused) {
+              await linkResume();
+            }
+          } catch {
+            if (wasPaused) {
+              try {
+                await linkResume();
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+          setStatusMessage(
+            reconciled ? '已切换为自动走棋并同步当前局面' : '已切换为自动走棋',
+          );
+        } else {
+          setStatusMessage('已选择自动走棋模式');
+        }
+        return true;
+      } catch (e) {
+        setStatusMessage(
+          `切换${normalized === 'auto_play' ? '自动走棋' : '观棋'}失败：${String(e)}`,
+        );
+        return false;
+      } finally {
+        modeSwitchingRef.current = false;
+        setModeSwitching(false);
+      }
+    },
+    [setHintArrow, setIsAnalyzing, setStatusMessage, snapToLiveTip],
+  );
+
   const resumeDrain = useCallback(() => {
     setDrainPaused(false);
   }, []);
 
   const liveTipPly = studyMoveTree.nodes[liveTipNodeId]?.ply ?? 0;
+  const isDetachedFromLive =
+    uiState.active &&
+    liveTipNodeId !== MOVE_TREE_ROOT_ID &&
+    studyMoveTree.activeNodeId !== liveTipNodeId;
 
   return {
     uiState,
     config,
     resyncing,
+    modeSwitching,
     drainPaused,
     liveTipNodeId,
     liveTipPly,
+    isDetachedFromLive,
     resumeDrain,
+    snapToLiveTip,
     startSession,
     stopSession,
     pauseSession,
@@ -1092,6 +1227,7 @@ export function useLinkController({
     setOrientationPref,
     updateConfig,
     changeMode,
+    switchMode,
     acceptAutoplayRisk,
     confirmAutoplaySession,
   };

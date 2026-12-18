@@ -1,6 +1,9 @@
 import React from 'react';
 import {
   Crosshair,
+  Eye,
+  Lock,
+  Zap,
   Pause,
   Play,
   RefreshCw,
@@ -9,7 +12,7 @@ import {
   Unplug,
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
-import type { LinkUiState, SessionState } from '../../types/link';
+import type { LinkMode, LinkUiState, SessionState } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
 
 export type LinkBannerTone = 'autoplay' | 'paused' | 'warning' | 'observe';
@@ -92,6 +95,12 @@ export interface LinkSessionBarProps {
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
   resyncing?: boolean;
+  modeSwitching?: boolean;
+  canLinkAutoPlay?: boolean;
+  isDetachedFromLive?: boolean;
+  onSwitchMode?: (mode: LinkMode) => void;
+  onRequireAutoPlayAccount?: () => void;
+  onSnapToLive?: () => void;
   onPause: () => void;
   onResume: () => void;
   onQuickResync?: () => void;
@@ -119,6 +128,12 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
   resyncing = false,
+  modeSwitching = false,
+  canLinkAutoPlay = true,
+  isDetachedFromLive = false,
+  onSwitchMode,
+  onRequireAutoPlayAccount,
+  onSnapToLive,
   onPause,
   onResume,
   onQuickResync,
@@ -160,10 +175,63 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           />
         )}
 
+        {onSwitchMode ? (
+          <div
+            role="group"
+            aria-label="连线模式切换"
+            className="inline-flex items-center p-0.5 rounded-md bg-[var(--xq-bg-surface)]/90 border xq-border shrink-0"
+          >
+            <button
+              type="button"
+              disabled={modeSwitching}
+              onClick={() => {
+                if (p.isAutoPlay) onSwitchMode('observe');
+              }}
+              title="观棋模式：同步棋盘并实时预算拆棋，不操控鼠标"
+              className={`h-5 px-2 rounded text-[0.72rem] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+                !p.isAutoPlay
+                  ? 'bg-[var(--xq-accent-jade)]/20 text-[var(--xq-accent-jade)] font-semibold'
+                  : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+              }`}
+            >
+              <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>观棋</span>
+            </button>
+            <button
+              type="button"
+              disabled={modeSwitching}
+              onClick={() => {
+                if (!canLinkAutoPlay) {
+                  onRequireAutoPlayAccount?.();
+                  return;
+                }
+                if (!p.isAutoPlay) onSwitchMode('auto_play');
+              }}
+              title={
+                canLinkAutoPlay
+                  ? '一键切换为自动走棋（自动校准当前局面后接管我方走子）'
+                  : '自动走棋为付费会员功能，点击升级解锁'
+              }
+              className={`h-5 px-2 rounded text-[0.72rem] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+                p.isAutoPlay
+                  ? 'bg-[var(--xq-accent-crimson)]/20 text-[var(--xq-accent-crimson)] font-semibold'
+                  : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+              }`}
+            >
+              {canLinkAutoPlay ? (
+                <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{modeSwitching ? '切换中…' : '自动走棋'}</span>
+            </button>
+          </div>
+        ) : null}
+
         <span
           className={`px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)]/90 border font-semibold whitespace-nowrap shrink-0 ${TONE_BADGE_CLASS[p.tone]}`}
         >
-          {p.badgeText}
+          {onSwitchMode ? p.stateLabel : p.badgeText}
         </span>
 
         <span className="font-medium xq-text-primary truncate min-w-0" title={targetTitle}>
@@ -207,6 +275,17 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           <span className="hidden lg:inline text-[0.68rem] font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
             · {telemetryText}
           </span>
+        )}
+
+        {workspace === 'study' && isDetachedFromLive && onSnapToLive && (
+          <button
+            type="button"
+            onClick={onSnapToLive}
+            title="当前棋盘停留在历史步或变着中，点击立即同步到外部最新局面"
+            className="px-1.5 py-0.5 rounded xq-btn-option-active text-[0.7rem] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            回最新局面
+          </button>
         )}
 
         {workspace !== 'study' && uiState.unreadCount > 0 && onReturnToStudy && (

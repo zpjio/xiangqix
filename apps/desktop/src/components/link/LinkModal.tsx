@@ -411,10 +411,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
     try {
       await onAcceptAutoplayRisk();
-      await onChangeLinkMode('auto_play');
       const latest = uiStateRef.current;
       if (latest.active) {
         await onConfirmAutoplaySession(true);
+      }
+      await onChangeLinkMode('auto_play');
+      if (latest.active) {
         if (isLinkRecognitionReady(uiStateRef.current)) {
           onStatus('已开启自动走棋');
           onCloseRef.current();
