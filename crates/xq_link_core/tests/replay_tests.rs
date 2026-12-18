@@ -8084,7 +8084,6 @@ fn fuzzy_undo_recovers_last_ply_with_one_unrelated_misclassified_corner() {
     assert_eq!(sess.tracker.history_len(), 1);
 }
 
-
 #[test]
 fn switching_autoplay_to_observe_aborts_inflight_and_tracks_cleanly() {
     let mut cfg = LinkConfig::default();
@@ -8194,7 +8193,9 @@ fn switching_autoplay_to_observe_aborts_inflight_and_tracks_cleanly() {
         500,
     );
     assert!(
-        !back.iter().any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))),
+        !back
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))),
         "re-confirming AutoPlay must not emit spurious warning: {back:?}"
     );
     let mut after_h9g7 = after_h2e2.clone();
