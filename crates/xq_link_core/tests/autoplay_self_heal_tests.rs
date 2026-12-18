@@ -424,3 +424,154 @@ fn verify_move_rejected_on_degraded_obs_triggers_silent_reidentify_and_recovers(
         "expected resumed decision after VerifyMoveRejected silent self-heal: {eff_rec:?}"
     );
 }
+
+#[test]
+fn self_heal_preserves_board_switched_pause_guard() {
+    let start = Position::start();
+    // Large jump (>= 10 changed cells, non-start endgame) -> must pause with BoardSwitched.
+    let endgame = Position::from_fen("3ak4/9/4b4/9/9/9/9/4B4/4A4/4K4 w - - 0 1").unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    let ep = sess.epoch;
+    sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&endgame, 1_200, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        1_200,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert!(
+        eff.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::StateChanged { reason: Some(r), .. }) if r.contains("切换")
+        )),
+        "expected BoardSwitched pause when self-heal sees foreign board jump: {eff:?}"
+    );
+}
+
+#[test]
+fn verify_move_rejected_does_not_resolve_self_heal_on_same_observation() {
+    let start = Position::start();
+    // Same origin square h2 still has red cannon, but another piece moved -> differs from `start`
+    // while `obs.mean_confidence >= 0.85`, so `obs_matches_confirmed_high_conf` is false.
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/2C4C1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    // Engine picks legal move h2e2 -> enters Acting + Verifying.
+    let ep = sess.epoch;
+    let eff_act = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    let act_ep = eff_act
+        .iter()
+        .find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("expected Effect::Act");
+    sess.handle(
+        Input::Actuator {
+            epoch: act_ep,
+            ev: ActuatorEvent::Completed,
+        },
+        1_100,
+    );
+
+    // High-confidence shifted observation with dest flash -> triggers VerifyMoveRejected.
+    let mut rejected_obs = obs_from_pos_with_conf(&shifted, 1_500, 0.95);
+    let dest = Square::new(4, 2).unwrap();
+    rejected_obs.drifted_squares = Observation::square_bit(dest);
+
+    let timeout = sess.tracker.verify_timeout_ms;
+    let mut t = 1_500u64;
+    let mut trigger_out = Vec::new();
+    for _ in 0..5 {
+        t += timeout + 1_600;
+        rejected_obs.frame_ts_ms = t;
+        let out = sess.handle(
+            Input::Observation {
+                obs: Box::new(rejected_obs.clone()),
+                screen_map: ScreenMap::default(),
+                cursor: None,
+            },
+            t,
+        );
+        if out.iter().any(|e| {
+            matches!(
+                e,
+                Effect::AutoReidentify {
+                    reset_templates: false
+                }
+            )
+        }) {
+            trigger_out = out;
+            break;
+        }
+        if let Some(retry_ep) = out.iter().find_map(|e| match e {
+            Effect::Act { epoch, .. } => Some(*epoch),
+            _ => None,
+        }) {
+            t += 100;
+            sess.handle(
+                Input::Actuator {
+                    epoch: retry_ep,
+                    ev: ActuatorEvent::Completed,
+                },
+                t,
+            );
+        }
+    }
+    assert!(
+        !trigger_out.is_empty(),
+        "expected VerifyMoveRejected to trigger AutoReidentify"
+    );
+    // Must NOT have resolved on the same triggering frame (no PositionConfirmed or Search yet).
+    assert!(
+        !trigger_out
+            .iter()
+            .any(|e| matches!(e, Effect::Search { .. } | Effect::QueryBook { .. })),
+        "self-heal must wait for post-reidentify frame instead of resolving on the triggering frame: {trigger_out:?}"
+    );
+    assert_eq!(sess.tracker.confirmed.to_fen(), start.to_fen());
+
+    // Now the post-reidentify frame arrives -> resolves and resumes decision cleanly.
+    let eff_post = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&shifted, t + 150, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        t + 150,
+    );
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        eff_post
+            .iter()
+            .any(|e| matches!(e, Effect::Search { .. } | Effect::QueryBook { .. })),
+        "expected self-heal to resolve on post-reidentify frame: {eff_post:?}"
+    );
+}

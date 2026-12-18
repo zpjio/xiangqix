@@ -1,5 +1,5 @@
 use xq_link_vision::{BoardVisibility, Observation};
-use xq_rules::{Color, Position};
+use xq_rules::{Color, Position, Square, FILES, RANKS};
 
 use crate::decode::is_start_board_fen;
 use crate::event::PauseReason;
@@ -12,6 +12,11 @@ pub(crate) const AUTOPLAY_SELF_HEAL_TIMEOUT_MS: u64 = 4_000;
 /// for silent AutoPlay recovery (or to confirm an unchanged board).
 pub(crate) const AUTOPLAY_SELF_HEAL_MIN_CONFIDENCE: f32 = 0.85;
 
+/// Minimum number of changed cells vs. the pre-heal board to classify a
+/// non-start re-identified position as a foreign table / board switch
+/// (matches `tracker.rs`'s `ForeignBoardDetected` threshold).
+pub(crate) const AUTOPLAY_SELF_HEAL_FOREIGN_BOARD_MIN_DIFF: usize = 10;
+
 /// Tracks a single bounded silent re-identification attempt triggered when
 /// AutoPlay encounters an illegal move, pre-verify failure, or suspected
 /// desync during client rejection.
@@ -19,6 +24,7 @@ pub(crate) const AUTOPLAY_SELF_HEAL_MIN_CONFIDENCE: f32 = 0.85;
 pub(crate) struct AutoplaySelfHeal {
     pub(crate) started_at_ms: u64,
     pub(crate) deadline_ms: u64,
+    pub(crate) pre_heal_pos: Position,
     pub(crate) pre_heal_placement: String,
     pub(crate) fallback_pause_reason: PauseReason,
     pub(crate) fallback_warning: String,
@@ -32,6 +38,8 @@ pub(crate) enum SelfHealEvaluation {
     UnchangedBoard,
     /// The re-identified board is a fresh starting position while pre-heal was mid-game.
     NewGame { pos: Position },
+    /// The re-identified board differs substantially (>= 10 cells) from pre-heal: treat as a table switch.
+    BoardSwitched { pos: Position },
     /// The re-identified board is valid, high-confidence, and differs from pre-heal: silently realign.
     Recovered { pos: Position },
 }
@@ -40,6 +48,21 @@ pub(crate) enum SelfHealEvaluation {
 pub(crate) fn fen_placement(pos: &Position) -> String {
     let fen = pos.to_fen();
     fen.split_whitespace().next().unwrap_or(&fen).to_string()
+}
+
+/// Count how many of the 90 board squares differ between `a` and `b`.
+fn board_hamming_distance(a: &Position, b: &Position) -> usize {
+    let mut diff = 0usize;
+    for r in 0..RANKS {
+        for f in 0..FILES {
+            if let Some(sq) = Square::new(f, r) {
+                if a.get(sq) != b.get(sq) {
+                    diff += 1;
+                }
+            }
+        }
+    }
+    diff
 }
 
 /// Returns true when `obs` is already high-confidence and matches `confirmed` cell-for-cell.
@@ -108,6 +131,11 @@ pub(crate) fn evaluate_self_heal_observation(
         return SelfHealEvaluation::NewGame { pos: start_pos };
     }
 
+    if board_hamming_distance(&heal.pre_heal_pos, &pos) >= AUTOPLAY_SELF_HEAL_FOREIGN_BOARD_MIN_DIFF
+    {
+        return SelfHealEvaluation::BoardSwitched { pos };
+    }
+
     SelfHealEvaluation::Recovered { pos }
 }
 
@@ -117,7 +145,6 @@ mod tests {
     use xq_link_vision::{
         BoardGeometry, CellClass, CellDist, FrameQuality, Orientation, RecognizerUsed,
     };
-    use xq_rules::{Square, FILES, RANKS};
 
     fn make_obs(pos: &Position, ts_ms: u64, conf: f32) -> Observation {
         let mut cells = [[CellDist::uniform(); FILES as usize]; RANKS as usize];
@@ -152,16 +179,21 @@ mod tests {
         }
     }
 
+    fn make_heal(pre_heal: &Position) -> AutoplaySelfHeal {
+        AutoplaySelfHeal {
+            started_at_ms: 1_000,
+            deadline_ms: 5_000,
+            pre_heal_pos: pre_heal.clone(),
+            pre_heal_placement: fen_placement(pre_heal),
+            fallback_pause_reason: PauseReason::Manual,
+            fallback_warning: "err".into(),
+        }
+    }
+
     #[test]
     fn unchanged_high_conf_board_returns_unchanged() {
         let pos = Position::start();
-        let heal = AutoplaySelfHeal {
-            started_at_ms: 1_000,
-            deadline_ms: 5_000,
-            pre_heal_placement: fen_placement(&pos),
-            fallback_pause_reason: PauseReason::Manual,
-            fallback_warning: "err".into(),
-        };
+        let heal = make_heal(&pos);
         let obs = make_obs(&pos, 1_100, 0.96);
         assert!(matches!(
             evaluate_self_heal_observation(
@@ -182,13 +214,7 @@ mod tests {
             "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR w - - 0 1",
         )
         .unwrap();
-        let heal = AutoplaySelfHeal {
-            started_at_ms: 1_000,
-            deadline_ms: 5_000,
-            pre_heal_placement: fen_placement(&start),
-            fallback_pause_reason: PauseReason::Manual,
-            fallback_warning: "err".into(),
-        };
+        let heal = make_heal(&start);
         let stale = make_obs(&shifted, 900, 0.96);
         assert!(matches!(
             evaluate_self_heal_observation(
@@ -220,13 +246,7 @@ mod tests {
             "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR w - - 0 1",
         )
         .unwrap();
-        let heal = AutoplaySelfHeal {
-            started_at_ms: 1_000,
-            deadline_ms: 5_000,
-            pre_heal_placement: fen_placement(&start),
-            fallback_pause_reason: PauseReason::Manual,
-            fallback_warning: "err".into(),
-        };
+        let heal = make_heal(&start);
         let obs = make_obs(&shifted, 1_100, 0.95);
         assert!(matches!(
             evaluate_self_heal_observation(
@@ -247,13 +267,7 @@ mod tests {
         )
         .unwrap();
         let start = Position::start();
-        let heal = AutoplaySelfHeal {
-            started_at_ms: 1_000,
-            deadline_ms: 5_000,
-            pre_heal_placement: fen_placement(&mid),
-            fallback_pause_reason: PauseReason::Manual,
-            fallback_warning: "err".into(),
-        };
+        let heal = make_heal(&mid);
         let obs = make_obs(&start, 1_100, 0.95);
         assert!(matches!(
             evaluate_self_heal_observation(
@@ -264,6 +278,24 @@ mod tests {
                 Color::Red,
             ),
             SelfHealEvaluation::NewGame { .. }
+        ));
+    }
+
+    #[test]
+    fn large_foreign_board_jump_flags_board_switched() {
+        let start = Position::start();
+        let endgame = Position::from_fen("3ak4/9/4b4/9/9/9/9/4B4/4A4/4K4 w - - 0 1").unwrap();
+        let heal = make_heal(&start);
+        let obs = make_obs(&endgame, 1_100, 0.96);
+        assert!(matches!(
+            evaluate_self_heal_observation(
+                &heal,
+                &obs,
+                BoardVisibility::Clear,
+                Color::Red,
+                Color::Red,
+            ),
+            SelfHealEvaluation::BoardSwitched { .. }
         ));
     }
 }
