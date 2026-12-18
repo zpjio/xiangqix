@@ -728,3 +728,12 @@ export async function coachBroadcastNarrateMove(
   }
   return invoke<BroadcastNarrateMoveResponse>('coach_broadcast_narrate_move', { req });
 }
+
+export async function coachBroadcastStop(): Promise<boolean> {
+  if (!inTauri()) return false;
+  try {
+    return await invoke<boolean>('coach_broadcast_stop');
+  } catch {
+    return false;
+  }
+}

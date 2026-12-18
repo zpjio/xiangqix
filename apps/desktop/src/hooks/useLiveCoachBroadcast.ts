@@ -5,6 +5,7 @@ import {
   coachBroadcastNarrateMove,
   coachBroadcastSetConfig,
   coachBroadcastStatus,
+  coachBroadcastStop,
   coachGetConfig,
   evaluateLiveNarrationTrigger,
   isCoachConfigured,
@@ -41,6 +42,7 @@ export interface LiveCoachBroadcastState {
   toggleAutoNarrate: () => Promise<void>;
   toggleSafetyMode: () => Promise<void>;
   narrateNow: () => Promise<void>;
+  stopNarration: () => Promise<void>;
 }
 
 export interface UseLiveCoachBroadcastParams {
@@ -51,6 +53,8 @@ export interface UseLiveCoachBroadcastParams {
   openingNameZh?: string | null;
   candidates: EngineCandidateInput[];
   moveComparison: MoveComparisonInput | null;
+  /** Suspend automatic narration in non-gameplay workspaces (e.g., board setup). */
+  pausedByWorkspace?: boolean;
 }
 
 const MAX_RECENT_LOGS = 6;
@@ -64,7 +68,7 @@ const MAX_RECENT_LOGS = 6;
 export function useLiveCoachBroadcast(
   params: UseLiveCoachBroadcastParams,
 ): LiveCoachBroadcastState {
-  const { currentFen, currentPly } = params;
+  const { currentFen, currentPly, pausedByWorkspace = false } = params;
 
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
   const [narrating, setNarrating] = useState(false);
@@ -83,6 +87,7 @@ export function useLiveCoachBroadcast(
   const lastOpeningRef = useRef<string | null>(null);
   const lastTriggerAtRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
+  const activeRequestIdRef = useRef<string | null>(null);
   const recentUtterancesRef = useRef<string[]>([]);
   const debounceTimerRef = useRef<number | null>(null);
 
@@ -187,13 +192,15 @@ export function useLiveCoachBroadcast(
       if (topRedCp !== null) lastEvalCpRef.current = topRedCp;
       if (cur.openingNameZh) lastOpeningRef.current = cur.openingNameZh;
 
+      const requestId = `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeRequestIdRef.current = requestId;
       inFlightRef.current = true;
       setNarrating(true);
       setLastError(null);
 
       try {
         const resp = await coachBroadcastNarrateMove({
-          requestId: `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          requestId,
           ply: cur.currentPly,
           fen: cur.currentFen,
           startFen: cur.startFen,
@@ -205,6 +212,7 @@ export function useLiveCoachBroadcast(
           interrupt: shouldInterrupt,
           recentUtterances: recentUtterancesRef.current.slice(-2),
         });
+        if (activeRequestIdRef.current !== requestId) return;
         const trimmed = resp.commentary.trim();
         if (trimmed) {
           recentUtterancesRef.current = [...recentUtterancesRef.current.slice(-2), trimmed];
@@ -222,13 +230,17 @@ export function useLiveCoachBroadcast(
           ]);
         }
       } catch (e) {
+        if (activeRequestIdRef.current !== requestId) return;
         const msg = String(e);
         if (!msg.includes(COACH_REQUEST_CANCELLED)) {
           setLastError(msg);
         }
       } finally {
-        inFlightRef.current = false;
-        setNarrating(false);
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestIdRef.current = null;
+          inFlightRef.current = false;
+          setNarrating(false);
+        }
       }
     },
     [config, configured],
@@ -240,7 +252,7 @@ export function useLiveCoachBroadcast(
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    if (!configured || !enabled || !autoNarrate || currentPly <= 0) {
+    if (!configured || !enabled || !autoNarrate || pausedByWorkspace || currentPly <= 0) {
       return;
     }
     const sig = `${currentPly}|${currentFen}`;
@@ -259,7 +271,7 @@ export function useLiveCoachBroadcast(
         debounceTimerRef.current = null;
       }
     };
-  }, [configured, enabled, autoNarrate, currentPly, currentFen, broadcast?.debounceMs, runNarration]);
+  }, [configured, enabled, autoNarrate, pausedByWorkspace, currentPly, currentFen, broadcast?.debounceMs, runNarration]);
 
   const toggleAutoNarrate = useCallback(async () => {
     if (!config) return;
@@ -280,6 +292,13 @@ export function useLiveCoachBroadcast(
     await runNarration({ force: true, interrupt: true });
   }, [runNarration]);
 
+  const stopNarration = useCallback(async () => {
+    activeRequestIdRef.current = null;
+    inFlightRef.current = false;
+    setNarrating(false);
+    await coachBroadcastStop();
+  }, []);
+
   return {
     config,
     configured,
@@ -294,5 +313,6 @@ export function useLiveCoachBroadcast(
     toggleAutoNarrate,
     toggleSafetyMode,
     narrateNow,
+    stopNarration,
   };
 }

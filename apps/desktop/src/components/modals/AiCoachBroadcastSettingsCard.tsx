@@ -201,7 +201,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
       </div>
 
       <p className="text-[11px] xq-text-muted leading-relaxed">
-        盘面落子稳定后自动生成短句口播，按句流式推送至外部数字人（LiveTalking / Webhook）与本机 OBS 透明字幕源；支持切换 Right Sidebar 其他页签时后台持续解说。
+        盘面落子稳定后自动生成短句口播，按句流式推送至外部数字人（LiveTalking / Webhook）与本机 OBS 透明字幕源；支持切换右侧栏其他页签时后台持续解说。
       </p>
 
       {/* 对接目标预设 */}
@@ -314,13 +314,22 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 onChange={(e) => setWebhookTemplate(e.target.value)}
                 className="w-full p-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-[11px] font-mono-tabular xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
               />
-              <div className="text-[10.5px] xq-text-muted">
-                可用变量：<code className="xq-text-secondary">{'{{text}}'}</code>、
-                <code className="xq-text-secondary">{'{{ply}}'}</code>、
-                <code className="xq-text-secondary">{'{{interrupt}}'}</code>、
-                <code className="xq-text-secondary">{'{{emotion}}'}</code>、
-                <code className="xq-text-secondary">{'{{opening}}'}</code>、
-                <code className="xq-text-secondary">{'{{eval_zh}}'}</code>（自动安全转义 JSON）
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[10.5px] xq-text-muted">
+                <span>
+                  可用变量：<code className="xq-text-secondary">{'{{text}}'}</code>、
+                  <code className="xq-text-secondary">{'{{ply}}'}</code>、
+                  <code className="xq-text-secondary">{'{{interrupt}}'}</code>、
+                  <code className="xq-text-secondary">{'{{emotion}}'}</code>、
+                  <code className="xq-text-secondary">{'{{opening}}'}</code>、
+                  <code className="xq-text-secondary">{'{{eval_zh}}'}</code>（自动安全转义 JSON）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setWebhookTemplate(DEFAULT_BROADCAST_WEBHOOK_TEMPLATE)}
+                  className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer shrink-0"
+                >
+                  恢复默认模板
+                </button>
               </div>
             </div>
           )}
