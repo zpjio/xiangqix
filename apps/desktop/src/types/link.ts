@@ -331,6 +331,7 @@ export interface LinkUiState {
   ourSide: 'red' | 'black' | null;
   autoplayActive: boolean;
   autoplaySessionConfirmed: boolean;
+  registeredHotkey: string | null;
   targetLabel: string;
   epoch: number;
   ply: number;

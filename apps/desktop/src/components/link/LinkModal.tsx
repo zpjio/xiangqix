@@ -639,7 +639,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       )}
 
       <div className="pt-2 text-[0.7rem] xq-text-muted border-t xq-border">
-        <span>急停快捷键：{formatHotkeyLabel(linkConfig.advanced.emergencyHotkey)}</span>
+        <span>
+          急停快捷键：{formatHotkeyLabel(linkConfig.advanced.emergencyHotkey)} · 自动走棋时将鼠标移至屏幕左上角亦可紧急暂停
+        </span>
       </div>
     </div>
   );
