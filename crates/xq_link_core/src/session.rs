@@ -826,11 +826,13 @@ impl Session {
                 } else {
                     self.config.mode = mode;
                 }
-                self.emit_state(effects, None);
-                self.emit_rate(effects);
-                if !self.can_act() {
+                if was_can_act && !self.can_act() {
+                    self.abort_autoplay_inflight(effects);
+                } else if !self.can_act() {
                     self.deferred_act = None;
                 }
+                self.emit_state(effects, None);
+                self.emit_rate(effects);
                 self.kick_turn_if_newly_actionable(was_can_act, now_ms, effects);
             }
             Command::ConfirmAutoPlaySession { confirmed } => {
@@ -846,9 +848,13 @@ impl Session {
                     self.kick_turn_if_newly_actionable(was_can_act, now_ms, effects);
                 } else {
                     self.session_autoplay_confirmed = false;
-                    self.deferred_act = None;
                     if self.config.mode == LinkMode::AutoPlay {
                         self.config.mode = LinkMode::Observe;
+                    }
+                    if was_can_act && !self.can_act() {
+                        self.abort_autoplay_inflight(effects);
+                    } else {
+                        self.deferred_act = None;
                     }
                     if confirmed {
                         if let Some(m) = Self::autoplay_source_block_message(self.source_kind) {
@@ -882,7 +888,9 @@ impl Session {
                 self.tracker.animation_wait_ms = config.advanced.animation_wait_ms;
                 self.time_mgr.control = config.advanced.time_control;
                 self.config = config;
-                if !self.can_act() {
+                if was_can_act && !self.can_act() {
+                    self.abort_autoplay_inflight(effects);
+                } else if !self.can_act() {
                     self.deferred_act = None;
                 }
                 self.emit_state(effects, None);
@@ -1830,6 +1838,37 @@ impl Session {
                 self.emit_state(effects, Some("检测到外部棋盘翻转，已自动同步方向".into()));
                 self.emit_rate(effects);
             }
+        }
+    }
+
+    /// Cleanly aborts any in-flight AutoPlay search, click actuation, or verification
+    /// when leaving AutoPlay (e.g. switching to Observe or revoking session confirmation)
+    /// so subsequent Observe frames are never stuck in Verify/Act mode or corrupted by
+    /// late engine/actuator completions.
+    fn abort_autoplay_inflight(&mut self, effects: &mut Vec<Effect>) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.deferred_act = None;
+        self.tracker.verifying = None;
+        self.verify_catchup = None;
+        self.pending_act_retry = None;
+        self.pending_ponder = None;
+        self.book_query_deadline_ms = None;
+        self.search_hard_deadline_ms = None;
+        self.pending_book_fallback = false;
+        self.engine_error_retries = 0;
+        self.watchdog.on_search_stopped();
+        effects.push(Effect::StopSearch);
+        effects.push(Effect::AbortActuator);
+        if self.state == SessionState::Tracking
+            && matches!(
+                self.phase,
+                Some(TurnPhase::Deciding)
+                    | Some(TurnPhase::Pacing)
+                    | Some(TurnPhase::Acting)
+                    | Some(TurnPhase::Verifying)
+            )
+        {
+            self.phase = Some(TurnPhase::OpponentTurn);
         }
     }
 

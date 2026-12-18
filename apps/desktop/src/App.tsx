@@ -1024,6 +1024,24 @@ export default function App() {
         emergencyHotkey={link.config.advanced.emergencyHotkey}
         workspace={workspace}
         linkResyncing={link.resyncing}
+        linkModeSwitching={link.modeSwitching}
+        canLinkAutoPlay={cloudCanLinkAutoPlay}
+        linkDetachedFromLive={link.isDetachedFromLive}
+        onSwitchLinkMode={(mode) => {
+          void link.switchMode(mode);
+        }}
+        onRequireAutoPlayAccount={() => {
+          setStatusMessage(
+            cloud.status?.signedIn
+              ? '自动走棋为付费会员功能，请升级会员后启用'
+              : '自动走棋需登录并升级付费会员',
+          );
+          handleOpenModal('account');
+        }}
+        onSnapLinkToLive={() => {
+          link.snapToLiveTip();
+          setStatusMessage('已同步到外部最新局面');
+        }}
         onPauseLink={() => {
           void link.pauseSession();
         }}

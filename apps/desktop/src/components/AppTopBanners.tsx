@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle2, Download, Upload, X } from 'lucide-react';
 import type { UpdateDownloadProgress } from '../appBridge';
-import type { LinkUiState } from '../types/link';
+import type { LinkMode, LinkUiState } from '../types/link';
 import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
@@ -17,6 +17,12 @@ export interface AppTopBannersProps {
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
   linkResyncing?: boolean;
+  linkModeSwitching?: boolean;
+  canLinkAutoPlay?: boolean;
+  linkDetachedFromLive?: boolean;
+  onSwitchLinkMode?: (mode: LinkMode) => void;
+  onRequireAutoPlayAccount?: () => void;
+  onSnapLinkToLive?: () => void;
   onPauseLink?: () => void;
   onResumeLink?: () => void;
   onResyncLink?: () => void;
@@ -76,6 +82,12 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
   linkResyncing = false,
+  linkModeSwitching = false,
+  canLinkAutoPlay = true,
+  linkDetachedFromLive = false,
+  onSwitchLinkMode,
+  onRequireAutoPlayAccount,
+  onSnapLinkToLive,
   onPauseLink,
   onResumeLink,
   onResyncLink,
@@ -202,6 +214,12 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         emergencyHotkey={emergencyHotkey}
         workspace={workspace}
         resyncing={linkResyncing}
+        modeSwitching={linkModeSwitching}
+        canLinkAutoPlay={canLinkAutoPlay}
+        isDetachedFromLive={linkDetachedFromLive}
+        onSwitchMode={onSwitchLinkMode}
+        onRequireAutoPlayAccount={onRequireAutoPlayAccount}
+        onSnapToLive={onSnapLinkToLive}
         onPause={() => onPauseLink?.()}
         onResume={() => onResumeLink?.()}
         onQuickResync={onResyncLink ? () => onResyncLink() : undefined}

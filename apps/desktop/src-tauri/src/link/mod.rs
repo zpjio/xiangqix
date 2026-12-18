@@ -701,6 +701,9 @@ impl LinkState {
                 rt.abort_act_flag.store(true, Ordering::Relaxed);
             }
             Command::SetMode { mode } => {
+                if *mode != LinkMode::AutoPlay {
+                    rt.abort_act_flag.store(true, Ordering::Relaxed);
+                }
                 let _ = rt.engine_tx.send(if *mode == LinkMode::AutoPlay {
                     EngineWorkerMsg::Prewarm
                 } else {
@@ -708,6 +711,9 @@ impl LinkState {
                 });
             }
             Command::ConfirmAutoPlaySession { confirmed } => {
+                if !*confirmed {
+                    rt.abort_act_flag.store(true, Ordering::Relaxed);
+                }
                 let _ = rt.engine_tx.send(if *confirmed {
                     EngineWorkerMsg::Prewarm
                 } else {

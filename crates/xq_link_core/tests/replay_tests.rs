@@ -8083,3 +8083,136 @@ fn fuzzy_undo_recovers_last_ply_with_one_unrelated_misclassified_corner() {
     assert_eq!(sess.tracker.confirmed, true_pos);
     assert_eq!(sess.tracker.history_len(), 1);
 }
+
+#[test]
+fn switching_autoplay_to_observe_aborts_inflight_and_tracks_cleanly() {
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        use_opening_book: false,
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = false;
+    cfg.advanced.debounce_frames = 1;
+    let mut sess = Session::new(cfg, 42);
+
+    let start = Position::start();
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(1),
+            screen_map: ScreenMap::default(),
+        }),
+        0,
+    );
+    sess.handle(Input::BoardAcquired, 10);
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        20,
+    );
+
+    // Sync initial startpos (Red to move = our turn -> enters Deciding + Search).
+    let obs0 = obs_from_pos(&start, Orientation::RedBottom, 100, &[], false);
+    let out0 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs0),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        100,
+    );
+    assert!(
+        out0.iter().any(|e| matches!(e, Effect::Search { .. })),
+        "AutoPlay should start searching on our turn: {out0:?}"
+    );
+    let old_epoch = sess.epoch;
+
+    // Switch to Observe mid-search: must bump epoch, emit StopSearch + AbortActuator,
+    // and reset phase out of Deciding.
+    let sw = sess.handle(
+        Input::Command(Command::SetMode {
+            mode: LinkMode::Observe,
+        }),
+        150,
+    );
+    assert!(
+        sw.iter().any(|e| matches!(e, Effect::StopSearch)),
+        "leaving AutoPlay must emit StopSearch: {sw:?}"
+    );
+    assert!(
+        sw.iter().any(|e| matches!(e, Effect::AbortActuator)),
+        "leaving AutoPlay must emit AbortActuator: {sw:?}"
+    );
+    assert_ne!(sess.epoch, old_epoch, "leaving AutoPlay must bump epoch");
+    assert_eq!(sess.phase, Some(TurnPhase::OpponentTurn));
+
+    // Late BestMove from the aborted AutoPlay epoch must be ignored (no Act!).
+    let late = sess.handle(
+        Input::Engine {
+            epoch: old_epoch,
+            ev: EngineEvent::BestMove {
+                uci: "h2e2".into(),
+                ponder: None,
+            },
+        },
+        180,
+    );
+    assert!(
+        !late.iter().any(|e| matches!(e, Effect::Act { .. })),
+        "stale BestMove after switching to Observe must not act: {late:?}"
+    );
+
+    // Subsequent external move (h2e2) is tracked cleanly in Observe without desync.
+    let mut after_h2e2 = start.clone();
+    after_h2e2.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+    let obs1 = obs_from_pos(&after_h2e2, Orientation::RedBottom, 450, &[], false);
+    let out1 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs1),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        450,
+    );
+    assert!(
+        out1.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed {
+                uci: Some(ref u),
+                ply: 1,
+                ..
+            }) if u == "h2e2"
+        )),
+        "Observe must track subsequent move cleanly after switching from AutoPlay: {out1:?}"
+    );
+
+    // Switch back to AutoPlay on opponent's turn, then opponent plays h9g7 -> AutoPlay kicks in!
+    let back = sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        500,
+    );
+    assert!(
+        !back
+            .iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))),
+        "re-confirming AutoPlay must not emit spurious warning: {back:?}"
+    );
+    let mut after_h9g7 = after_h2e2.clone();
+    after_h9g7.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+    let obs2 = obs_from_pos(&after_h9g7, Orientation::RedBottom, 800, &[], false);
+    let out2 = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs2),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        800,
+    );
+    assert!(
+        out2.iter().any(|e| matches!(e, Effect::Search { .. })),
+        "switching back to AutoPlay must resume searching on our turn: {out2:?}"
+    );
+}
