@@ -62,6 +62,8 @@ export type DesktopPrefs = {
   uiScale: UiScale;
   uiTheme: UiTheme;
   sidebarOpen: boolean;
+  sidebarWidth: number;
+  wideThreeCol: boolean;
   soundEnabled: boolean;
   playHumanSide: PlayHumanSideChoice;
   playDifficulty: PlayDifficultyId;
@@ -107,6 +109,8 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   uiScale: "standard",
   uiTheme: "dark",
   sidebarOpen: true,
+  sidebarWidth: 420,
+  wideThreeCol: false,
   soundEnabled: true,
   playHumanSide: DEFAULT_PLAY_SIDE,
   playDifficulty: DEFAULT_PLAY_DIFFICULTY,
@@ -204,6 +208,12 @@ function parseSyncStudyStrength(v: unknown): SyncStudyStrength {
   return DEFAULT_PREFS.syncStudyStrength;
 }
 
+function parseSidebarWidth(v: unknown): number {
+  const n = Number(v);
+  if (Number.isFinite(n) && n >= 340 && n <= 640) return Math.round(n);
+  return DEFAULT_PREFS.sidebarWidth;
+}
+
 function parseClockPresetId(v: unknown): ChessClockPresetId {
   if (v === "none" || v === "blitz-5-3" || v === "rapid-10-5" || v === "classical-20-10") {
     return v;
@@ -250,6 +260,8 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.sidebarOpen === "boolean"
           ? parsed.sidebarOpen
           : DEFAULT_PREFS.sidebarOpen,
+      sidebarWidth: parseSidebarWidth(parsed.sidebarWidth),
+      wideThreeCol: Boolean(parsed.wideThreeCol),
       soundEnabled:
         typeof parsed.soundEnabled === "boolean"
           ? parsed.soundEnabled

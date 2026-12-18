@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUILTIN_ENGINE_PATH, loadPrefs } from './prefs';
+import { BUILTIN_ENGINE_PATH, DEFAULT_PREFS, loadPrefs, savePrefs } from './prefs';
 import { analyzeOptsForDifficulty, validatePlayDifficultyTable } from './playVsEngine';
 
 const KEY = 'xiangqix.desktop.prefs.v1';
@@ -116,5 +116,18 @@ describe('playVsEngine opening book contract', () => {
     const noBookAmateur = analyzeOptsForDifficulty('amateur', { useOpeningBook: false });
     expect(noBookAmateur.ownBook).toBe(false);
     expect(noBookAmateur.bookVariety).toBe(0);
+  });
+
+  it("persists and clamps sidebarWidth (340-640) and wideThreeCol", () => {
+    savePrefs({ ...DEFAULT_PREFS, sidebarWidth: 520, wideThreeCol: true });
+    const loaded = loadPrefs();
+    expect(loaded.sidebarWidth).toBe(520);
+    expect(loaded.wideThreeCol).toBe(true);
+
+    localStorage.setItem(
+      "xiangqix.desktop.prefs.v1",
+      JSON.stringify({ ...DEFAULT_PREFS, sidebarWidth: 9999 }),
+    );
+    expect(loadPrefs().sidebarWidth).toBe(DEFAULT_PREFS.sidebarWidth);
   });
 });
