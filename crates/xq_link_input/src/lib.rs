@@ -1,6 +1,7 @@
 //! Cross-platform pointer actuation abstraction, smooth trajectory builder, and safety guards.
 
 pub mod engine;
+pub mod hotkey;
 pub mod motion;
 
 #[cfg(target_os = "linux")]
@@ -17,6 +18,10 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub use hotkey::{
+    is_cursor_in_failsafe_corner, is_hotkey_pressed, parse_hotkey, ParsedHotkey,
+    DEFAULT_FAILSAFE_CORNER_PX,
+};
 pub use motion::{build_move_plan, build_target_only_click_plan, MotionProfile};
 
 #[derive(Debug, thiserror::Error)]

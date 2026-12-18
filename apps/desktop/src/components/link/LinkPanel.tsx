@@ -90,6 +90,41 @@ export function deriveLinkBannerPresentation(
   };
 }
 
+export const LINK_TELEMETRY_LOW_CONFIDENCE_PCT = 85;
+export const LINK_TELEMETRY_HIGH_LATENCY_MS = 200;
+
+export interface LinkTelemetryAlert {
+  kind: 'low_confidence' | 'high_latency';
+  label: string;
+  detail: string;
+}
+
+export function deriveLinkTelemetryAlert(
+  uiState: Pick<LinkUiState, 'confidencePct' | 'diagnostics'>,
+): LinkTelemetryAlert | null {
+  if (
+    uiState.confidencePct !== null &&
+    uiState.confidencePct < LINK_TELEMETRY_LOW_CONFIDENCE_PCT
+  ) {
+    return {
+      kind: 'low_confidence',
+      label: `识别偏低 ${uiState.confidencePct}%`,
+      detail: `当前棋盘识别置信度仅 ${uiState.confidencePct}%，可能存在遮挡或偏移`,
+    };
+  }
+  if (
+    uiState.diagnostics &&
+    uiState.diagnostics.latencyP95Ms > LINK_TELEMETRY_HIGH_LATENCY_MS
+  ) {
+    return {
+      kind: 'high_latency',
+      label: `延迟偏高 ${uiState.diagnostics.latencyP95Ms}ms`,
+      detail: `当前单帧识别延迟 ${uiState.diagnostics.latencyP95Ms}ms，同步可能卡顿`,
+    };
+  }
+  return null;
+}
+
 export interface LinkSessionBarProps {
   uiState: LinkUiState;
   emergencyHotkey?: string;
@@ -144,15 +179,19 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   if (!uiState.active) return null;
 
   const p = deriveLinkBannerPresentation(uiState);
-  const hotkeyLabel = formatHotkeyLabel(emergencyHotkey);
+  const hotkeyLabel = formatHotkeyLabel(uiState.registeredHotkey || emergencyHotkey);
   const targetTitle = uiState.targetLabel || '外部连线';
   const telemetryParts = [
-    uiState.confidencePct !== null ? `${uiState.confidencePct}%` : '',
+    uiState.confidencePct !== null ? `置信度 ${uiState.confidencePct}%` : '',
     uiState.diagnostics
-      ? `${uiState.diagnostics.fps}fps · ${uiState.diagnostics.latencyP95Ms}ms`
+      ? `${uiState.diagnostics.fps}fps · 延迟 ${uiState.diagnostics.latencyP95Ms}ms`
       : '',
   ].filter(Boolean);
-  const telemetryText = telemetryParts.join(' · ');
+  const telemetryTooltip = telemetryParts.join(' · ');
+  const telemetryAlert = deriveLinkTelemetryAlert(uiState);
+  const hotkeyTooltip = uiState.registeredHotkey
+    ? `外部窗口获焦时按 ${hotkeyLabel} 急停，或将鼠标快速移至屏幕左上角急停`
+    : `系统全局热键注册受限，已启用底层按键轮询；按 ${hotkeyLabel} 或将鼠标移至屏幕左上角均可急停`;
 
   return (
     <div
@@ -229,6 +268,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
         ) : null}
 
         <span
+          title={telemetryTooltip || undefined}
           className={`px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)]/90 border font-semibold whitespace-nowrap shrink-0 ${TONE_BADGE_CLASS[p.tone]}`}
         >
           {onSwitchMode ? p.stateLabel : p.badgeText}
@@ -240,7 +280,10 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
 
         {p.tone === 'autoplay' && (
           <>
-            <span className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap">
+            <span
+              title={hotkeyTooltip}
+              className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap"
+            >
               <span>按</span>
               <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-xs xq-text-primary shrink-0">
                 {hotkeyLabel}
@@ -271,10 +314,15 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </span>
         )}
 
-        {p.tone === 'observe' && !p.needsResync && telemetryText && (
-          <span className="hidden lg:inline text-xs font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
-            · {telemetryText}
-          </span>
+        {!p.needsResync && !p.isPaused && telemetryAlert && (
+          <button
+            type="button"
+            onClick={() => (onQuickResync ? onQuickResync() : onOpenModal('calibrate'))}
+            title={`${telemetryAlert.detail}（点击重新识别或校准）`}
+            className="hidden sm:inline text-xs font-mono-tabular text-[var(--xq-accent-amber)] hover:underline shrink-0 whitespace-nowrap cursor-pointer"
+          >
+            · {telemetryAlert.label}
+          </button>
         )}
 
         {workspace === 'study' && isDetachedFromLive && onSnapToLive && (
@@ -326,7 +374,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
             onClick={onPause}
             title={
               p.tone === 'autoplay'
-                ? `按 ${hotkeyLabel} 或点击此处立即暂停自动走棋`
+                ? `按 ${hotkeyLabel}、将鼠标移至屏幕左上角或点击此处立即暂停自动走棋`
                 : p.isAutoPlay
                   ? '暂停自动走棋（保留连线，可随时继续）'
                   : '暂停外部棋盘跟踪（保留连线）'

@@ -131,6 +131,7 @@ export const initialLinkUiState: LinkUiState = {
   ourSide: null,
   autoplayActive: false,
   autoplaySessionConfirmed: false,
+  registeredHotkey: null,
   targetLabel: '',
   epoch: 0,
   ply: 0,
@@ -161,6 +162,7 @@ export type LinkUiAction =
   | { type: 'event'; event: LinkEventDto }
   | { type: 'set_unread'; count: number }
   | { type: 'set_autoplay_confirmed'; confirmed: boolean }
+  | { type: 'set_registered_hotkey'; hotkey: string | null }
   | { type: 'set_orientation_pref'; orientationMode?: OrientationMode; ourSideChoice?: OurSideChoice }
   | { type: 'clear_resync_prompt' };
 
@@ -183,6 +185,8 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
       return { ...state, unreadCount: action.count };
     case 'set_autoplay_confirmed':
       return { ...state, autoplaySessionConfirmed: action.confirmed };
+    case 'set_registered_hotkey':
+      return { ...state, registeredHotkey: action.hotkey };
     case 'set_orientation_pref':
       return {
         ...state,
@@ -979,6 +983,7 @@ export function useLinkController({
       }
       const autoplayOn = Boolean(snap.autoplayActive);
       dispatch({ type: 'set_autoplay_confirmed', confirmed: autoplayOn });
+      dispatch({ type: 'set_registered_hotkey', hotkey: snap.registeredHotkey ?? null });
       const latestConfig = configRef.current;
       if (latestConfig.syncBoard) {
         setWorkspace('study');
@@ -987,7 +992,9 @@ export function useLinkController({
       uiModeRef.current = effectiveMode;
       setIsAnalyzing?.(resolveEffectiveStudyAnalysis(latestConfig, effectiveMode));
       if (autoplayOn && !snap.registeredHotkey) {
-        setStatusMessage(`已开启自动走棋：${label}（提示：全局急停快捷键注册失败，请使用界面暂停按钮）`);
+        setStatusMessage(
+          `已开启自动走棋：${label}（系统全局热键注册受限，仍支持按急停热键或将鼠标移至屏幕左上角暂停）`,
+        );
       } else if (autoplayOn) {
         setStatusMessage(`已开启连线并启动自动走棋：${label}`);
       } else if (startWithAutoPlay && spec.kind !== 'window') {

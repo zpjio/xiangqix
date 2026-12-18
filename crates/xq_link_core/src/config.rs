@@ -272,7 +272,9 @@ impl LinkConfig {
         self.advanced.debounce_frames = self.advanced.debounce_frames.clamp(1, 10);
         self.advanced.mintime_ms = self.advanced.mintime_ms.clamp(0, 5000);
         self.advanced.animation_wait_ms = self.advanced.animation_wait_ms.clamp(0, 2000);
-        self.advanced.emergency_hotkey = "CommandOrControl+Alt+P".to_string();
+        if self.advanced.emergency_hotkey.trim().is_empty() {
+            self.advanced.emergency_hotkey = "CommandOrControl+Alt+P".to_string();
+        }
     }
 }
 
