@@ -836,10 +836,12 @@ mod tests {
     fn sse_hub_publishes_to_subscribed_clients() {
         let hub = BroadcastSseHub::default();
         let rx = hub.subscribe().unwrap();
-        assert_eq!(hub.client_count(), 1);
         hub.publish_event("commentary", r#"{"text":"炮二平五"}"#);
         let msg = rx.recv_timeout(Duration::from_millis(200)).unwrap();
         assert!(msg.contains("event: commentary"));
         assert!(msg.contains("炮二平五"));
+        // `client_count` prunes disconnected clients by probing the channel, which
+        // pushes an empty keepalive frame; check it after reading the real event.
+        assert_eq!(hub.client_count(), 1);
     }
 }

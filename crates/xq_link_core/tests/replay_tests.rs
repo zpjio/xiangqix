@@ -3,8 +3,8 @@ use xq_link_core::config::{
 };
 use xq_link_core::decode::{best_fit_one_ply, decode_observation, DecodeConfig, DecodeOutcome};
 use xq_link_core::event::{
-    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, ExternalGameEvent,
-    Input, LinkEvent, PauseReason, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, BookResult, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent,
+    PauseReason, SessionState, SourceKind, TurnPhase,
 };
 use xq_link_core::session::Session;
 use xq_link_core::time::{ComplexityInputs, TimeControl, TimeManager};
@@ -7060,7 +7060,7 @@ fn tracking_sustained_unreachable_triggers_single_auto_reidentify_with_cooldown(
 }
 
 #[test]
-fn external_terminal_event_ends_tracking_game_and_persists_record() {
+fn stop_persists_unfinished_tracked_or_paused_game_once() {
     let mut cfg = LinkConfig::default();
     cfg.advanced.debounce_frames = 1;
     let mut sess = Session::new(cfg, 77);
@@ -7096,27 +7096,44 @@ fn external_terminal_event_ends_tracking_game_and_persists_record() {
     assert_eq!(sess.state, SessionState::Tracking);
     assert_eq!(sess.tracker.history_len(), 2);
 
-    let effs = sess.handle(
-        Input::ExternalGameEvent(ExternalGameEvent::Terminal {
-            result: "1-0".to_string(),
-            reason: "黑方认输".to_string(),
+    // Pause (e.g. popup occlusion timeout after resign/draw) then Stop must still persist.
+    sess.handle(
+        Input::Command(Command::Pause {
+            reason: PauseReason::BoardOccluded,
         }),
-        2_000,
+        1_000,
     );
-    assert_eq!(sess.state, SessionState::GameOver);
+    assert_eq!(sess.state, SessionState::Paused);
+
+    let effs = sess.handle(Input::Command(Command::Stop), 2_000);
+    assert_eq!(sess.state, SessionState::Idle);
     assert!(effs.iter().any(|e| matches!(
         e,
-        Effect::PersistGame(g) if g.result == "1-0" && g.moves_uci == vec!["h2e2", "h9g7"]
+        Effect::PersistGame(g) if g.result == "*" && g.moves_uci == vec!["h2e2", "h9g7"]
     )));
-    assert!(effs.iter().any(|e| matches!(
-        e,
-        Effect::Emit(LinkEvent::GameOver { result, reason }) if result == "1-0" && reason == "黑方认输"
-    )));
+
+    // Calling Stop again while already Idle must not double-persist.
+    let second = sess.handle(Input::Command(Command::Stop), 2_500);
+    assert!(!second.iter().any(|e| matches!(e, Effect::PersistGame(_))));
 }
 
 #[test]
-fn external_draw_offer_warns_without_ending_and_debounces() {
+fn stop_after_game_over_does_not_double_persist() {
+    let pre_mate = Position::from_fen("6b2/4k4/3a5/2Cc5/2b6/3r4P/P6n1/4BA3/4N4/4KA3 b - - 11 8")
+        .expect("pre-mate fen");
+    let mate_mv = pre_mate
+        .legal_moves()
+        .into_iter()
+        .find(|&mv| {
+            let mut next = pre_mate.clone();
+            next.apply(mv).is_ok() && next.legal_moves().is_empty()
+        })
+        .expect("pre_mate has a legal checkmating move");
+    let mut mated = pre_mate.clone();
+    mated.apply(mate_mv).unwrap();
+
     let mut cfg = LinkConfig::default();
+    cfg.advanced.mintime_ms = 0;
     cfg.advanced.debounce_frames = 1;
     let mut sess = Session::new(cfg, 88);
     sess.handle(
@@ -7125,53 +7142,40 @@ fn external_draw_offer_warns_without_ending_and_debounces() {
             window_id: Some(8),
             screen_map: ScreenMap::default(),
         }),
-        100,
+        1_000,
     );
-    let mut pos = Position::start();
     sess.handle(
+        Input::Command(Command::ResyncWithFen {
+            fen: pre_mate.to_fen(),
+            our_side: Some("red".into()),
+            orientation: None,
+        }),
+        1_100,
+    );
+    let mate_effs = sess.handle(
         Input::Observation {
-            obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, 100, &[], false)),
+            obs: Box::new(obs_from_pos(
+                &mated,
+                Orientation::RedBottom,
+                2_000,
+                &[],
+                false,
+            )),
             screen_map: ScreenMap::default(),
             cursor: None,
         },
-        100,
-    );
-    for (ts, uci) in [(200u64, "h2e2"), (400u64, "h9g7")] {
-        pos.apply(Move::from_uci(uci).unwrap()).unwrap();
-        sess.handle(
-            Input::Observation {
-                obs: Box::new(obs_from_pos(&pos, Orientation::RedBottom, ts, &[], false)),
-                screen_map: ScreenMap::default(),
-                cursor: None,
-            },
-            ts,
-        );
-    }
-
-    let first = sess.handle(
-        Input::ExternalGameEvent(ExternalGameEvent::DrawOffer {
-            message: "对方请求和棋".to_string(),
-        }),
         2_000,
     );
-    assert_eq!(sess.state, SessionState::Tracking);
-    assert!(first.iter().any(|e| matches!(
-        e,
-        Effect::Emit(LinkEvent::Warning { message }) if message == "对方请求和棋"
-    )));
-    assert!(!first
+    assert_eq!(sess.state, SessionState::GameOver);
+    assert!(mate_effs
         .iter()
-        .any(|e| matches!(e, Effect::Emit(LinkEvent::GameOver { .. }))));
+        .any(|e| matches!(e, Effect::PersistGame(_))));
 
-    let repeated = sess.handle(
-        Input::ExternalGameEvent(ExternalGameEvent::DrawOffer {
-            message: "对方请求和棋".to_string(),
-        }),
-        4_000,
-    );
-    assert!(!repeated
+    let stop_effs = sess.handle(Input::Command(Command::Stop), 3_000);
+    assert_eq!(sess.state, SessionState::Idle);
+    assert!(!stop_effs
         .iter()
-        .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))));
+        .any(|e| matches!(e, Effect::PersistGame(_))));
 }
 
 #[test]

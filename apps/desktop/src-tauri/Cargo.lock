@@ -6911,7 +6911,6 @@ name = "xiangqix-desktop"
 version = "1.5.3"
 dependencies = [
  "base64 0.22.1",
- "cc",
  "crossbeam-channel",
  "ed25519-dalek",
  "image",
@@ -6932,6 +6931,7 @@ dependencies = [
  "xiangqix-engine",
  "xq_book",
  "xq_cloudbook",
+ "xq_coach",
  "xq_link_capture",
  "xq_link_core",
  "xq_link_input",
@@ -6973,6 +6973,17 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "ureq",
+]
+
+[[package]]
+name = "xq_coach"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xq_pgn",
+ "xq_rules",
+ "xq_storage",
 ]
 
 [[package]]

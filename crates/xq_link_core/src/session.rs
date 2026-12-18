@@ -4,8 +4,8 @@ use xq_rules::{Move, Position};
 
 use crate::config::{LinkConfig, LinkMode};
 use crate::event::{
-    ActuatorEvent, Command, DecisionSource, Effect, EngineEvent, ExternalGameEvent, Input,
-    LinkEvent, PauseReason, SearchReq, SessionState, SourceKind, TurnPhase,
+    ActuatorEvent, Command, DecisionSource, Effect, EngineEvent, Input, LinkEvent, PauseReason,
+    SearchReq, SessionState, SourceKind, TurnPhase,
 };
 use crate::pacing::Pacer;
 use crate::schedule::{adaptive_frame_rate, Watchdog};
@@ -114,7 +114,6 @@ pub struct Session {
     occluded_frame_streak: u32,
     occlusion_clear_streak: u32,
     occlusion_warning_emitted: bool,
-    last_draw_offer_warn_ms: Option<u64>,
     deferred_act: Option<DeferredAct>,
     act_click_start_ms: Option<u64>,
     last_obs: Option<(xq_link_vision::Observation, u64)>,
@@ -171,7 +170,6 @@ impl Session {
             occluded_frame_streak: 0,
             occlusion_clear_streak: 0,
             occlusion_warning_emitted: false,
-            last_draw_offer_warn_ms: None,
             deferred_act: None,
             act_click_start_ms: None,
             last_obs: None,
@@ -697,9 +695,6 @@ impl Session {
                     }
                 }
             }
-            Input::ExternalGameEvent(ext) => {
-                self.handle_external_game_event(ext, now_ms, &mut effects);
-            }
             Input::Tick => {}
         }
         // Check post-verify-failure catch-up *after* handling the incoming observation
@@ -746,6 +741,14 @@ impl Session {
                 self.emit_rate(effects);
             }
             Command::Stop => {
+                let already_terminal = self.state == SessionState::GameOver
+                    || self.paused_from.map(|(s, _)| s) == Some(SessionState::GameOver);
+                if self.state != SessionState::Idle && !already_terminal {
+                    let game = self.tracker.draft_record("*");
+                    if !game.moves_uci.is_empty() {
+                        effects.push(Effect::PersistGame(game));
+                    }
+                }
                 self.epoch = self.epoch.wrapping_add(1);
                 self.session_autoplay_confirmed = false;
                 self.tracking_auto_reidentify_attempts = 0;
@@ -757,6 +760,7 @@ impl Session {
                 self.pending_book_fallback = false;
                 self.engine_error_retries = 0;
                 self.reacquiring_synced = false;
+                self.paused_from = None;
                 self.clear_occlusion_state();
                 self.watchdog.on_search_stopped();
                 effects.push(Effect::StopSearch);
@@ -2371,58 +2375,12 @@ impl Session {
         self.emit_rate(effects);
     }
 
-    fn handle_external_game_event(
-        &mut self,
-        ext: ExternalGameEvent,
-        now_ms: u64,
-        effects: &mut Vec<Effect>,
-    ) {
-        if self.state != SessionState::Tracking || self.tracker.history_len() < 2 {
-            return;
-        }
-        match ext {
-            ExternalGameEvent::DrawOffer { message } => {
-                let cooled = self
-                    .last_draw_offer_warn_ms
-                    .map_or(true, |t| now_ms.saturating_sub(t) >= 10_000);
-                if cooled {
-                    self.last_draw_offer_warn_ms = Some(now_ms);
-                    effects.push(Effect::Emit(LinkEvent::Warning { message }));
-                }
-            }
-            ExternalGameEvent::Terminal { result, reason } => {
-                self.epoch = self.epoch.wrapping_add(1);
-                self.verify_catchup = None;
-                self.pending_act_retry = None;
-                self.book_query_deadline_ms = None;
-                self.search_hard_deadline_ms = None;
-                self.pending_book_fallback = false;
-                self.engine_error_retries = 0;
-                self.reacquiring_synced = false;
-                self.clear_occlusion_state();
-                self.clear_search_state();
-                effects.push(Effect::StopSearch);
-                effects.push(Effect::AbortActuator);
-                let game = self.tracker.draft_record(&result);
-                if !game.moves_uci.is_empty() {
-                    effects.push(Effect::PersistGame(game));
-                }
-                self.state = SessionState::GameOver;
-                self.phase = None;
-                effects.push(Effect::Emit(LinkEvent::GameOver { result, reason }));
-                self.emit_state(effects, None);
-                self.emit_rate(effects);
-            }
-        }
-    }
-
     fn clear_occlusion_state(&mut self) {
         self.board_occluded_since_ms = None;
         self.transient_effect_since_ms = None;
         self.occluded_frame_streak = 0;
         self.occlusion_clear_streak = 0;
         self.occlusion_warning_emitted = false;
-        self.last_draw_offer_warn_ms = None;
         self.deferred_act = None;
         self.act_click_start_ms = None;
     }
