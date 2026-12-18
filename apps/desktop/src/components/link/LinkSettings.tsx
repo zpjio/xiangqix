@@ -2,16 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
-  CircleHelp,
   Download,
   FileArchive,
-  FolderPlus,
   Lock,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
 import {
-  linkBuildBookFromPgn,
   linkExportProfileZip,
   linkImportProfileZip,
   modelInstall,
@@ -29,6 +26,7 @@ import type {
   RecognitionMode,
   StylePreset,
 } from '../../types/link';
+import { FieldHint } from '../FieldHint';
 import { ThemeSelect } from '../ThemeSelect';
 
 /** Strip training-stack jargon (YOLOv9, 416, ONNX…) from catalog display names. */
@@ -43,23 +41,6 @@ function friendlyModelName(name: string): string {
     .trim();
   return cleaned || name;
 }
-
-/** Small help icon with hover/focus tooltip for jargon. */
-const FieldHint: React.FC<{ text: string }> = ({ text }) => (
-  <span
-    className="relative inline-flex items-center group/hint align-middle"
-    tabIndex={0}
-    aria-label={text}
-  >
-    <CircleHelp className="w-3 h-3 xq-text-muted cursor-help shrink-0" aria-hidden />
-    <span
-      role="tooltip"
-      className="pointer-events-none absolute left-1/2 bottom-full z-30 mb-1.5 hidden w-max max-w-[15rem] -translate-x-1/2 rounded-md border xq-border bg-[var(--xq-bg-elevated,var(--xq-bg-surface))] px-2 py-1.5 text-[0.6875rem] leading-snug xq-text-secondary shadow-md group-hover/hint:block group-focus/hint:block"
-    >
-      {text}
-    </span>
-  </span>
-);
 
 const FieldLabel: React.FC<{
   children: React.ReactNode;
@@ -163,12 +144,12 @@ export interface LinkSettingsProps {
 export const LinkSettings: React.FC<LinkSettingsProps> = ({
   config,
   models,
-  books,
+  books: _books,
   profiles,
   modelProgressMsg,
   onChangeConfig,
   onRefreshModels,
-  onRefreshBooks,
+  onRefreshBooks: _onRefreshBooks,
   onRefreshProfiles,
   syncStudyStrength = 'standard',
   onChangeSyncStudyStrength,
@@ -183,8 +164,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
   const [incSecDraft, setIncSecDraft] = useState(
     String(Math.round(config.advanced.timeControl.incrementMs / 1000)),
   );
-  const [mirrorUrlDraft, setMirrorUrlDraft] = useState(config.advanced.modelMirrorUrl ?? '');
-
   useEffect(() => {
     setBookMaxPlyDraft(String(config.advanced.bookMaxPly));
   }, [config.advanced.bookMaxPly]);
@@ -194,9 +173,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
   useEffect(() => {
     setIncSecDraft(String(Math.round(config.advanced.timeControl.incrementMs / 1000)));
   }, [config.advanced.timeControl.incrementMs]);
-  useEffect(() => {
-    setMirrorUrlDraft(config.advanced.modelMirrorUrl ?? '');
-  }, [config.advanced.modelMirrorUrl]);
 
   const showAutoPlayStyle = config.mode === 'auto_play';
   const effectiveStudyAnalysis =
@@ -246,20 +222,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
     if (nextMs !== config.advanced.timeControl.incrementMs) {
       patchAdvanced({
         timeControl: { ...config.advanced.timeControl, incrementMs: nextMs },
-      });
-    }
-  };
-
-  const commitMirrorUrl = () => {
-    const trimmed = mirrorUrlDraft.trim();
-    const next = trimmed ? trimmed : null;
-    if (next !== config.advanced.modelMirrorUrl) {
-      void onChangeConfig({
-        ...config,
-        advanced: { ...config.advanced, modelMirrorUrl: next },
-      }).catch((e) => {
-        onStatus(`模型备用地址无效：${String(e)}`);
-        setMirrorUrlDraft(config.advanced.modelMirrorUrl ?? '');
       });
     }
   };
@@ -424,14 +386,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={config.advanced.enablePonder}
-                    onChange={(e) => patchAdvanced({ enablePonder: e.target.checked })}
-                  />
-                  <span>预先算棋</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
                     checked={config.advanced.restoreCursor}
                     onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
                   />
@@ -560,43 +514,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t xq-border pt-2.5">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium xq-text-primary">自建开局库</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void linkBuildBookFromPgn('custom_book', config.advanced.bookMaxPly)
-                        .then((st) => {
-                          if (st) {
-                            onStatus(
-                              `已索引 ${st.gamesProcessed} 局 / ${st.movesIndexed} 手（去重 ${st.uniqueEntries} 项）`,
-                            );
-                            return onRefreshBooks();
-                          }
-                        })
-                        .catch((e) => onStatus(`构建开局库失败：${String(e)}`));
-                    }}
-                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    <FolderPlus className="w-3 h-3" />
-                    <span>从棋谱生成</span>
-                  </button>
-                </div>
-                {books.length === 0 ? (
-                  <div className="text-[0.68rem] xq-text-muted">暂无</div>
-                ) : (
-                  <div className="space-y-0.5">
-                    {books.map((b) => (
-                      <div key={b.path} className="text-[0.7rem] xq-text-secondary">
-                        {b.name}（{b.entries} 条）
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
+            <div className="border-t xq-border pt-2.5">
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium xq-text-primary">识别方案</span>
@@ -652,7 +570,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                 更多参数
               </summary>
               <div className="mt-2 space-y-2">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <label className="space-y-1">
                     <FieldLabel>对局总时间（秒）</FieldLabel>
                     <input
@@ -681,29 +599,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                       className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <FieldLabel>模型备用地址</FieldLabel>
-                    <input
-                      type="text"
-                      value={mirrorUrlDraft}
-                      placeholder="留空"
-                      onChange={(e) => setMirrorUrlDraft(e.target.value)}
-                      onBlur={commitMirrorUrl}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                      }}
-                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                    />
-                  </label>
                 </div>
-                <label className="flex items-center gap-1.5 cursor-pointer text-[0.7rem] xq-text-muted">
-                  <input
-                    type="checkbox"
-                    checked={config.advanced.exportDatasetOptIn}
-                    onChange={(e) => patchAdvanced({ exportDatasetOptIn: e.target.checked })}
-                  />
-                  <span>保存识别样本到本机</span>
-                </label>
               </div>
             </details>
           </div>
