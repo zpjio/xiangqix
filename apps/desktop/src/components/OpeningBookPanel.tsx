@@ -715,15 +715,15 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
             {externalBooks.length === 0 ? (
               <div className="p-4 text-center space-y-2 text-xs xq-text-muted">
                 <p className="leading-relaxed">
-                  支持挂载本地 Polyglot `.bin` 或未加密兵河 `.obk` 开局库，完全在本地离线解析与 Zobrist 查库（绝不捆绑三方版权文件）。
+                  支持挂载本地 .bin / .obk 开局库，离线查库。
                 </p>
               </div>
             ) : (
               renderMoveStatList(
                 externalMatchedMoves,
                 externalMatchedBookNames.length > 0
-                  ? '外挂库返回招法与当前规则冲突。'
-                  : '当前已挂载的外挂开局库未收录此盘面 Zobrist 指纹（支持左右镜像自动检出）。',
+                  ? '当前外挂库招法不适用于此局面。'
+                  : '当前外挂库未收录此局面。',
                 'external'
               )
             )}
