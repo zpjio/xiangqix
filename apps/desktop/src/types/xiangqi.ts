@@ -161,7 +161,10 @@ export interface MultiPVLine {
   summaryText: string;
 }
 
-export type EngineSearchMode = 'depth' | 'movetime' | 'infinite';
+export type EngineSearchMode = 'depth' | 'movetime' | 'infinite' | 'budget';
+
+/** Study sync-analysis intensity while Link Observe mode is active. */
+export type SyncStudyStrength = 'off' | 'fast' | 'standard' | 'deep';
 
 /** Study-analysis depth cap. `null` means keep searching. */
 export type DepthCeiling = 18 | 24 | 30 | null;

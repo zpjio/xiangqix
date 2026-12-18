@@ -289,7 +289,7 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .map(|n| n.get() as u32)
         .unwrap_or(4)
         .saturating_div(2)
-        .clamp(1, 8);
+        .clamp(1, 4);
     let link_threads = budget
         .as_ref()
         .and_then(|b| b.threads)

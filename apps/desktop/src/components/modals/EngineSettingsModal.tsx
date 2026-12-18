@@ -60,6 +60,8 @@ export interface EngineSettingsModalProps {
   builtinTbReady?: boolean;
   installProgressMessage?: string;
   threads?: string;
+  effectiveThreads?: number;
+  effectiveHashMb?: number;
   hashMb?: string;
   primaryError?: string | null;
   secondaryEnginePath?: string;
@@ -145,6 +147,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   builtinTbReady: _builtinTbReady = false,
   installProgressMessage,
   threads = '',
+  effectiveThreads,
+  effectiveHashMb,
   hashMb = '',
   primaryError = null,
   secondaryEnginePath = '',
@@ -1231,6 +1235,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </button>
             ))}
           </div>
+          <p className="text-[11px] xq-text-muted leading-snug">
+            变例越多越耗时，日常推荐 2 变，追求最快出结果选 1 变。
+          </p>
           <div className="font-semibold text-xs xq-text-secondary">深度封顶</div>
           <div className="grid grid-cols-4 gap-1">
             <button
@@ -1248,7 +1255,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 key={`depth-${d}`}
                 type="button"
                 onClick={() => onChangeDepthCeiling(d)}
-                title={`算到 ${d} 层后停止，便于按同一深度对比局面`}
+                title={`算到 ${d} 层后停止，兼顾棋力与发热`}
                 className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
                   depthCeiling === d ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
@@ -1258,15 +1265,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             ))}
           </div>
           <p className="text-[11px] xq-text-muted leading-snug">
-            默认一直深算。选定层数只作为对比局面的上限。连续翻谱时会先给短时结果，停住后回到这里的设置。
+            默认算到 24 层自动停手，兼顾棋力与发热；深挖复杂残局可切 30 层或不封顶。连续翻谱时会先给短时结果，停住后回到这里的设置。
           </p>
         </div>
 
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-xs xq-text-secondary">
-              引擎算力分配（CPU 线程 / Hash 内存）
-            </span>
+            <span className="font-semibold text-xs xq-text-secondary">引擎算力分配</span>
             {onChangeSplitDualResources && (
               <label className="flex items-center gap-1 text-[11px] xq-text-muted cursor-pointer">
                 <input
@@ -1279,62 +1284,78 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </label>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <div className="grid grid-cols-4 gap-1">
-              {(
-                [
-                  { value: '', label: '自动' },
-                  { value: '4', label: '4' },
-                  { value: '8', label: '8' },
-                  { value: '16', label: '16' },
-                ] as Array<{ value: string; label: string }>
-              )
-                .concat(
-                  threads && !['', '4', '8', '16'].includes(threads)
-                    ? [{ value: threads, label: threads }]
-                    : [],
-                )
-                .map((opt) => (
-                  <button
-                    key={`threads-${opt.value || 'auto'}`}
-                    type="button"
-                    onClick={() => onChangeThreads?.(opt.value)}
-                    className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
-                      threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+          <div className="space-y-1.5">
+            <div>
+              <div className="text-[11px] xq-text-muted mb-1">CPU 线程</div>
+              <div className="grid grid-cols-4 gap-1">
+                {(() => {
+                  const maxCpus =
+                    typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+                      ? navigator.hardwareConcurrency
+                      : 8;
+                  const baseOpts: Array<{ value: string; label: string; disabled?: boolean }> = [
+                    { value: '', label: effectiveThreads ? `自动 (${effectiveThreads})` : '自动' },
+                    { value: '2', label: '2', disabled: maxCpus < 2 },
+                    { value: '4', label: '4', disabled: maxCpus < 4 },
+                    { value: '8', label: '8', disabled: maxCpus < 8 },
+                  ];
+                  const custom =
+                    threads && !['', '2', '4', '8'].includes(threads)
+                      ? [{ value: threads, label: threads, disabled: false }]
+                      : [];
+                  return baseOpts.concat(custom).map((opt) => (
+                    <button
+                      key={`threads-${opt.value || 'auto'}`}
+                      type="button"
+                      disabled={opt.disabled && threads !== opt.value}
+                      onClick={() => onChangeThreads?.(opt.value)}
+                      className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ));
+                })()}
+              </div>
             </div>
-            <div className="grid grid-cols-4 gap-1">
-              {(
-                [
-                  { value: '', label: '自动' },
-                  { value: '256', label: '256M' },
-                  { value: '512', label: '512M' },
-                  { value: '1024', label: '1G' },
-                ] as Array<{ value: string; label: string }>
-              )
-                .concat(
-                  hashMb && !['', '256', '512', '1024'].includes(hashMb)
-                    ? [{ value: hashMb, label: hashMb }]
-                    : [],
+            <div>
+              <div className="text-[11px] xq-text-muted mb-1">Hash 缓存</div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    {
+                      value: '',
+                      label: effectiveHashMb ? `自动 (${effectiveHashMb}M)` : '自动 (128M)',
+                    },
+                    { value: '128', label: '128M' },
+                    { value: '256', label: '256M' },
+                    { value: '512', label: '512M' },
+                  ] as Array<{ value: string; label: string }>
                 )
-                .map((opt) => (
-                  <button
-                    key={`hash-${opt.value || 'auto'}`}
-                    type="button"
-                    onClick={() => onChangeHashMb?.(opt.value)}
-                    className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
-                      hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                  .concat(
+                    hashMb && !['', '128', '256', '512'].includes(hashMb)
+                      ? [{ value: hashMb, label: hashMb === '1024' ? '1G' : `${hashMb}M` }]
+                      : [],
+                  )
+                  .map((opt) => (
+                    <button
+                      key={`hash-${opt.value || 'auto'}`}
+                      type="button"
+                      onClick={() => onChangeHashMb?.(opt.value)}
+                      className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                        hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+              </div>
             </div>
           </div>
+          <p className="text-[11px] xq-text-muted leading-snug">
+            不了解配置保持「自动」即可，系统会按本机硬件自动平衡棋力与发热。
+          </p>
           {quotaPreview.isSplit && (
             <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
               双擎并行配额生效中：每槽位 {quotaPreview.threadsPerSlot} 线程 /{' '}

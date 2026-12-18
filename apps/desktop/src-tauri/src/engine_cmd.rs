@@ -157,6 +157,7 @@ pub struct EngineState {
     pub budget: Mutex<ResourceBudget>,
     pub dual_active: AtomicBool,
     pub last_was_split: AtomicBool,
+    pub link_observe_active: AtomicBool,
     /// Bumped to cancel in-flight whole-game review loops.
     pub review_gen: AtomicU64,
     /// Verified path to bundled builtin `.xqnn` (not user `EvalFile` for external engines).
@@ -183,6 +184,7 @@ impl Default for EngineState {
             budget: Mutex::new(ResourceBudget::default()),
             dual_active: AtomicBool::new(false),
             last_was_split: AtomicBool::new(false),
+            link_observe_active: AtomicBool::new(false),
             review_gen: AtomicU64::new(0),
             builtin_eval_file: Mutex::new(None),
             builtin_eval_error: Mutex::new(None),
@@ -380,32 +382,43 @@ struct QuotaAllocation {
     is_split: bool,
 }
 
+/// Unified default transposition-table size (MB) aligned with Link AutoPlay (safe on 8GB machines).
+const DEFAULT_STUDY_HASH_MB: u32 = 128;
+
+/// Fair default thread share for Study analysis so a single engine never saturates
+/// all logical CPUs / hyperthreads on 4-core laptops or starves Link vision threads.
+fn default_study_threads(logical_cpus: u32, link_observe: bool) -> u32 {
+    let half = logical_cpus.max(1) / 2;
+    if link_observe {
+        half.saturating_sub(1).clamp(1, 3)
+    } else {
+        half.clamp(1, 4)
+    }
+}
+
 fn compute_slot_allocation(
     budget: &ResourceBudget,
     dual_active: bool,
-    was_split: bool,
+    _was_split: bool,
+    link_observe: bool,
     logical_cpus: u32,
 ) -> QuotaAllocation {
     let cpus = logical_cpus.max(1);
+    let base_t = budget
+        .threads
+        .unwrap_or_else(|| default_study_threads(cpus, link_observe))
+        .clamp(1, cpus);
+    let base_h = budget.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB).max(16);
     if dual_active && budget.split_on_dual {
-        let base_t = budget.threads.unwrap_or(cpus).max(1);
-        let base_h = budget.hash_mb.unwrap_or(256).max(32);
         return QuotaAllocation {
             threads: Some((base_t / 2).max(1)),
             hash_mb: Some((base_h / 2).max(32)),
             is_split: true,
         };
     }
-    if was_split {
-        return QuotaAllocation {
-            threads: Some(budget.threads.unwrap_or(cpus).max(1)),
-            hash_mb: Some(budget.hash_mb.unwrap_or(256).max(32)),
-            is_split: false,
-        };
-    }
     QuotaAllocation {
-        threads: budget.threads.map(|t| t.max(1)),
-        hash_mb: budget.hash_mb.map(|h| h.max(16)),
+        threads: Some(base_t),
+        hash_mb: Some(base_h),
         is_split: false,
     }
 }
@@ -613,6 +626,7 @@ impl EngineState {
         let budget = self.budget.lock().map_err(|e| e.to_string())?.clone();
         let dual_active = self.dual_active.load(Ordering::SeqCst);
         let was_split = self.last_was_split.load(Ordering::SeqCst);
+        let link_observe = self.link_observe_active.load(Ordering::SeqCst);
         let cpus = thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(4);
@@ -620,6 +634,7 @@ impl EngineState {
             &budget,
             dual_active,
             was_split,
+            link_observe,
             cpus,
         ))
     }
@@ -651,16 +666,16 @@ impl EngineState {
 }
 
 fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_cpus: u32) {
-    let cpus = logical_cpus.max(1);
+    let fallback_t = default_study_threads(logical_cpus, false);
     if let Some(t) = alloc.threads {
         let _ = host.set_option_if_changed("Threads", &t.to_string());
     } else if host.has_applied_option("Threads") {
-        let _ = host.set_option_if_changed("Threads", &cpus.to_string());
+        let _ = host.set_option_if_changed("Threads", &fallback_t.to_string());
     }
     if let Some(h) = alloc.hash_mb {
         let _ = host.set_option_if_changed("Hash", &h.to_string());
     } else if host.has_applied_option("Hash") {
-        let _ = host.set_option_if_changed("Hash", "256");
+        let _ = host.set_option_if_changed("Hash", &DEFAULT_STUDY_HASH_MB.to_string());
     }
 }
 
@@ -673,11 +688,13 @@ fn sync_inprocess_allocation(
     alloc: QuotaAllocation,
     logical_cpus: u32,
 ) {
-    let threads = alloc.threads.unwrap_or_else(|| logical_cpus.max(1)) as usize;
+    let threads = alloc
+        .threads
+        .unwrap_or_else(|| default_study_threads(logical_cpus, false))
+        .min(logical_cpus.max(1)) as usize;
     let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::Threads(threads));
-    if let Some(h) = alloc.hash_mb {
-        let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(h as usize));
-    }
+    let hash_mb = alloc.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB) as usize;
+    let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(hash_mb));
 }
 
 fn apply_inprocess_option(
@@ -780,6 +797,12 @@ fn build_inprocess_limits(
         limits.depth = Some(thinkdepth);
     } else if thinktype == 0 {
         limits.movetime_ms = Some(movetime);
+    } else if thinktype == 3 {
+        // Budgeted analysis: stop at whichever of depth or movetime is reached first,
+        // with a 55% soft target so stable positions converge early.
+        limits.depth = Some(thinkdepth);
+        limits.movetime_ms = Some(movetime);
+        limits.soft_movetime_ms = Some((movetime.saturating_mul(55) / 100).max(50));
     } else {
         limits.infinite = true;
     }
@@ -1282,6 +1305,10 @@ pub struct ResourceBudgetArgs {
     pub hash_mb: Option<u32>,
     pub split_on_dual: bool,
     pub dual_active: bool,
+    #[serde(default)]
+    pub link_observe_active: bool,
+    #[serde(default)]
+    pub release_idle_workers: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -1484,11 +1511,27 @@ pub async fn engine_set_resource_budget(
         state_arc
             .dual_active
             .store(args.dual_active, Ordering::SeqCst);
+        state_arc
+            .link_observe_active
+            .store(args.link_observe_active, Ordering::SeqCst);
+        if args.release_idle_workers {
+            if let Ok(guard) = state_arc.builtin_inprocess.lock() {
+                if let Some(host) = guard.as_ref() {
+                    let _ = host.release_idle_workers();
+                }
+            }
+        }
         let budget = state_arc.budget.lock().map_err(|e| e.to_string())?.clone();
         let cpus = thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(4);
-        let alloc = compute_slot_allocation(&budget, args.dual_active, was_split, cpus);
+        let alloc = compute_slot_allocation(
+            &budget,
+            args.dual_active,
+            was_split,
+            args.link_observe_active,
+            cpus,
+        );
         state_arc
             .last_was_split
             .store(alloc.is_split, Ordering::SeqCst);
@@ -1842,8 +1885,8 @@ fn start_slot_stream(
                     latest_by_pv[idx] = Some(dto);
                 }
                 let should_emit = last_emit.is_none()
-                    || line.depth > last_depth
-                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50));
+                    || (line.depth > last_depth && line.depth >= 10)
+                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(65));
                 if should_emit {
                     let lines: Vec<AnalysisLineDto> =
                         latest_by_pv.iter().filter_map(|x| x.clone()).collect();
@@ -1934,7 +1977,7 @@ fn start_slot_stream(
         let movetime = opts.movetime_ms.unwrap_or(3000).max(50);
         if thinktype == 1 {
             host.go_depth(thinkdepth).map_err(|e| e.to_string())?;
-        } else if thinktype == 0 {
+        } else if thinktype == 0 || thinktype == 3 {
             host.go_movetime_start(movetime)
                 .map_err(|e| e.to_string())?;
         } else {
@@ -2778,22 +2821,28 @@ mod tests {
             hash_mb: None,
             split_on_dual: true,
         };
-        let split = compute_slot_allocation(&budget, true, false, 8);
-        assert_eq!(split.threads, Some(4));
-        assert_eq!(split.hash_mb, Some(128));
+        // Default fair share on 8-thread CPU is 4 threads / 128MB Hash; dual split halves to 2 / 64MB.
+        let split = compute_slot_allocation(&budget, true, false, false, 8);
+        assert_eq!(split.threads, Some(2));
+        assert_eq!(split.hash_mb, Some(64));
         assert!(split.is_split);
 
-        let restored = compute_slot_allocation(&budget, false, true, 8);
-        assert_eq!(restored.threads, Some(8));
-        assert_eq!(restored.hash_mb, Some(256));
+        let restored = compute_slot_allocation(&budget, false, true, false, 8);
+        assert_eq!(restored.threads, Some(4));
+        assert_eq!(restored.hash_mb, Some(128));
         assert!(!restored.is_split);
+
+        // Observe mode reserves extra headroom for capture + vision threads.
+        let observe = compute_slot_allocation(&budget, false, false, true, 8);
+        assert_eq!(observe.threads, Some(3));
+        assert!(!observe.is_split);
 
         let explicit = ResourceBudget {
             threads: Some(6),
             hash_mb: Some(512),
             split_on_dual: true,
         };
-        let split_exp = compute_slot_allocation(&explicit, true, false, 16);
+        let split_exp = compute_slot_allocation(&explicit, true, false, false, 16);
         assert_eq!(split_exp.threads, Some(3));
         assert_eq!(split_exp.hash_mb, Some(256));
 
@@ -2802,10 +2851,44 @@ mod tests {
             hash_mb: Some(512),
             split_on_dual: false,
         };
-        let nosplit = compute_slot_allocation(&unsplit, true, false, 16);
+        let nosplit = compute_slot_allocation(&unsplit, true, false, false, 16);
         assert_eq!(nosplit.threads, Some(6));
         assert_eq!(nosplit.hash_mb, Some(512));
         assert!(!nosplit.is_split);
+    }
+
+    #[test]
+    fn default_study_threads_scales_fairly_by_cpu_count() {
+        assert_eq!(default_study_threads(4, false), 2);
+        assert_eq!(default_study_threads(8, false), 4);
+        assert_eq!(default_study_threads(16, false), 4);
+        assert_eq!(default_study_threads(4, true), 1);
+        assert_eq!(default_study_threads(8, true), 3);
+        assert_eq!(default_study_threads(16, true), 3);
+    }
+
+    #[test]
+    fn build_inprocess_limits_supports_budget_mode() {
+        let opts = AnalyzeOpts {
+            fen: String::new(),
+            multipv: Some(2),
+            ponder: Some(false),
+            thinktype: Some(3),
+            thinktime_sec: None,
+            thinkdepth: Some(18),
+            movetime_ms: Some(1200),
+            skill_level: None,
+            limit_strength: None,
+            uci_elo: None,
+            own_book: None,
+            book_variety: None,
+            new_game: false,
+        };
+        let limits = build_inprocess_limits(&opts, 2);
+        assert!(!limits.infinite);
+        assert_eq!(limits.depth, Some(18));
+        assert_eq!(limits.movetime_ms, Some(1200));
+        assert_eq!(limits.soft_movetime_ms, Some(660));
     }
 
     #[test]

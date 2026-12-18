@@ -110,12 +110,13 @@ export type LiveAnalysisOpts = {
   fenClock?: { halfmove?: number; fullmove?: number };
   multipv?: number;
   /** Search mode. Study analysis passes this explicitly; default is continuous. */
-  mode?: 'depth' | 'movetime' | 'infinite';
-  /** Depth cap for `depth` mode. */
+  mode?: 'depth' | 'movetime' | 'infinite' | 'budget';
+  /** Depth cap for `depth` / `budget` mode. */
   thinkdepth?: number;
-  /** Time cap (ms) for `movetime` mode. */
+  /** Time cap (ms) for `movetime` / `budget` mode. */
   moveTimeMs?: number;
   onUpdate: (data: LiveAnalysis) => void;
+  onDone?: () => void;
   onError?: (message: string) => void;
 };
 
@@ -157,7 +158,8 @@ async function startSlotLiveAnalysis(
 
   try {
     const mode = opts.mode ?? 'infinite';
-    const thinktype = mode === 'depth' ? 1 : mode === 'movetime' ? 0 : 2;
+    const thinktype =
+      mode === 'depth' ? 1 : mode === 'movetime' ? 0 : mode === 'budget' ? 3 : 2;
     streamGen = await startChannelFn(
       {
         fen,
@@ -187,6 +189,17 @@ async function startSlotLiveAnalysis(
           if (!hasFlushedFirst) {
             flush();
           }
+        },
+        onBestmove: (bm) => {
+          if (!active || bm.slot !== slot) return;
+          if (streamGen !== null && bm.gen !== streamGen) return;
+          if (bm.fen && bm.fen !== fen) return;
+          if (pendingRaw) {
+            flush();
+          }
+          active = false;
+          window.clearInterval(flushTimer);
+          opts.onDone?.();
         },
         onError: (err) => {
           if (!active || err.slot !== slot) return;

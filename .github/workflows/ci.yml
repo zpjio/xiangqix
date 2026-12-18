@@ -1,8 +1,9 @@
 name: ci
 # Fast pull-request / push gate only. Installers are built in release.yml
 # (manual workflow_dispatch or v* tag), so this workflow stays ~1 minute.
-# Note: sibling `xiangqix-engine` is checked out at tag v7.0.0 — the desktop
-# in-process host (`EmbeddedEngineHost` / TablebasePath / .xqpack) and xq_wasm require it.
+# Note: sibling `xiangqix-engine` is pinned to main commit 44d99fd (post-v7.2.1 engine
+# QoS/soft-budget changes) — the desktop in-process host (`EmbeddedEngineHost` / TablebasePath
+# / .xqpack) and xq_wasm require it.
 # Bundled NNUE weights, opening book, and tablebase are pinned in apps/desktop/src-tauri/engine-net.json.
 # `./scripts/fetch-engine-net.sh` fetches the desktop/web nets, `.xqbook`, and `.xqtb` shards.
 
@@ -28,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v7.0.0
+          ref: 44d99fd44426080b2b7f1880eab60311a391190f
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false
@@ -70,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zpjio/xiangqix-engine
-          ref: v7.0.0
+          ref: 44d99fd44426080b2b7f1880eab60311a391190f
           path: xiangqix-engine
           ssh-key: ${{ secrets.XIANGQIX_ENGINE_DEPLOY_KEY }}
           persist-credentials: false

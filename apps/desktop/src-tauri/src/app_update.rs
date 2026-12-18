@@ -252,12 +252,15 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
     // 避免 OSS 公网流出费用
     let download = {
         let proxy_url = manifest.internal_download_base.as_ref().and_then(|base| {
-            let key = manifest.object_keys.as_ref().and_then(|ok| match platform {
-                "macos" => ok.macos.as_deref(),
-                "windows" => ok.windows.as_deref(),
-                "linux" => ok.linux.as_deref(),
-                _ => None,
-            })?;
+            let key = manifest
+                .object_keys
+                .as_ref()
+                .and_then(|ok| match platform {
+                    "macos" => ok.macos.as_deref(),
+                    "windows" => ok.windows.as_deref(),
+                    "linux" => ok.linux.as_deref(),
+                    _ => None,
+                })?;
             let base = base.trim_end_matches('/');
             let key = key.trim_start_matches('/');
             Some(format!("{base}/{key}"))
