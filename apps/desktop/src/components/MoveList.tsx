@@ -181,7 +181,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                 {!maskDetails && redSiblingCount > 0 && (
                   <span
                     title={`此处含 ${redSiblingCount} 条分支变着`}
-                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[10px] leading-tight shrink-0"
+                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs leading-tight shrink-0"
                   >
                     +{redSiblingCount}变
                   </span>
@@ -253,7 +253,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                 {!maskDetails && blackSiblingCount > 0 && (
                   <span
                     title={`此处含 ${blackSiblingCount} 条分支变着`}
-                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[10px] leading-tight shrink-0"
+                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs leading-tight shrink-0"
                   >
                     +{blackSiblingCount}变
                   </span>
@@ -413,7 +413,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                   type="button"
                   onClick={() => onReorderVariationNode(branchStartNode.id, -1)}
                   title="上移此变例优先级"
-                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <ArrowUp className="w-2.5 h-2.5" />
                   <span>上移</span>
@@ -430,7 +430,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                       ? '将此分支提升为主线着法（原主线自动转为变着保留）'
                       : '将此子变提升为上级分支首选续着'
                   }
-                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 hover:text-[var(--xq-accent-gold)]"
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 hover:text-[var(--xq-accent-gold)]"
                 >
                   <Check className="w-2.5 h-2.5 text-[var(--xq-accent-gold)]" />
                   <span>{depth === 0 ? '升为主线' : '设为正变'}</span>
@@ -441,7 +441,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                   type="button"
                   onClick={() => onDeleteVariationNode(branchStartNode.id)}
                   title="删除此变着分支"
-                  className="p-0.5 rounded xq-btn-secondary text-[11px] hover:text-[var(--xq-accent-crimson)] cursor-pointer shrink-0"
+                  className="p-0.5 rounded xq-btn-secondary text-xs hover:text-[var(--xq-accent-crimson)] cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -482,7 +482,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                       }`}
                     >
                       {prefix && (
-                        <span className="font-mono-tabular text-[11px] opacity-75">
+                        <span className="font-mono-tabular text-xs opacity-75">
                           {prefix}
                         </span>
                       )}
@@ -496,7 +496,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                         {mv.notation}
                       </span>
                       {mv.nag && (
-                        <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-gold)]">
+                        <span className="font-mono-tabular text-xs text-[var(--xq-accent-gold)]">
                           {mv.nag}
                         </span>
                       )}
@@ -513,7 +513,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
 
               {/* 若当前分支中某步自身有简短批注，内联显示首条重点批注预览 */}
               {spineNodes.some((n) => n.move?.comment) && (
-                <div className="text-[11px] xq-text-secondary px-1 leading-snug">
+                <div className="text-xs xq-text-secondary px-1 leading-snug">
                   {spineNodes
                     .filter((n) => n.move?.comment)
                     .slice(0, 2)
@@ -991,12 +991,12 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                           : 'xq-btn-option'
                       }`}
                     >
-                      <span className="font-mono-tabular text-[11px] opacity-80">
+                      <span className="font-mono-tabular text-xs opacity-80">
                         {opt.label}:
                       </span>
                       <span>{opt.notation}</span>
                       {opt.nag && (
-                        <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-gold)]">
+                        <span className="font-mono-tabular text-xs text-[var(--xq-accent-gold)]">
                           {opt.nag}
                         </span>
                       )}
@@ -1004,7 +1004,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   ))}
                 </div>
               </div>
-              <span className="font-mono-tabular text-[11px] xq-text-muted whitespace-nowrap shrink-0">
+              <span className="font-mono-tabular text-xs xq-text-muted whitespace-nowrap shrink-0">
                 ↑/↓ 切变
               </span>
             </div>
@@ -1119,7 +1119,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
             <span className="flex items-center gap-1.5">
               <span>0. 初始棋盘（32子标准开局）</span>
               {rootAnnotationsCount > 0 && !isFutureMasked && (
-                <span className="text-[var(--xq-accent-jade)] font-mono-tabular text-[11px] flex items-center gap-0.5">
+                <span className="text-[var(--xq-accent-jade)] font-mono-tabular text-xs flex items-center gap-0.5">
                   <Crosshair className="w-2.5 h-2.5" />
                   <span>{rootAnnotationsCount}标注</span>
                 </span>
@@ -1379,14 +1379,14 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                         : ''}
                     </span>
                     {!isFutureMasked && isEditingVariation && (
-                      <span className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[11px]">
+                      <span className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs">
                         变着节点
                       </span>
                     )}
                     {!isFutureMasked && activeNodeAnnotationsCount > 0 && (
                       <span
                         title="右键画线与圆圈标注已自动绑定保存在当前着法节点"
-                        className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-mono-tabular text-[11px] flex items-center gap-0.5"
+                        className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-mono-tabular text-xs flex items-center gap-0.5"
                       >
                         <Crosshair className="w-2.5 h-2.5" />
                         <span>已存 {activeNodeAnnotationsCount} 处画线</span>
@@ -1446,7 +1446,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   : '开局整阵就绪 · 支持任意手分叉走子生成变着树，右键拖动画箭头/单击标圈随步自动保存'}
               </span>
               {!isFutureMasked && rootAnnotationsCount > 0 && (
-                <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-jade)] shrink-0">
+                <span className="font-mono-tabular text-xs text-[var(--xq-accent-jade)] shrink-0">
                   已存 {rootAnnotationsCount} 处开局标注
                 </span>
               )}

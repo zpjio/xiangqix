@@ -652,7 +652,7 @@ const StaticBoardSurface: React.FC<{
               y="15"
               textAnchor="middle"
               fill="#F4EFE6"
-              className="font-serif-sc text-[10px] font-bold"
+              className="font-serif-sc text-xs font-bold"
             >
               觀棋
             </text>
@@ -661,7 +661,7 @@ const StaticBoardSurface: React.FC<{
               y="28"
               textAnchor="middle"
               fill="#F4EFE6"
-              className="font-serif-sc text-[10px] font-bold"
+              className="font-serif-sc text-xs font-bold"
             >
               不語
             </text>
