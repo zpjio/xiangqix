@@ -442,6 +442,27 @@ describe('link modal close and post-login return helpers', () => {
     expect(getMainlineNodes(ply3.nextTree)).toHaveLength(3);
   });
 
+  it('self-heals from authoritative FEN when a live UCI move diverges from local board turn', () => {
+    // Midgame board initially synced as red-to-move, then backend corrects stm_uncertain
+    // and emits a black move along with the authoritative post-move FEN.
+    const midFen = '3ak4/9/4R4/9/9/9/9/9/9/4K4 w - - 0 1';
+    const afterBlackMoveFen = '3a1k3/9/4R4/9/9/9/9/9/9/4K4 w - - 0 2';
+    const start = parseFenToPieces(midFen)!;
+    const tree = buildMoveTreeFromLinearMoves([], undefined, 0);
+
+    const res = applyLinkMoveToStudyTree(
+      tree,
+      start.pieces,
+      start.turn,
+      { uci: 'e9f9', fen: afterBlackMoveFen, isNewGame: false },
+      tree.rootId,
+    );
+    expect(res?.kind).toBe('reset');
+    if (!res || res.kind !== 'reset') throw new Error('expected self-heal reset');
+    expect(res.nextTurn).toBe('red');
+    expect(res.nextPieces.some((p) => p.camp === 'black' && p.type === 'general' && p.row === 0 && p.col === 5)).toBe(true);
+  });
+
   it('formats emergency hotkey labels cleanly for macOS and Windows/Linux', () => {
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
     expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');

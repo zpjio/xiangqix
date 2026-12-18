@@ -426,7 +426,25 @@ export function applyLinkMoveToStudyTree(
   const isDetached = tree.activeNodeId !== anchorId;
   // Always append against the authoritative live anchor so exploration or review never blocks sync.
   const applied = applyUciLocally(anchorBoard.pieces, anchorBoard.turn, ev.uci);
-  if (!applied) return null;
+  if (!applied) {
+    // If the live mainline diverged from the backend tracker (e.g. stm_uncertain
+    // side-to-move correction or missed ply), self-heal from the authoritative FEN
+    // instead of permanently deadlocking the UI board.
+    if (!isDetached && ev.fen) {
+      const parsed = parseFenToPieces(ev.fen);
+      if (parsed) {
+        const nextTree = buildMoveTreeFromLinearMoves([], undefined, 0);
+        return {
+          kind: 'reset',
+          nextTree,
+          nextLiveTipNodeId: nextTree.rootId,
+          nextPieces: parsed.pieces,
+          nextTurn: parsed.turn,
+        };
+      }
+    }
+    return null;
+  }
   const appended = appendOrPromoteMainlineMoveAt(tree, anchorId, applied.record, {
     preserveActive: isDetached,
   });
@@ -615,6 +633,7 @@ export function useLinkController({
   uiModeRef.current = uiState.mode;
   const pendingMovesRef = useRef<PendingLinkMove[]>([]);
   const [drainPaused, setDrainPaused] = useState(false);
+  const [queueVersion, setQueueVersion] = useState(0);
   const [liveTipNodeId, setLiveTipNodeId] = useState<string>(MOVE_TREE_ROOT_ID);
   const liveTipNodeIdRef = useRef<string>(MOVE_TREE_ROOT_ID);
   const isDrainingRef = useRef(false);
@@ -739,13 +758,21 @@ export function useLinkController({
       studyMoveTreeRef.current = nextTreeToApply;
       if (result.preserveBoard) {
         // Keep the exploration/review board; only grow the live mainline in the tree.
-        applyStudyMoveTree(nextTreeToApply);
+        applyStudyMoveTree(
+          nextTreeToApply,
+          sessionStartRef.current.pieces,
+          sessionStartRef.current.turn,
+        );
       } else {
         boardStateRef.current = {
           pieces: result.nextPieces,
           turn: result.nextTurn,
         };
-        applyStudyMoveTree(nextTreeToApply, undefined, undefined);
+        applyStudyMoveTree(
+          nextTreeToApply,
+          sessionStartRef.current.pieces,
+          sessionStartRef.current.turn,
+        );
         setSelectedPieceId(null);
       }
       if (ev.orientation) {
@@ -796,7 +823,7 @@ export function useLinkController({
     } finally {
       isDrainingRef.current = false;
     }
-  }, [workspace, uiState.active, uiState.unreadCount, drainPaused, applyLinkMove]);
+  }, [workspace, uiState.active, uiState.unreadCount, drainPaused, queueVersion, applyLinkMove]);
 
   const handleLinkEvent = useCallback(
     (ev: LinkEventDto) => {
@@ -806,14 +833,23 @@ export function useLinkController({
         if (!configRef.current.syncBoard) {
           return;
         }
-        pendingMovesRef.current.push({
+        const nextPending: PendingLinkMove = {
           uci: ev.uci ?? undefined,
           fen: ev.fen,
           truncateToPly: ev.truncate_to_ply ?? undefined,
           isNewGame: ev.is_new_game,
           orientation: ev.orientation,
-        });
+        };
+        // Full-board reset (new game, foreign board switch, or vision resync)
+        // authoritatively supersedes any earlier queued events so a stale move
+        // can never head-of-line block subsequent UI updates.
+        if ((nextPending.isNewGame || !nextPending.uci) && nextPending.truncateToPly === undefined) {
+          pendingMovesRef.current = [nextPending];
+        } else {
+          pendingMovesRef.current.push(nextPending);
+        }
         setDrainPaused(false);
+        setQueueVersion((v) => v + 1);
         dispatch({ type: 'set_unread', count: pendingMovesRef.current.length });
         if (workspaceRef.current !== 'study') {
           setStatusMessage('连线发现新局面/着法，切回「拆棋复盘」将自动同步');
@@ -1077,6 +1113,7 @@ export function useLinkController({
   const snapToLiveTip = useCallback(() => {
     setHintArrow?.(null);
     setDrainPaused(false);
+    setQueueVersion((v) => v + 1);
     const tipId = liveTipNodeIdRef.current;
     const tree = studyMoveTreeRef.current;
     if (!tipId || !tree.nodes[tipId] || tree.activeNodeId === tipId) {

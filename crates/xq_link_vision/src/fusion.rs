@@ -1193,22 +1193,36 @@ impl HybridRecognizer {
             };
         }
         if drifted_cells >= 8 {
-            if let Some(expected) = self.expected_classes {
-                let match_cnt: usize = (0..RANKS as usize)
+            let match_cnt = self.expected_classes.map(|expected| {
+                (0..RANKS as usize)
                     .map(|r| {
                         (0..FILES as usize)
                             .filter(|&f| cells[r][f].argmax().0 == expected[r][f])
                             .count()
                     })
-                    .sum();
-                if match_cnt >= 88 && mean_confidence >= 0.80 && low_cells <= 2 {
-                    return BoardVisibility::Clear;
-                }
+                    .sum::<usize>()
+            });
+            if match_cnt.is_some_and(|m| m >= 88) && mean_confidence >= 0.80 && low_cells <= 2 {
+                return BoardVisibility::Clear;
             }
             if !quality.is_animating && !cells_have_valid_setup(cells) {
                 return BoardVisibility::Occluded {
                     unreadable_cells: drifted_cells.min(90) as u8,
                 };
+            }
+            // A calm, valid board that differs markedly from the previous game's
+            // `expected_classes` (e.g. external rematch to startpos or switching to
+            // another midgame board) naturally drifts >= 8 cells against the old
+            // game's `expected_patches`. Returning `TransientEffect` here deadlocks
+            // tracker's new-game / foreign-board detection because `expected_patches`
+            // only resets after tracker confirms the new board.
+            if !quality.is_animating
+                && low_cells <= 4
+                && mean_confidence >= 0.75
+                && match_cnt.is_some_and(|m| m <= 82)
+                && cells_have_valid_setup(cells)
+            {
+                return BoardVisibility::Clear;
             }
             return BoardVisibility::TransientEffect;
         }
@@ -2964,6 +2978,49 @@ mod tests {
                 }
             ),
             "20-cell popup overlay must remain Occluded, got {vis_popup:?}"
+        );
+    }
+
+    #[test]
+    fn compute_visibility_clears_calm_valid_new_game_and_foreign_midgame_despite_drift() {
+        let endgame =
+            Position::from_fen("3ak4/9/4R4/9/9/9/9/9/9/2R1K4 w - - 0 1").expect("endgame fen");
+        let start = Position::start();
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_expected_board(Some(&endgame.to_fen()));
+
+        // External rematch to startpos after endgame: many cells drifted vs old expected_patches,
+        // but the board is calm, high-confidence, and a valid setup -> must be Clear.
+        let start_cells = cells_from_pos(&start, 0.90);
+        let vis_start = rec.compute_visibility(&FrameQuality::default(), &start_cells, 28, 0.90);
+        assert_eq!(
+            vis_start,
+            BoardVisibility::Clear,
+            "calm rematch startpos must report Clear so tracker can switch games"
+        );
+
+        // Switching to another midgame board -> must also report Clear.
+        let mid_cells = cells_from_pos(&midgame, 0.86);
+        let vis_mid = rec.compute_visibility(&FrameQuality::default(), &mid_cells, 22, 0.86);
+        assert_eq!(
+            vis_mid,
+            BoardVisibility::Clear,
+            "calm switched midgame must report Clear so tracker can detect foreign board"
+        );
+
+        // Dimmed modal overlay on the SAME endgame board (match_cnt == 90, mean_conf == 0.76)
+        // must still NOT report Clear.
+        let dimmed_same = cells_from_pos(&endgame, 0.76);
+        let vis_dimmed = rec.compute_visibility(&FrameQuality::default(), &dimmed_same, 12, 0.76);
+        assert_eq!(
+            vis_dimmed,
+            BoardVisibility::TransientEffect,
+            "dimmed overlay on same board must remain TransientEffect"
         );
     }
 }
