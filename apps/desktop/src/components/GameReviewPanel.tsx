@@ -206,7 +206,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
           {openingNameZh && (
             <span
               title={`布局识别：${openingNameZh}`}
-              className="px-2 py-0.5 rounded-full text-[11px] border xq-border bg-[var(--xq-bg-canvas)] text-[var(--xq-accent-gold)] truncate max-w-[11rem]"
+              className="px-2 py-0.5 rounded-full text-xs border xq-border bg-[var(--xq-bg-canvas)] text-[var(--xq-accent-gold)] truncate max-w-[11rem]"
             >
               {openingNameZh}
             </span>
@@ -344,7 +344,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
               <div className={`text-xl font-mono-tabular font-bold ${side.accuracyClass}`}>
                 {reviewed ? formatAccuracy(side.accuracy) : '—'}
               </div>
-              <div className="text-[11px] xq-text-muted flex items-center gap-1.5 font-mono-tabular flex-wrap">
+              <div className="text-xs xq-text-muted flex items-center gap-1.5 font-mono-tabular flex-wrap">
                 {reviewed ? (
                   <>
                     <span>妙 {countQuality(side.sideMoves, '妙')}</span>
@@ -385,10 +385,10 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                 className="p-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-0.5"
               >
                 <div className="font-medium xq-text-secondary">{ph.label}</div>
-                <div className="font-mono-tabular text-[11px]">
+                <div className="font-mono-tabular text-xs">
                   红 {formatPhaseScore(ph.red)} · 黑 {formatPhaseScore(ph.black)}
                 </div>
-                <div className="text-[10px] xq-text-muted">
+                <div className="text-xs xq-text-muted">
                   失误 红{ph.redMistakes}/黑{ph.blackMistakes}
                 </div>
               </div>
@@ -479,7 +479,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                 key={opt.id}
                 type="button"
                 onClick={() => setMistakeCampFilter(opt.id)}
-                className={`px-2 py-0.5 rounded-md text-[11px] font-mono-tabular cursor-pointer ${
+                className={`px-2 py-0.5 rounded-md text-xs font-mono-tabular cursor-pointer ${
                   mistakeCampFilter === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
@@ -490,7 +490,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
         )}
 
         {!reviewed && reviewStatus !== 'running' ? (
-          <p className="text-[11px] xq-text-muted">完成引擎复盘后将列出缓着与败着。</p>
+          <p className="text-xs xq-text-muted">完成引擎复盘后将列出缓着与败着。</p>
         ) : criticalMistakes.length === 0 && reviewed ? (
           <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-[0.8125rem] xq-text-muted text-center">
             当前着法中暂未发现明显「缓着」或「败着」，双方应对稳健。
@@ -523,7 +523,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     className="flex items-center gap-1.5 text-left hover:underline cursor-pointer flex-wrap"
                   >
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border leading-none shrink-0 ${
+                      className={`px-1.5 py-0.5 rounded text-xs font-bold border leading-none shrink-0 ${
                         isRed
                           ? 'bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/40'
                           : 'bg-[var(--xq-eval-black)] text-[#EFE6D8] border-[var(--xq-border-strong)]'
@@ -532,7 +532,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                       {isRed ? '红方' : '黑方'}
                     </span>
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border leading-none shrink-0 ${
+                      className={`px-1.5 py-0.5 rounded text-xs font-bold border leading-none shrink-0 ${
                         m.quality === '败'
                           ? 'bg-[var(--xq-badge-blunder)]/15 text-[var(--xq-badge-blunder)] border-[var(--xq-badge-blunder)]/50'
                           : 'bg-[var(--xq-badge-inaccuracy)]/15 text-[var(--xq-badge-inaccuracy)] border-[var(--xq-badge-inaccuracy)]/45'
@@ -540,7 +540,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     >
                       {m.quality}着
                     </span>
-                    <span className="font-mono-tabular text-[11px] xq-text-muted">
+                    <span className="font-mono-tabular text-xs xq-text-muted">
                       第{m.ply}手
                     </span>
                     <span
@@ -553,7 +553,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     {typeof m.evalScore === 'number' && (
                       <span
                         title="走后局面分（正值红优，负值黑优）"
-                        className="font-mono-tabular text-[11px] xq-text-secondary"
+                        className="font-mono-tabular text-xs xq-text-secondary"
                       >
                         (评分 {m.evalScore >= 0 ? '+' : ''}
                         {m.evalScore.toFixed(2)})
@@ -607,7 +607,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                       <span
                         key={`${m.ply}-${motif.code}`}
                         title={motif.detailZh}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] leading-none"
+                        className="px-1.5 py-0.5 rounded text-xs font-medium border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] leading-none"
                       >
                         {motif.labelZh}
                       </span>
@@ -616,11 +616,11 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                 )}
 
                 {m.comment && (
-                  <p className="text-[11px] xq-text-secondary leading-relaxed">{m.comment}</p>
+                  <p className="text-xs xq-text-secondary leading-relaxed">{m.comment}</p>
                 )}
 
                 {m.bestAlternative && m.bestFrom && m.bestTo && (
-                  <div className="pt-1.5 border-t xq-border flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                  <div className="pt-1.5 border-t xq-border flex items-center justify-between gap-2 text-xs flex-wrap">
                     <span className="xq-text-muted">
                       推荐正着：
                       <strong className="font-serif-sc text-[var(--xq-accent-jade)] ml-1">
