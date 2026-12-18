@@ -67,6 +67,9 @@ const PANEL_LOADING_FALLBACK = (
 
 export interface WorkspaceRightSidebarProps {
   workspace: WorkspaceMode;
+  cloudSignedIn?: boolean;
+  canUseAiCoach?: boolean;
+  canUseLiveBroadcast?: boolean;
   sidebarCollapsed: boolean;
   fontScale: FontScale;
   rightTab: StudyRightTab;
@@ -316,6 +319,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     candidates: coachCandidates,
     moveComparison: coachMoveComparison,
     pausedByWorkspace: workspace === 'setup',
+    entitled: Boolean(props.canUseLiveBroadcast),
   });
   const lastLiveSyncSigRef = React.useRef<string>('');
 
@@ -674,6 +678,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 hasCompletedReview={props.reviewRuntime?.status === 'done'}
                 pendingAction={pendingCoachAction}
                 onConsumePendingAction={() => setPendingCoachAction(null)}
+                cloudSignedIn={Boolean(props.cloudSignedIn)}
+                canUseAiCoach={Boolean(props.canUseAiCoach)}
+                onOpenMembership={() => props.onOpenModal('account')}
                 onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
                 onMcpRunningChange={setCoachMcpRunning}
                 liveBroadcast={liveBroadcast}
