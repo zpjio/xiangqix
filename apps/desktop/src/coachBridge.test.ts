@@ -14,6 +14,7 @@ import {
   moveRecordToComparison,
   subscribeCoachConfigChanged,
   multiPvToCoachCandidates,
+  pickAutoSelectedModel,
 } from './coachBridge';
 import type { MoveRecord, MultiPVLine } from './types/xiangqi';
 
@@ -204,5 +205,53 @@ describe('coachBridge helpers', () => {
 
     expect(classifyCoachModel('qwen2.5:1.5b')?.kind).toBe('too-small');
     expect(classifyCoachModel('llama3.2:3b')?.kind).toBe('too-small');
+  });
+
+  it('auto-selects recommended model when empty or unavailable, while preserving valid user choice', () => {
+    const fetched = {
+      models: [
+        { id: 'deepseek-chat', recommended: true, tag: '推荐' },
+        { id: 'deepseek-reasoner', recommended: false, tag: '推理偏慢' },
+      ],
+      recommendedModel: 'deepseek-chat',
+      source: 'openai-models',
+    };
+
+    expect(pickAutoSelectedModel('', fetched)).toEqual({
+      model: 'deepseek-chat',
+      autoSelected: true,
+    });
+    expect(pickAutoSelectedModel('non-existent-model', fetched)).toEqual({
+      model: 'deepseek-chat',
+      autoSelected: true,
+    });
+    expect(pickAutoSelectedModel('deepseek-reasoner', fetched)).toEqual({
+      model: 'deepseek-reasoner',
+      autoSelected: false,
+    });
+    expect(pickAutoSelectedModel('DEEPSEEK-REASONER', fetched)).toEqual({
+      model: 'DEEPSEEK-REASONER',
+      autoSelected: false,
+    });
+    expect(
+      pickAutoSelectedModel('', {
+        models: [{ id: 'qwen2.5:7b', recommended: false, tag: null }],
+        recommendedModel: null,
+        source: 'ollama-tags',
+      }),
+    ).toEqual({
+      model: 'qwen2.5:7b',
+      autoSelected: true,
+    });
+    expect(
+      pickAutoSelectedModel('custom-model', {
+        models: [],
+        recommendedModel: null,
+        source: 'openai-models',
+      }),
+    ).toEqual({
+      model: 'custom-model',
+      autoSelected: false,
+    });
   });
 });

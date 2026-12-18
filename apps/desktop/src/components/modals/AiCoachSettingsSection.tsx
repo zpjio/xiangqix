@@ -11,10 +11,13 @@ import {
   KeyRound,
   Loader2,
   Plug,
+  RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
   Wifi,
+  X,
 } from 'lucide-react';
 import {
   buildMcpClientSnippet,
@@ -22,12 +25,15 @@ import {
   COACH_PROVIDER_PRESETS,
   coachClearApiKey,
   coachGetConfig,
+  coachListModels,
   coachMcpSetEnabled,
   coachSetConfig,
   coachTestConnection,
   getCoachProviderPreset,
   isCoachConfigured,
+  pickAutoSelectedModel,
   type CoachConfigDto,
+  type CoachModelOption,
   type CoachProviderId,
   type CoachStyle,
 } from '../../coachBridge';
@@ -57,6 +63,13 @@ export const AiCoachSettingsSection: React.FC = () => {
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; slow?: boolean; text: string } | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [availableModels, setAvailableModels] = useState<CoachModelOption[]>([]);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelFilter, setModelFilter] = useState('');
+  const [fetchModelsNotice, setFetchModelsNotice] = useState<string | null>(null);
+  const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
+
   const [mcpBusy, setMcpBusy] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -96,15 +109,71 @@ export const AiCoachSettingsSection: React.FC = () => {
       style !== config.style ||
       apiKeyDraft.trim().length > 0);
 
+  const handleFetchModels = async (opts?: {
+    overrideBaseUrl?: string;
+    currentModel?: string;
+    silent?: boolean;
+  }) => {
+    const targetUrl = (opts?.overrideBaseUrl ?? baseUrl).trim();
+    if (!targetUrl) {
+      if (!opts?.silent) {
+        setFetchModelsError('请先填写接口地址 (Base URL) 再拉取可用模型');
+      }
+      return;
+    }
+    setFetchingModels(true);
+    setFetchModelsError(null);
+    setFetchModelsNotice(null);
+    try {
+      const resp = await coachListModels({
+        baseUrl: targetUrl,
+        apiKey: apiKeyDraft.trim() ? apiKeyDraft.trim() : undefined,
+      });
+      setAvailableModels(resp.models);
+      setModelFilter('');
+      const picked = pickAutoSelectedModel(opts?.currentModel ?? model, resp);
+      if (picked.autoSelected && picked.model) {
+        setModel(picked.model);
+        setTestResult(null);
+        setFetchModelsNotice(
+          `已获取 ${resp.models.length} 个可用模型，已自动选中推荐模型：${picked.model}`,
+        );
+      } else {
+        setFetchModelsNotice(`已获取 ${resp.models.length} 个可用模型，点击下方列表即可切换`);
+      }
+      if (!opts?.silent || resp.models.length > 1) {
+        setModelPickerOpen(!opts?.silent);
+      }
+    } catch (e) {
+      if (!opts?.silent) {
+        setFetchModelsError(String(e));
+      }
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
   const handleSelectProvider = (id: CoachProviderId) => {
     setProvider(id);
     setTestResult(null);
     setSaveNotice(null);
     setErrorMsg(null);
+    setAvailableModels([]);
+    setModelPickerOpen(false);
+    setModelFilter('');
+    setFetchModelsNotice(null);
+    setFetchModelsError(null);
     const preset = getCoachProviderPreset(id);
     if (preset && id !== 'custom') {
       setBaseUrl(preset.baseUrl);
       setModel(preset.defaultModel);
+      if (id === 'ollama') {
+        void handleFetchModels({
+          overrideBaseUrl: preset.baseUrl,
+          currentModel: preset.defaultModel,
+          silent: true,
+        });
+      }
     }
   };
 
@@ -313,9 +382,41 @@ export const AiCoachSettingsSection: React.FC = () => {
         {/* 接口地址与模型名 */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div className="space-y-1">
-            <label className="block text-[11px] font-semibold xq-text-secondary">
-              模型名称 (Model)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-semibold xq-text-secondary">
+                模型名称 (Model)
+              </label>
+              <div className="flex items-center gap-1.5">
+                {availableModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setModelPickerOpen((v) => !v)}
+                    className="text-[11px] xq-text-muted hover:text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>列表 ({availableModels.length})</span>
+                    {modelPickerOpen ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={fetchingModels || !baseUrl.trim()}
+                  onClick={() => void handleFetchModels()}
+                  title="从当前接口拉取可用对话模型，并优先推荐响应快的中文模型"
+                  className="text-[11px] font-medium text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {fetchingModels ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3 h-3" />
+                  )}
+                  <span>{fetchingModels ? '拉取中…' : '拉取可用模型'}</span>
+                </button>
+              </div>
+            </div>
             <input
               type="text"
               value={model}
@@ -338,12 +439,119 @@ export const AiCoachSettingsSection: React.FC = () => {
               onChange={(e) => {
                 setBaseUrl(e.target.value);
                 setTestResult(null);
+                setFetchModelsNotice(null);
+                setFetchModelsError(null);
               }}
               placeholder={currentPreset?.baseUrl || 'https://api.deepseek.com/v1'}
               className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs font-mono-tabular xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
             />
           </div>
         </div>
+
+        {fetchModelsNotice && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/10 text-[11px] text-[var(--xq-accent-jade)]">
+            <span>✓ {fetchModelsNotice}</span>
+            {availableModels.length > 0 && !modelPickerOpen && (
+              <button
+                type="button"
+                onClick={() => setModelPickerOpen(true)}
+                className="font-medium underline shrink-0 cursor-pointer"
+              >
+                展开选择
+              </button>
+            )}
+          </div>
+        )}
+
+        {fetchModelsError && (
+          <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] text-[var(--xq-accent-amber)] leading-relaxed">
+            拉取模型失败：{fetchModelsError}（您仍可在上方直接手动输入模型名称）
+          </div>
+        )}
+
+        {modelPickerOpen && availableModels.length > 0 && (() => {
+          const kw = modelFilter.trim().toLowerCase();
+          const filtered = kw
+            ? availableModels.filter((item) => item.id.toLowerCase().includes(kw))
+            : availableModels;
+          return (
+            <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold xq-text-secondary">
+                  选择可用模型（已按讲棋速度与中文表现排序）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setModelPickerOpen(false)}
+                  title="收起模型列表"
+                  className="p-0.5 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {availableModels.length > 8 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 xq-text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={modelFilter}
+                    onChange={(e) => setModelFilter(e.target.value)}
+                    placeholder="按关键词筛选模型（如 deepseek / qwen / 4o）"
+                    className="w-full pl-8 pr-2.5 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)] text-[11px] font-mono-tabular xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
+                  />
+                </div>
+              )}
+              <div className="max-h-44 overflow-y-auto space-y-1 pr-0.5">
+                {filtered.length === 0 ? (
+                  <div className="py-3 text-center text-[11px] xq-text-muted">
+                    没有匹配的模型名称
+                  </div>
+                ) : (
+                  filtered.map((item) => {
+                    const selected = model.trim().toLowerCase() === item.id.toLowerCase();
+                    const isWarnTag = item.tag === '推理偏慢' || item.tag === '尺寸偏小';
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setModel(item.id);
+                          setTestResult(null);
+                          setModelPickerOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-md border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+                            : 'border-transparent hover:bg-[var(--xq-bg-hover)]'
+                        }`}
+                      >
+                        <span className="text-xs font-mono-tabular xq-text-primary truncate flex items-center gap-1.5 min-w-0">
+                          {selected && (
+                            <Check className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                          )}
+                          <span className="truncate">{item.id}</span>
+                        </span>
+                        {item.tag && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0 ${
+                              item.recommended
+                                ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                                : isWarnTag
+                                  ? 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+                                  : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
+                            }`}
+                          >
+                            {item.tag}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {modelAdvisory && (
           <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] leading-relaxed flex items-start gap-2">

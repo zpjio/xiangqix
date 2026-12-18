@@ -288,6 +288,23 @@ export interface TestConnectionResponse {
   message: string;
 }
 
+export interface ListModelsRequest {
+  baseUrl?: string;
+  apiKey?: string;
+}
+
+export interface CoachModelOption {
+  id: string;
+  recommended: boolean;
+  tag?: string | null;
+}
+
+export interface ListModelsResponse {
+  models: CoachModelOption[];
+  recommendedModel?: string | null;
+  source: string;
+}
+
 export interface EngineCandidateInput {
   multipv: number;
   depth: number;
@@ -623,6 +640,38 @@ export async function coachTestConnection(
     throw new Error('连接测试需要在象棋X桌面端中运行');
   }
   return invoke<TestConnectionResponse>('coach_test_connection', { req });
+}
+
+export async function coachListModels(
+  req?: ListModelsRequest
+): Promise<ListModelsResponse> {
+  if (!inTauri()) {
+    throw new Error('拉取可用模型需要在象棋X桌面端中运行');
+  }
+  return invoke<ListModelsResponse>('coach_list_models', { req: req ?? {} });
+}
+
+/**
+ * Decide whether to auto-select the recommended model after fetching available models.
+ * Auto-selects when the current input is empty or not present in the fetched list;
+ * preserves the user's explicit selection when it is already a valid model from the provider.
+ */
+export function pickAutoSelectedModel(
+  currentModel: string,
+  fetched: ListModelsResponse,
+): { model: string; autoSelected: boolean } {
+  const trimmed = currentModel.trim();
+  const exists =
+    trimmed.length > 0 &&
+    fetched.models.some((m) => m.id.toLowerCase() === trimmed.toLowerCase());
+  if (exists) {
+    return { model: trimmed, autoSelected: false };
+  }
+  const rec = fetched.recommendedModel?.trim() || fetched.models[0]?.id || '';
+  if (rec) {
+    return { model: rec, autoSelected: true };
+  }
+  return { model: trimmed, autoSelected: false };
 }
 
 export async function coachUpdateLiveContext(context: LiveGameContextPayload): Promise<void> {
