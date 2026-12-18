@@ -315,6 +315,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     openingNameZh: coachOpeningName,
     candidates: coachCandidates,
     moveComparison: coachMoveComparison,
+    pausedByWorkspace: workspace === 'setup',
   });
   const lastLiveSyncSigRef = React.useRef<string>('');
 

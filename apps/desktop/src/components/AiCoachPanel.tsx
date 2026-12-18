@@ -621,15 +621,27 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   <Play className="w-3 h-3 text-[var(--xq-accent-jade)]" />
                 )}
               </button>
-              <button
-                type="button"
-                disabled={liveBroadcast.narrating || !configured}
-                onClick={() => void liveBroadcast.narrateNow()}
-                title="立即向数字人播报当前局面"
-                className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer disabled:opacity-50"
-              >
-                播当前
-              </button>
+              {liveBroadcast.narrating ? (
+                <button
+                  type="button"
+                  onClick={() => void liveBroadcast.stopNarration()}
+                  title="立即停止当前播报并清空待播队列"
+                  className="px-2 py-0.5 rounded bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/25 text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>停止</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!configured}
+                  onClick={() => void liveBroadcast.narrateNow()}
+                  title="立即向数字人播报当前局面"
+                  className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer disabled:opacity-50"
+                >
+                  播当前
+                </button>
+              )}
             </div>
           </div>
 
