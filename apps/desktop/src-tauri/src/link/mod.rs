@@ -1,7 +1,6 @@
 pub mod access;
 pub mod commands;
 pub mod engine_worker;
-pub mod ocr;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -1425,9 +1424,6 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
             let mut pending_control: VecDeque<Input> = VecDeque::new();
             let mut latest_obs: Option<Input> = None;
             let mut prev_emitted_state = SessionState::Idle;
-            let ocr_in_flight = Arc::new(AtomicBool::new(false));
-            let mut ocr_suspected_since_ms: Option<u64> = None;
-            let mut last_ocr_spawn_ms = 0u64;
 
             loop {
                 // Drain queued messages, coalescing stale Observations so Book/Engine/Actuator
@@ -1513,77 +1509,6 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 last_rec_name = snap.recognizer.clone();
                             }
                         }
-                    }
-
-                    // Event-driven board-interior OCR for resign/draw/settlement popups.
-                    // Never runs on healthy clear frames or when history < 2.
-                    if sess.state == SessionState::Tracking
-                        && sess.tracker.synced
-                        && sess.tracker.history_len() >= 2
-                    {
-                        let vis_suspected =
-                            !matches!(obs.visibility, xq_link_vision::BoardVisibility::Clear)
-                                || obs.quality.is_exposed_bad
-                                || obs.mean_confidence < 0.60
-                                || obs.low_conf_cells(0.60) >= 6
-                                || obs.drifted_cells >= 8;
-                        if !vis_suspected {
-                            ocr_suspected_since_ms = None;
-                        } else {
-                            let since = *ocr_suspected_since_ms.get_or_insert(now);
-                            const OCR_COOLDOWN_MS: u64 =
-                                if cfg!(target_os = "windows") { 4_000 } else { 2_000 };
-                            let immediate_effect = if cfg!(target_os = "windows") {
-                                obs.drifted_cells >= 12
-                            } else {
-                                obs.drifted_cells >= 8
-                                    || matches!(
-                                        obs.visibility,
-                                        xq_link_vision::BoardVisibility::TransientEffect
-                                    )
-                            };
-                            let trigger_due =
-                                immediate_effect || now.saturating_sub(since) >= 1_000;
-                            if trigger_due
-                                && now.saturating_sub(last_ocr_spawn_ms) >= OCR_COOLDOWN_MS
-                                && !ocr_in_flight.swap(true, Ordering::AcqRel)
-                            {
-                                let snap_opt = args.last_snapshot.lock().ok().and_then(|sg| {
-                                    sg.as_ref()
-                                        .filter(|s| {
-                                            s.capture_health
-                                                != xq_link_capture::CaptureHealth::OffSpaceOrSuspended
-                                        })
-                                        .map(|s| (s.frame.clone(), s.geometry.clone()))
-                                });
-                                if let Some((ocr_frame, ocr_geom)) = snap_opt {
-                                    last_ocr_spawn_ms = now;
-                                    let our_side = Some(sess.tracker.our_side);
-                                    let ocr_tx = args.input_tx.clone();
-                                    let flight = ocr_in_flight.clone();
-                                    let stop = args.stop_flag.clone();
-                                    let _ = thread::Builder::new()
-                                        .name("xq-link-ocr".to_string())
-                                        .spawn(move || {
-                                            if !stop.load(Ordering::Relaxed) {
-                                                if let Some(ev) = ocr::scan_board_overlay(
-                                                    &ocr_frame,
-                                                    ocr_geom.as_ref(),
-                                                    our_side,
-                                                ) {
-                                                    let _ = ocr_tx
-                                                        .send(Input::ExternalGameEvent(ev));
-                                                }
-                                            }
-                                            flight.store(false, Ordering::Release);
-                                        });
-                                } else {
-                                    ocr_in_flight.store(false, Ordering::Release);
-                                }
-                            }
-                        }
-                    } else {
-                        ocr_suspected_since_ms = None;
                     }
                 }
 
