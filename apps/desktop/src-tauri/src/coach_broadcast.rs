@@ -264,7 +264,19 @@ impl BroadcastSseHub {
         Ok(rx)
     }
 
+    pub fn prune_disconnected(&self) {
+        if let Ok(mut guard) = self.clients.lock() {
+            guard.retain(|tx| {
+                !matches!(
+                    tx.try_send(String::new()),
+                    Err(mpsc::TrySendError::Disconnected(_))
+                )
+            });
+        }
+    }
+
     pub fn client_count(&self) -> usize {
+        self.prune_disconnected();
         self.clients.lock().map(|g| g.len()).unwrap_or(0)
     }
 
@@ -624,6 +636,8 @@ event: ready\ndata: {\"ok\":true,\"service\":\"xiangqix-live-coach\"}\n\n";
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    drop(rx);
+    hub.prune_disconnected();
 }
 
 /// Zero-config transparent OBS Browser Source HTML subtitle overlay (`GET /live/overlay`).
@@ -692,22 +706,39 @@ pub const OBS_OVERLAY_HTML: &str = r#"<!doctype html>
     </div>
   </div>
 <script>
+  const wrap = document.querySelector('.wrap');
   const card = document.getElementById('card');
   const plyEl = document.getElementById('ply');
   const openingEl = document.getElementById('opening');
   const evalEl = document.getElementById('eval');
   const textEl = document.getElementById('text');
+
+  // Optional OBS query params: ?pos=top|bottom&size=sm|md|lg&hide=14 (0 disables auto-hide)
+  const qs = new URLSearchParams(window.location.search);
+  if (qs.get('pos') === 'top') {
+    wrap.style.bottom = 'auto';
+    wrap.style.top = '24px';
+  }
+  const sizeParam = qs.get('size');
+  if (sizeParam === 'sm') textEl.style.fontSize = '20px';
+  else if (sizeParam === 'lg') textEl.style.fontSize = '32px';
+  const hideSec = Number(qs.get('hide'));
+  const autoHideMs = Number.isFinite(hideSec) && hideSec >= 0 ? hideSec * 1000 : 14000;
+
   let hideTimer = null;
   let activePly = -1;
   let buffer = '';
 
   function showSubtitle(ev) {
+    const seg = (ev.text || '').trim();
+    if (!seg) return;
     if (ev.interrupt || ev.ply !== activePly) {
       activePly = ev.ply;
-      buffer = ev.text || '';
+      buffer = seg;
     } else {
-      buffer = buffer ? (buffer + ' ' + (ev.text || '')) : (ev.text || '');
-      if (buffer.length > 110) buffer = ev.text || '';
+      const joiner = !buffer || /[。！？；，、：]$/.test(buffer) ? '' : ' ';
+      buffer = buffer + joiner + seg;
+      if (buffer.length > 110) buffer = seg;
     }
     card.dataset.emotion = ev.emotion || 'calm';
     plyEl.textContent = ev.ply > 0 ? ('第 ' + ev.ply + ' 手 · ' + (ev.emotionZh || '解说')) : '象棋X AI 直播解说';
@@ -716,13 +747,19 @@ pub const OBS_OVERLAY_HTML: &str = r#"<!doctype html>
     textEl.textContent = buffer;
     card.classList.add('visible');
     if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => card.classList.remove('visible'), 14000);
+    if (autoHideMs > 0) {
+      hideTimer = setTimeout(() => card.classList.remove('visible'), autoHideMs);
+    }
   }
 
   function connect() {
     const es = new EventSource('/live/events');
     es.addEventListener('commentary', (e) => {
       try { showSubtitle(JSON.parse(e.data)); } catch (_) {}
+    });
+    es.addEventListener('clear', () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      card.classList.remove('visible');
     });
     es.onerror = () => {
       es.close();

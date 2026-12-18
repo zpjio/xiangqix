@@ -100,6 +100,7 @@ pub const DEFAULT_WEBHOOK_TEMPLATE: &str = r#"{"text": {{text}}, "ply": {{ply}},
 /// Infer an appropriate digital-human emotion from verified chess evidence & eval swing.
 pub fn infer_broadcast_emotion(
     evidence: &PositionEvidence,
+    safety_mode: BroadcastSafetyMode,
     eval_delta_cp: Option<i32>,
 ) -> BroadcastEmotion {
     if evidence.is_checkmate_or_stalemate {
@@ -107,6 +108,11 @@ pub fn infer_broadcast_emotion(
     }
     if evidence.in_check {
         return BroadcastEmotion::Tense;
+    }
+    if safety_mode == BroadcastSafetyMode::SelfPlaySafe {
+        // In self-play safe mode, never react to engine mate/eval/blunder signals
+        // so emotion changes cannot act as a covert side-channel hint.
+        return BroadcastEmotion::Calm;
     }
     if let Some(top) = evidence.candidates.first() {
         if let Some(m) = top.mate {
@@ -189,19 +195,18 @@ pub fn build_live_broadcast_messages(
         ));
     }
 
-    if let Some(delta) = eval_delta_cp {
-        if delta.abs() >= 80 {
-            let trend = if delta > 0 {
-                "红方形势明显走高"
-            } else {
-                "黑方形势明显走高"
-            };
-            lines.push(format!("- 局势变化：{trend}"));
-        }
-    }
-
     match safety_mode {
         BroadcastSafetyMode::Spectator => {
+            if let Some(delta) = eval_delta_cp {
+                if delta.abs() >= 80 {
+                    let trend = if delta > 0 {
+                        "红方形势明显走高"
+                    } else {
+                        "黑方形势明显走高"
+                    };
+                    lines.push(format!("- 局势变化：{trend}"));
+                }
+            }
             if !evidence.threats.is_empty() {
                 let first = &evidence.threats[0];
                 lines.push(format!("- 即时威胁：{}", first.summary_zh));
@@ -306,13 +311,48 @@ pub fn sanitize_for_speech(raw: &str) -> String {
             _ => out.push(ch),
         }
     }
-    let trimmed = out.trim();
-    // Strip leading bullet dash like "- "
-    let stripped = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("— "))
-        .unwrap_or(trimmed);
-    stripped.trim().to_string()
+    let mut trimmed = out.trim();
+    // Strip leading bullet or numbered list prefixes like "- ", "1. ", "2、"
+    loop {
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("— "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            trimmed = rest.trim_start();
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut digit_end = 0;
+        while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+            digit_end += 1;
+        }
+        if digit_end > 0 && digit_end <= 2 {
+            let after_digits = &trimmed[digit_end..];
+            if let Some(rest) = after_digits
+                .strip_prefix(". ")
+                .or_else(|| after_digits.strip_prefix("、"))
+                .or_else(|| after_digits.strip_prefix("）"))
+                .or_else(|| after_digits.strip_prefix(") "))
+            {
+                trimmed = rest.trim_start();
+                continue;
+            }
+        }
+        break;
+    }
+
+    // Collapse duplicate adjacent Chinese sentence punctuation (e.g. "。。" -> "。")
+    let mut compact = String::with_capacity(trimmed.len());
+    let mut prev: Option<char> = None;
+    for ch in trimmed.chars() {
+        let is_dup_punct = matches!(ch, '。' | '！' | '？' | '，' | '；') && prev == Some(ch);
+        if !is_dup_punct {
+            compact.push(ch);
+            prev = Some(ch);
+        }
+    }
+    compact.trim().to_string()
 }
 
 fn is_strong_boundary(ch: char) -> bool {
@@ -531,16 +571,36 @@ mod tests {
     }
 
     #[test]
-    fn emotion_inference_reacts_to_eval_swings_and_blunders() {
+    fn emotion_inference_reacts_to_eval_swings_and_respects_self_play_safe() {
         let ev = build_position_evidence(START_FEN, Some(START_FEN), &[], None, &[], None).unwrap();
-        assert_eq!(infer_broadcast_emotion(&ev, Some(20)), BroadcastEmotion::Calm);
         assert_eq!(
-            infer_broadcast_emotion(&ev, Some(110)),
+            infer_broadcast_emotion(&ev, BroadcastSafetyMode::Spectator, Some(20)),
+            BroadcastEmotion::Calm
+        );
+        assert_eq!(
+            infer_broadcast_emotion(&ev, BroadcastSafetyMode::Spectator, Some(110)),
             BroadcastEmotion::Excited
         );
         assert_eq!(
-            infer_broadcast_emotion(&ev, Some(-220)),
+            infer_broadcast_emotion(&ev, BroadcastSafetyMode::Spectator, Some(-220)),
             BroadcastEmotion::Surprised
+        );
+        // SelfPlaySafe must not leak eval swings as emotion shifts.
+        assert_eq!(
+            infer_broadcast_emotion(&ev, BroadcastSafetyMode::SelfPlaySafe, Some(-350)),
+            BroadcastEmotion::Calm
+        );
+    }
+
+    #[test]
+    fn sanitize_for_speech_strips_list_prefixes_and_duplicate_punctuation() {
+        assert_eq!(
+            sanitize_for_speech("1. **红方**炮二平五！！"),
+            "红方炮二平五！"
+        );
+        assert_eq!(
+            sanitize_for_speech("2、黑方跳马防守。。"),
+            "黑方跳马防守。"
         );
     }
 
