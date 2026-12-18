@@ -9,6 +9,10 @@ use crate::event::{
 };
 use crate::pacing::Pacer;
 use crate::schedule::{adaptive_frame_rate, Watchdog};
+use crate::self_heal::{
+    evaluate_self_heal_observation, fen_placement, obs_matches_confirmed_high_conf,
+    AutoplaySelfHeal, SelfHealEvaluation, AUTOPLAY_SELF_HEAL_TIMEOUT_MS,
+};
 use crate::time::{ComplexityInputs, TimeManager};
 use crate::tracker::{GameTracker, TrackerAction};
 
@@ -100,6 +104,8 @@ pub struct Session {
     /// Deadline for the post-verify-failure catch-up window, plus the ply count
     /// at entry so we can tell whether the follow path actually advanced.
     verify_catchup: Option<(u64, usize)>,
+    autoplay_self_heal: Option<AutoplaySelfHeal>,
+    autoplay_self_heal_used_this_turn: bool,
     pending_ponder: Option<CachedPonder>,
     last_ponder_hint: Option<String>,
     paused_from: Option<(SessionState, Option<TurnPhase>)>,
@@ -157,6 +163,8 @@ impl Session {
             reacquiring_synced: false,
             pending_act_retry: None,
             verify_catchup: None,
+            autoplay_self_heal: None,
+            autoplay_self_heal_used_this_turn: false,
             pending_ponder: None,
             last_ponder_hint: None,
             paused_from: None,
@@ -239,6 +247,7 @@ impl Session {
                     self.tracker.verifying = None;
                     self.pending_act_retry = None;
                     self.verify_catchup = None;
+                    self.autoplay_self_heal = None;
                     self.book_query_deadline_ms = None;
                     self.search_hard_deadline_ms = None;
                     self.pending_book_fallback = false;
@@ -349,8 +358,12 @@ impl Session {
                     self.state,
                     SessionState::Syncing | SessionState::Tracking | SessionState::GameOver
                 ) {
+                    let had_self_heal = self.autoplay_self_heal.is_some();
                     let action = self.tracker.on_observation(&obs, now_ms);
                     self.handle_tracker_action(action, &obs, now_ms, &mut effects);
+                    if had_self_heal {
+                        self.resolve_autoplay_self_heal(&obs, frame_vis, now_ms, &mut effects);
+                    }
                 }
                 if self.state == SessionState::Tracking && self.tracker.synced {
                     match frame_vis {
@@ -472,6 +485,7 @@ impl Session {
                         self.tracking_auto_reidentify_attempts = 0;
                     } else if !matches!(self.phase, Some(TurnPhase::Acting | TurnPhase::Verifying))
                         && self.tracker.verifying.is_none()
+                        && self.autoplay_self_heal.is_none()
                         && !obs.quality.is_animating
                         && !obs.quality.is_exposed_bad
                         && self.auto_reidentify_cooled(now_ms)
@@ -700,6 +714,7 @@ impl Session {
         // Check post-verify-failure catch-up *after* handling the incoming observation
         // so a valid landing frame arriving right at/after the deadline confirms first.
         self.check_verify_catchup(now_ms, &mut effects);
+        self.check_autoplay_self_heal_timeout(now_ms, &mut effects);
         effects
     }
 
@@ -717,6 +732,8 @@ impl Session {
                 self.session_autoplay_confirmed = false;
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
                 self.pending_book_fallback = false;
@@ -755,6 +772,8 @@ impl Session {
                 self.last_auto_reidentify_ms = None;
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
                 self.pending_book_fallback = false;
@@ -776,6 +795,8 @@ impl Session {
             Command::Resume => {
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
                 self.pending_book_fallback = false;
@@ -922,6 +943,8 @@ impl Session {
                                 self.epoch = self.epoch.wrapping_add(1);
                                 self.pending_act_retry = None;
                                 self.verify_catchup = None;
+                                self.autoplay_self_heal = None;
+                                self.autoplay_self_heal_used_this_turn = false;
                                 self.deferred_act = None;
                                 self.book_query_deadline_ms = None;
                                 self.search_hard_deadline_ms = None;
@@ -1136,6 +1159,8 @@ impl Session {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.deferred_act = None;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
@@ -1245,6 +1270,7 @@ impl Session {
         self.epoch = self.epoch.wrapping_add(1);
         self.pending_act_retry = None;
         self.verify_catchup = None;
+        self.autoplay_self_heal = None;
         self.book_query_deadline_ms = None;
         self.search_hard_deadline_ms = None;
         self.pending_book_fallback = false;
@@ -1314,6 +1340,8 @@ impl Session {
                 is_new_game,
             } => {
                 self.epoch = self.epoch.wrapping_add(1);
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.reacquiring_synced = false;
                 self.clear_occlusion_state();
                 self.state = SessionState::Tracking;
@@ -1353,6 +1381,8 @@ impl Session {
                 confidence: _,
             } => {
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.deferred_act = None;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
@@ -1407,6 +1437,8 @@ impl Session {
                 confidence: _,
             } => {
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.deferred_act = None;
                 self.pending_act_retry = None;
                 self.book_query_deadline_ms = None;
@@ -1473,6 +1505,8 @@ impl Session {
             }
             TrackerAction::UndoDetected { to_ply, pos } => {
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.pending_act_retry = None;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
@@ -1519,6 +1553,7 @@ impl Session {
                 our_side: _,
                 prev_game,
             } => {
+                self.autoplay_self_heal_used_this_turn = false;
                 self.on_board_jump(
                     pos,
                     prev_game,
@@ -1540,6 +1575,8 @@ impl Session {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.deferred_act = None;
                 self.clear_search_state();
                 self.engine_error_retries = 0;
@@ -1606,6 +1643,7 @@ impl Session {
                 our_side: _,
                 prev_game,
             } => {
+                self.autoplay_self_heal_used_this_turn = false;
                 // Table switch / seek board — sync cleanly and pause AutoPlay unless auto-continue is enabled.
                 self.on_board_jump(
                     pos,
@@ -1626,6 +1664,7 @@ impl Session {
             } => {
                 // Bounded in-game catchup: keep playing without a BoardSwitched pause.
                 self.verify_catchup = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.pending_act_retry = None;
                 self.on_board_jump(
                     pos,
@@ -1655,6 +1694,8 @@ impl Session {
                 confidence: _,
             } => {
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.deferred_act = None;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
@@ -1752,6 +1793,17 @@ impl Session {
                 effects.push(Effect::SaveDiagFrame {
                     reason: "verify_rejected".into(),
                 });
+                if !obs_matches_confirmed_high_conf(obs, &self.tracker.confirmed)
+                    && self.try_start_autoplay_self_heal(
+                        PauseReason::MoveRejectedByClient,
+                        reason.clone(),
+                        format!("{reason}，正在静默重新识别外部局面以排查盘面偏移"),
+                        now_ms,
+                        effects,
+                    )
+                {
+                    return;
+                }
                 effects.push(Effect::Emit(LinkEvent::Warning { message: reason }));
                 self.pause_with_reason(PauseReason::MoveRejectedByClient, effects);
             }
@@ -1799,6 +1851,8 @@ impl Session {
                 game,
             } => {
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.pending_act_retry = None;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
@@ -1854,6 +1908,8 @@ impl Session {
         self.deferred_act = None;
         self.tracker.verifying = None;
         self.verify_catchup = None;
+        self.autoplay_self_heal = None;
+        self.autoplay_self_heal_used_this_turn = false;
         self.pending_act_retry = None;
         self.pending_ponder = None;
         self.book_query_deadline_ms = None;
@@ -1997,10 +2053,10 @@ impl Session {
         let valid_mv =
             Move::from_uci(uci).filter(|mv| self.tracker.confirmed.legal_moves().contains(mv));
         let Some(mv) = valid_mv else {
-            effects.push(Effect::Emit(LinkEvent::Warning {
-                message: format!("决策输出非法着法 {uci}，已自动回退引擎计算"),
-            }));
             if source != DecisionSource::Engine {
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: format!("决策输出非法着法 {uci}，已自动回退引擎计算"),
+                }));
                 self.start_engine_search(now_ms, effects);
             } else if self.tracker.confirmed.legal_moves().is_empty() {
                 let result = if self.tracker.confirmed.side_to_move == xq_rules::Color::Red {
@@ -2024,7 +2080,18 @@ impl Session {
                 }));
                 self.emit_state(effects, None);
                 self.emit_rate(effects);
+            } else if self.try_start_autoplay_self_heal(
+                PauseReason::Manual,
+                format!("引擎输出非法着法 {uci}，重新识别后盘面无变化或未恢复，已暂停自动走棋"),
+                format!("引擎输出非法着法 {uci}，正在静默重新识别外部局面"),
+                now_ms,
+                effects,
+            ) {
+                return;
             } else if self.engine_error_retries < 2 {
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: format!("引擎输出非法着法 {uci}，已自动重启引擎计算"),
+                }));
                 self.engine_error_retries = self.engine_error_retries.saturating_add(1);
                 self.epoch = self.epoch.wrapping_add(1);
                 self.tracking_auto_reidentify_attempts = 0;
@@ -2032,6 +2099,9 @@ impl Session {
                 effects.push(Effect::RestartEngine);
                 self.start_engine_search(now_ms, effects);
             } else {
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: format!("引擎连续输出非法着法 {uci}，已暂停自动走棋"),
+                }));
                 self.pause_with_reason(PauseReason::Manual, effects);
             }
             return;
@@ -2128,6 +2198,188 @@ impl Session {
                 message: "盘面追赶超时，已暂停自动走棋".into(),
             }));
             self.pause_with_reason(PauseReason::VerificationFailed, effects);
+        }
+    }
+
+    /// Trigger at most one bounded silent re-identification per turn when AutoPlay
+    /// hits an illegal move, pre-verify failure, or suspected board desync.
+    fn try_start_autoplay_self_heal(
+        &mut self,
+        fallback_pause_reason: PauseReason,
+        fallback_warning: String,
+        trigger_warning: String,
+        now_ms: u64,
+        effects: &mut Vec<Effect>,
+    ) -> bool {
+        if !self.can_act()
+            || self.state != SessionState::Tracking
+            || !self.tracker.synced
+            || self.autoplay_self_heal_used_this_turn
+            || self.autoplay_self_heal.is_some()
+            || self.board_occluded_since_ms.is_some()
+        {
+            return false;
+        }
+        self.autoplay_self_heal_used_this_turn = true;
+        self.autoplay_self_heal = Some(AutoplaySelfHeal {
+            started_at_ms: now_ms,
+            deadline_ms: now_ms.saturating_add(AUTOPLAY_SELF_HEAL_TIMEOUT_MS),
+            pre_heal_pos: self.tracker.confirmed.clone(),
+            pre_heal_placement: fen_placement(&self.tracker.confirmed),
+            fallback_pause_reason,
+            fallback_warning,
+        });
+        self.epoch = self.epoch.wrapping_add(1);
+        self.clear_search_state();
+        self.deferred_act = None;
+        self.pending_act_retry = None;
+        self.verify_catchup = None;
+        self.tracker.verifying = None;
+        self.watchdog.on_search_stopped();
+        self.last_auto_reidentify_ms = Some(now_ms);
+        self.phase = Some(TurnPhase::OurTurn);
+        effects.push(Effect::StopSearch);
+        effects.push(Effect::AbortActuator);
+        effects.push(Effect::AutoReidentify {
+            reset_templates: false,
+        });
+        effects.push(Effect::Emit(LinkEvent::Warning {
+            message: trigger_warning,
+        }));
+        self.emit_state(
+            effects,
+            Some("着法与外部盘面可能不同步，正在静默重新识别局面".into()),
+        );
+        self.emit_rate(effects);
+        true
+    }
+
+    /// Resolve an active `AutoplaySelfHeal` once a fresh, clear, high-confidence
+    /// observation arrives after `Effect::AutoReidentify`.
+    fn resolve_autoplay_self_heal(
+        &mut self,
+        obs: &xq_link_vision::Observation,
+        frame_vis: BoardVisibility,
+        now_ms: u64,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(heal) = self.autoplay_self_heal.clone() else {
+            return;
+        };
+        if self.state != SessionState::Tracking || !self.can_act() {
+            self.autoplay_self_heal = None;
+            return;
+        }
+        match evaluate_self_heal_observation(
+            &heal,
+            obs,
+            frame_vis,
+            self.tracker.our_side,
+            self.tracker.confirmed.side_to_move,
+        ) {
+            SelfHealEvaluation::Wait => {}
+            SelfHealEvaluation::UnchangedBoard => {
+                self.autoplay_self_heal = None;
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: heal.fallback_warning,
+                }));
+                self.pause_with_reason(heal.fallback_pause_reason, effects);
+            }
+            SelfHealEvaluation::NewGame { pos } => {
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
+                let prev_game = self.tracker.draft_record("*");
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                self.tracker
+                    .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "检测到新对局开始",
+                    true,
+                    Some(PauseReason::NewGameReady),
+                    effects,
+                );
+            }
+            SelfHealEvaluation::BoardSwitched { pos } => {
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
+                let prev_game = self.tracker.draft_record("*");
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                self.tracker
+                    .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "检测到外部切换到其它局面，已自动同步",
+                    false,
+                    Some(PauseReason::BoardSwitched),
+                    effects,
+                );
+            }
+            SelfHealEvaluation::Recovered { pos } => {
+                self.autoplay_self_heal = None;
+                let prev_game = self.tracker.draft_record("*");
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                self.tracker
+                    .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
+                if pos.legal_moves().is_empty() {
+                    let result = if pos.side_to_move == xq_rules::Color::Red {
+                        "0-1"
+                    } else {
+                        "1-0"
+                    }
+                    .to_string();
+                    if !prev_game.moves_uci.is_empty() {
+                        effects.push(Effect::PersistGame(prev_game));
+                    }
+                    self.epoch = self.epoch.wrapping_add(1);
+                    self.clear_search_state();
+                    self.state = SessionState::GameOver;
+                    self.phase = None;
+                    effects.push(Effect::Emit(LinkEvent::GameOver {
+                        result,
+                        reason: "无合法着法（绝杀或困毙）".to_string(),
+                    }));
+                    self.emit_state(effects, None);
+                    self.emit_rate(effects);
+                    return;
+                }
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "已静默重新识别外部盘面并恢复自动走棋",
+                    false,
+                    None,
+                    effects,
+                );
+            }
+        }
+    }
+
+    fn check_autoplay_self_heal_timeout(&mut self, now_ms: u64, effects: &mut Vec<Effect>) {
+        let Some(heal) = self.autoplay_self_heal.as_ref() else {
+            return;
+        };
+        if self.state != SessionState::Tracking || !self.can_act() {
+            self.autoplay_self_heal = None;
+            return;
+        }
+        if now_ms >= heal.deadline_ms {
+            let heal = self.autoplay_self_heal.take().expect("checked");
+            effects.push(Effect::Emit(LinkEvent::Warning {
+                message: heal.fallback_warning,
+            }));
+            self.pause_with_reason(heal.fallback_pause_reason, effects);
         }
     }
 
@@ -2338,6 +2590,7 @@ impl Session {
         }
         self.pending_act_retry = None;
         self.verify_catchup = None;
+        self.autoplay_self_heal = None;
         self.book_query_deadline_ms = None;
         self.search_hard_deadline_ms = None;
         self.pending_book_fallback = false;
@@ -2474,6 +2727,15 @@ impl Session {
             .tracker
             .start_verify(mv, now_ms, delay_ms.saturating_add(3_500))
         {
+            if self.try_start_autoplay_self_heal(
+                PauseReason::VerificationFailed,
+                format!("无法启动走棋回验（{e}），重新识别后仍未恢复，已暂停自动走棋"),
+                format!("无法启动走棋回验（{e}），正在静默重新识别外部局面"),
+                now_ms,
+                effects,
+            ) {
+                return;
+            }
             effects.push(Effect::Emit(LinkEvent::Warning {
                 message: format!("无法启动走棋回验：{e}"),
             }));
