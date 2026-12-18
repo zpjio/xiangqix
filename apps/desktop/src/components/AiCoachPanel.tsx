@@ -12,10 +12,8 @@ import {
   RefreshCw,
   Send,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Square,
-  Zap,
 } from 'lucide-react';
 
 import {
@@ -496,17 +494,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 · {openingNameZh}
               </span>
             )}
-            {candidates.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)] shrink-0">
-                {candidates.length} 条主变
-              </span>
-            )}
           </div>
 
           <button
             type="button"
             onClick={onOpenSettings}
-            title="打开设置中心 · 配置 AI 模型与本地 MCP"
+            title="配置 AI 模型与直播讲棋"
             className={`px-2 py-0.5 rounded-full border text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
               configured
                 ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
@@ -583,13 +576,13 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               />
               <span className="font-semibold xq-text-primary shrink-0">
                 {liveBroadcast.narrating
-                  ? '数字人播报中…'
+                  ? '播报中…'
                   : liveBroadcast.autoNarrate
-                    ? '直播自动讲棋中'
-                    : '直播已暂停自动'}
+                    ? '直播中'
+                    : '已暂停'}
               </span>
               <span className="xq-text-muted font-mono-tabular truncate">
-                已推 {liveBroadcast.sentSegments} 句
+                {liveBroadcast.sentSegments} 句
                 {liveBroadcast.lastLatencyMs != null ? ` · ${liveBroadcast.lastLatencyMs}ms` : ''}
               </span>
             </div>
@@ -704,31 +697,20 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
         )}
 
-        {/* 状态 A：未配置模型 -> 零门槛引导卡 */}
+        {/* 状态 A：未配置模型 -> 精简引导卡 */}
         {!configured && commentary === null && loadingMode === null ? (
-          <div className="p-4 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-3.5">
+          <div className="p-4 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-3">
             <div className="flex items-start gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
-                <Sparkles className="w-4.5 h-4.5" />
+              <div className="w-8 h-8 rounded-lg bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 <div className="text-[13px] font-semibold xq-text-primary">
-                  开启你的象棋 AI 教练
+                  象棋 AI 教练
                 </div>
-                <p className="text-xs xq-text-secondary leading-relaxed">
-                  结合本地引擎的实时主变与着法校验，用清晰易懂的中文讲透每一步的攻防棋理与中残局计划。
+                <p className="text-[11.5px] xq-text-secondary leading-relaxed">
+                  结合引擎主变讲解每步攻防棋理与整盘复盘。
                 </p>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 text-[11px] xq-text-secondary">
-              <div className="flex items-center gap-2">
-                <Zap className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                <span>支持 DeepSeek、通义千问、OpenAI 及本地免费 Ollama</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                <span>API Key 仅存于系统钥匙串，直连你指定的服务商</span>
               </div>
             </div>
 
@@ -740,6 +722,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <span>配置 AI 模型</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+
+            <div className="text-[10.5px] xq-text-muted text-center">
+              支持 DeepSeek · 通义千问 · OpenAI · 本地 Ollama
+            </div>
           </div>
         ) : commentary === null && loadingMode === null ? (
           /* 状态 B：已配置但尚未提问 -> 双核心入口卡 */
@@ -760,8 +746,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     </div>
                     <div className="text-[11px] xq-text-muted mt-0.5">
                       {candidates.length > 0
-                        ? `已挂载 ${candidates.length} 条引擎主变${moveComparison?.quality ? ` · 本手评「${moveComparison.quality}」` : ''}`
-                        : '将基于当前盘面子力与合法着法讲解（开启引擎更精准）'}
+                        ? `${candidates.length} 条引擎主变就绪${moveComparison?.quality ? ` · ${moveComparison.quality}` : ''}`
+                        : '基于当前盘面讲解（开启引擎更精准）'}
                     </div>
                   </div>
                 </div>
@@ -782,14 +768,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   </div>
                   <div>
                     <div className="text-xs font-semibold xq-text-primary group-hover:text-[var(--xq-accent-jade)] transition-colors">
-                      总结整盘复盘与关键转折
+                      总结整盘复盘
                     </div>
                     <div className="text-[11px] xq-text-muted mt-0.5">
                       {movesUci.length === 0
-                        ? '导入棋谱或走子后可进行整盘总结'
+                        ? '走子或导入棋谱后可用'
                         : hasCompletedReview
-                          ? '已关联深度复盘报告，精准剖析胜负手与漏着'
-                          : `基于当前 ${movesUci.length} 手棋谱点评（先跑「复盘报告」更深入）`}
+                          ? '已关联复盘报告，剖析胜负手与漏着'
+                          : `基于当前 ${movesUci.length} 手棋谱点评`}
                     </div>
                   </div>
                 </div>
@@ -893,8 +879,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             }}
             placeholder={
               configured
-                ? '向 AI 教练追问这步棋、变化或计划…（Enter 发送）'
-                : '请先点击上方「配置模型」完成设置'
+                ? '追问这步棋、变化或计划…'
+                : '请先配置 AI 模型'
             }
             className="w-full pl-3 pr-10 py-2 rounded-lg border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary placeholder:xq-text-muted focus:outline-none focus:border-[var(--xq-accent-gold)] disabled:opacity-60"
           />

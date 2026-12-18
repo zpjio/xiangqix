@@ -33,29 +33,28 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
-    badge: '直播/教学首选',
+    badge: '推荐',
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     requiresKey: true,
-    hint: '极速非推理模型，中文棋理流畅、性价比高',
+    hint: '中文棋理流畅、响应快（推荐 deepseek-chat）',
   },
   {
     id: 'qwen',
     label: '通义千问',
-    badge: '国内直连',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
     requiresKey: true,
-    hint: '阿里云百炼（推荐 qwen-turbo / qwen-plus）',
+    hint: '阿里云百炼（推荐 qwen-plus / qwen-turbo）',
   },
   {
     id: 'ollama',
-    label: 'Ollama（本地）',
-    badge: '本地免 Key',
+    label: 'Ollama 本地',
+    badge: '免 Key',
     baseUrl: 'http://127.0.0.1:11434/v1',
     defaultModel: 'qwen2.5:7b',
     requiresKey: false,
-    hint: '离线免费，建议 ≥7B 中文模型（如 qwen2.5:7b）',
+    hint: '离线免费运行，建议 ≥7B 中文模型',
   },
   {
     id: 'openai',
@@ -63,15 +62,15 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
     requiresKey: true,
-    hint: '官方接口（推荐 gpt-4o-mini，避免用 o1/o3）',
+    hint: '官方接口（推荐 gpt-4o-mini）',
   },
   {
     id: 'custom',
-    label: '自定义兼容接口',
+    label: '自定义',
     baseUrl: '',
     defaultModel: '',
     requiresKey: true,
-    hint: '任意 OpenAI 兼容服务（直播建议非推理快模型）',
+    hint: '任意 OpenAI 兼容接口',
   },
 ];
 
@@ -98,9 +97,9 @@ export function classifyCoachModel(modelName: string): CoachModelAdvisory | null
     return {
       level: 'warn',
       kind: 'reasoning',
-      title: '检测到深度思考（推理）模型，可能影响直播与交互流畅度',
+      title: '当前为深度推理模型，延迟偏高',
       detail:
-        '象棋计算已由本地引擎完成，推理模型首字延迟通常达 5–20 秒且易滞后；推荐改用非推理快模型（如 deepseek-chat、qwen-plus、qwen-turbo、gpt-4o-mini）。',
+        '引擎已完成算棋，推理模型首字延迟 5–20 秒易滞后，建议改用 deepseek-chat、qwen-plus 或 gpt-4o-mini。',
     };
   }
 
@@ -111,9 +110,9 @@ export function classifyCoachModel(modelName: string): CoachModelAdvisory | null
       return {
         level: 'warn',
         kind: 'too-small',
-        title: `检测到超小参数模型（${sizeMatch[1].toUpperCase()}B），中文棋谱准确度偏低`,
+        title: `本地模型参数偏小（${sizeMatch[1].toUpperCase()}B）`,
         detail:
-          '低于 7B 的本地模型容易混淆红黑双方与中文纵线记谱（如炮二平五），建议至少使用 7B 以上中文模型（如 qwen2.5:7b 或 qwen2.5:14b）。',
+          '低于 7B 易混淆红黑与中文记谱，建议至少使用 7B 以上中文模型（如 qwen2.5:7b）。',
       };
     }
   }
@@ -137,23 +136,22 @@ export interface BroadcastTargetPreset {
 export const BROADCAST_TARGET_PRESETS: readonly BroadcastTargetPreset[] = [
   {
     id: 'live-talking',
-    label: 'LiveTalking 数字人',
+    label: 'LiveTalking',
     badge: '推荐',
     defaultEndpoint: 'http://127.0.0.1:8010/human',
-    hint: '直连 LiveTalking /human 接口（echo 模式），边生成边驱动口型与语音',
+    hint: '直连 LiveTalking /human 接口驱动口型与语音',
   },
   {
     id: 'generic-webhook',
-    label: '通用 HTTP Webhook',
+    label: 'Webhook',
     defaultEndpoint: 'http://127.0.0.1:8080/speak',
-    hint: '自定义 JSON 模板，适配商业数字人 API、Fay 或自建桥接脚本',
+    hint: '自定义 JSON 模板推送至第三方数字人或脚本',
   },
   {
     id: 'local-stream-only',
-    label: '仅本地 OBS 字幕 / SSE',
-    badge: '零配置',
+    label: '仅 OBS 字幕',
     defaultEndpoint: '',
-    hint: '通过本机事件流与透明字幕网页直接挂载至 OBS 浏览器源或 VTuber 客户端',
+    hint: '仅输出本机 OBS 透明字幕与事件流，无需外部接口',
   },
 ];
 
