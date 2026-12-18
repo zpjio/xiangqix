@@ -1343,7 +1343,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                     <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
                     <span>云端精选谱包</span>
                   </div>
-                  <p className="text-[11px] xq-text-muted mt-0.5">
+                  <p className="text-xs xq-text-muted mt-0.5">
                     按需拉取官方专题谱包至本地 SQLite 棋谱库（指纹自动去重，下载后永久离线可看）
                   </p>
                 </div>
@@ -1400,7 +1400,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                             <div className="text-[0.8125rem] font-semibold xq-text-primary flex items-center gap-1.5 flex-wrap">
                               <span>{pack.title}</span>
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                className={`px-1.5 py-0.5 rounded text-xs font-medium ${
                                   pack.tier === 'member'
                                     ? 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
                                     : 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
@@ -1410,18 +1410,18 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                               </span>
                             </div>
                             {pack.subtitle && (
-                              <div className="text-[11px] xq-text-secondary truncate">
+                              <div className="text-xs xq-text-secondary truncate">
                                 {pack.subtitle}
                               </div>
                             )}
                           </div>
-                          <span className="font-mono-tabular text-[11px] xq-text-muted shrink-0">
+                          <span className="font-mono-tabular text-xs xq-text-muted shrink-0">
                             {pack.gameCount} 局 · v{pack.version}
                           </span>
                         </div>
 
                         {pack.description && (
-                          <p className="text-[11px] xq-text-muted leading-relaxed">
+                          <p className="text-xs xq-text-muted leading-relaxed">
                             {pack.description}
                           </p>
                         )}
@@ -1431,7 +1431,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                             {pack.tags.slice(0, 4).map((t) => (
                               <span
                                 key={t}
-                                className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] border xq-border text-[10px] xq-text-muted"
+                                className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] border xq-border text-xs xq-text-muted"
                               >
                                 {t}
                               </span>
@@ -1510,7 +1510,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                               </button>
                             ) : (
                               <>
-                                <span className="text-[11px] text-[var(--xq-accent-jade)] font-mono-tabular flex items-center gap-1">
+                                <span className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular flex items-center gap-1">
                                   <Check className="w-3 h-3" />
                                   已同步 v{pack.version}
                                 </span>
@@ -1536,7 +1536,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                                       }
                                     })();
                                   }}
-                                  className="px-2 py-0.5 rounded xq-btn-secondary text-[11px] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  className="px-2 py-0.5 rounded xq-btn-secondary text-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
                                 >
                                   {isDownloading ? '校验中…' : '重新校验'}
                                 </button>
@@ -1874,7 +1874,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="xq-text-muted">
                       原局误着：<strong className="xq-text-primary">{activePreviewMistake.wrongMove.notation}</strong>
-                      <span className="ml-1.5 text-[11px] xq-text-secondary">
+                      <span className="ml-1.5 text-xs xq-text-secondary">
                         （{activePreviewMistakePieces.turn === 'red' ? '红方执子' : '黑方执子'}）
                       </span>
                     </span>
@@ -2176,14 +2176,14 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
             <button
               type="button"
               onClick={() => onDismissCloudNudge?.(false)}
-              className="text-[11px] xq-text-muted hover:underline cursor-pointer"
+              className="text-xs xq-text-muted hover:underline cursor-pointer"
             >
               30天内不再提示
             </button>
             <button
               type="button"
               onClick={() => onDismissCloudNudge?.(true)}
-              className="text-[11px] xq-text-muted hover:underline cursor-pointer"
+              className="text-xs xq-text-muted hover:underline cursor-pointer"
             >
               不再提示
             </button>

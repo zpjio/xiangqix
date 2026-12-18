@@ -50,6 +50,8 @@ export interface UseAppSideEffectsArgs {
   threatRadarEnabled: boolean;
   flipped: boolean;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  wideThreeCol: boolean;
   gameReviewProfile: GameReviewProfile;
   clockPresetId: ChessClockPresetId;
   cloudBookEnabled: boolean;
@@ -80,7 +82,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     multiPvCount, depthCeiling, syncStudyStrength, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
-    threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
+    threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
     cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, impactEffect, setImpactEffect,
     importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
     setLegalTargets, activeModal, studyMoveTree, activeMovesList, metadata, sessionStartPieces,
@@ -122,6 +124,8 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       threatRadar: threatRadarEnabled,
       flipped,
       sidebarOpen: !sidebarCollapsed,
+      sidebarWidth,
+      wideThreeCol,
       gameReviewProfile,
       clockPresetId,
       cloudBookEnabled,
@@ -133,7 +137,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     multiPvCount, depthCeiling, syncStudyStrength, engineThreads, engineHashMb,
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
-    threatRadarEnabled, flipped, sidebarCollapsed, gameReviewProfile, clockPresetId,
+    threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
     cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook,
   ]);
 

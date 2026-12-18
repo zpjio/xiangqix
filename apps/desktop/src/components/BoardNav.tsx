@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Pause,
   Play,
+  Radar,
   RotateCcw,
   Undo2,
 } from 'lucide-react';
@@ -43,6 +44,8 @@ interface BoardNavProps {
   onNewGame: () => void;
   onFlipBoard: () => void;
   onUndoMove: () => void;
+  threatRadarEnabled?: boolean;
+  onToggleThreatRadar?: () => void;
   onTriggerHint: () => void;
 }
 
@@ -75,6 +78,8 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
   onNewGame,
   onFlipBoard,
   onUndoMove,
+  threatRadarEnabled = false,
+  onToggleThreatRadar,
   onTriggerHint,
 }) => {
   const showReplay =
@@ -274,7 +279,7 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
               ? newGameDisabledReason || '当前已是初始局面，无需重置'
               : defaultNewGameTitle
           }
-          className={`px-1.5 lg:px-2 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
+          className={`px-1.5 lg:px-2 py-1 rounded-md xq-btn-ghost text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
             isNewGameDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
           }`}
         >
@@ -291,7 +296,7 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
               : '翻转棋盘：当前红方在下，点击切换黑方在下 (F)'
           }
           className={`px-1.5 lg:px-2 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-            flipped ? 'xq-btn-option-active' : 'xq-btn-secondary'
+            flipped ? 'xq-btn-option-active' : 'xq-btn-ghost'
           }`}
         >
           <ArrowUpDown className="w-3.5 h-3.5 opacity-80" />
@@ -308,12 +313,26 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
                 ? undoDisabledReason || '当前暂无可悔着法'
                 : undoLabelTitle || '悔棋'
             }
-            className={`px-1.5 lg:px-2 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
+            className={`px-1.5 lg:px-2 py-1 rounded-md xq-btn-ghost text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
               isUndoDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
             }`}
           >
             <Undo2 className="w-3.5 h-3.5 opacity-80" />
             <span>悔棋</span>
+          </button>
+        )}
+
+        {workspace === 'study' && onToggleThreatRadar && (
+          <button
+            type="button"
+            onClick={onToggleThreatRadar}
+            title="在棋盘上用红色虚线标出对方下一手最有威胁的吃子或将军。不占用引擎。"
+            className={`px-1.5 lg:px-2 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-ghost'
+            }`}
+          >
+            <Radar className="w-3.5 h-3.5 opacity-80" />
+            <span>预警</span>
           </button>
         )}
 
@@ -330,10 +349,10 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
           }
           className={`px-1.5 lg:px-2 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
             isHintDisabled
-              ? 'xq-btn-secondary opacity-35 cursor-not-allowed'
+              ? 'xq-btn-ghost opacity-35 cursor-not-allowed'
               : isHintActive
               ? 'xq-btn-option-active cursor-pointer'
-              : 'xq-btn-secondary cursor-pointer'
+              : 'xq-btn-ghost cursor-pointer'
           }`}
         >
           <Lightbulb className="w-3.5 h-3.5" />

@@ -94,7 +94,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
               </span>
             )}
             <Pencil
-              className="w-3 h-3 shrink-0 xq-text-muted opacity-45 group-hover:opacity-100 group-hover:text-[var(--xq-accent-gold)] transition-opacity"
+              className="w-3 h-3 shrink-0 xq-text-muted opacity-0 group-hover:opacity-100 group-hover:text-[var(--xq-accent-gold)] transition-opacity"
               aria-hidden="true"
             />
           </button>

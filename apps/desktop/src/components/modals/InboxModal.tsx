@@ -148,7 +148,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
           <Bell className="w-4 h-4 text-[var(--xq-accent-gold)]" />
           <h2 className="text-sm font-semibold xq-text-primary">消息中心</h2>
           {unreadCount > 0 && (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
               {unreadCount} 条未读
             </span>
           )}
@@ -260,7 +260,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                               aria-label="未读"
                             />
                           )}
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${cat.cls}`}>
+                          <span className={`px-1.5 py-0.5 rounded text-xs font-medium shrink-0 ${cat.cls}`}>
                             {cat.label}
                           </span>
                           <span className="text-xs font-semibold xq-text-primary truncate">
@@ -268,7 +268,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[10.5px] xq-text-muted font-mono">
+                          <span className="text-xs xq-text-muted font-mono">
                             {formatMsgTime(msg.createdAt)}
                           </span>
                           <button
@@ -299,7 +299,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                                 void handleMarkOneRead(msg);
                                 void openExternalUrl(msg.actionTarget!);
                               }}
-                              className="px-3 py-1 rounded-md xq-btn-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                              className="px-3 py-1 rounded-md xq-btn-secondary text-xs font-medium flex items-center gap-1 cursor-pointer"
                             >
                               <ExternalLink className="w-3 h-3" />
                               <span>{msg.actionLabel || '查看详情'}</span>
@@ -312,7 +312,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                                 void handleMarkOneRead(msg);
                                 onOpenAccount();
                               }}
-                              className="px-3 py-1 rounded-md xq-btn-primary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                              className="px-3 py-1 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1 cursor-pointer"
                             >
                               <Crown className="w-3 h-3" />
                               <span>{msg.actionLabel || '前往查看'}</span>

@@ -366,7 +366,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               showRankBadge ? 'pl-7' : 'pl-1'
             } pt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[0.8125rem] leading-snug`}
           >
-            <span className="text-[11px] xq-text-muted select-none shrink-0 mr-0.5">
+            <span className="text-xs xq-text-muted select-none shrink-0 mr-0.5">
               后续
             </span>
             {line.pvMoves.slice(1).map((moveNotation, offsetIdx) => {
@@ -377,7 +377,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 <React.Fragment key={`${variant}-${line.multipv}-step-${stepIdx}`}>
                   {offsetIdx > 0 && (
                     <span
-                      className="text-[11px] xq-text-muted opacity-50 select-none"
+                      className="text-xs xq-text-muted opacity-50 select-none"
                       aria-hidden="true"
                     >
                       →

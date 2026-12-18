@@ -188,7 +188,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
                 if (p.isAutoPlay) onSwitchMode('observe');
               }}
               title="观棋模式：同步棋盘并实时预算拆棋，不操控鼠标"
-              className={`h-5 px-2 rounded text-[0.72rem] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+              className={`h-5 px-2 rounded text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
                 !p.isAutoPlay
                   ? 'bg-[var(--xq-accent-jade)]/20 text-[var(--xq-accent-jade)] font-semibold'
                   : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
@@ -212,7 +212,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
                   ? '一键切换为自动走棋（自动校准当前局面后接管我方走子）'
                   : '自动走棋为付费会员功能，点击升级解锁'
               }
-              className={`h-5 px-2 rounded text-[0.72rem] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+              className={`h-5 px-2 rounded text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
                 p.isAutoPlay
                   ? 'bg-[var(--xq-accent-crimson)]/20 text-[var(--xq-accent-crimson)] font-semibold'
                   : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
@@ -242,7 +242,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           <>
             <span className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap">
               <span>按</span>
-              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-[0.68rem] xq-text-primary shrink-0">
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-xs xq-text-primary shrink-0">
                 {hotkeyLabel}
               </kbd>
               <span>急停</span>
@@ -272,7 +272,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
         )}
 
         {p.tone === 'observe' && !p.needsResync && telemetryText && (
-          <span className="hidden lg:inline text-[0.68rem] font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
+          <span className="hidden lg:inline text-xs font-mono-tabular xq-text-muted shrink-0 whitespace-nowrap">
             · {telemetryText}
           </span>
         )}
@@ -282,7 +282,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
             type="button"
             onClick={onSnapToLive}
             title="当前棋盘停留在历史步或变着中，点击立即同步到外部最新局面"
-            className="px-1.5 py-0.5 rounded xq-btn-option-active text-[0.7rem] whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-1.5 py-0.5 rounded xq-btn-option-active text-xs whitespace-nowrap shrink-0 cursor-pointer"
           >
             回最新局面
           </button>
@@ -293,7 +293,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
             type="button"
             onClick={onReturnToStudy}
             title="切回「拆棋复盘」并同步外部最新着法"
-            className="px-1.5 py-0.5 rounded xq-btn-option-active text-[0.7rem] whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-1.5 py-0.5 rounded xq-btn-option-active text-xs whitespace-nowrap shrink-0 cursor-pointer"
           >
             待同步 {uiState.unreadCount} 手 · 回拆棋
           </button>

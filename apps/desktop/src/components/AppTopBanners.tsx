@@ -238,15 +238,6 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
       </div>
     )}
 
-    {hasShareSession && !shareBannerDismissed && (
-      <div className="px-6 py-1.5 border-b xq-border bg-[var(--xq-bg-elevated)] flex items-center justify-between gap-2 text-xs shrink-0">
-        <span className="xq-text-primary truncate">已通过分享链接载入对局（第 {currentPly}/{totalMoves} 手）· 可直接步进看谱或自由拆棋</span>
-        <button type="button" onClick={onDismissShareBanner} aria-label="关闭分享提示" className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0">
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    )}
-
     {pendingDroppedBackup && (
       <div className="px-6 py-2 border-b border-[var(--xq-accent-gold)]/55 bg-[var(--xq-accent-gold)]/10 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
         <span className="font-medium xq-text-primary">已拖入棋谱库备份「{pendingDroppedBackup.fileName}」（共 {pendingDroppedBackup.games.length} 局）：</span>
@@ -258,12 +249,28 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
       </div>
     )}
 
-    {importBannerMessage && (
-      <div className="px-6 py-1.5 border-b xq-border bg-[var(--xq-bg-elevated)] flex items-center justify-between gap-2 text-xs shrink-0">
-        <span className="text-[var(--xq-accent-gold)] font-medium truncate">{importBannerMessage}</span>
-        <button type="button" onClick={onDismissImportBanner} aria-label="关闭导入提示" className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0">
-          <X className="w-3.5 h-3.5" />
-        </button>
+    {((hasShareSession && !shareBannerDismissed) || importBannerMessage) && (
+      <div
+        role="status"
+        aria-live="polite"
+        className="fixed top-12 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-none max-w-xl w-[calc(100vw-2rem)]"
+      >
+        {hasShareSession && !shareBannerDismissed && (
+          <div className="pointer-events-auto px-3 py-1.5 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)]/95 backdrop-blur-xs shadow-lg flex items-center gap-2 text-xs max-w-full">
+            <span className="xq-text-primary truncate">已通过分享链接载入对局（第 {currentPly}/{totalMoves} 手）· 可直接步进看谱或自由拆棋</span>
+            <button type="button" onClick={onDismissShareBanner} aria-label="关闭分享提示" className="p-0.5 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {importBannerMessage && (
+          <div className="pointer-events-auto px-3 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/55 bg-[var(--xq-bg-elevated)]/95 backdrop-blur-xs shadow-lg flex items-center gap-2 text-xs max-w-full">
+            <span className="text-[var(--xq-accent-gold)] font-medium truncate">{importBannerMessage}</span>
+            <button type="button" onClick={onDismissImportBanner} aria-label="关闭导入提示" className="p-0.5 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     )}
   </>

@@ -19,7 +19,7 @@ html[data-theme="dark"] {
 
   --xq-text-primary: #E5E1D8;
   --xq-text-secondary: #ABA498;
-  --xq-text-muted: #827B70;
+  --xq-text-muted: #938B7F;
   --xq-text-inverse: #161514;
 
   --xq-border-subtle: rgba(229, 225, 216, 0.09);
@@ -143,10 +143,10 @@ html[data-theme="light"] {
   --xq-accent-amber: #B86E18;
 
   /* 统一按钮语义变量 (Light · 清朗无刺眼纯白) */
-  --xq-btn-primary-bg: #A66E17;
-  --xq-btn-primary-hover: #8E5D12;
+  --xq-btn-primary-bg: #8F5C0F;
+  --xq-btn-primary-hover: #784D0C;
   --xq-btn-primary-text: #FAF8F3;
-  --xq-btn-primary-border: #8E5D12;
+  --xq-btn-primary-border: #784D0C;
 
   --xq-btn-secondary-bg: #F3F4F0;
   --xq-btn-secondary-hover: #E6E9E2;
@@ -249,10 +249,10 @@ html[data-theme="eyecare"] {
   --xq-accent-amber: #A6651A;
 
   /* 统一按钮语义变量 (EyeCare · 温润低蓝光羊皮纸) */
-  --xq-btn-primary-bg: #9E681B;
-  --xq-btn-primary-hover: #875714;
+  --xq-btn-primary-bg: #865511;
+  --xq-btn-primary-hover: #70460D;
   --xq-btn-primary-text: #F4EFE2;
-  --xq-btn-primary-border: #875714;
+  --xq-btn-primary-border: #70460D;
 
   --xq-btn-secondary-bg: #EAE3D0;
   --xq-btn-secondary-hover: #DFD6BF;
@@ -490,6 +490,19 @@ html[data-font-scale="xlarge"] {
 
 .xq-btn-secondary:hover:not(:disabled) {
   background-color: var(--xq-btn-secondary-hover);
+}
+
+.xq-btn-ghost {
+  background-color: transparent;
+  color: var(--xq-text-secondary);
+  border: 1px solid transparent;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.xq-btn-ghost:hover:not(:disabled) {
+  background-color: var(--xq-bg-hover);
+  color: var(--xq-text-primary);
 }
 
 .xq-btn-option {

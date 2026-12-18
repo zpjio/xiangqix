@@ -461,7 +461,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
             {signedIn ? '云同步与账号设备' : '登录同步棋谱'}
           </h2>
           {signedIn && status?.entitlements && (
-            <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+            <span className="px-2 py-0.5 rounded text-xs font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
               {status.entitlements.planName}
             </span>
           )}
@@ -518,7 +518,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="text-sm font-semibold xq-text-primary">{status.user.nickname}</div>
                   {isEmailAuth && maskedEmail && (
-                    <span className="text-[11px] font-mono-tabular xq-text-muted">
+                    <span className="text-xs font-mono-tabular xq-text-muted">
                       登录邮箱：{maskedEmail}
                     </span>
                   )}
@@ -567,12 +567,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                       />
                       {isEmailAuth ? '登录邮箱' : hasEmail ? '邮箱已绑定' : '建议绑定常用邮箱'}
                       {(isEmailAuth || hasEmail) && maskedEmail && (
-                        <span className="text-[11px] font-mono-tabular xq-text-secondary font-normal">
+                        <span className="text-xs font-mono-tabular xq-text-secondary font-normal">
                           {maskedEmail}
                         </span>
                       )}
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                        className={`px-1.5 py-0.5 rounded text-xs font-medium ${
                           hasEmail || isEmailAuth
                             ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
                             : 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
@@ -609,7 +609,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                 </div>
 
                 {showBindEmail && (hasEmail || isEmailAuth) && (
-                  <div className="text-[11px] xq-text-muted">
+                  <div className="text-xs xq-text-muted">
                     换绑后旧邮箱将不再关联当前账号，请填写新的常用邮箱。
                   </div>
                 )}
@@ -682,7 +682,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   style={{ width: `${gamesPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] xq-text-muted">
+              <div className="flex items-center justify-between text-xs xq-text-muted">
                 <span>在线设备：{usedDevices} / {maxDevices} 台</span>
                 <span>本地历史对局仅保存在本机，不占用云同步配额</span>
               </div>
@@ -722,12 +722,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                             <div className="xq-text-primary truncate">
                               {dev.deviceName}
                               {dev.isCurrent && (
-                                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+                                <span className="ml-1.5 text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
                                   当前设备
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] xq-text-muted">
+                            <div className="text-xs xq-text-muted">
                               {platformLabel(dev.platform)} · v{dev.appVersion}
                             </div>
                           </div>
@@ -970,7 +970,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                         required
                       />
                       {loginOtpNotice && (
-                        <div className="text-[11px] text-[var(--xq-accent-jade)] leading-relaxed pt-0.5">
+                        <div className="text-xs text-[var(--xq-accent-jade)] leading-relaxed pt-0.5">
                           {loginOtpNotice}
                         </div>
                       )}

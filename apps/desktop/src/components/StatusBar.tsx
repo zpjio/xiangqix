@@ -35,6 +35,7 @@ interface StatusBarProps {
   onOpenVersionAbout?: () => void;
   onOneClickUpdateDownload?: () => void;
   onOpenUpdateDownload?: () => void;
+  onOpenEngineSettings?: () => void;
 }
 
 function formatTerminalLabel(outcome: GameTerminalState): string {
@@ -93,6 +94,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   onOpenVersionAbout,
   onOneClickUpdateDownload,
   onOpenUpdateDownload,
+  onOpenEngineSettings,
 }) => {
   const resource =
     typeof engineThreads === 'number' &&
@@ -104,38 +106,27 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
 
   const getWorkspaceLabel = () => {
     if (workspace === 'play') {
-      if (playOpponentMode === 'local-pvp') {
-        return '实战对弈 · 本地双人 · 支持面对面轮流落子、棋钟加秒与悔棋';
-      }
-      return `实战对弈 · 人机（我方${playHumanCamp === 'red' ? '执红先手' : '执黑后手'}）· 支持让子、低时提醒与认输提和`;
+      return playOpponentMode === 'local-pvp'
+        ? '实战对弈 · 本地双人'
+        : `实战对弈 · 人机（执${playHumanCamp === 'red' ? '红' : '黑'}）`;
     }
     if (workspace === 'setup') {
-      return '局面编辑 · 点选右侧子力库布子，点击盘面已有棋子可移除，支持镜像、上下翻转 (F) 与 FEN 载入';
+      return '局面编辑';
     }
     if (isMistakeDrillActive) {
-      return `错题盲测抽考中 · 当前由${turn === 'red' ? '红方' : '黑方'}执子，请在棋盘走出最佳正着（非正着将自动退回）`;
+      return `错题盲测 · ${turn === 'red' ? '红方' : '黑方'}找正着`;
     }
     if (isLectureMasked) {
-      return '讲棋防剧透遮罩已开启 · 隐去后续着法、引擎分值与画线 · 可自由试走（按 G 展开）';
+      return '讲棋防剧透遮罩已开启 (G 展开)';
     }
     if (isVariationActive) {
-      return linkActive
-        ? '连线推演中 · 主谱后台继续同步，点「回主谱」对齐最新手'
-        : '分支推演中 · 可在右侧棋谱「升为主线」或返回主谱';
+      return linkActive ? '连线推演中 · 主谱后台同步' : '分支推演中';
     }
-    if (isAnalyzing) {
-      if (compareMode) {
-        return secondaryEngineName
-          ? `双擎对比中 (${primaryEngineName} vs ${secondaryEngineName}${resource}) · 快捷键 C 切换`
-          : `双擎对比待挂载副引擎 (${primaryEngineName}${resource}) · 可在右侧分析舱或设置选择第二引擎`;
-      }
-      return `${primaryEngineName} 实时分析中${resource} · 悬停候选变例可预览走法`;
-    }
-    return '拆棋复盘 · 支持拖拽走子、右键画战术箭头与单步批注编辑';
+    return '拆棋复盘';
   };
 
   return (
-    <footer className="min-h-7 py-1 px-4 lg:px-6 border-t xq-surface flex items-center justify-between flex-wrap gap-x-3 gap-y-0.5 text-xs select-none shrink-0">
+    <footer className="h-6 px-3 border-t xq-surface flex items-center justify-between flex-nowrap gap-3 text-xs select-none shrink-0 overflow-hidden">
       <div className="flex items-center gap-3 min-w-0">
         {illegalMoveWarning ? (
           <span className="font-semibold text-[var(--xq-accent-amber)] truncate">
@@ -150,7 +141,30 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
         )}
       </div>
 
-      <div className="flex items-center gap-2.5 shrink-0 xq-text-muted font-mono-tabular text-xs">
+      <div className="flex items-center gap-2 shrink-0 xq-text-muted font-mono-tabular text-xs whitespace-nowrap">
+        {workspace === 'study' && (
+          <>
+            <button
+              type="button"
+              onClick={onOpenEngineSettings}
+              title="点击打开引擎算力与参数设置"
+              className="inline-flex items-center gap-1 hover:text-[var(--xq-text-primary)] cursor-pointer transition-colors"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isAnalyzing ? 'bg-[var(--xq-accent-jade)] animate-pulse' : 'bg-[var(--xq-border-strong)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {compareMode && secondaryEngineName
+                  ? `${primaryEngineName} vs ${secondaryEngineName}${resource}`
+                  : `${primaryEngineName}${resource}`}
+              </span>
+            </button>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
         <span>{advantageSummary}</span>
         <span aria-hidden="true">·</span>
         {workspace === 'setup' ? (

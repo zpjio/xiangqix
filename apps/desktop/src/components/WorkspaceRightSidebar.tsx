@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, BookMarked, BookOpen, ChevronRight, Sparkles } from 'lucide-react';
+import { Award, BookMarked, BookOpen, ChevronRight, ChevronUp, Sparkles } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
 import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
@@ -41,6 +41,7 @@ import type {
 } from '../types/xiangqi';
 import type { SetupValidationResult } from '../utils/xiangqiRules';
 import { getActiveBranchTimeline } from '../utils/moveTree';
+import { EngineCompactStrip } from './EngineCompactStrip';
 import { EnginePanel } from './EnginePanel';
 import { MoveList } from './MoveList';
 import type { CoachPendingAction } from './AiCoachPanel';
@@ -71,6 +72,9 @@ export interface WorkspaceRightSidebarProps {
   canUseAiCoach?: boolean;
   canUseLiveBroadcast?: boolean;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  onChangeSidebarWidth: (width: number) => void;
+  wideThreeCol?: boolean;
   fontScale: FontScale;
   rightTab: StudyRightTab;
   turn: Camp;
@@ -272,7 +276,95 @@ export interface WorkspaceRightSidebarProps {
 }
 
 export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React.memo((props) => {
-  const { workspace, sidebarCollapsed, fontScale, rightTab } = props;
+  const { workspace, sidebarCollapsed, sidebarWidth, onChangeSidebarWidth, wideThreeCol = false, rightTab } = props;
+
+  // 智能折叠引擎舱：在「回合棋谱」默认展开，在「复盘报告/定式参考/AI 教练」等长阅读面板默认收起为 32px 单行摘要条
+  const [engineCompactOverrides, setEngineCompactOverrides] = React.useState<
+    Partial<Record<StudyRightTab, boolean>>
+  >({});
+  const isEngineCompact =
+    engineCompactOverrides[rightTab] ?? (rightTab !== 'moves');
+  const handleToggleEngineCompact = React.useCallback(() => {
+    setEngineCompactOverrides((prev) => {
+      const current = prev[rightTab] ?? (rightTab !== 'moves');
+      return { ...prev, [rightTab]: !current };
+    });
+  }, [rightTab]);
+
+  // 监听 ≥1440px 宽屏三栏断点，避免窗口从窄屏拉宽时左右重复展示两个定式参考面板
+  const [isWideViewport, setIsWideViewport] = React.useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1440px)').matches
+      : false,
+  );
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1440px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsWideViewport(ev.matches);
+    setIsWideViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  React.useEffect(() => {
+    if (workspace === 'study' && wideThreeCol && isWideViewport && rightTab === 'opening') {
+      props.onChangeRightTab('moves');
+    }
+  }, [workspace, wideThreeCol, isWideViewport, rightTab, props.onChangeRightTab]);
+
+  // 可拖拽左边缘分隔条（340px–640px 且不超出 52vw，双击或按 Home 恢复 420px）
+  const [draggingWidth, setDraggingWidth] = React.useState<number | null>(null);
+  const effectiveWidth = draggingWidth ?? sidebarWidth;
+  const clampSidebarWidth = React.useCallback((raw: number) => {
+    const viewportCap =
+      typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.52) : 640;
+    const maxW = Math.min(640, Math.max(340, viewportCap));
+    return Math.min(maxW, Math.max(340, Math.round(raw)));
+  }, []);
+  const handleStartResize = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = sidebarWidth;
+      let latestW = startW;
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        latestW = clampSidebarWidth(startW + delta);
+        setDraggingWidth(latestW);
+      };
+      const finish = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        setDraggingWidth(null);
+        onChangeSidebarWidth(latestW);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+    },
+    [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
+  );
+  const handleResizeKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        onChangeSidebarWidth(clampSidebarWidth(sidebarWidth + 16));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        onChangeSidebarWidth(clampSidebarWidth(sidebarWidth - 16));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        onChangeSidebarWidth(420);
+      }
+    },
+    [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
+  );
 
   const coachCurrentFen = React.useMemo(
     () => boardFen(props.pieces, props.turn),
@@ -408,14 +500,33 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
 
   return (
     <aside
-      className={`${sidebarCollapsed ? 'hidden' : 'flex'} ${
-        fontScale === 'xlarge'
-          ? 'w-[clamp(400px,37vw,560px)]'
-          : fontScale === 'large'
-            ? 'w-[clamp(395px,36.5vw,545px)]'
-            : 'w-[clamp(385px,36vw,530px)]'
-      } h-full min-h-0 border-l xq-surface flex-col shrink-0 relative`}
+      style={{ width: `${effectiveWidth}px`, maxWidth: '52vw' }}
+      className={`${sidebarCollapsed ? 'hidden' : 'flex'} h-full min-h-0 border-l xq-surface flex-col shrink-0 relative`}
     >
+      {/* 可拖拽左边缘分割热区（支持自由调宽，双击或按 Home 复原 420px） */}
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-valuenow={effectiveWidth}
+        aria-valuemin={340}
+        aria-valuemax={640}
+        aria-label="拖拽或按左右方向键调节右侧面板宽度（双击恢复默认宽度）"
+        title="拖拽调节右侧面板宽度（双击恢复默认 420px）"
+        onPointerDown={handleStartResize}
+        onDoubleClick={() => onChangeSidebarWidth(420)}
+        onKeyDown={handleResizeKeyDown}
+        className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group flex items-center justify-center focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 ${
+          draggingWidth !== null ? 'bg-[var(--xq-accent-gold)]/25' : 'hover:bg-[var(--xq-accent-gold)]/18'
+        } transition-colors`}
+      >
+        <span className="w-0.5 h-10 rounded-full bg-[var(--xq-border-strong)] opacity-0 group-hover:opacity-100 transition-opacity" />
+        {draggingWidth !== null && (
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border-strong font-mono-tabular text-xs font-semibold text-[var(--xq-accent-gold)] shadow-md whitespace-nowrap">
+            {draggingWidth}px
+          </span>
+        )}
+      </div>
       <button
         type="button"
         onClick={props.onCollapseSidebar}
@@ -425,7 +536,23 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
         <ChevronRight className="w-3.5 h-3.5" />
       </button>
 
-      {workspace === 'study' && (
+      {workspace === 'study' && isEngineCompact && props.engineStatus === 'ready' ? (
+        <EngineCompactStrip
+          isAnalyzing={props.isAnalyzing}
+          analysisDisabled={props.reviewRuntime?.status === 'running'}
+          analysisBlockedReason={
+            props.reviewRuntime?.status === 'running'
+              ? '棋谱分析进行中，请先取消后再开始实时分析'
+              : null
+          }
+          masked={props.isStudySpoilerMasked}
+          topLine={props.analysisFresh ? (props.multiPvLines[0] ?? null) : null}
+          streamDepth={props.streamTelemetry.depth}
+          onToggleAnalysis={props.onToggleLiveAnalysis}
+          onExpand={handleToggleEngineCompact}
+        />
+      ) : workspace === 'study' ? (
+        <div className="relative flex flex-col shrink-0 max-h-[48%] min-h-0">
         <EnginePanel
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}
@@ -485,7 +612,19 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onInsertMultiPVLine={props.onInsertMultiPVLine}
           onHoverMultiPVMove={props.onHoverArrow}
         />
-      )}
+        {props.engineStatus === 'ready' && (
+          <button
+            type="button"
+            onClick={handleToggleEngineCompact}
+            title="收起为 32px 单行估值摘要条（释放下方阅读空间）"
+            aria-label="收起引擎分析舱"
+            className="w-full h-4 border-b xq-border bg-[var(--xq-bg-canvas)]/45 hover:bg-[var(--xq-bg-hover)] flex items-center justify-center xq-text-muted hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer shrink-0"
+          >
+            <ChevronUp className="w-3 h-3" />
+          </button>
+        )}
+        </div>
+      ) : null}
 
       {workspace === 'play' ? (
         <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
@@ -548,7 +687,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                     {props.mistakeDrillState.queueIds.length} 题 · {props.activeDrillCard.openingTag}
                   </span>
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border leading-none whitespace-nowrap ${
+                    className={`px-1.5 py-0.5 rounded text-xs font-semibold border leading-none whitespace-nowrap ${
                       props.turn === 'red'
                         ? 'bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/40'
                         : 'bg-[var(--xq-eval-black)] text-[#EFE6D8] border-[var(--xq-border-strong)]'
@@ -636,7 +775,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               <button
                 type="button"
                 onClick={() => props.onChangeRightTab('opening')}
-                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                className={`${wideThreeCol ? 'flex min-[1440px]:hidden' : 'flex'} pb-2.5 border-b-2 transition-colors items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'opening'
                     ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
@@ -854,19 +993,19 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                       <button
                         type="button"
                         onClick={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
-                        className="text-[11px] xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
+                        className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
                       >
                         模型设置
                       </button>
                     </div>
-                    <p className="text-[11px] xq-text-muted leading-relaxed">
+                    <p className="text-xs xq-text-muted leading-relaxed">
                       结合本局复盘与引擎主变，一键讲清关键失误的棋理与后续计划。
                     </p>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
                         onClick={() => triggerCoachAction('review')}
-                        className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 rounded-md xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
                         <span>总结整盘转折点</span>
@@ -874,7 +1013,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                       <button
                         type="button"
                         onClick={() => triggerCoachAction('position')}
-                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
                       >
                         <span>讲解当前第 {props.currentPly} 手</span>
                       </button>

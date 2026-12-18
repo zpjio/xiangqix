@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, Radar } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import type {
   AppTheme,
   BoardAnnotationSnapshot,
@@ -245,21 +245,6 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             }
             clockPaused={clockPaused}
             onEditGameInfo={workspace === 'study' ? props.onOpenGameInfo : undefined}
-            trailing={
-              workspace === 'study' ? (
-                <button
-                  type="button"
-                  onClick={props.onToggleThreatRadar}
-                  title="在棋盘上用红色虚线标出对方下一手最有威胁的吃子或将军。不占用引擎。"
-                  className={`px-1.5 py-0.5 rounded-md text-xs flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    threatRadarEnabled ? 'xq-btn-danger font-semibold' : 'xq-btn-secondary'
-                  }`}
-                >
-                  <Radar className="w-3.5 h-3.5" />
-                  <span>预警</span>
-                </button>
-              ) : undefined
-            }
           />
         )}
 
@@ -408,6 +393,8 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             onToggleReplay={props.onToggleReplay}
             onNewGame={props.onNewGame}
             onFlipBoard={props.onFlipBoard}
+            threatRadarEnabled={threatRadarEnabled}
+            onToggleThreatRadar={workspace === 'study' ? props.onToggleThreatRadar : undefined}
             onUndoMove={props.onUndoMove}
             onTriggerHint={props.onTriggerHint}
           />

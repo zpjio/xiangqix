@@ -37,6 +37,9 @@ export interface BuildWorkspacePropsArgs {
   workspace: WorkspaceMode;
   rightTab: StudyRightTab;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  setSidebarWidth: React.Dispatch<React.SetStateAction<number>>;
+  wideThreeCol: boolean;
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -195,6 +198,9 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     canUseAiCoach: a.canUseAiCoach,
     canUseLiveBroadcast: a.canUseLiveBroadcast,
     sidebarCollapsed: a.sidebarCollapsed,
+    sidebarWidth: a.sidebarWidth,
+    onChangeSidebarWidth: a.setSidebarWidth,
+    wideThreeCol: a.wideThreeCol,
     fontScale: a.fontScale,
     rightTab: a.rightTab,
     turn: a.sess.turn,

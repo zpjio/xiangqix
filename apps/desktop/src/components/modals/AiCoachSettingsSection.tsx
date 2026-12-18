@@ -339,22 +339,22 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">AI 模型配置</span>
             {!canUseAiCoach ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-xs font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
                 <Crown className="w-3 h-3" />
                 <span>Pro 会员</span>
               </span>
             ) : configured ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-xs font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                 <CheckCircle2 className="w-3 h-3" />
                 <span className="font-mono-tabular truncate max-w-[180px]">{config?.model}</span>
               </span>
             ) : (
-              <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]">
+              <span className="px-1.5 py-0.2 rounded text-xs font-medium bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]">
                 待配置
               </span>
             )}
           </div>
-          <span className="text-[11px] xq-text-muted">直连服务商 · 密钥仅存本机</span>
+          <span className="text-xs xq-text-muted">直连服务商 · 密钥仅存本机</span>
         </div>
 
         {!canUseAiCoach && (
@@ -365,7 +365,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             <button
               type="button"
               onClick={() => onOpenMembership?.()}
-              className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] font-medium cursor-pointer shrink-0"
+              className="px-2.5 py-1 rounded-md xq-btn-primary text-xs font-medium cursor-pointer shrink-0"
             >
               {cloudSignedIn ? '升级 Pro 会员' : '登录 / 升级会员'}
             </button>
@@ -391,7 +391,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                 <span>{p.label}</span>
                 {p.badge && (
                   <span
-                    className={`px-1 py-0.2 rounded text-[10px] font-normal ${
+                    className={`px-1 py-0.2 rounded text-xs font-normal ${
                       !p.requiresKey
                         ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
                         : 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
@@ -409,13 +409,13 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
         <div className={`grid grid-cols-1 ${isLocalPreset ? '' : 'sm:grid-cols-2'} gap-2.5`}>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-[11px] font-semibold xq-text-secondary">模型</label>
+              <label className="text-xs font-semibold xq-text-secondary">模型</label>
               <div className="flex items-center gap-1.5">
                 {availableModels.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setModelPickerOpen((v) => !v)}
-                    className="text-[11px] xq-text-muted hover:text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5 cursor-pointer"
+                    className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5 cursor-pointer"
                   >
                     <span>列表({availableModels.length})</span>
                     {modelPickerOpen ? (
@@ -430,7 +430,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                   disabled={!canUseAiCoach || fetchingModels || !baseUrl.trim()}
                   onClick={() => void handleFetchModels()}
                   title="拉取可用对话模型，优先推荐响应快的中文模型"
-                  className="text-[11px] font-medium text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  className="text-xs font-medium text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   {fetchingModels ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -456,11 +456,11 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           {!isLocalPreset && (
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-semibold xq-text-secondary inline-flex items-center gap-1">
+                <label className="text-xs font-semibold xq-text-secondary inline-flex items-center gap-1">
                   <KeyRound className="w-3 h-3 text-[var(--xq-accent-gold)]" />
                   <span>API Key</span>
                   {config?.hasApiKey && (
-                    <span className="px-1 py-0.2 rounded text-[10px] font-normal bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+                    <span className="px-1 py-0.2 rounded text-xs font-normal bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                       已保存
                     </span>
                   )}
@@ -469,7 +469,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                   <button
                     type="button"
                     onClick={handleClearKey}
-                    className="text-[11px] text-[var(--xq-accent-crimson)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                    className="text-xs text-[var(--xq-accent-crimson)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>清除</span>
@@ -502,7 +502,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
 
         {/* 拉取状态 / 可用模型选择列表 */}
         {fetchModelsNotice && (
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/10 text-[11px] text-[var(--xq-accent-jade)]">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/10 text-xs text-[var(--xq-accent-jade)]">
             <span>✓ {fetchModelsNotice}</span>
             {availableModels.length > 0 && !modelPickerOpen && (
               <button
@@ -517,7 +517,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
         )}
 
         {fetchModelsError && (
-          <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] text-[var(--xq-accent-amber)]">
+          <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-xs text-[var(--xq-accent-amber)]">
             {fetchModelsError}（可直接手动输入模型名）
           </div>
         )}
@@ -530,7 +530,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           return (
             <div className="p-2 rounded-lg border xq-border bg-[var(--xq-bg-surface)] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium xq-text-secondary">
+                <span className="text-xs font-medium xq-text-secondary">
                   选择模型（快模型优先）
                 </span>
                 <button
@@ -549,13 +549,13 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                     value={modelFilter}
                     onChange={(e) => setModelFilter(e.target.value)}
                     placeholder="筛选模型…"
-                    className="w-full pl-8 pr-2.5 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)] text-[11px] font-mono-tabular xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
+                    className="w-full pl-8 pr-2.5 py-1 rounded-md border xq-border bg-[var(--xq-bg-canvas)] text-xs font-mono-tabular xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
                   />
                 </div>
               )}
               <div className="max-h-40 overflow-y-auto space-y-0.5 pr-0.5">
                 {filtered.length === 0 ? (
-                  <div className="py-2.5 text-center text-[11px] xq-text-muted">无匹配模型</div>
+                  <div className="py-2.5 text-center text-xs xq-text-muted">无匹配模型</div>
                 ) : (
                   filtered.map((item) => {
                     const selected = model.trim().toLowerCase() === item.id.toLowerCase();
@@ -583,7 +583,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                         </span>
                         {item.tag && (
                           <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0 ${
+                            className={`px-1.5 py-0.2 rounded text-xs font-medium shrink-0 ${
                               item.recommended
                                 ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
                                 : isWarnTag
@@ -605,7 +605,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
 
         {/* 模型适配提醒（仅在选到推理慢模型或超小模型时出现） */}
         {modelAdvisory && (
-          <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] leading-relaxed flex items-start gap-1.5">
+          <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-xs leading-relaxed flex items-start gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-amber)] shrink-0 mt-0.5" />
             <span className="xq-text-secondary">
               <strong className="text-[var(--xq-accent-amber)] font-medium mr-1">
@@ -619,7 +619,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
         {/* 默认风格 + 可选自定义接口地址 */}
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold xq-text-secondary shrink-0">默认风格</span>
+            <span className="text-xs font-semibold xq-text-secondary shrink-0">默认风格</span>
             <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--xq-bg-subtle)] border xq-border">
               {STYLE_OPTIONS.map((item) => (
                 <button
@@ -627,7 +627,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                   type="button"
                   title={item.title}
                   onClick={() => setStyle(item.id)}
-                  className={`px-2.5 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer ${
                     style === item.id
                       ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] font-semibold shadow-xs'
                       : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
@@ -643,7 +643,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             <button
               type="button"
               onClick={() => setShowCustomEndpoint((v) => !v)}
-              className="text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-0.5 cursor-pointer"
+              className="text-xs xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-0.5 cursor-pointer"
             >
               <span>接口地址</span>
               {showCustomEndpoint ? (
@@ -657,7 +657,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
 
         {(endpointAlwaysVisible || showCustomEndpoint) && (
           <div className="space-y-1">
-            <label className="block text-[11px] font-semibold xq-text-secondary">
+            <label className="block text-xs font-semibold xq-text-secondary">
               接口地址 (Base URL)
             </label>
             <input
@@ -756,11 +756,11 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           >
             <Plug className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">本地 MCP 服务</span>
-            <span className="px-1.5 py-0.2 rounded text-[10px] border xq-border xq-text-muted">
+            <span className="px-1.5 py-0.2 rounded text-xs border xq-border xq-text-muted">
               开发者
             </span>
             <span
-              className={`inline-flex items-center gap-1 text-[11px] ${
+              className={`inline-flex items-center gap-1 text-xs ${
                 config?.mcpRunning ? 'text-[var(--xq-accent-jade)]' : 'xq-text-muted'
               }`}
             >
@@ -792,7 +792,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
 
         {mcpExpanded && (
           <div className="pt-2 border-t xq-border space-y-2.5">
-            <p className="text-[11px] xq-text-muted">
+            <p className="text-xs xq-text-muted">
               仅监听 127.0.0.1，供 Claude Desktop、Cursor 等客户端只读获取当前盘面与复盘数据。
             </p>
 
@@ -809,7 +809,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                   title={config?.mcpRunning ? '请先关闭服务再修改端口' : '监听端口'}
                   className="w-20 px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] text-xs font-mono-tabular xq-text-primary disabled:opacity-60"
                 />
-                <span className="text-[11px] font-mono-tabular xq-text-muted">
+                <span className="text-xs font-mono-tabular xq-text-muted">
                   {config?.mcpUrl ?? `http://127.0.0.1:${mcpPortDraft || '19235'}/mcp`}
                 </span>
               </div>
@@ -843,7 +843,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             </div>
 
             {showMcpJson && (
-              <pre className="p-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-[11px] font-mono-tabular xq-text-secondary overflow-x-auto leading-relaxed">
+              <pre className="p-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs font-mono-tabular xq-text-secondary overflow-x-auto leading-relaxed">
                 {buildMcpClientSnippet(
                   config?.mcpUrl ?? `http://127.0.0.1:${mcpPortDraft || '19235'}/mcp`,
                 )}

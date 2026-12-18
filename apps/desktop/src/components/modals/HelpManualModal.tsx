@@ -521,7 +521,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="space-y-0.5 min-w-0">
-                      <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border text-[11px] xq-text-muted">
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border text-xs xq-text-muted">
                         {hit.tabLabel}
                       </span>
                       <div className="font-semibold xq-text-primary pt-0.5">{hit.title}</div>
@@ -1013,7 +1013,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
             <div className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2 text-xs">
               <span className="xq-text-secondary">
                 记不住快捷键也没关系——随时按{' '}
-                <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary">
+                <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-xs xq-text-primary">
                   Ctrl/Cmd + K
                 </kbd>{' '}
                 打开命令面板，输入中文就能搜到全部功能。
@@ -1041,7 +1041,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   ].map(([key, desc]) => (
                     <div key={key} className="flex items-center justify-between gap-2">
                       <span className="xq-text-secondary">{desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-xs xq-text-primary shrink-0">
                         {key}
                       </kbd>
                     </div>
@@ -1062,7 +1062,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   ].map(([key, desc]) => (
                     <div key={key} className="flex items-center justify-between gap-2">
                       <span className="xq-text-secondary">{desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-xs xq-text-primary shrink-0">
                         {key}
                       </kbd>
                     </div>
@@ -1083,7 +1083,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   ].map(([key, desc]) => (
                     <div key={key} className="flex items-center justify-between gap-2">
                       <span className="xq-text-secondary">{desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-[11px] xq-text-primary shrink-0">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border font-mono-tabular text-xs xq-text-primary shrink-0">
                         {key}
                       </kbd>
                     </div>
@@ -1138,7 +1138,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="space-y-0.5">
                   <div className="font-semibold xq-text-primary">版本状态与更新下载</div>
-                  <div className="text-[11px] xq-text-muted font-mono-tabular">
+                  <div className="text-xs xq-text-muted font-mono-tabular">
                     每日自动检查更新
                     {lastCheckedAt && formatLastCheckedTime(lastCheckedAt)
                       ? ` · 上次检查：${formatLastCheckedTime(lastCheckedAt)}`
