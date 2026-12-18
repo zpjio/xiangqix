@@ -6,6 +6,9 @@ import {
   Copy,
   KeyRound,
   Loader2,
+  Pause,
+  Play,
+  Radio,
   RefreshCw,
   Send,
   Settings2,
@@ -30,6 +33,7 @@ import {
   type EngineCandidateInput,
   type MoveComparisonInput,
 } from '../coachBridge';
+import type { LiveCoachBroadcastState } from '../hooks/useLiveCoachBroadcast';
 
 export interface CoachPendingAction {
   type: 'position' | 'review';
@@ -56,6 +60,7 @@ export interface AiCoachPanelProps {
   onConsumePendingAction?: () => void;
   onOpenSettings: () => void;
   onMcpRunningChange?: (running: boolean) => void;
+  liveBroadcast?: LiveCoachBroadcastState;
 }
 
 interface CachedCommentary {
@@ -164,6 +169,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   onConsumePendingAction,
   onOpenSettings,
   onMcpRunningChange,
+  liveBroadcast,
 }) => {
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
   const [style, setStyle] = useState<CoachStyle>('teaching');
@@ -562,6 +568,87 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* 1.5 直播数字人实时状态控制条（仅在开启直播推送时展开） */}
+      {liveBroadcast?.enabled && (
+        <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-accent-crimson)]/6 space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Radio
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  liveBroadcast.narrating
+                    ? 'text-[var(--xq-accent-crimson)] animate-pulse'
+                    : 'text-[var(--xq-accent-jade)]'
+                }`}
+              />
+              <span className="font-semibold xq-text-primary shrink-0">
+                {liveBroadcast.narrating
+                  ? '数字人播报中…'
+                  : liveBroadcast.autoNarrate
+                    ? '直播自动讲棋中'
+                    : '直播已暂停自动'}
+              </span>
+              <span className="xq-text-muted font-mono-tabular truncate">
+                已推 {liveBroadcast.sentSegments} 句
+                {liveBroadcast.lastLatencyMs != null ? ` · ${liveBroadcast.lastLatencyMs}ms` : ''}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void liveBroadcast.toggleSafetyMode()}
+                title="切换观战/自弈防作弊模式"
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
+                  liveBroadcast.config?.broadcast.safetyMode === 'self-play-safe'
+                    ? 'border-[var(--xq-accent-jade)]/50 bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)]'
+                    : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
+                }`}
+              >
+                {liveBroadcast.config?.broadcast.safetyMode === 'self-play-safe'
+                  ? '自弈安全'
+                  : '观战模式'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void liveBroadcast.toggleAutoNarrate()}
+                title={liveBroadcast.autoNarrate ? '暂停落子自动讲棋' : '恢复落子自动讲棋'}
+                className="p-1 rounded xq-btn-secondary cursor-pointer"
+              >
+                {liveBroadcast.autoNarrate ? (
+                  <Pause className="w-3 h-3" />
+                ) : (
+                  <Play className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={liveBroadcast.narrating || !configured}
+                onClick={() => void liveBroadcast.narrateNow()}
+                title="立即向数字人播报当前局面"
+                className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer disabled:opacity-50"
+              >
+                播当前
+              </button>
+            </div>
+          </div>
+
+          {liveBroadcast.lastError && (
+            <div className="text-[10.5px] text-[var(--xq-accent-crimson)] truncate" title={liveBroadcast.lastError}>
+              推送异常：{liveBroadcast.lastError}
+            </div>
+          )}
+
+          {!liveBroadcast.lastError && liveBroadcast.recentLogs[0] && (
+            <div className="text-[11px] xq-text-secondary line-clamp-2 leading-snug">
+              <span className="text-[10px] xq-text-muted mr-1">
+                [第{liveBroadcast.recentLogs[0].ply}手]
+              </span>
+              {liveBroadcast.recentLogs[0].text}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. 中部滚动主舞台：首次引导 / 就绪快捷卡 / 流式讲解区 */}
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar px-3.5 py-3 space-y-2.5">

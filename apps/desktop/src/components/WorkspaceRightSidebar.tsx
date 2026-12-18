@@ -3,6 +3,7 @@ import { Award, BookMarked, BookOpen, ChevronRight, Sparkles } from 'lucide-reac
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
 import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
+import { useLiveCoachBroadcast } from '../hooks/useLiveCoachBroadcast';
 import type { LinkUiState } from '../types/link';
 import type {
   ActiveModalId,
@@ -306,6 +307,15 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
   const [pendingCoachAction, setPendingCoachAction] = React.useState<CoachPendingAction | null>(
     null,
   );
+  const liveBroadcast = useLiveCoachBroadcast({
+    currentFen: coachCurrentFen,
+    startFen: coachStartFen,
+    movesUci: coachMovesUci,
+    currentPly: props.currentPly,
+    openingNameZh: coachOpeningName,
+    candidates: coachCandidates,
+    moveComparison: coachMoveComparison,
+  });
   const lastLiveSyncSigRef = React.useRef<string>('');
 
   React.useEffect(() => {
@@ -628,6 +638,18 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>AI 教练</span>
+                {liveBroadcast.enabled && (
+                  <span
+                    title={liveBroadcast.autoNarrate ? '直播数字人自动讲棋运行中' : '直播数字人推送已开启'}
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      liveBroadcast.narrating
+                        ? 'bg-[var(--xq-accent-crimson)] animate-ping'
+                        : liveBroadcast.autoNarrate
+                          ? 'bg-[var(--xq-accent-jade)] animate-pulse'
+                          : 'bg-[var(--xq-accent-gold)]'
+                    }`}
+                  />
+                )}
               </button>
             </div>
           </div>
@@ -653,6 +675,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 onConsumePendingAction={() => setPendingCoachAction(null)}
                 onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
                 onMcpRunningChange={setCoachMcpRunning}
+                liveBroadcast={liveBroadcast}
               />
             </React.Suspense>
           ) : rightTab === 'opening' ? (
