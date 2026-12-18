@@ -264,14 +264,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
         <label className="flex items-center gap-1.5 cursor-pointer">
           <input
             type="checkbox"
-            checked={config.useOpeningBook}
-            onChange={(e) => patchConfig({ useOpeningBook: e.target.checked })}
-          />
-          <span>使用开局库</span>
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
             checked={config.syncBoard}
             onChange={(e) => patchConfig({ syncBoard: e.target.checked })}
           />
@@ -294,6 +286,21 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
           />
           <span>同步拆棋分析</span>
         </label>
+        {showAutoPlayStyle && (
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.advanced.autoContinueNewGame}
+              onChange={(e) =>
+                patchAdvanced({ autoContinueNewGame: e.target.checked })
+              }
+            />
+            <span className="flex items-center gap-1">
+              新局自动续走
+              <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
+            </span>
+          </label>
+        )}
       </div>
 
       {effectiveStudyAnalysis && onChangeSyncStudyStrength && (
@@ -338,76 +345,95 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
 
         {advancedOpen && (
           <div className="mt-2.5 space-y-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-3 text-xs">
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <FieldLabel>鼠标方式</FieldLabel>
-                  <ThemeSelect<MoveGesture>
-                    value={config.advanced.moveGesture}
-                    options={[
-                      { value: 'click', label: '点击' },
-                      { value: 'drag', label: '拖动' },
-                    ]}
-                    onChange={(v) => patchAdvanced({ moveGesture: v })}
-                    ariaLabel="鼠标方式"
-                    containerClassName="w-full"
-                    triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
-                  />
+            {showAutoPlayStyle && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <FieldLabel>鼠标方式</FieldLabel>
+                    <ThemeSelect<MoveGesture>
+                      value={config.advanced.moveGesture}
+                      options={[
+                        { value: 'click', label: '点击' },
+                        { value: 'drag', label: '拖动' },
+                      ]}
+                      onChange={(v) => patchAdvanced({ moveGesture: v })}
+                      ariaLabel="鼠标方式"
+                      containerClassName="w-full"
+                      triggerClassName="px-2 py-1 text-xs bg-[var(--xq-bg-surface)]"
+                    />
+                  </div>
+                  <label className="space-y-1">
+                    <FieldLabel hint="前多少手优先查开局库，常见 16～24；填 0 表示不使用">
+                      开局库手数
+                    </FieldLabel>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={bookMaxPlyDraft}
+                      onChange={(e) => setBookMaxPlyDraft(e.target.value)}
+                      onBlur={commitBookMaxPly}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <FieldLabel>对局总时间（秒）</FieldLabel>
+                    <input
+                      type="number"
+                      min={10}
+                      value={baseSecDraft}
+                      onChange={(e) => setBaseSecDraft(e.target.value)}
+                      onBlur={commitBaseSec}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <FieldLabel>每步加时（秒）</FieldLabel>
+                    <input
+                      type="number"
+                      min={0}
+                      value={incSecDraft}
+                      onChange={(e) => setIncSecDraft(e.target.value)}
+                      onBlur={commitIncSec}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
+                    />
+                  </label>
                 </div>
-                <label className="space-y-1">
-                  <FieldLabel hint="前多少手优先查开局库，常见 16～24">开局库手数</FieldLabel>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={bookMaxPlyDraft}
-                    onChange={(e) => setBookMaxPlyDraft(e.target.value)}
-                    onBlur={commitBookMaxPly}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.currentTarget.blur();
-                    }}
-                    className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                  />
-                </label>
-              </div>
 
-              <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5">
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.advanced.useCloudBook}
-                    onChange={(e) => patchAdvanced({ useCloudBook: e.target.checked })}
-                  />
-                  <span className="flex items-center gap-1">
-                    云端开局库
-                    <FieldHint text="本地库未命中时，最多等约 1.8 秒查网络开局库" />
-                  </span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.advanced.restoreCursor}
-                    onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
-                  />
-                  <span>落子后归位</span>
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.advanced.autoContinueNewGame}
-                    onChange={(e) =>
-                      patchAdvanced({ autoContinueNewGame: e.target.checked })
-                    }
-                  />
-                  <span className="flex items-center gap-1">
-                    新局自动续走
-                    <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
-                  </span>
-                </label>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.advanced.useCloudBook}
+                      onChange={(e) => patchAdvanced({ useCloudBook: e.target.checked })}
+                    />
+                    <span className="flex items-center gap-1">
+                      云端开局库
+                      <FieldHint text="本地库未命中时，最多等约 1.8 秒查网络开局库" />
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.advanced.restoreCursor}
+                      onChange={(e) => patchAdvanced({ restoreCursor: e.target.checked })}
+                    />
+                    <span>落子后归位</span>
+                  </label>
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className="border-t xq-border pt-2.5 space-y-2">
+            <div className={`${showAutoPlayStyle ? 'border-t xq-border pt-2.5 ' : ''}space-y-2`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="font-medium xq-text-primary">识别方式</span>
@@ -565,43 +591,6 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
               </div>
             </div>
 
-            <details className="border-t xq-border pt-2">
-              <summary className="text-[0.7rem] xq-text-muted cursor-pointer hover:text-[var(--xq-text-secondary)]">
-                更多参数
-              </summary>
-              <div className="mt-2 space-y-2">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <label className="space-y-1">
-                    <FieldLabel>对局总时间（秒）</FieldLabel>
-                    <input
-                      type="number"
-                      min={10}
-                      value={baseSecDraft}
-                      onChange={(e) => setBaseSecDraft(e.target.value)}
-                      onBlur={commitBaseSec}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                      }}
-                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <FieldLabel>每步加时（秒）</FieldLabel>
-                    <input
-                      type="number"
-                      min={0}
-                      value={incSecDraft}
-                      onChange={(e) => setIncSecDraft(e.target.value)}
-                      onBlur={commitIncSec}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                      }}
-                      className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary"
-                    />
-                  </label>
-                </div>
-              </div>
-            </details>
           </div>
         )}
       </div>
