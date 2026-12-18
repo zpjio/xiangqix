@@ -291,30 +291,79 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     });
   }, [rightTab]);
 
-  // 可拖拽左边缘分隔条（340px–640px，双击恢复 420px）
+  // 监听 ≥1440px 宽屏三栏断点，避免窗口从窄屏拉宽时左右重复展示两个定式参考面板
+  const [isWideViewport, setIsWideViewport] = React.useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1440px)').matches
+      : false,
+  );
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1440px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsWideViewport(ev.matches);
+    setIsWideViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  React.useEffect(() => {
+    if (workspace === 'study' && wideThreeCol && isWideViewport && rightTab === 'opening') {
+      props.onChangeRightTab('moves');
+    }
+  }, [workspace, wideThreeCol, isWideViewport, rightTab, props.onChangeRightTab]);
+
+  // 可拖拽左边缘分隔条（340px–640px 且不超出 52vw，双击或按 Home 恢复 420px）
   const [draggingWidth, setDraggingWidth] = React.useState<number | null>(null);
   const effectiveWidth = draggingWidth ?? sidebarWidth;
+  const clampSidebarWidth = React.useCallback((raw: number) => {
+    const viewportCap =
+      typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.52) : 640;
+    const maxW = Math.min(640, Math.max(340, viewportCap));
+    return Math.min(maxW, Math.max(340, Math.round(raw)));
+  }, []);
   const handleStartResize = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       const startX = e.clientX;
       const startW = sidebarWidth;
       let latestW = startW;
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
       const onMove = (ev: PointerEvent) => {
         const delta = startX - ev.clientX;
-        latestW = Math.min(640, Math.max(340, Math.round(startW + delta)));
+        latestW = clampSidebarWidth(startW + delta);
         setDraggingWidth(latestW);
       };
-      const onUp = () => {
+      const finish = () => {
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
         setDraggingWidth(null);
         onChangeSidebarWidth(latestW);
       };
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
     },
-    [sidebarWidth, onChangeSidebarWidth],
+    [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
+  );
+  const handleResizeKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        onChangeSidebarWidth(clampSidebarWidth(sidebarWidth + 16));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        onChangeSidebarWidth(clampSidebarWidth(sidebarWidth - 16));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        onChangeSidebarWidth(420);
+      }
+    },
+    [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
   );
 
   const coachCurrentFen = React.useMemo(
@@ -454,19 +503,29 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
       style={{ width: `${effectiveWidth}px`, maxWidth: '52vw' }}
       className={`${sidebarCollapsed ? 'hidden' : 'flex'} h-full min-h-0 border-l xq-surface flex-col shrink-0 relative`}
     >
-      {/* 可拖拽左边缘分割热区（支持自由调宽，双击复原 420px） */}
+      {/* 可拖拽左边缘分割热区（支持自由调宽，双击或按 Home 复原 420px） */}
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation="vertical"
-        aria-label="拖拽调节右侧面板宽度（双击恢复默认宽度）"
+        aria-valuenow={effectiveWidth}
+        aria-valuemin={340}
+        aria-valuemax={640}
+        aria-label="拖拽或按左右方向键调节右侧面板宽度（双击恢复默认宽度）"
         title="拖拽调节右侧面板宽度（双击恢复默认 420px）"
         onPointerDown={handleStartResize}
         onDoubleClick={() => onChangeSidebarWidth(420)}
-        className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group flex items-center justify-center ${
+        onKeyDown={handleResizeKeyDown}
+        className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group flex items-center justify-center focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 ${
           draggingWidth !== null ? 'bg-[var(--xq-accent-gold)]/25' : 'hover:bg-[var(--xq-accent-gold)]/18'
         } transition-colors`}
       >
         <span className="w-0.5 h-10 rounded-full bg-[var(--xq-border-strong)] opacity-0 group-hover:opacity-100 transition-opacity" />
+        {draggingWidth !== null && (
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border-strong font-mono-tabular text-xs font-semibold text-[var(--xq-accent-gold)] shadow-md whitespace-nowrap">
+            {draggingWidth}px
+          </span>
+        )}
       </div>
       <button
         type="button"
@@ -716,7 +775,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               <button
                 type="button"
                 onClick={() => props.onChangeRightTab('opening')}
-                className={`${wideThreeCol ? 'flex xl:hidden' : 'flex'} pb-2.5 border-b-2 transition-colors items-center gap-1 cursor-pointer whitespace-nowrap ${
+                className={`${wideThreeCol ? 'flex min-[1440px]:hidden' : 'flex'} pb-2.5 border-b-2 transition-colors items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'opening'
                     ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
