@@ -521,14 +521,7 @@ impl CoachState {
                             .name("xq-coach-mcp-req".to_string())
                             .spawn(move || {
                                 let released = handle_http_connection(
-                                    stream,
-                                    &app_c,
-                                    &ctx_c,
-                                    &mcp_c,
-                                    &hub_c,
-                                    &stop_c,
-                                    &conns_c,
-                                    port,
+                                    stream, &app_c, &ctx_c, &mcp_c, &hub_c, &stop_c, &conns_c, port,
                                 );
                                 if !released {
                                     conns_c.fetch_sub(1, Ordering::SeqCst);
@@ -818,7 +811,10 @@ fn preferred_fast_chat_rank(lower: &str) -> Option<u8> {
         "claude-sonnet-4",
     ];
     for (idx, pat) in PREFERRED.iter().enumerate() {
-        if lower == *pat || lower.starts_with(&format!("{pat}-")) || lower.starts_with(&format!("{pat}:")) {
+        if lower == *pat
+            || lower.starts_with(&format!("{pat}-"))
+            || lower.starts_with(&format!("{pat}:"))
+        {
             return Some(idx as u8);
         }
     }
@@ -882,7 +878,11 @@ fn rank_and_filter_models(raw_ids: Vec<String>) -> (Vec<CoachModelOption>, Optio
         }
     }
 
-    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    items.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
 
     let recommended_model = items
         .iter()
@@ -1610,7 +1610,9 @@ pub async fn coach_list_models(
         let key = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let is_local = is_local_llm_url(&models_url);
         if key.is_none() && !is_local {
-            return Err("请先填写 API Key 才能拉取该服务商的可用模型（本地 Ollama 免密钥）".to_string());
+            return Err(
+                "请先填写 API Key 才能拉取该服务商的可用模型（本地 Ollama 免密钥）".to_string(),
+            );
         }
 
         let client = shared_http_client()?;
@@ -1634,7 +1636,8 @@ pub async fn coach_list_models(
                             source: "openai-models".to_string(),
                         });
                     }
-                    primary_err = Some("服务商返回的可用对话模型列表为空，请手动输入模型名称".to_string());
+                    primary_err =
+                        Some("服务商返回的可用对话模型列表为空，请手动输入模型名称".to_string());
                 } else {
                     primary_err = Some(format_http_error(status, &body));
                 }
@@ -1646,11 +1649,7 @@ pub async fn coach_list_models(
 
         // Local Ollama fallback: query native `/api/tags` when `/v1/models` is unavailable or empty.
         if let Some(tags_url) = build_ollama_tags_url(&base_url) {
-            if let Ok(resp) = client
-                .get(&tags_url)
-                .timeout(Duration::from_secs(8))
-                .send()
-            {
+            if let Ok(resp) = client.get(&tags_url).timeout(Duration::from_secs(8)).send() {
                 if resp.status().is_success() {
                     let body = resp.text().unwrap_or_default();
                     let parsed = parse_models_payload(&body);
@@ -1662,12 +1661,16 @@ pub async fn coach_list_models(
                             source: "ollama-tags".to_string(),
                         });
                     }
-                    return Err("本机 Ollama 尚未拉取任何模型，请先执行如 `ollama pull qwen2.5:7b`".to_string());
+                    return Err(
+                        "本机 Ollama 尚未拉取任何模型，请先执行如 `ollama pull qwen2.5:7b`"
+                            .to_string(),
+                    );
                 }
             }
         }
 
-        Err(primary_err.unwrap_or_else(|| "该接口不支持自动拉取模型列表，请直接手动输入模型名".to_string()))
+        Err(primary_err
+            .unwrap_or_else(|| "该接口不支持自动拉取模型列表，请直接手动输入模型名".to_string()))
     })
     .await
     .map_err(|e| format!("拉取模型列表任务异常：{e}"))?
@@ -1969,11 +1972,8 @@ pub async fn coach_broadcast_narrate_move(
             &req.candidates,
             req.move_comparison.as_ref(),
         )?;
-        let emotion = infer_broadcast_emotion(
-            &evidence,
-            cfg.broadcast.safety_mode,
-            req.eval_delta_cp,
-        );
+        let emotion =
+            infer_broadcast_emotion(&evidence, cfg.broadcast.safety_mode, req.eval_delta_cp);
         let messages = build_live_broadcast_messages(
             &evidence,
             cfg.broadcast.safety_mode,
@@ -2181,10 +2181,9 @@ mod tests {
         assert_eq!(parse_sse_line("data: [DONE]"), SseLineOutcome::Done);
         assert_eq!(parse_sse_line(": keepalive"), SseLineOutcome::Ignore);
 
-        let fallback = extract_non_stream_content(
-            r#"{"choices":[{"message":{"content":"红方中炮先手"}}]}"#,
-        )
-        .unwrap();
+        let fallback =
+            extract_non_stream_content(r#"{"choices":[{"message":{"content":"红方中炮先手"}}]}"#)
+                .unwrap();
         assert_eq!(fallback, "红方中炮先手");
     }
 
