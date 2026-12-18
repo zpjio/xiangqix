@@ -4,6 +4,7 @@ import {
   BookOpenCheck,
   Check,
   Copy,
+  Crown,
   KeyRound,
   Loader2,
   Pause,
@@ -56,6 +57,9 @@ export interface AiCoachPanelProps {
   hasCompletedReview: boolean;
   pendingAction?: CoachPendingAction | null;
   onConsumePendingAction?: () => void;
+  cloudSignedIn?: boolean;
+  canUseAiCoach?: boolean;
+  onOpenMembership?: () => void;
   onOpenSettings: () => void;
   onMcpRunningChange?: (running: boolean) => void;
   liveBroadcast?: LiveCoachBroadcastState;
@@ -165,6 +169,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   hasCompletedReview,
   pendingAction,
   onConsumePendingAction,
+  cloudSignedIn = false,
+  canUseAiCoach = true,
+  onOpenMembership,
   onOpenSettings,
   onMcpRunningChange,
   liveBroadcast,
@@ -289,6 +296,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
   const handleExplainPosition = useCallback(
     async (opts?: { overrideQuestion?: string; bypassCache?: boolean }) => {
+      if (!canUseAiCoach) {
+        onOpenMembership?.();
+        return;
+      }
       const effectiveQuestion = (opts?.overrideQuestion ?? question).trim();
       const cacheKey = buildPositionCacheKey(
         currentFen,
@@ -370,10 +381,16 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       movesUci,
       openingNameZh,
       putCache,
+      canUseAiCoach,
+      onOpenMembership,
     ],
   );
 
   const handleExplainReview = useCallback(async () => {
+    if (!canUseAiCoach) {
+      onOpenMembership?.();
+      return;
+    }
     const requestId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeRequestIdRef.current = requestId;
     setLoadingMode('review');
@@ -429,6 +446,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     reviewJson,
     question,
     style,
+    canUseAiCoach,
+    onOpenMembership,
   ]);
 
   // Execute contextual actions triggered from GameReviewPanel
@@ -438,7 +457,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     if (!config) return; // Wait until config loads
     consumedNonceRef.current = pendingAction.nonce;
     onConsumePendingAction?.();
-    if (!configured) return; // Let user see the onboarding card cleanly
+    if (!canUseAiCoach || !configured) return; // Let user see lock/onboarding card cleanly
     if (pendingAction.type === 'review') {
       void handleExplainReview();
     } else {
@@ -450,6 +469,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   }, [
     pendingAction,
     config,
+    canUseAiCoach,
     configured,
     onConsumePendingAction,
     handleExplainPosition,
@@ -494,28 +514,41 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 · {openingNameZh}
               </span>
             )}
+
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            title="配置 AI 模型与直播讲棋"
-            className={`px-2 py-0.5 rounded-full border text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
-              configured
-                ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                configured ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
+          {canUseAiCoach ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="配置 AI 模型与直播讲棋"
+              className={`px-2 py-0.5 rounded-full border text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
+                configured
+                  ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                  : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
               }`}
-            />
-            <span className="truncate font-mono-tabular">
-              {configured ? config?.model || '已配置' : '配置模型'}
-            </span>
-            <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
-          </button>
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  configured ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
+                }`}
+              />
+              <span className="truncate font-mono-tabular">
+                {configured ? config?.model || '已配置' : '配置模型'}
+              </span>
+              <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenMembership?.()}
+              title="升级 Pro 会员解锁 AI 教练讲棋"
+              className="px-2 py-0.5 rounded-full border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] hover:bg-[var(--xq-accent-gold)]/18 text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            >
+              <Crown className="w-3 h-3 shrink-0" />
+              <span>Pro 会员</span>
+            </button>
+          )}
         </div>
 
         {/* 风格切换 + 快捷双动作（仅在已有讲解时紧凑显示在顶栏） */}
@@ -537,7 +570,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             ))}
           </div>
 
-          {configured && (commentary !== null || loadingMode !== null) && (
+          {canUseAiCoach && configured && (commentary !== null || loadingMode !== null) && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -662,7 +695,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       {/* 2. 中部滚动主舞台：首次引导 / 就绪快捷卡 / 流式讲解区 */}
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar px-3.5 py-3 space-y-2.5">
         {/* 盘面步数变化提示条（无干扰 1 键刷新） */}
-        {isStalePly && (
+        {canUseAiCoach && isStalePly && (
           <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-[11px]">
             <span className="xq-text-secondary truncate">
               盘面已切至第 <strong className="xq-text-primary">{currentPly}</strong> 手（下方为第{' '}
@@ -697,8 +730,37 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
         )}
 
-        {/* 状态 A：未配置模型 -> 精简引导卡 */}
-        {!configured && commentary === null && loadingMode === null ? (
+        {/* 状态 0：非 Pro 会员 -> 会员升级引导卡 */}
+        {!canUseAiCoach ? (
+          <div className="p-4 rounded-xl border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-bg-canvas)] space-y-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
+                <Crown className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-[13px] font-semibold xq-text-primary">
+                  AI 教练讲棋 · 会员专享
+                </div>
+                <p className="text-[11.5px] xq-text-secondary leading-relaxed">
+                  结合引擎主变与中文棋理校验，提供单步攻防讲解、自由追问与整盘复盘总结。
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenMembership?.()}
+              className="w-full py-2 px-3 rounded-lg xq-btn-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <span>{cloudSignedIn ? '升级 Pro 会员解锁' : '登录 / 升级会员解锁'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="text-[10.5px] xq-text-muted text-center">
+              支持 DeepSeek · 通义千问 · OpenAI · 本地 Ollama
+            </div>
+          </div>
+        ) : !configured && commentary === null && loadingMode === null ? (
           <div className="p-4 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-3">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
@@ -846,7 +908,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
       {/* 3. 底部固定对话输入坞（快捷芯片 + 圆角输入框 + 发送/停止内嵌按钮） */}
       <div className="px-3.5 py-2.5 border-t xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
-        {configured && (
+        {canUseAiCoach && configured && (
           <div className="flex flex-wrap gap-1">
             {quickPrompts.map((chip) => (
               <button
@@ -869,18 +931,20 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <input
             type="text"
             value={question}
-            disabled={!configured}
+            disabled={!canUseAiCoach || !configured}
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && loadingMode === null && configured) {
+              if (e.key === 'Enter' && !e.shiftKey && loadingMode === null && canUseAiCoach && configured) {
                 e.preventDefault();
                 void handleExplainPosition();
               }
             }}
             placeholder={
-              configured
-                ? '追问这步棋、变化或计划…'
-                : '请先配置 AI 模型'
+              !canUseAiCoach
+                ? '升级 Pro 会员后可用 AI 教练讲棋'
+                : configured
+                  ? '追问这步棋、变化或计划…'
+                  : '请先配置 AI 模型'
             }
             className="w-full pl-3 pr-10 py-2 rounded-lg border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary placeholder:xq-text-muted focus:outline-none focus:border-[var(--xq-accent-gold)] disabled:opacity-60"
           />
@@ -897,7 +961,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           ) : (
             <button
               type="button"
-              disabled={!configured}
+              disabled={!canUseAiCoach || !configured}
               onClick={() => handleExplainPosition()}
               title="发送给 AI 教练"
               className="absolute right-1.5 w-7 h-7 rounded-md xq-btn-primary flex items-center justify-center cursor-pointer disabled:opacity-40"
