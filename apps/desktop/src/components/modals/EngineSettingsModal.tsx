@@ -23,6 +23,7 @@ import {
   listAssetCatalog,
   onAssetInstallProgress,
   uninstallAssetPack,
+  type AssetCatalogItemDto,
   type AssetCatalogListDto,
   type AssetInstallProgress,
 } from '../../assetBridge';
@@ -319,6 +320,52 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       setAssetBusyId(null);
     }
   };
+
+  // 官方棋力资源：把「内置项」与「可下载清单项」按 kind 合并，避免同款资产并列重复展示。
+  // 规则（每种 kind 只产出一条主条目）：
+  //  - 有已安装的清单项 → 主条目 = 该清单项；内置项作为「切回内置」动作挂在其上。
+  //  - 只有内置项（默认态）→ 主条目 = 内置项（使用中）；同 kind 的未安装清单项作为
+  //    次要「重新下载 / 跨设备复用」下载入口挂在内置项上，不单独占一行。
+  //  - 只有未安装清单项（内置缺失）→ 主条目 = 该下载项。
+  const mergedAssetItems = useMemo(() => {
+    const items = assetCatalog?.items ?? [];
+    const byKind = new Map<
+      string,
+      { bundled: AssetCatalogItemDto | null; downloads: AssetCatalogItemDto[] }
+    >();
+    for (const it of items) {
+      let g = byKind.get(it.kind);
+      if (!g) {
+        g = { bundled: null, downloads: [] };
+        byKind.set(it.kind, g);
+      }
+      if (it.bundled) {
+        g.bundled = it;
+      } else {
+        g.downloads.push(it);
+      }
+    }
+    const order = ["nnue", "book", "tablebase"];
+    const orderedKinds = [
+      ...order.filter((k) => byKind.has(k)),
+      ...[...byKind.keys()].filter((k) => !order.includes(k)),
+    ];
+    return orderedKinds.map((kind) => {
+      const g = byKind.get(kind)!;
+      const activeDownload =
+        g.downloads.find((d) => d.installed && d.active) ??
+        g.downloads.find((d) => d.installed) ??
+        null;
+      const pendingDownloads = g.downloads.filter((d) => !d.installed);
+      if (activeDownload) {
+        return { kind, primary: activeDownload, builtin: g.bundled, extras: pendingDownloads };
+      }
+      if (g.bundled) {
+        return { kind, primary: g.bundled, builtin: null, extras: pendingDownloads };
+      }
+      return { kind, primary: g.downloads[0] ?? null, builtin: null, extras: [] };
+    }).filter((m) => m.primary !== null);
+  }, [assetCatalog]);
 
   const quotaPreview = useMemo(
     () =>
@@ -887,12 +934,20 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </div>
         )}
 
-        {assetCatalog && assetCatalog.items.length > 0 ? (
+        {mergedAssetItems.length > 0 ? (
           <div className="space-y-1.5">
-            {assetCatalog.items.map((item) => {
+            {mergedAssetItems.map((merged) => {
+              const item = merged.primary!;
               const isBusy = assetBusyId === item.id;
+              // 进度优先匹配主条目；否则匹配同 kind 正在下载的「重新下载」项
               const progressHere =
-                assetProgress && assetProgress.assetId === item.id ? assetProgress : null;
+                (assetProgress && assetProgress.assetId === item.id
+                  ? assetProgress
+                  : null) ??
+                (assetProgress &&
+                merged.extras.some((e) => e.id === assetProgress.assetId)
+                  ? assetProgress
+                  : null);
               const pct =
                 progressHere && progressHere.total > 0
                   ? Math.min(100, Math.round((progressHere.loaded / progressHere.total) * 100))
@@ -912,9 +967,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       ? '扩展'
                       : '内置';
 
+              // 主条目是否代表「内置」（bundled）还是「已安装清单项」（builtin 存在说明有内置可切回）
+              const isBuiltinPrimary = item.bundled;
+              const hasBuiltinFallback = merged.builtin !== null;
+              const extraDownloads = merged.extras;
+
               return (
                 <div
-                  key={item.id}
+                  key={merged.kind}
                   className="px-2.5 py-2 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -960,17 +1020,30 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       </div>
                     </div>
 
-                    {item.bundled ? (
-                      !item.active && (
-                        <button
-                          type="button"
-                          disabled={Boolean(assetBusyId)}
-                          onClick={() => void handleActivateAsset('__builtin__', item.kind)}
-                          className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer shrink-0 disabled:opacity-50"
-                        >
-                          切回内置
-                        </button>
-                      )
+                    {isBuiltinPrimary ? (
+                      <>
+                        {/* 内置为主条目：若有同款可下载扩展，提供「重新下载/跨设备复用」入口 */}
+                        {extraDownloads.length > 0 && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {extraDownloads.map((dl) => {
+                              const dlBusy = assetBusyId === dl.id;
+                              return (
+                                <button
+                                  key={dl.id}
+                                  type="button"
+                                  disabled={Boolean(assetBusyId)}
+                                  onClick={() => void handleInstallAsset(dl.id)}
+                                  title={dl.description}
+                                  className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>{dlBusy ? '下载中…' : '重新下载'}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <div className="flex items-center gap-1.5 shrink-0">
                         {!item.installed ? (
@@ -1011,6 +1084,23 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* 清单项为主条目时，若仍存在内置，提供「切回内置」入口 */}
+                  {hasBuiltinFallback && !isBuiltinPrimary && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] xq-text-muted">
+                        已下载同款扩展包，可随时切回内置资源。
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(assetBusyId)}
+                        onClick={() => void handleActivateAsset('__builtin__', merged.kind)}
+                        className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        切回内置
+                      </button>
+                    </div>
+                  )}
 
                   {progressHere && (
                     <div className="space-y-1">
