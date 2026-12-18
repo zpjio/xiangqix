@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMcpClientSnippet,
   buildPositionCacheKey,
+  classifyCoachModel,
   COACH_PROVIDER_PRESETS,
   coachGetConfig,
   BROADCAST_TARGET_PRESETS,
@@ -188,5 +189,20 @@ describe('coachBridge helpers', () => {
     const updated = await coachBroadcastSetConfig({ enabled: true, safetyMode: 'self-play-safe' });
     expect(updated.broadcast.enabled).toBe(true);
     expect(updated.broadcast.safetyMode).toBe('self-play-safe');
+  });
+
+  it('classifies reasoning models and tiny local models with actionable advisories', () => {
+    expect(classifyCoachModel('deepseek-chat')).toBeNull();
+    expect(classifyCoachModel('qwen-plus')).toBeNull();
+    expect(classifyCoachModel('qwen2.5:7b')).toBeNull();
+    expect(classifyCoachModel('gpt-4o-mini')).toBeNull();
+
+    expect(classifyCoachModel('deepseek-reasoner')?.kind).toBe('reasoning');
+    expect(classifyCoachModel('deepseek-r1:14b')?.kind).toBe('reasoning');
+    expect(classifyCoachModel('qwq-32b')?.kind).toBe('reasoning');
+    expect(classifyCoachModel('o3-mini')?.kind).toBe('reasoning');
+
+    expect(classifyCoachModel('qwen2.5:1.5b')?.kind).toBe('too-small');
+    expect(classifyCoachModel('llama3.2:3b')?.kind).toBe('too-small');
   });
 });

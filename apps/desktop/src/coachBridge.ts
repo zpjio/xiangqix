@@ -22,6 +22,7 @@ export type CoachProviderId = 'deepseek' | 'qwen' | 'ollama' | 'openai' | 'custo
 export interface CoachProviderPreset {
   id: CoachProviderId;
   label: string;
+  badge?: string;
   baseUrl: string;
   defaultModel: string;
   requiresKey: boolean;
@@ -32,26 +33,29 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
+    badge: '直播/教学首选',
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     requiresKey: true,
-    hint: '性价比高、中文棋理表达流畅',
+    hint: '极速非推理模型，中文棋理流畅、性价比高',
   },
   {
     id: 'qwen',
     label: '通义千问',
+    badge: '国内直连',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
     requiresKey: true,
-    hint: '阿里云百炼 OpenAI 兼容接口',
+    hint: '阿里云百炼（推荐 qwen-turbo / qwen-plus）',
   },
   {
     id: 'ollama',
     label: 'Ollama（本地）',
+    badge: '本地免 Key',
     baseUrl: 'http://127.0.0.1:11434/v1',
     defaultModel: 'qwen2.5:7b',
     requiresKey: false,
-    hint: '完全离线免费，无需 API Key',
+    hint: '离线免费，建议 ≥7B 中文模型（如 qwen2.5:7b）',
   },
   {
     id: 'openai',
@@ -59,7 +63,7 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
     requiresKey: true,
-    hint: '官方 OpenAI 接口',
+    hint: '官方接口（推荐 gpt-4o-mini，避免用 o1/o3）',
   },
   {
     id: 'custom',
@@ -67,9 +71,55 @@ export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
     baseUrl: '',
     defaultModel: '',
     requiresKey: true,
-    hint: '任意 OpenAI Chat Completions 兼容服务',
+    hint: '任意 OpenAI 兼容服务（直播建议非推理快模型）',
   },
 ];
+
+export interface CoachModelAdvisory {
+  level: 'warn';
+  kind: 'reasoning' | 'too-small';
+  title: string;
+  detail: string;
+}
+
+/**
+ * Inspect a user-entered model name and warn when it is likely to hurt chess
+ * coaching / live digital-human experience (slow CoT reasoning models or <7B tiny local models).
+ */
+export function classifyCoachModel(modelName: string): CoachModelAdvisory | null {
+  const m = modelName.trim().toLowerCase();
+  if (!m) return null;
+
+  const isReasoning =
+    /(?:^|[-_/:])(reasoner|r1|qwq|thinking|o1|o3|o4)(?:$|[-_/:.]|\d)/.test(m) ||
+    m.includes('deepseek-reasoner') ||
+    m.includes('deepseek-r1');
+  if (isReasoning) {
+    return {
+      level: 'warn',
+      kind: 'reasoning',
+      title: '检测到深度思考（推理）模型，可能影响直播与交互流畅度',
+      detail:
+        '象棋计算已由本地引擎完成，推理模型首字延迟通常达 5–20 秒且易滞后；推荐改用非推理快模型（如 deepseek-chat、qwen-plus、qwen-turbo、gpt-4o-mini）。',
+    };
+  }
+
+  const sizeMatch = m.match(/(?:[:\-_])(\d+(?:\.\d+)?)b(?:$|[-_:.])/);
+  if (sizeMatch) {
+    const billions = Number.parseFloat(sizeMatch[1]);
+    if (Number.isFinite(billions) && billions > 0 && billions < 6) {
+      return {
+        level: 'warn',
+        kind: 'too-small',
+        title: `检测到超小参数模型（${sizeMatch[1].toUpperCase()}B），中文棋谱准确度偏低`,
+        detail:
+          '低于 7B 的本地模型容易混淆红黑双方与中文纵线记谱（如炮二平五），建议至少使用 7B 以上中文模型（如 qwen2.5:7b 或 qwen2.5:14b）。',
+      };
+    }
+  }
+
+  return null;
+}
 
 export type BroadcastSafetyMode = 'spectator' | 'self-play-safe';
 export type BroadcastTriggerMode = 'every-move' | 'key-moments';
@@ -182,6 +232,7 @@ export interface BroadcastNarrateMoveResponse {
   emotion: BroadcastEmotion;
   model: string;
   elapsedMs: number;
+  usedTemplateFallback?: boolean;
 }
 
 export interface CoachConfigDto {
@@ -232,6 +283,7 @@ export interface TestConnectionRequest {
 export interface TestConnectionResponse {
   ok: boolean;
   latencyMs: number;
+  speedTier?: 'fast' | 'normal' | 'slow';
   model: string;
   message: string;
 }

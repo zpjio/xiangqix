@@ -26,6 +26,7 @@ export interface LiveBroadcastLogItem {
   segmentsPushed: number;
   elapsedMs: number;
   tsMs: number;
+  usedTemplateFallback?: boolean;
 }
 
 export interface LiveCoachBroadcastState {
@@ -144,7 +145,7 @@ export function useLiveCoachBroadcast(
 
   const runNarration = useCallback(
     async (opts: { force?: boolean; interrupt?: boolean }) => {
-      if (!config || !configured || !config.broadcast.enabled) return;
+      if (!config || !config.broadcast.enabled) return;
       const cur = latestRef.current;
       const top = cur.candidates[0];
       const topRedCp = typeof top?.redCp === 'number' ? top.redCp : null;
@@ -225,6 +226,7 @@ export function useLiveCoachBroadcast(
               segmentsPushed: resp.segmentsPushed,
               elapsedMs: resp.elapsedMs,
               tsMs: Date.now(),
+              usedTemplateFallback: Boolean(resp.usedTemplateFallback),
             },
             ...prev.slice(0, MAX_RECENT_LOGS - 1),
           ]);
@@ -243,7 +245,7 @@ export function useLiveCoachBroadcast(
         }
       }
     },
-    [config, configured],
+    [config],
   );
 
   // Watch stabilized board moves when live auto-narration is active.
@@ -252,7 +254,7 @@ export function useLiveCoachBroadcast(
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    if (!configured || !enabled || !autoNarrate || pausedByWorkspace || currentPly <= 0) {
+    if (!enabled || !autoNarrate || pausedByWorkspace || currentPly <= 0) {
       return;
     }
     const sig = `${currentPly}|${currentFen}`;
@@ -271,7 +273,7 @@ export function useLiveCoachBroadcast(
         debounceTimerRef.current = null;
       }
     };
-  }, [configured, enabled, autoNarrate, pausedByWorkspace, currentPly, currentFen, broadcast?.debounceMs, runNarration]);
+  }, [enabled, autoNarrate, pausedByWorkspace, currentPly, currentFen, broadcast?.debounceMs, runNarration]);
 
   const toggleAutoNarrate = useCallback(async () => {
     if (!config) return;
