@@ -18,9 +18,10 @@ use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
     build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
     build_position_coach_messages, build_position_evidence, handle_mcp_request,
-    infer_broadcast_emotion, BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage,
-    CoachBackend, CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView,
-    LiveGameContext, MoveComparisonInput, PositionEvidence, SentenceChunker,
+    infer_broadcast_emotion, render_template_broadcast_narration, strip_think_tags,
+    BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle,
+    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
+    PositionEvidence, SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
@@ -218,6 +219,7 @@ pub struct TestConnectionRequest {
 pub struct TestConnectionResponse {
     pub ok: bool,
     pub latency_ms: u64,
+    pub speed_tier: String,
     pub model: String,
     pub message: String,
 }
@@ -250,6 +252,7 @@ pub struct BroadcastNarrateMoveResponse {
     pub emotion: BroadcastEmotion,
     pub model: String,
     pub elapsed_ms: u64,
+    pub used_template_fallback: bool,
 }
 
 struct McpServerHandle {
@@ -1301,11 +1304,19 @@ pub async fn coach_test_connection(
             let body_text = resp.text().unwrap_or_default();
             return Err(format_http_error(status, &body_text));
         }
+        let (speed_tier, grade_zh) = if latency_ms < 1500 {
+            ("fast", "极速 · 适合直播与教学")
+        } else if latency_ms <= 4000 {
+            ("normal", "流畅 · 适合教学，直播建议更快模型")
+        } else {
+            ("slow", "偏慢 · 直播自动讲棋易滞后")
+        };
         Ok(TestConnectionResponse {
             ok: true,
             latency_ms,
+            speed_tier: speed_tier.to_string(),
             model,
-            message: format!("连接成功（{latency_ms} ms）"),
+            message: format!("连接成功（{latency_ms} ms · {grade_zh}）"),
         })
     })
     .await
@@ -1631,9 +1642,20 @@ pub async fn coach_broadcast_narrate_move(
         let ply = req.ply;
         let want_interrupt = req.interrupt;
 
+        let llm_ready = !cfg.base_url.trim().is_empty()
+            && !cfg.model.trim().is_empty()
+            && (api_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|k| !k.is_empty())
+                || is_local_llm_url(&cfg.base_url));
+
         let mut chunker = SentenceChunker::default();
         let mut segments_pushed = 0usize;
-        let commentary = {
+        let mut used_template_fallback = false;
+        let mut response_model = cfg.model.clone();
+
+        let llm_text: Option<String> = if llm_ready {
             let mut on_delta = |delta: &str| {
                 for seg in chunker.push(delta) {
                     let is_first = segments_pushed == 0;
@@ -1654,7 +1676,7 @@ pub async fn coach_broadcast_narrate_move(
                     segments_pushed += 1;
                 }
             };
-            call_openai_compatible_chat_stream(
+            match call_openai_compatible_chat_stream(
                 &app_clone,
                 &cfg,
                 api_key.as_deref(),
@@ -1663,34 +1685,88 @@ pub async fn coach_broadcast_narrate_move(
                 &cancel,
                 200,
                 &mut on_delta,
-            )?
+            ) {
+                Ok(raw) => {
+                    if let Some(tail) = chunker.flush() {
+                        let is_first = segments_pushed == 0;
+                        dispatcher.push_segment(
+                            &app_clone,
+                            &broadcast_cfg,
+                            epoch,
+                            BroadcastPayload {
+                                text: tail,
+                                ply,
+                                interrupt: is_first && want_interrupt,
+                                emotion,
+                                opening: opening.clone(),
+                                eval_zh: eval_zh.clone(),
+                                is_final: true,
+                            },
+                        );
+                        segments_pushed += 1;
+                    }
+                    let cleaned = strip_think_tags(&raw).trim().to_string();
+                    if cleaned.is_empty() && segments_pushed == 0 {
+                        None
+                    } else {
+                        Some(cleaned)
+                    }
+                }
+                Err(err) if err.contains(CANCELLED_ERR) => return Err(err),
+                Err(_) if segments_pushed == 0 => {
+                    response_model = format!("{} (模板兜底)", cfg.model);
+                    None
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            response_model = "local-template".to_string();
+            None
         };
 
-        if let Some(tail) = chunker.flush() {
-            let is_first = segments_pushed == 0;
-            dispatcher.push_segment(
-                &app_clone,
-                &broadcast_cfg,
-                epoch,
-                BroadcastPayload {
-                    text: tail,
-                    ply,
-                    interrupt: is_first && want_interrupt,
-                    emotion,
-                    opening,
-                    eval_zh,
-                    is_final: true,
-                },
+        let commentary = if let Some(text) = llm_text {
+            text
+        } else {
+            used_template_fallback = true;
+            let tpl = render_template_broadcast_narration(
+                &evidence,
+                cfg.broadcast.safety_mode,
+                req.eval_delta_cp,
             );
-            segments_pushed += 1;
-        }
+            let mut tpl_chunker = SentenceChunker::default();
+            let mut segs = tpl_chunker.push(&tpl);
+            if let Some(tail) = tpl_chunker.flush() {
+                segs.push(tail);
+            }
+            let total = segs.len();
+            for (idx, seg) in segs.into_iter().enumerate() {
+                let is_first = segments_pushed == 0;
+                dispatcher.push_segment(
+                    &app_clone,
+                    &broadcast_cfg,
+                    epoch,
+                    BroadcastPayload {
+                        text: seg,
+                        ply,
+                        interrupt: is_first && want_interrupt,
+                        emotion,
+                        opening: opening.clone(),
+                        eval_zh: eval_zh.clone(),
+                        is_final: idx + 1 == total,
+                    },
+                );
+                segments_pushed += 1;
+            }
+            tpl
+        };
 
         Ok(BroadcastNarrateMoveResponse {
             commentary,
             segments_pushed,
             emotion,
-            model: cfg.model,
+            model: response_model,
             elapsed_ms: t0.elapsed().as_millis() as u64,
+            used_template_fallback,
         })
     })
     .await
