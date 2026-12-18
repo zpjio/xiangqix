@@ -112,6 +112,11 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialPrefs.sidebarWidth);
   const [wideThreeCol, setWideThreeCol] = useState<boolean>(initialPrefs.wideThreeCol);
   const [statusMessage, setStatusMessage] = useState('');
+  useEffect(() => {
+    if (!statusMessage) return;
+    const timer = window.setTimeout(() => setStatusMessage(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [statusMessage]);
 
   const sess = useStudySessionState({
     initialPrefs,
@@ -1126,6 +1131,7 @@ export default function App() {
       <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
         <ActivityRail
           workspace={workspace}
+          activeModal={activeModal}
           appTheme={appTheme}
           soundEnabled={soundEnabled}
           libraryCount={lib.libraryGames.length}
@@ -1152,7 +1158,7 @@ export default function App() {
         {workspace === 'study' && wideThreeCol && (
           <aside
             aria-label="宽屏定式参考栏"
-            className="hidden xl:flex w-[300px] h-full min-h-0 border-r xq-surface flex-col shrink-0 overflow-hidden"
+            className="hidden min-[1440px]:flex w-[300px] h-full min-h-0 border-r xq-surface flex-col shrink-0 overflow-hidden"
           >
             <div className="h-9 px-3 border-b xq-border flex items-center justify-between gap-2 shrink-0 select-none">
               <span className="text-xs font-semibold xq-text-primary">定式参考 · 三栏研棋</span>
