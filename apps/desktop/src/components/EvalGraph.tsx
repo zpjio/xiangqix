@@ -34,13 +34,13 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
   if (!canPlot) {
     return (
       <div className="w-full px-3 py-3 rounded-lg border xq-surface select-none">
-        <div className="flex items-center justify-between text-[11px] mb-1">
+        <div className="flex items-center justify-between text-xs mb-1">
           <span className="font-medium xq-text-secondary">整局优劣势曲线</span>
           <span className="font-mono-tabular xq-text-muted">
             手数 {currentPly}/{moves.length}
           </span>
         </div>
-        <p className="text-[11px] xq-text-muted leading-relaxed py-3 text-center">
+        <p className="text-xs xq-text-muted leading-relaxed py-3 text-center">
           完成棋谱分析后显示局势图（不会用子力启发式冒充引擎分）。
         </p>
       </div>
@@ -78,7 +78,7 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
 
   return (
     <div className="w-full px-3 py-2 rounded-lg border xq-surface select-none">
-      <div className="flex items-center justify-between text-[11px] mb-1">
+      <div className="flex items-center justify-between text-xs mb-1">
         <span className="font-medium xq-text-secondary">整局优劣势曲线（点击圆点跳手）</span>
         <span className="font-mono-tabular xq-text-muted">
           手数 {currentPly}/{moves.length}
@@ -95,16 +95,16 @@ export const EvalGraph: React.FC<EvalGraphProps> = React.memo(({
             </linearGradient>
           </defs>
 
-          <text x="2" y="15" className="text-[10px] fill-[#C8372D] font-serif-sc font-bold">
+          <text x="2" y="15" className="text-xs fill-[#C8372D] font-serif-sc font-bold">
             红优
           </text>
-          <text x="2" y={midY + 3} className="text-[9px] fill-[#827363] font-mono-tabular">
+          <text x="2" y={midY + 3} className="text-xs fill-[#827363] font-mono-tabular">
             0.0
           </text>
           <text
             x="2"
             y={height - 5}
-            className="text-[10px] fill-[#827363] font-serif-sc font-bold"
+            className="text-xs fill-[#827363] font-serif-sc font-bold"
           >
             黑优
           </text>

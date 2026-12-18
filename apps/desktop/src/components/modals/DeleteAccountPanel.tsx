@@ -65,7 +65,7 @@ export const DeleteAccountPanel: React.FC<DeleteAccountPanelProps> = ({
           </div>
         </div>
         {hasPaidPlan && entitlements && (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-red-500/15 text-red-400 shrink-0">
+          <span className="px-2 py-0.5 rounded text-xs font-medium bg-red-500/15 text-red-400 shrink-0">
             {entitlements.planName}将被清除
           </span>
         )}
