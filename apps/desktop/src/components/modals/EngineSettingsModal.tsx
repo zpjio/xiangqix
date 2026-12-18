@@ -15,7 +15,6 @@ import {
   PackageCheck,
   Palette,
   RefreshCw,
-  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -46,6 +45,7 @@ import type {
 } from '../../types/xiangqi';
 import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
 import { FONT_SCHEMES, XIANGQI_THEME_LIST } from '../../themes/xiangqiThemes';
+import { FieldHint } from '../FieldHint';
 import { AiCoachSettingsSection } from './AiCoachSettingsSection';
 
 export interface EngineSettingsModalProps {
@@ -229,7 +229,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
 }) => {
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(settingsTab);
-  const [settingsSearch, setSettingsSearch] = useState('');
   useEffect(() => {
     setActiveSettingsTab(settingsTab);
   }, [settingsTab]);
@@ -239,23 +238,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   const [assetBusyId, setAssetBusyId] = useState<string | null>(null);
   const [assetProgress, setAssetProgress] = useState<AssetInstallProgress | null>(null);
   const [assetMessage, setAssetMessage] = useState<string | null>(null);
-  const [assetGuideDismissed, setAssetGuideDismissed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('xiangqix.onboarding.assets.v1') === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const dismissAssetGuide = useCallback(() => {
-    setAssetGuideDismissed(true);
-    try {
-      window.localStorage.setItem('xiangqix.onboarding.assets.v1', '1');
-    } catch {
-      /* ignore storage failure */
-    }
-  }, []);
-
   const refreshAssetCatalog = useCallback(async (clearMessage = true, manual = false) => {
     setAssetLoading(true);
     try {
@@ -418,10 +400,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   return (
     <div className="p-5 space-y-3 text-[0.8125rem]">
       <div className="flex items-center justify-between flex-wrap gap-2 border-b xq-border pb-2.5">
-        <div className="flex items-center flex-wrap gap-2">
-          <h3 className="text-base font-semibold">设置中心</h3>
-          <span className="text-xs xq-text-muted">修改后实时生效，点击空白处即可关闭</span>
-        </div>
+        <h3 className="text-base font-semibold">设置中心</h3>
         <button
           type="button"
           onClick={onClose}
@@ -431,69 +410,33 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </button>
       </div>
 
-      {/* 快捷搜索定位 + 分类导航（Raycast / macOS 设置规范） */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-        <div className="relative flex-1 min-w-0">
-          <Search className="w-3.5 h-3.5 xq-text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={settingsSearch}
-            onChange={(e) => {
-              const q = e.target.value;
-              setSettingsSearch(q);
-              const lower = q.trim().toLowerCase();
-              if (!lower) return;
-              if (/ai|教练|模型|api|key|mcp|直播|数字人|语音|播报/.test(lower)) {
-                setActiveSettingsTab('ai-coach');
-              } else if (/主题|护眼|深色|浅色|字号|棋盘|棋子|字体|繁体|坐标|音效|更新|版本|关于/.test(lower)) {
-                setActiveSettingsTab('appearance');
-              } else if (/引擎|线程|内存|hash|multipv|多变例|深度|开局库|残局|云库|双擎|资源/.test(lower)) {
-                setActiveSettingsTab('engine');
-              }
-            }}
-            placeholder="快速定位设置项（如：字号、线程、AI 教练、MCP、云库、护眼…）"
-            aria-label="搜索设置项"
-            className="w-full h-8 pl-8 pr-7 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border text-xs xq-text-primary placeholder:text-[var(--xq-text-muted)] focus:outline-none focus:border-[var(--xq-accent-gold)]"
-          />
-          {settingsSearch && (
+      {/* 分类导航（引擎与棋力 / AI 教练与模型 / 棋具与通用） */}
+      <div className="flex items-center gap-1.5 p-1 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border">
+        {(
+          [
+            { id: 'engine', label: '引擎与棋力', icon: Cpu },
+            { id: 'ai-coach', label: 'AI 教练与模型', icon: Sparkles },
+            { id: 'appearance', label: '棋具与通用', icon: Palette },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeSettingsTab === tab.id;
+          return (
             <button
+              key={tab.id}
               type="button"
-              onClick={() => setSettingsSearch('')}
-              aria-label="清空搜索"
-              className="absolute right-2 top-1/2 -translate-y-1/2 xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer text-xs"
+              onClick={() => setActiveSettingsTab(tab.id)}
+              className={`flex-1 py-1.5 px-3 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-sm border border-[var(--xq-accent-gold)]/40 font-semibold'
+                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] border border-transparent'
+              }`}
             >
-              ×
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
             </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border shrink-0">
-          {(
-            [
-              { id: 'engine', label: '引擎与棋力', icon: Cpu },
-              { id: 'ai-coach', label: 'AI 教练', icon: Sparkles },
-              { id: 'appearance', label: '棋具与通用', icon: Palette },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeSettingsTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveSettingsTab(tab.id)}
-                className={`py-1 px-2.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-2xs border border-[var(--xq-accent-gold)]/40 font-semibold'
-                    : 'xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] border border-transparent'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+          );
+        })}
       </div>
 
       {activeSettingsTab === 'ai-coach' && (
@@ -510,8 +453,12 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       {/* 多引擎库管理（UCI + UCCI 协议自适应 · 支持双擎并行对比） */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
-          <span className="font-semibold text-[0.8125rem] xq-text-primary">
-            多引擎库管理（UCI / UCCI 双协议 · 支持双擎对比）
+          <span className="font-semibold text-[0.8125rem] xq-text-primary inline-flex items-center gap-1.5">
+            <span>多引擎管理</span>
+            <FieldHint
+              align="left"
+              text="支持导入本地 UCI / UCCI 引擎（.7z/.zip 或可执行文件），自动识别协议与同目录权重；第三方引擎许可归原项目所有。"
+            />
           </span>
           <div className="flex items-center gap-1.5">
             {onSavePrimaryProfile && engineStatus === 'ready' && (
@@ -570,7 +517,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 </span>
                 {engineStatus === 'ready' && (
                   <span
-                    className="px-1.5 py-0.2 rounded text-xs border xq-border xq-text-muted shrink-0"
+                    className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0"
                     title={engineFullName || undefined}
                   >
                     {engineIsBuiltin
@@ -727,7 +674,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   副擎
                 </span>
                 {secondaryEnginePath && (
-                  <span className="px-1.5 py-0.2 rounded text-xs border xq-border xq-text-muted shrink-0">
+                  <span className="px-1.5 py-0.2 rounded text-[11px] border xq-border xq-text-muted shrink-0">
                     {secondaryIsBuiltin ? '内置' : '外部'}
                   </span>
                 )}
@@ -838,7 +785,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       type="button"
                       onClick={() => onActivateSecondaryProfile(prof)}
                       title={`将「${prof.name}」挂载为副引擎并开启双擎对比`}
-                      className="px-1 py-0.2 rounded text-xs border border-[var(--xq-accent-azure)]/45 text-[var(--xq-accent-azure)] hover:bg-[var(--xq-accent-azure)]/15 cursor-pointer"
+                      className="px-1 py-0.2 rounded text-[11px] border border-[var(--xq-accent-azure)]/45 text-[var(--xq-accent-azure)] hover:bg-[var(--xq-accent-azure)]/15 cursor-pointer"
                     >
                       设副擎
                     </button>
@@ -858,21 +805,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs xq-text-muted leading-relaxed">
-          <span>
-            支持导入本地 UCI / UCCI 引擎（.7z/.zip 或可执行文件），自动识别协议与同目录权重；第三方引擎许可归原项目所有。
-          </span>
-          {onOpenEngineGuidePage && (
-            <button
-              type="button"
-              onClick={() => onOpenEngineGuidePage()}
-              className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-            >
-              <span>外部引擎指南</span>
-              <ExternalLink className="w-2.5 h-2.5" />
-            </button>
-          )}
-        </div>
       </div>
 
       {/* 开局库与云库 */}
@@ -883,9 +815,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             <span className="font-semibold text-[0.8125rem] xq-text-primary">
               外挂开局库与云库
             </span>
-            <span className="px-1.5 py-0.5 rounded text-xs border xq-border xq-text-muted">
-              离线优先
-            </span>
+            <FieldHint
+              align="left"
+              text="支持导入本地 .bin / .obk 开局库，挂载后可在「定式参考 → 外挂库」离线查询。"
+            />
           </div>
 
           {onMountExternalBookFiles && (
@@ -926,7 +859,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               >
                 <div className="min-w-0">
                   <div className="font-semibold xq-text-primary truncate">{bk.fileName}</div>
-                  <div className="text-xs xq-text-muted truncate font-mono-tabular">
+                  <div className="text-[11px] xq-text-muted truncate font-mono-tabular">
                     {bk.summaryNote}
                   </div>
                 </div>
@@ -944,9 +877,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             ))}
           </div>
         ) : (
-          <p className="text-xs xq-text-muted leading-relaxed">
-            支持导入本地 .bin / .obk 开局库，挂载后可在「定式参考 → 外挂库」离线查询。
-          </p>
+          <p className="text-xs xq-text-muted">尚未挂载本地开局库</p>
         )}
 
         {onChangeCloudBookEnabled && (
@@ -954,13 +885,12 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div className="flex items-center gap-2 min-w-0">
                 <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-semibold text-xs xq-text-primary">
-                    启用公开云库只读参考（默认关闭）
-                  </div>
-                  <div className="text-xs xq-text-muted">
-                    仅在打开「定式参考 → 云库」时按需查询，不影响离线使用。
-                  </div>
+                <div className="font-semibold text-xs xq-text-primary inline-flex items-center gap-1.5">
+                  <span>公开云库只读参考</span>
+                  <FieldHint
+                    align="left"
+                    text="默认关闭。开启后仅在打开「定式参考 → 云库」时按需查询，不影响离线使用。"
+                  />
                 </div>
               </div>
               <input
@@ -995,9 +925,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             <span className="font-semibold text-[0.8125rem] xq-text-primary">
               官方棋力资源
             </span>
-            <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
-              离线即用
-            </span>
+            <FieldHint
+              align="left"
+              text="已内置引擎、开局库与残局库，离线即用；可按需下载扩展包并随时切回内置。"
+            />
           </div>
           <button
             type="button"
@@ -1010,28 +941,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </button>
         </div>
 
-        {!assetGuideDismissed && (
-          <div className="px-2.5 py-1.5 rounded border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/8 flex items-center justify-between gap-2 text-xs xq-text-secondary">
-            <span>
-              新手提示：软件已自带引擎、开局库与残局库，无需额外配置即可直接分析与对弈；后续可在此按需下载扩展包，并随时切回内置。
-            </span>
-            <button
-              type="button"
-              onClick={dismissAssetGuide}
-              className="px-2 py-0.5 rounded xq-btn-secondary text-xs shrink-0 cursor-pointer"
-            >
-              知道了
-            </button>
-          </div>
-        )}
-
         {assetCatalog?.remoteNotice && (
-          <div className="text-xs xq-text-muted leading-snug">
+          <div className="text-[11px] xq-text-muted leading-snug">
             {assetCatalog.remoteNotice}
           </div>
         )}
         {assetMessage && (
-          <div className="text-xs text-[var(--xq-accent-gold)] leading-snug">
+          <div className="text-[11px] text-[var(--xq-accent-gold)] leading-snug">
             {assetMessage}
           </div>
         )}
@@ -1085,12 +1001,12 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                         <span className="text-xs font-medium xq-text-primary truncate">
                           {item.name}
                         </span>
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-secondary">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-secondary">
                           {channelLabel}
                         </span>
                         {item.encrypted && (
                           <span
-                            className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5"
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5"
                             title="官方加密保护，仅在内存解密加载"
                           >
                             <Lock className="w-2.5 h-2.5" />
@@ -1098,22 +1014,22 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                           </span>
                         )}
                         {item.requiresAuth && !item.installed && (
-                          <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
                             需登录
                           </span>
                         )}
                         {item.active &&
                           (item.kind === 'tablebase' && !engineIsBuiltin ? (
-                            <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
                               仅内置引擎
                             </span>
                           ) : (
-                            <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                               使用中
                             </span>
                           ))}
                       </div>
-                      <div className="text-xs xq-text-muted mt-0.5">
+                      <div className="text-[11px] xq-text-muted mt-0.5">
                         {item.description}
                         <span className="ml-1.5 font-mono-tabular">
                           · {sizeLabel}
@@ -1190,7 +1106,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   {/* 清单项为主条目时，若仍存在内置，提供「切回内置」入口 */}
                   {hasBuiltinFallback && !isBuiltinPrimary && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs xq-text-muted">
+                      <span className="text-[11px] xq-text-muted">
                         已下载同款扩展包，可随时切回内置资源。
                       </span>
                       <button
@@ -1206,7 +1122,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
 
                   {progressHere && (
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs xq-text-muted font-mono-tabular">
+                      <div className="flex items-center justify-between text-[10px] xq-text-muted font-mono-tabular">
                         <span>{progressHere.message}</span>
                         {pct !== null && <span>{pct}%</span>}
                       </div>
@@ -1235,10 +1151,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       {activeSettingsTab === 'appearance' && (
       /* 棋具：套系 + 字形/书法收在同一块（界面主题由顶栏切换） */
       <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-xs xq-text-secondary">棋具</span>
-          <span className="text-xs xq-text-muted">盘面与棋子同调</span>
-        </div>
+        <div className="font-semibold text-xs xq-text-secondary">棋具</div>
         <div className="grid grid-cols-3 gap-1.5">
           {XIANGQI_THEME_LIST.map((item) => {
             const isSelected = boardTheme === item.id;
@@ -1272,14 +1185,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 </span>
                 <span className="min-w-0">
                   <span className="block text-xs font-semibold truncate">{item.name}</span>
-                  <span className="block text-xs xq-text-muted truncate">{item.pieceLabel}</span>
+                  <span className="block text-[10px] xq-text-muted truncate">{item.pieceLabel}</span>
                 </span>
               </button>
             );
           })}
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="text-xs xq-text-muted shrink-0 w-7">字形</span>
+          <span className="text-[10px] xq-text-muted shrink-0 w-7">字形</span>
           <div className="grid grid-cols-2 gap-1 w-[7.5rem] shrink-0">
             <button
               type="button"
@@ -1300,7 +1213,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               繁体
             </button>
           </div>
-          <span className="text-xs xq-text-muted shrink-0 w-7 text-right">字体</span>
+          <span className="text-[10px] xq-text-muted shrink-0 w-7 text-right">字体</span>
           <div className="grid grid-cols-3 gap-1 flex-1 min-w-0">
             {FONT_SCHEMES.map((item) => (
               <button
@@ -1325,7 +1238,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       /* 引擎核心算力配置 */
       <div className="grid grid-cols-2 gap-3">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="font-semibold text-xs xq-text-secondary">候选变例 (MultiPV)</div>
+          <div className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5">
+            <span>候选变例 (MultiPV)</span>
+            <FieldHint
+              align="left"
+              text="变例越多越耗时，日常推荐 2 变，追求最快出结果选 1 变。"
+            />
+          </div>
           <div className="grid grid-cols-3 gap-1">
             {([1, 2, 3] as const).map((cnt) => (
               <button
@@ -1340,10 +1259,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </button>
             ))}
           </div>
-          <p className="text-xs xq-text-muted leading-snug">
-            变例越多越耗时，日常推荐 2 变，追求最快出结果选 1 变。
-          </p>
-          <div className="font-semibold text-xs xq-text-secondary">深度封顶</div>
+          <div className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5 pt-1">
+            <span>深度封顶</span>
+            <FieldHint
+              align="left"
+              text="默认算到 24 层自动停手，兼顾棋力与发热；深挖复杂残局可切 30 层或不封顶。连续翻谱时会先给短时结果，停住后回到这里的设置。"
+            />
+          </div>
           <div className="grid grid-cols-4 gap-1">
             <button
               type="button"
@@ -1369,16 +1291,16 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </button>
             ))}
           </div>
-          <p className="text-xs xq-text-muted leading-snug">
-            默认算到 24 层自动停手，兼顾棋力与发热；深挖复杂残局可切 30 层或不封顶。连续翻谱时会先给短时结果，停住后回到这里的设置。
-          </p>
         </div>
 
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-xs xq-text-secondary">引擎算力分配</span>
+            <span className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5">
+              <span>引擎算力分配</span>
+              <FieldHint text="保持「自动」即可，系统会按本机硬件自动平衡棋力与发热。" />
+            </span>
             {onChangeSplitDualResources && (
-              <label className="flex items-center gap-1 text-xs xq-text-muted cursor-pointer">
+              <label className="flex items-center gap-1 text-[11px] xq-text-muted cursor-pointer">
                 <input
                   type="checkbox"
                   checked={splitDualResources}
@@ -1391,7 +1313,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </div>
           <div className="space-y-1.5">
             <div>
-              <div className="text-xs xq-text-muted mb-1">CPU 线程</div>
+              <div className="text-[11px] xq-text-muted mb-1">CPU 线程</div>
               <div className="grid grid-cols-4 gap-1">
                 {(() => {
                   const maxCpus =
@@ -1425,7 +1347,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs xq-text-muted mb-1">Hash 缓存</div>
+              <div className="text-[11px] xq-text-muted mb-1">Hash 缓存</div>
               <div className="grid grid-cols-4 gap-1">
                 {(
                   [
@@ -1458,11 +1380,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </div>
             </div>
           </div>
-          <p className="text-xs xq-text-muted leading-snug">
-            不了解配置保持「自动」即可，系统会按本机硬件自动平衡棋力与发热。
-          </p>
           {quotaPreview.isSplit && (
-            <div className="text-xs text-[var(--xq-accent-gold)] font-mono-tabular">
+            <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
               双擎并行配额生效中：每槽位 {quotaPreview.threadsPerSlot} 线程 /{' '}
               {quotaPreview.hashMbPerSlot} MB
             </div>
@@ -1476,11 +1395,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       /* 字号、路数坐标与音效 */
       <div className="space-y-2.5">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
             <span className="font-semibold text-xs xq-text-secondary">界面字号</span>
-            <span className="text-xs xq-text-muted">
-              仅放大文字与控件，棋盘自动铺满可用空间
-            </span>
+            <FieldHint align="left" text="仅放大文字与控件，棋盘自动铺满可用空间。" />
           </div>
           <div className="flex items-center flex-wrap gap-1.5">
             {(
@@ -1620,7 +1537,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </div>
 
         {hasUpdate && updateInfo?.notes && (
-          <div className="text-xs xq-text-secondary truncate" title={updateInfo.notes}>
+          <div className="text-[11px] xq-text-secondary truncate" title={updateInfo.notes}>
             新版本说明：{updateInfo.notes}
           </div>
         )}
