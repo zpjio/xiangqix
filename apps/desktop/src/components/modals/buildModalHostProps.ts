@@ -133,6 +133,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     engineProfiles: a.eng.engineProfiles,
     threads: a.eng.engineThreads,
     effectiveThreads: a.eng.effectiveThreads ?? undefined,
+    effectiveHashMb: a.eng.effectiveHashMb ?? undefined,
     hashMb: a.eng.engineHashMb,
     syncStudyStrength: a.eng.syncStudyStrength,
     onChangeSyncStudyStrength: a.eng.setSyncStudyStrength,

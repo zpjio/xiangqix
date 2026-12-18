@@ -82,6 +82,19 @@ describe('loadPrefs legacy engine migration', () => {
     localStorage.setItem(KEY, JSON.stringify({ syncStudyStrength: 'invalid_tier' }));
     expect(loadPrefs().syncStudyStrength).toBe('standard');
   });
+
+  it('defaults multipv to 2 and depthCeiling to 24 while preserving explicit null (unlimited)', () => {
+    const defaults = loadPrefs();
+    expect(defaults.multipv).toBe(2);
+    expect(defaults.depthCeiling).toBe(24);
+
+    localStorage.setItem(KEY, JSON.stringify({ depthCeiling: null }));
+    expect(loadPrefs().depthCeiling).toBeNull();
+
+    localStorage.setItem(KEY, JSON.stringify({ depthCeiling: 30, multipv: 3 }));
+    expect(loadPrefs().depthCeiling).toBe(30);
+    expect(loadPrefs().multipv).toBe(3);
+  });
 });
 
 describe('playVsEngine opening book contract', () => {

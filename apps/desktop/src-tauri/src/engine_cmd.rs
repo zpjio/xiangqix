@@ -382,6 +382,9 @@ struct QuotaAllocation {
     is_split: bool,
 }
 
+/// Unified default transposition-table size (MB) aligned with Link AutoPlay (safe on 8GB machines).
+const DEFAULT_STUDY_HASH_MB: u32 = 128;
+
 /// Fair default thread share for Study analysis so a single engine never saturates
 /// all logical CPUs / hyperthreads on 4-core laptops or starves Link vision threads.
 fn default_study_threads(logical_cpus: u32, link_observe: bool) -> u32 {
@@ -396,7 +399,7 @@ fn default_study_threads(logical_cpus: u32, link_observe: bool) -> u32 {
 fn compute_slot_allocation(
     budget: &ResourceBudget,
     dual_active: bool,
-    was_split: bool,
+    _was_split: bool,
     link_observe: bool,
     logical_cpus: u32,
 ) -> QuotaAllocation {
@@ -405,24 +408,17 @@ fn compute_slot_allocation(
         .threads
         .unwrap_or_else(|| default_study_threads(cpus, link_observe))
         .clamp(1, cpus);
+    let base_h = budget.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB).max(16);
     if dual_active && budget.split_on_dual {
-        let base_h = budget.hash_mb.unwrap_or(256).max(32);
         return QuotaAllocation {
             threads: Some((base_t / 2).max(1)),
             hash_mb: Some((base_h / 2).max(32)),
             is_split: true,
         };
     }
-    if was_split {
-        return QuotaAllocation {
-            threads: Some(base_t),
-            hash_mb: Some(budget.hash_mb.unwrap_or(256).max(32)),
-            is_split: false,
-        };
-    }
     QuotaAllocation {
         threads: Some(base_t),
-        hash_mb: budget.hash_mb.map(|h| h.max(16)),
+        hash_mb: Some(base_h),
         is_split: false,
     }
 }
@@ -679,7 +675,7 @@ fn sync_host_allocation(host: &mut EngineHost, alloc: QuotaAllocation, logical_c
     if let Some(h) = alloc.hash_mb {
         let _ = host.set_option_if_changed("Hash", &h.to_string());
     } else if host.has_applied_option("Hash") {
-        let _ = host.set_option_if_changed("Hash", "256");
+        let _ = host.set_option_if_changed("Hash", &DEFAULT_STUDY_HASH_MB.to_string());
     }
 }
 
@@ -697,9 +693,8 @@ fn sync_inprocess_allocation(
         .unwrap_or_else(|| default_study_threads(logical_cpus, false))
         .min(logical_cpus.max(1)) as usize;
     let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::Threads(threads));
-    if let Some(h) = alloc.hash_mb {
-        let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(h as usize));
-    }
+    let hash_mb = alloc.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB) as usize;
+    let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(hash_mb));
 }
 
 fn apply_inprocess_option(
@@ -2826,15 +2821,15 @@ mod tests {
             hash_mb: None,
             split_on_dual: true,
         };
-        // Default fair share on 8-thread CPU is 4; dual split halves to 2 per slot.
+        // Default fair share on 8-thread CPU is 4 threads / 128MB Hash; dual split halves to 2 / 64MB.
         let split = compute_slot_allocation(&budget, true, false, false, 8);
         assert_eq!(split.threads, Some(2));
-        assert_eq!(split.hash_mb, Some(128));
+        assert_eq!(split.hash_mb, Some(64));
         assert!(split.is_split);
 
         let restored = compute_slot_allocation(&budget, false, true, false, 8);
         assert_eq!(restored.threads, Some(4));
-        assert_eq!(restored.hash_mb, Some(256));
+        assert_eq!(restored.hash_mb, Some(128));
         assert!(!restored.is_split);
 
         // Observe mode reserves extra headroom for capture + vision threads.

@@ -92,7 +92,7 @@ export type DesktopPrefs = {
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
-  multipv: 3,
+  multipv: 2,
   thinktimeSec: 1,
   thinkdepth: 12,
   ponder: false,
@@ -119,7 +119,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   threatRadar: false,
   useTraditionalChar: false,
   engineDepthPreset: 24,
-  depthCeiling: null,
+  depthCeiling: 24,
   syncStudyStrength: "standard",
   engineMoveTimeMs: 3000,
   secondaryEnginePath: "",
@@ -193,7 +193,7 @@ function parseDepthPreset(v: unknown): 18 | 24 | 30 {
 }
 
 function parseDepthCeiling(raw: Partial<DesktopPrefs>): DepthCeiling {
-  if (!Object.prototype.hasOwnProperty.call(raw, "depthCeiling")) return null;
+  if (!Object.prototype.hasOwnProperty.call(raw, "depthCeiling")) return DEFAULT_PREFS.depthCeiling;
   const v = raw.depthCeiling;
   if (v === 18 || v === 24 || v === 30) return v;
   return null;

@@ -156,6 +156,7 @@ export function useEngineController({
   const [isSettled, setIsSettled] = useState<boolean>(false);
   const [secondarySettled, setSecondarySettled] = useState<boolean>(false);
   const [effectiveThreads, setEffectiveThreads] = useState<number | null>(null);
+  const [effectiveHashMb, setEffectiveHashMb] = useState<number | null>(null);
   const [scrubGlance, setScrubGlance] = useState(false);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
 
@@ -717,6 +718,7 @@ export function useEngineController({
     }).then((res) => {
       if (alive && res) {
         setEffectiveThreads(res.threadsPerSlot ?? null);
+        setEffectiveHashMb(res.hashMbPerSlot ?? null);
       }
     });
     return () => {
@@ -1414,6 +1416,7 @@ export function useEngineController({
     isSettled,
     secondarySettled,
     effectiveThreads,
+    effectiveHashMb,
     scrubGlance,
     threatRadarEnabled,
     setThreatRadarEnabled,
