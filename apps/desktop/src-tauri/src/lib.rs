@@ -5,6 +5,7 @@ mod cloud_sync;
 mod coach_broadcast;
 mod coach_cmd;
 mod download;
+mod emergency_monitor;
 mod engine_cmd;
 mod engine_install;
 mod engine_net;
@@ -208,6 +209,10 @@ pub fn run() {
             }
             asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
             app.state::<CoachState>().maybe_autostart_mcp(app.handle());
+            emergency_monitor::spawn(
+                app.handle().clone(),
+                app.state::<LinkState>().inner().clone(),
+            );
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
             let coach_for_panic = app.state::<CoachState>().inner().clone();
