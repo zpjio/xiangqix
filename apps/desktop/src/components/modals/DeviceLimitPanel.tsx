@@ -184,12 +184,12 @@ export const DeviceLimitPanel: React.FC<DeviceLimitPanelProps> = ({
                     <div className="text-xs font-medium xq-text-primary truncate flex items-center gap-1.5">
                       <span className="truncate">{dev.deviceName || platformLabel(dev.platform)}</span>
                       {idx === 0 && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
+                        <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
                           最久未用
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] xq-text-muted truncate">
+                    <div className="text-xs xq-text-muted truncate">
                       {platformLabel(dev.platform)} · v{dev.appVersion} · {formatLastSeen(dev.lastSeenAt)}
                     </div>
                   </div>
