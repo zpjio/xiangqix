@@ -48,6 +48,10 @@ import { AiCoachSettingsSection } from './AiCoachSettingsSection';
 
 export interface EngineSettingsModalProps {
   settingsTab?: SettingsTabId;
+  cloudSignedIn?: boolean;
+  canUseAiCoach?: boolean;
+  canUseLiveBroadcast?: boolean;
+  onOpenAccount?: () => void;
   fontScale: FontScale;
   soundEnabled: boolean;
   boardTheme: BoardTheme;
@@ -134,6 +138,10 @@ export interface EngineSettingsModalProps {
 
 export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   settingsTab = 'engine',
+  cloudSignedIn = false,
+  canUseAiCoach = false,
+  canUseLiveBroadcast = false,
+  onOpenAccount,
   fontScale,
   soundEnabled,
   boardTheme,
@@ -399,7 +407,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         })}
       </div>
 
-      {activeSettingsTab === 'ai-coach' && <AiCoachSettingsSection />}
+      {activeSettingsTab === 'ai-coach' && (
+        <AiCoachSettingsSection
+          cloudSignedIn={cloudSignedIn}
+          canUseAiCoach={canUseAiCoach}
+          canUseLiveBroadcast={canUseLiveBroadcast}
+          onOpenMembership={onOpenAccount}
+        />
+      )}
 
       {activeSettingsTab === 'engine' && (
         <>
