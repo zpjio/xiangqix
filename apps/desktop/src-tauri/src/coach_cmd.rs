@@ -18,7 +18,7 @@ use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
     build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
     build_position_coach_messages, build_position_evidence, handle_mcp_request,
-    infer_broadcast_emotion, render_template_broadcast_narration, strip_think_tags,
+    infer_broadcast_emotion, render_template_broadcast_narration, sanitize_for_speech,
     BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle,
     EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
     PositionEvidence, SentenceChunker,
@@ -222,6 +222,29 @@ pub struct TestConnectionResponse {
     pub speed_tier: String,
     pub model: String,
     pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListModelsRequest {
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoachModelOption {
+    pub id: String,
+    pub recommended: bool,
+    pub tag: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListModelsResponse {
+    pub models: Vec<CoachModelOption>,
+    pub recommended_model: Option<String>,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -648,6 +671,245 @@ fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
     } else {
         Ok(format!("{trimmed}/chat/completions"))
     }
+}
+
+fn build_models_url(base_url: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("请先配置模型接口地址（Base URL）".to_string());
+    }
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("模型接口地址必须以 https:// 或 http:// 开头".to_string());
+    }
+    let base = trimmed
+        .strip_suffix("/chat/completions")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if base.ends_with("/models") {
+        Ok(base.to_string())
+    } else {
+        Ok(format!("{base}/models"))
+    }
+}
+
+fn build_ollama_tags_url(base_url: &str) -> Option<String> {
+    if !is_local_llm_url(base_url) {
+        return None;
+    }
+    let trimmed = base_url.trim();
+    let rest = trimmed.strip_prefix("http://")?;
+    let authority = rest.split('/').next().filter(|s| !s.is_empty())?;
+    Some(format!("http://{authority}/api/tags"))
+}
+
+fn is_non_chat_model(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const BLOCKED_SUBSTRINGS: &[&str] = &[
+        "embedding",
+        "embed-",
+        "-embed",
+        "rerank",
+        "whisper",
+        "tts-",
+        "-tts",
+        "dall-e",
+        "moderation",
+        "babbage",
+        "davinci",
+        "curie",
+        "ada-",
+        "realtime",
+        "transcribe",
+        "sora",
+        "wanx",
+        "flux",
+        "stable-diffusion",
+        "sdxl",
+        "cogview",
+        "cosyvoice",
+        "paraformer",
+        "sensevoice",
+        "sambert",
+        "speech",
+        "audio-preview",
+        "image-gen",
+        "imagen",
+    ];
+    BLOCKED_SUBSTRINGS.iter().any(|k| lower.contains(k))
+}
+
+fn is_reasoning_model_id(lower: &str) -> bool {
+    if lower.contains("reasoner")
+        || lower.contains("thinking")
+        || lower.contains("qwq")
+        || lower.contains("deepseek-r1")
+    {
+        return true;
+    }
+    for prefix in ["r1", "o1", "o3", "o4"] {
+        if lower == prefix
+            || lower.starts_with(&format!("{prefix}-"))
+            || lower.starts_with(&format!("{prefix}:"))
+            || lower.contains(&format!("/{prefix}"))
+            || lower.contains(&format!("-{prefix}-"))
+            || lower.ends_with(&format!("-{prefix}"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_tiny_local_model_id(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len() {
+        if matches!(bytes[i], b':' | b'-' | b'_') && i + 1 < bytes.len() {
+            let mut j = i + 1;
+            let mut num = String::new();
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                num.push(bytes[j] as char);
+                j += 1;
+            }
+            if !num.is_empty()
+                && j < bytes.len()
+                && bytes[j].eq_ignore_ascii_case(&b'b')
+                && (j + 1 == bytes.len() || !bytes[j + 1].is_ascii_alphanumeric())
+            {
+                if let Ok(val) = num.parse::<f64>() {
+                    if val > 0.0 && val < 6.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn preferred_fast_chat_rank(lower: &str) -> Option<u8> {
+    const PREFERRED: &[&str] = &[
+        "deepseek-chat",
+        "deepseek-v3",
+        "qwen-plus",
+        "qwen-turbo",
+        "qwen-max",
+        "gpt-4o-mini",
+        "gpt-4.1-mini",
+        "gpt-4.1-nano",
+        "gpt-4o",
+        "gpt-4.1",
+        "glm-4-flash",
+        "glm-4-air",
+        "glm-4-plus",
+        "qwen2.5:7b",
+        "qwen2.5:14b",
+        "qwen2.5:32b",
+        "qwen2.5-7b",
+        "qwen2.5-14b",
+        "qwen3:8b",
+        "qwen3:14b",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "claude-3-5-haiku",
+        "claude-3-5-sonnet",
+        "claude-sonnet-4",
+    ];
+    for (idx, pat) in PREFERRED.iter().enumerate() {
+        if lower == *pat || lower.starts_with(&format!("{pat}-")) || lower.starts_with(&format!("{pat}:")) {
+            return Some(idx as u8);
+        }
+    }
+    None
+}
+
+fn parse_models_payload(body: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.push(id.to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(id) = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rank_and_filter_models(raw_ids: Vec<String>) -> (Vec<CoachModelOption>, Option<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<(u8, u8, String, Option<String>)> = Vec::new();
+
+    for raw in raw_ids {
+        let id = raw.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) || is_non_chat_model(&id) {
+            continue;
+        }
+        let lower = id.to_ascii_lowercase();
+        if is_reasoning_model_id(&lower) {
+            items.push((2, 0, id, Some("推理偏慢".to_string())));
+        } else if is_tiny_local_model_id(&lower) {
+            items.push((3, 0, id, Some("尺寸偏小".to_string())));
+        } else if let Some(pref_idx) = preferred_fast_chat_rank(&lower) {
+            items.push((0, pref_idx, id, None));
+        } else {
+            items.push((1, 0, id, None));
+        }
+    }
+
+    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+
+    let recommended_model = items
+        .iter()
+        .find(|(tier, _, _, _)| *tier <= 1)
+        .or_else(|| items.first())
+        .map(|(_, _, id, _)| id.clone());
+
+    let models = items
+        .into_iter()
+        .map(|(tier, _, id, warn_tag)| {
+            let is_top_rec = recommended_model.as_deref() == Some(id.as_str()) && tier <= 1;
+            let tag = if is_top_rec {
+                Some("推荐".to_string())
+            } else if tier == 0 {
+                Some("适用".to_string())
+            } else {
+                warn_tag
+            };
+            CoachModelOption {
+                id,
+                recommended: is_top_rec,
+                tag,
+            }
+        })
+        .collect();
+
+    (models, recommended_model)
 }
 
 fn extract_authority_host(authority: &str) -> &str {
@@ -1324,6 +1586,94 @@ pub async fn coach_test_connection(
 }
 
 #[tauri::command]
+pub async fn coach_list_models(
+    app: AppHandle,
+    state: State<'_, CoachState>,
+    req: Option<ListModelsRequest>,
+) -> Result<ListModelsResponse, String> {
+    let req = req.unwrap_or_default();
+    let saved_cfg = state.get_config(&app)?;
+    let saved_key = state.get_api_key(&app);
+    let base_url = req
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(saved_cfg.base_url);
+    let api_key = req
+        .api_key
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(saved_key);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let models_url = build_models_url(&base_url)?;
+        let key = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let is_local = is_local_llm_url(&models_url);
+        if key.is_none() && !is_local {
+            return Err("请先填写 API Key 才能拉取该服务商的可用模型（本地 Ollama 免密钥）".to_string());
+        }
+
+        let client = shared_http_client()?;
+        let mut http = client.get(&models_url).timeout(Duration::from_secs(12));
+        if let Some(k) = key {
+            http = http.bearer_auth(k);
+        }
+
+        let mut primary_err: Option<String> = None;
+        match http.send() {
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.text().unwrap_or_default();
+                if status.is_success() {
+                    let parsed = parse_models_payload(&body);
+                    if !parsed.is_empty() {
+                        let (models, recommended_model) = rank_and_filter_models(parsed);
+                        return Ok(ListModelsResponse {
+                            models,
+                            recommended_model,
+                            source: "openai-models".to_string(),
+                        });
+                    }
+                    primary_err = Some("服务商返回的可用对话模型列表为空，请手动输入模型名称".to_string());
+                } else {
+                    primary_err = Some(format_http_error(status, &body));
+                }
+            }
+            Err(e) => {
+                primary_err = Some(format!("拉取模型列表失败：{e}"));
+            }
+        }
+
+        // Local Ollama fallback: query native `/api/tags` when `/v1/models` is unavailable or empty.
+        if let Some(tags_url) = build_ollama_tags_url(&base_url) {
+            if let Ok(resp) = client
+                .get(&tags_url)
+                .timeout(Duration::from_secs(8))
+                .send()
+            {
+                if resp.status().is_success() {
+                    let body = resp.text().unwrap_or_default();
+                    let parsed = parse_models_payload(&body);
+                    if !parsed.is_empty() {
+                        let (models, recommended_model) = rank_and_filter_models(parsed);
+                        return Ok(ListModelsResponse {
+                            models,
+                            recommended_model,
+                            source: "ollama-tags".to_string(),
+                        });
+                    }
+                    return Err("本机 Ollama 尚未拉取任何模型，请先执行如 `ollama pull qwen2.5:7b`".to_string());
+                }
+            }
+        }
+
+        Err(primary_err.unwrap_or_else(|| "该接口不支持自动拉取模型列表，请直接手动输入模型名".to_string()))
+    })
+    .await
+    .map_err(|e| format!("拉取模型列表任务异常：{e}"))?
+}
+
+#[tauri::command]
 pub async fn coach_update_live_context(
     state: State<'_, CoachState>,
     mut context: LiveGameContext,
@@ -1705,7 +2055,7 @@ pub async fn coach_broadcast_narrate_move(
                         );
                         segments_pushed += 1;
                     }
-                    let cleaned = strip_think_tags(&raw).trim().to_string();
+                    let cleaned = sanitize_for_speech(&raw);
                     if cleaned.is_empty() && segments_pushed == 0 {
                         None
                     } else {
@@ -1836,5 +2186,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fallback, "红方中炮先手");
+    }
+
+    #[test]
+    fn models_url_and_smart_ranking_prefer_fast_chat_models() {
+        assert_eq!(
+            build_models_url("https://api.deepseek.com/v1/").unwrap(),
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            build_models_url("https://api.openai.com/v1/chat/completions").unwrap(),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            build_ollama_tags_url("http://127.0.0.1:11434/v1").as_deref(),
+            Some("http://127.0.0.1:11434/api/tags")
+        );
+
+        let parsed = parse_models_payload(
+            r#"{"data":[{"id":"deepseek-reasoner"},{"id":"text-embedding-3-small"},{"id":"deepseek-chat"},{"id":"qwen2.5:1.5b"}]}"#,
+        );
+        let (ranked, rec) = rank_and_filter_models(parsed);
+        assert_eq!(rec.as_deref(), Some("deepseek-chat"));
+        assert_eq!(ranked.len(), 3); // embedding filtered out
+        assert_eq!(ranked[0].id, "deepseek-chat");
+        assert!(ranked[0].recommended);
+        assert_eq!(ranked[1].id, "deepseek-reasoner");
+        assert_eq!(ranked[1].tag.as_deref(), Some("推理偏慢"));
+        assert_eq!(ranked[2].id, "qwen2.5:1.5b");
+        assert_eq!(ranked[2].tag.as_deref(), Some("尺寸偏小"));
     }
 }

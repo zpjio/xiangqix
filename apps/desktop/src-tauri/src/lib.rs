@@ -34,7 +34,7 @@ use coach_cmd::{
     coach_broadcast_narrate_move, coach_broadcast_set_config, coach_broadcast_status,
     coach_broadcast_stop, coach_broadcast_test, coach_build_position_evidence,
     coach_cancel_request, coach_clear_api_key, coach_explain_game_review, coach_explain_position,
-    coach_get_config, coach_mcp_set_enabled, coach_mcp_status, coach_set_config,
+    coach_get_config, coach_list_models, coach_mcp_set_enabled, coach_mcp_status, coach_set_config,
     coach_test_connection, coach_update_live_context, CoachState,
 };
 use engine_cmd::{
@@ -423,6 +423,7 @@ pub fn run() {
             coach_explain_game_review,
             coach_cancel_request,
             coach_test_connection,
+            coach_list_models,
             coach_mcp_status,
             coach_mcp_set_enabled,
             coach_broadcast_set_config,
