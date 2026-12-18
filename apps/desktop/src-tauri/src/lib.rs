@@ -32,10 +32,10 @@ use cloud_sync::{
 };
 use coach_cmd::{
     coach_broadcast_narrate_move, coach_broadcast_set_config, coach_broadcast_status,
-    coach_broadcast_stop, coach_broadcast_test, coach_build_position_evidence, coach_cancel_request, coach_clear_api_key,
-    coach_explain_game_review, coach_explain_position, coach_get_config, coach_mcp_set_enabled,
-    coach_mcp_status, coach_set_config, coach_test_connection, coach_update_live_context,
-    CoachState,
+    coach_broadcast_stop, coach_broadcast_test, coach_build_position_evidence,
+    coach_cancel_request, coach_clear_api_key, coach_explain_game_review, coach_explain_position,
+    coach_get_config, coach_mcp_set_enabled, coach_mcp_status, coach_set_config,
+    coach_test_connection, coach_update_live_context, CoachState,
 };
 use engine_cmd::{
     cloud_query, engine_analyze, engine_analyze_channel, engine_analyze_stream,
@@ -47,7 +47,7 @@ use engine_cmd::{
     engine_set_option, engine_set_resource_budget, engine_set_secondary_config,
     engine_set_secondary_program, engine_start, engine_status, engine_stop, engine_use_builtin,
     parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move, rules_legal_moves,
-    rules_replay, rules_replay_all, rules_tactical_threats, EngineState,
+    rules_replay, rules_replay_all, rules_start_fen, rules_tactical_threats, EngineState,
 };
 use engine_install::{engine_import_archive, engine_install_status, engine_open_guide_page};
 use games_cmd::{
