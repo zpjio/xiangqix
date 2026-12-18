@@ -358,9 +358,12 @@ impl Session {
                     self.state,
                     SessionState::Syncing | SessionState::Tracking | SessionState::GameOver
                 ) {
+                    let had_self_heal = self.autoplay_self_heal.is_some();
                     let action = self.tracker.on_observation(&obs, now_ms);
                     self.handle_tracker_action(action, &obs, now_ms, &mut effects);
-                    self.resolve_autoplay_self_heal(&obs, frame_vis, now_ms, &mut effects);
+                    if had_self_heal {
+                        self.resolve_autoplay_self_heal(&obs, frame_vis, now_ms, &mut effects);
+                    }
                 }
                 if self.state == SessionState::Tracking && self.tracker.synced {
                     match frame_vis {
@@ -729,6 +732,8 @@ impl Session {
                 self.session_autoplay_confirmed = false;
                 self.pending_act_retry = None;
                 self.verify_catchup = None;
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.book_query_deadline_ms = None;
                 self.search_hard_deadline_ms = None;
                 self.pending_book_fallback = false;
@@ -938,6 +943,8 @@ impl Session {
                                 self.epoch = self.epoch.wrapping_add(1);
                                 self.pending_act_retry = None;
                                 self.verify_catchup = None;
+                                self.autoplay_self_heal = None;
+                                self.autoplay_self_heal_used_this_turn = false;
                                 self.deferred_act = None;
                                 self.book_query_deadline_ms = None;
                                 self.search_hard_deadline_ms = None;
@@ -1333,6 +1340,8 @@ impl Session {
                 is_new_game,
             } => {
                 self.epoch = self.epoch.wrapping_add(1);
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
                 self.reacquiring_synced = false;
                 self.clear_occlusion_state();
                 self.state = SessionState::Tracking;
@@ -2215,6 +2224,7 @@ impl Session {
         self.autoplay_self_heal = Some(AutoplaySelfHeal {
             started_at_ms: now_ms,
             deadline_ms: now_ms.saturating_add(AUTOPLAY_SELF_HEAL_TIMEOUT_MS),
+            pre_heal_pos: self.tracker.confirmed.clone(),
             pre_heal_placement: fen_placement(&self.tracker.confirmed),
             fallback_pause_reason,
             fallback_warning,
@@ -2279,7 +2289,7 @@ impl Session {
                 self.autoplay_self_heal = None;
                 self.autoplay_self_heal_used_this_turn = false;
                 let prev_game = self.tracker.draft_record("*");
-                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8);
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
                 self.tracker
                     .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
                 self.on_board_jump(
@@ -2294,10 +2304,29 @@ impl Session {
                     effects,
                 );
             }
+            SelfHealEvaluation::BoardSwitched { pos } => {
+                self.autoplay_self_heal = None;
+                self.autoplay_self_heal_used_this_turn = false;
+                let prev_game = self.tracker.draft_record("*");
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
+                self.tracker
+                    .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
+                self.on_board_jump(
+                    pos,
+                    prev_game,
+                    obs,
+                    conf_pct,
+                    now_ms,
+                    "检测到外部切换到其它局面，已自动同步",
+                    false,
+                    Some(PauseReason::BoardSwitched),
+                    effects,
+                );
+            }
             SelfHealEvaluation::Recovered { pos } => {
                 self.autoplay_self_heal = None;
                 let prev_game = self.tracker.draft_record("*");
-                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8);
+                let conf_pct = Some((obs.mean_confidence * 100.0).round().clamp(1.0, 100.0) as u8);
                 self.tracker
                     .force_resync(pos.clone(), self.tracker.our_side, obs.orientation);
                 if pos.legal_moves().is_empty() {
