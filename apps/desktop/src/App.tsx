@@ -26,7 +26,7 @@ import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
-import { cloudMessagesUnreadCount } from './cloudBridge';
+import { canUseAiCoach, canUseLiveBroadcast, cloudMessagesUnreadCount } from './cloudBridge';
 import { useAppVersionAndUpdate } from './hooks/useAppVersionAndUpdate';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
@@ -621,6 +621,8 @@ export default function App() {
   const cloudCanLinkAutoPlay = Boolean(
     cloud.status?.signedIn && cloud.status?.entitlements?.features?.linkAutoPlay === true,
   );
+  const cloudCanUseAiCoach = canUseAiCoach(cloud.status);
+  const cloudCanUseLiveBroadcast = canUseLiveBroadcast(cloud.status);
 
   // 5. 组合动作与衍生视图值
   const handleOpenModal = useCallback(
@@ -934,6 +936,9 @@ export default function App() {
     fontScheme,
     useTraditionalChar,
     showBoardCoordinates,
+    cloudSignedIn,
+    canUseAiCoach: cloudCanUseAiCoach,
+    canUseLiveBroadcast: cloudCanUseLiveBroadcast,
     cloudBookEnabled,
     playUseOpeningBook,
     onChangePlayUseOpeningBook: setPlayUseOpeningBook,
