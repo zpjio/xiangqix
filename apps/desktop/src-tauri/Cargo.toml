@@ -1,6 +1,6 @@
 [package]
 name = "xiangqix-desktop"
-version = "1.5.3"
+version = "1.6.0"
 description = "XiangqiX / 象棋X desktop (Tauri)"
 authors = ["XiangqiX"]
 edition = "2021"
