@@ -26,6 +26,7 @@ import type {
 } from '../../types/xiangqi';
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
 import { downloadTextFile, formatGameToPgn } from '../../utils/xiangqiRules';
+import { canUseAiCoach, canUseLiveBroadcast } from '../../cloudBridge';
 import type { ModalHostProps } from './ModalHost';
 
 export interface BuildModalHostArgs {
@@ -256,6 +257,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     canLinkAutoPlay: Boolean(
       a.cloud.status?.signedIn && a.cloud.status?.entitlements?.features?.linkAutoPlay === true,
     ),
+    canUseAiCoach: canUseAiCoach(a.cloud.status),
+    canUseLiveBroadcast: canUseLiveBroadcast(a.cloud.status),
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
     onChangeOrientationPref: a.link.setOrientationPref,

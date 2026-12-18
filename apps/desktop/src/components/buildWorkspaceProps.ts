@@ -44,6 +44,9 @@ export interface BuildWorkspacePropsArgs {
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
+  cloudSignedIn: boolean;
+  canUseAiCoach: boolean;
+  canUseLiveBroadcast: boolean;
   cloudBookEnabled: boolean;
   playUseOpeningBook: boolean;
   selectedPieceId: string | null;
@@ -188,6 +191,9 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
 export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRightSidebarProps {
   return {
     workspace: a.workspace,
+    cloudSignedIn: a.cloudSignedIn,
+    canUseAiCoach: a.canUseAiCoach,
+    canUseLiveBroadcast: a.canUseLiveBroadcast,
     sidebarCollapsed: a.sidebarCollapsed,
     fontScale: a.fontScale,
     rightTab: a.rightTab,
