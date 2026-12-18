@@ -634,10 +634,13 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={!configured}
                   onClick={() => void liveBroadcast.narrateNow()}
-                  title="立即向数字人播报当前局面"
-                  className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer disabled:opacity-50"
+                  title={
+                    configured
+                      ? '立即向数字人播报当前局面'
+                      : '立即使用本地规则模板向数字人播报当前局面（免模型）'
+                  }
+                  className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer"
                 >
                   播当前
                 </button>
@@ -654,7 +657,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           {!liveBroadcast.lastError && liveBroadcast.recentLogs[0] && (
             <div className="text-[11px] xq-text-secondary line-clamp-2 leading-snug">
               <span className="text-[10px] xq-text-muted mr-1">
-                [第{liveBroadcast.recentLogs[0].ply}手]
+                [第{liveBroadcast.recentLogs[0].ply}手
+                {liveBroadcast.recentLogs[0].usedTemplateFallback ? '·模板' : ''}]
               </span>
               {liveBroadcast.recentLogs[0].text}
             </div>

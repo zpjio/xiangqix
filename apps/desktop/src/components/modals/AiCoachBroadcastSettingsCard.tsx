@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,9 +13,11 @@ import {
 } from 'lucide-react';
 import {
   BROADCAST_TARGET_PRESETS,
+  classifyCoachModel,
   coachBroadcastSetConfig,
   coachBroadcastTest,
   DEFAULT_BROADCAST_WEBHOOK_TEMPLATE,
+  isCoachConfigured,
   type BroadcastSafetyMode,
   type BroadcastTargetKind,
   type BroadcastTriggerMode,
@@ -203,6 +206,19 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
       <p className="text-[11px] xq-text-muted leading-relaxed">
         盘面落子稳定后自动生成短句口播，按句流式推送至外部数字人（LiveTalking / Webhook）与本机 OBS 透明字幕源；支持切换右侧栏其他页签时后台持续解说。
       </p>
+
+      {!isCoachConfigured(config) ? (
+        <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 text-[11px] xq-text-secondary leading-relaxed">
+          当前未配置大模型，将自动启用<strong className="xq-text-primary mx-0.5">本地规则模板播报</strong>（0 延迟免 Key，严格遵守合规模式）；在上方配置快模型后即可升级为 AI 拟人解说。
+        </div>
+      ) : classifyCoachModel(config.model)?.kind === 'reasoning' ? (
+        <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] text-[var(--xq-accent-amber)] leading-relaxed flex items-start gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>
+            当前模型（{config.model}）为深度思考模型，首字较慢且直播易滞后；建议在上方改用 deepseek-chat / qwen-turbo / gpt-4o-mini 等快模型。
+          </span>
+        </div>
+      ) : null}
 
       {/* 对接目标预设 */}
       <div className="space-y-1.5">

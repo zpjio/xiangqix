@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   buildMcpClientSnippet,
+  classifyCoachModel,
   COACH_PROVIDER_PRESETS,
   coachClearApiKey,
   coachGetConfig,
@@ -54,7 +56,7 @@ export const AiCoachSettingsSection: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; slow?: boolean; text: string } | null>(null);
   const [mcpBusy, setMcpBusy] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -84,6 +86,7 @@ export const AiCoachSettingsSection: React.FC = () => {
 
   const currentPreset = getCoachProviderPreset(provider);
   const configured = isCoachConfigured(config);
+  const modelAdvisory = classifyCoachModel(model);
 
   const hasUnsavedChanges =
     config != null &&
@@ -148,6 +151,7 @@ export const AiCoachSettingsSection: React.FC = () => {
       });
       setTestResult({
         ok: true,
+        slow: resp.speedTier === 'slow',
         text: `${resp.message} · ${resp.model}`,
       });
     } catch (e) {
@@ -287,14 +291,15 @@ export const AiCoachSettingsSection: React.FC = () => {
                     >
                       {p.label}
                     </span>
-                    {p.id === 'deepseek' && (
-                      <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
-                        推荐
-                      </span>
-                    )}
-                    {!p.requiresKey && (
-                      <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
-                        免 Key
+                    {p.badge && (
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] font-medium shrink-0 ${
+                          !p.requiresKey
+                            ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                            : 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
+                        }`}
+                      >
+                        {p.badge}
                       </span>
                     )}
                   </div>
@@ -339,6 +344,16 @@ export const AiCoachSettingsSection: React.FC = () => {
             />
           </div>
         </div>
+
+        {modelAdvisory && (
+          <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[11px] leading-relaxed flex items-start gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-amber)] shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-[var(--xq-accent-amber)]">{modelAdvisory.title}</div>
+              <div className="xq-text-secondary">{modelAdvisory.detail}</div>
+            </div>
+          </div>
+        )}
 
         {/* API Key */}
         <div className="space-y-1">
@@ -463,12 +478,14 @@ export const AiCoachSettingsSection: React.FC = () => {
         {testResult && (
           <div
             className={`px-2.5 py-2 rounded-md border text-xs leading-relaxed ${
-              testResult.ok
-                ? 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-[var(--xq-accent-jade)]'
-                : 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
+              !testResult.ok
+                ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
+                : testResult.slow
+                  ? 'border-[var(--xq-accent-amber)]/45 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)]'
+                  : 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-[var(--xq-accent-jade)]'
             }`}
           >
-            {testResult.ok ? '✓ ' : '✗ '}
+            {!testResult.ok ? '✗ ' : testResult.slow ? '⚠ ' : '✓ '}
             {testResult.text}
           </div>
         )}
