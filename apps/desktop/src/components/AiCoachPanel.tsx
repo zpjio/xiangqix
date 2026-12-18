@@ -508,7 +508,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             </span>
             {openingNameZh && (
               <span
-                className="text-[11px] xq-text-muted truncate"
+                className="text-xs xq-text-muted truncate"
                 title={openingNameZh}
               >
                 · {openingNameZh}
@@ -522,7 +522,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               type="button"
               onClick={onOpenSettings}
               title="配置 AI 模型与直播讲棋"
-              className={`px-2 py-0.5 rounded-full border text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
+              className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
                 configured
                   ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
                   : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
@@ -543,7 +543,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               type="button"
               onClick={() => onOpenMembership?.()}
               title="升级 Pro 会员解锁 AI 教练讲棋"
-              className="px-2 py-0.5 rounded-full border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] hover:bg-[var(--xq-accent-gold)]/18 text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              className="px-2 py-0.5 rounded-full border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] hover:bg-[var(--xq-accent-gold)]/18 text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
             >
               <Crown className="w-3 h-3 shrink-0" />
               <span>Pro 会员</span>
@@ -559,7 +559,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setStyle(opt.id)}
-                className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-xs transition-colors cursor-pointer ${
                   style === opt.id
                     ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] font-semibold shadow-xs'
                     : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
@@ -576,7 +576,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 type="button"
                 disabled={loadingMode !== null}
                 onClick={() => handleExplainPosition()}
-                className="px-2 py-0.5 rounded text-[11px] xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
                 <span>讲当前</span>
@@ -585,7 +585,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 type="button"
                 disabled={loadingMode !== null || movesUci.length === 0}
                 onClick={() => handleExplainReview()}
-                className="px-2 py-0.5 rounded text-[11px] xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <BookOpenCheck className="w-3 h-3 text-[var(--xq-accent-jade)]" />
                 <span>总结整盘</span>
@@ -598,7 +598,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       {/* 1.5 直播数字人实时状态控制条（仅在开启直播推送时展开） */}
       {liveBroadcast?.enabled && (
         <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-accent-crimson)]/6 space-y-1.5 shrink-0">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5 min-w-0">
               <Radio
                 className={`w-3.5 h-3.5 shrink-0 ${
@@ -625,7 +625,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 type="button"
                 onClick={() => void liveBroadcast.toggleSafetyMode()}
                 title="切换观战/自弈防作弊模式"
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
+                className={`px-1.5 py-0.5 rounded text-xs font-medium border cursor-pointer ${
                   liveBroadcast.config?.broadcast.safetyMode === 'self-play-safe'
                     ? 'border-[var(--xq-accent-jade)]/50 bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)]'
                     : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
@@ -652,7 +652,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   type="button"
                   onClick={() => void liveBroadcast.stopNarration()}
                   title="立即停止当前播报并清空待播队列"
-                  className="px-2 py-0.5 rounded bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/25 text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/25 text-xs inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
                   <span>停止</span>
@@ -666,7 +666,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                       ? '立即向数字人播报当前局面'
                       : '立即使用本地规则模板向数字人播报当前局面（免模型）'
                   }
-                  className="px-2 py-0.5 rounded xq-btn-primary text-[10.5px] cursor-pointer"
+                  className="px-2 py-0.5 rounded xq-btn-primary text-xs cursor-pointer"
                 >
                   播当前
                 </button>
@@ -675,14 +675,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
 
           {liveBroadcast.lastError && (
-            <div className="text-[10.5px] text-[var(--xq-accent-crimson)] truncate" title={liveBroadcast.lastError}>
+            <div className="text-xs text-[var(--xq-accent-crimson)] truncate" title={liveBroadcast.lastError}>
               推送异常：{liveBroadcast.lastError}
             </div>
           )}
 
           {!liveBroadcast.lastError && liveBroadcast.recentLogs[0] && (
-            <div className="text-[11px] xq-text-secondary line-clamp-2 leading-snug">
-              <span className="text-[10px] xq-text-muted mr-1">
+            <div className="text-xs xq-text-secondary line-clamp-2 leading-snug">
+              <span className="text-xs xq-text-muted mr-1">
                 [第{liveBroadcast.recentLogs[0].ply}手
                 {liveBroadcast.recentLogs[0].usedTemplateFallback ? '·模板' : ''}]
               </span>
@@ -696,7 +696,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar px-3.5 py-3 space-y-2.5">
         {/* 盘面步数变化提示条（无干扰 1 键刷新） */}
         {canUseAiCoach && isStalePly && (
-          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-[11px]">
+          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-xs">
             <span className="xq-text-secondary truncate">
               盘面已切至第 <strong className="xq-text-primary">{currentPly}</strong> 手（下方为第{' '}
               {commentaryPly} 手）
@@ -704,7 +704,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             <button
               type="button"
               onClick={() => handleExplainPosition()}
-              className="px-2 py-0.5 rounded xq-btn-primary text-[11px] shrink-0 cursor-pointer"
+              className="px-2 py-0.5 rounded xq-btn-primary text-xs shrink-0 cursor-pointer"
             >
               讲第 {currentPly} 手
             </button>
@@ -721,7 +721,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer"
               >
                 <KeyRound className="w-3 h-3" />
                 <span>前往设置中心配置 API Key</span>
@@ -741,7 +741,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 <div className="text-[13px] font-semibold xq-text-primary">
                   AI 教练讲棋 · 会员专享
                 </div>
-                <p className="text-[11.5px] xq-text-secondary leading-relaxed">
+                <p className="text-xs xq-text-secondary leading-relaxed">
                   结合引擎主变与中文棋理校验，提供单步攻防讲解、自由追问与整盘复盘总结。
                 </p>
               </div>
@@ -756,7 +756,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 
-            <div className="text-[10.5px] xq-text-muted text-center">
+            <div className="text-xs xq-text-muted text-center">
               支持 DeepSeek · 通义千问 · OpenAI · 本地 Ollama
             </div>
           </div>
@@ -770,7 +770,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 <div className="text-[13px] font-semibold xq-text-primary">
                   象棋 AI 教练
                 </div>
-                <p className="text-[11.5px] xq-text-secondary leading-relaxed">
+                <p className="text-xs xq-text-secondary leading-relaxed">
                   结合引擎主变讲解每步攻防棋理与整盘复盘。
                 </p>
               </div>
@@ -785,7 +785,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 
-            <div className="text-[10.5px] xq-text-muted text-center">
+            <div className="text-xs xq-text-muted text-center">
               支持 DeepSeek · 通义千问 · OpenAI · 本地 Ollama
             </div>
           </div>
@@ -806,7 +806,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     <div className="text-xs font-semibold xq-text-primary group-hover:text-[var(--xq-accent-gold)] transition-colors">
                       讲解当前局面{currentPly > 0 ? `（第 ${currentPly} 手）` : ''}
                     </div>
-                    <div className="text-[11px] xq-text-muted mt-0.5">
+                    <div className="text-xs xq-text-muted mt-0.5">
                       {candidates.length > 0
                         ? `${candidates.length} 条引擎主变就绪${moveComparison?.quality ? ` · ${moveComparison.quality}` : ''}`
                         : '基于当前盘面讲解（开启引擎更精准）'}
@@ -832,7 +832,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     <div className="text-xs font-semibold xq-text-primary group-hover:text-[var(--xq-accent-jade)] transition-colors">
                       总结整盘复盘
                     </div>
-                    <div className="text-[11px] xq-text-muted mt-0.5">
+                    <div className="text-xs xq-text-muted mt-0.5">
                       {movesUci.length === 0
                         ? '走子或导入棋谱后可用'
                         : hasCompletedReview
@@ -849,7 +849,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           /* 状态 C：流式/已完成讲解内容卡片 */
           <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] overflow-hidden">
             <div className="px-3 py-2 border-b xq-border flex items-center justify-between gap-2 bg-[var(--xq-bg-subtle)]/50">
-              <div className="flex items-center gap-1.5 min-w-0 text-[11px] xq-text-muted">
+              <div className="flex items-center gap-1.5 min-w-0 text-xs xq-text-muted">
                 {loadingMode !== null ? (
                   <Loader2 className="w-3 h-3 animate-spin text-[var(--xq-accent-gold)] shrink-0" />
                 ) : (
@@ -857,7 +857,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 )}
                 <span className="truncate">{commentaryMeta || 'AI 教练讲解'}</span>
                 {commentaryFromCache && (
-                  <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
+                  <span className="px-1.5 py-0.2 rounded text-xs font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
                     秒开
                   </span>
                 )}
@@ -919,7 +919,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   setQuestion(chip.prompt);
                   void handleExplainPosition({ overrideQuestion: chip.prompt });
                 }}
-                className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-[11px] xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer disabled:opacity-45"
+                className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer disabled:opacity-45"
               >
                 {chip.label}
               </button>
