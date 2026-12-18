@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   BookOpen,
   Check,
   CircleHelp,
   Columns3,
   Eye,
-  FileCode2,
   Moon,
   Settings,
   Sun,
@@ -112,7 +112,7 @@ export const ActivityRail: React.FC<ActivityRailProps> = React.memo(({
           {activeModal === 'fen-pgn' && (
             <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--xq-accent-gold)]" aria-hidden="true" />
           )}
-          <FileCode2 className="w-[18px] h-[18px]" />
+          <ArrowLeftRight className="w-[18px] h-[18px]" />
         </button>
 
         {workspace === 'study' && onToggleWideThreeCol && (
