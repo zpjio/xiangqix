@@ -215,6 +215,10 @@ export type HelpManualTab =
   | 'shortcuts'
   | 'about';
 
+export type SettingsTabId = 'engine' | 'ai-coach' | 'appearance';
+
+export type StudyRightTab = 'moves' | 'review' | 'opening' | 'coach';
+
 export interface GameMetadata {
   redPlayer: string;
   blackPlayer: string;

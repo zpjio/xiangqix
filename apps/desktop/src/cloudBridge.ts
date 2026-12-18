@@ -22,6 +22,8 @@ export interface CloudPlanFeatures {
   visionDaily: number;
   snapshotDays: number;
   linkAutoPlay?: boolean;
+  aiCoach?: boolean;
+  liveBroadcast?: boolean;
 }
 
 export interface CloudUsage {
@@ -83,6 +85,28 @@ export interface CloudAccountStatus {
   localLibraryCount: number;
   syncing: boolean;
   lastError: string | null;
+}
+
+/** Whether the signed-in account has Pro membership entitlement for AI Coach commentary. */
+export function canUseAiCoach(status: CloudAccountStatus | null | undefined): boolean {
+  if (!status?.signedIn) return false;
+  const ent = status.entitlements;
+  if (!ent) return false;
+  if (typeof ent.features?.aiCoach === 'boolean') {
+    return ent.features.aiCoach;
+  }
+  return Boolean(ent.planCode && ent.planCode !== 'free');
+}
+
+/** Whether the signed-in account has Annual / Lifetime entitlement for live digital-human broadcast. */
+export function canUseLiveBroadcast(status: CloudAccountStatus | null | undefined): boolean {
+  if (!status?.signedIn) return false;
+  const ent = status.entitlements;
+  if (!ent) return false;
+  if (typeof ent.features?.liveBroadcast === 'boolean') {
+    return ent.features.liveBroadcast;
+  }
+  return ent.features?.linkAutoPlay === true;
 }
 
 export interface CloudSyncRunReport {

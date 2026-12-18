@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { ActiveModalId, AppTheme, HelpManualTab, WorkspaceMode } from '../../types/xiangqi';
+import type { ActiveModalId, AppTheme, HelpManualTab, SettingsTabId, WorkspaceMode } from '../../types/xiangqi';
 
 export interface CommandPaletteModalProps {
   appTheme: AppTheme;
@@ -17,11 +17,13 @@ export interface CommandPaletteModalProps {
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
       helpTab?: HelpManualTab;
+      settingsTab?: SettingsTabId;
     },
   ) => void;
   onToggleLectureSpoilerMask?: () => void;
   onToggleLiveAnalysis?: () => void;
   onStartGameReview?: () => void;
+  onOpenAiCoach?: () => void;
   onAnalyzeThisGame?: () => void;
   onToggleCompareMode?: () => void;
   onTriggerHint: () => void;
@@ -44,6 +46,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleLectureSpoilerMask,
   onToggleLiveAnalysis,
   onStartGameReview,
+  onOpenAiCoach,
   onAnalyzeThisGame,
   onToggleCompareMode,
   onTriggerHint,
@@ -115,6 +118,21 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         action: () => {
           onToggleLiveAnalysis?.();
           onClose();
+        },
+      },
+      {
+        id: 'cmd-ai-coach',
+        label: '打开「AI 教练」面板（结合引擎主变流式讲棋）',
+        action: () => {
+          onOpenAiCoach?.();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-ai-coach-settings',
+        label: '配置 AI 教练模型与本地只读 MCP（设置中心）',
+        action: () => {
+          onOpenModal('settings', { settingsTab: 'ai-coach' });
         },
       },
       {

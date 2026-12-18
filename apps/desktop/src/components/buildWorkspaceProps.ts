@@ -21,6 +21,8 @@ import type {
   MoveRecord,
   MultiPVArrow,
   Position,
+  SettingsTabId,
+  StudyRightTab,
   WorkspaceMode,
 } from '../types/xiangqi';
 import {
@@ -33,7 +35,7 @@ import type { MaterialStats } from '../utils/xiangqiRules';
 
 export interface BuildWorkspacePropsArgs {
   workspace: WorkspaceMode;
-  rightTab: 'moves' | 'review' | 'opening';
+  rightTab: StudyRightTab;
   sidebarCollapsed: boolean;
   appTheme: AppTheme;
   fontScale: FontScale;
@@ -42,6 +44,9 @@ export interface BuildWorkspacePropsArgs {
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
+  cloudSignedIn: boolean;
+  canUseAiCoach: boolean;
+  canUseLiveBroadcast: boolean;
   cloudBookEnabled: boolean;
   playUseOpeningBook: boolean;
   selectedPieceId: string | null;
@@ -70,7 +75,7 @@ export interface BuildWorkspacePropsArgs {
   gameplay: ReturnType<typeof useBoardGameplayController>;
   link: ReturnType<typeof useLinkController>;
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
-  setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
+  setRightTab: React.Dispatch<React.SetStateAction<StudyRightTab>>;
   setActiveModal: React.Dispatch<React.SetStateAction<ActiveModalId>>;
   setTerminalDismissed: React.Dispatch<React.SetStateAction<boolean>>;
   setHasBoardAnnotations: React.Dispatch<React.SetStateAction<boolean>>;
@@ -89,6 +94,8 @@ export interface BuildWorkspacePropsArgs {
       ioTab?: 'import' | 'export';
       libraryCategory?: string;
       helpTab?: HelpManualTab;
+      linkTab?: 'setup' | 'calibrate';
+      settingsTab?: SettingsTabId;
     },
   ) => void;
   handleToggleLiveAnalysis: () => void;
@@ -184,6 +191,9 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
 export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRightSidebarProps {
   return {
     workspace: a.workspace,
+    cloudSignedIn: a.cloudSignedIn,
+    canUseAiCoach: a.canUseAiCoach,
+    canUseLiveBroadcast: a.canUseLiveBroadcast,
     sidebarCollapsed: a.sidebarCollapsed,
     fontScale: a.fontScale,
     rightTab: a.rightTab,

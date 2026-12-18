@@ -381,9 +381,9 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
             <div>
               • <strong>5,000 局</strong>云同步棋谱 + <strong>5 台设备</strong>同时登录 + 30 天云端快照
             </div>
-            <div>• 桌面端整局引擎复盘报告同步至手机端 + Pro 精选谱库频道 + 每日 100 次 AI 识谱</div>
+            <div>• 桌面端 AI 教练讲棋与整盘复盘总结 + 复盘报告双端同步 + Pro 谱库 + 每日 100 次 AI 识谱</div>
             <div className="text-[var(--xq-accent-gold)]">
-              • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」模式
+              • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」与「数字人直播讲棋」
             </div>
           </div>
 
