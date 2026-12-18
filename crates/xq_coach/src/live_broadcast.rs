@@ -288,10 +288,130 @@ pub fn build_live_broadcast_messages(
     ]
 }
 
-/// Sanitize Markdown tokens so external TTS / digital humans never read out formatting syntax.
-pub fn sanitize_for_speech(raw: &str) -> String {
+/// Strip `<think>...</think>` / `<thinking>...</thinking>` reasoning blocks (including unclosed trailing tags)
+/// so internal chain-of-thought from reasoning models is never spoken aloud or shown as subtitles.
+pub fn strip_think_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let open_pos = lower
+            .find("<think>")
+            .map(|p| (p, "<think>".len(), "</think>"))
+            .into_iter()
+            .chain(
+                lower
+                    .find("<thinking>")
+                    .map(|p| (p, "<thinking>".len(), "</thinking>")),
+            )
+            .min_by_key(|(p, _, _)| *p);
+
+        match open_pos {
+            Some((start, open_len, close_tag)) => {
+                out.push_str(&rest[..start]);
+                let after_open = &rest[start + open_len..];
+                let after_open_lower = after_open.to_ascii_lowercase();
+                if let Some(close_pos) = after_open_lower.find(close_tag) {
+                    rest = &after_open[close_pos + close_tag.len()..];
+                } else {
+                    // Unclosed <think> block: drop trailing thought monologue completely.
+                    break;
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Deterministic zero-LLM oral commentary renderer for live digital-human broadcast.
+///
+/// Used both as a zero-config out-of-the-box narrator (no API key required) and as an
+/// automatic fallback whenever the configured LLM times out or fails during a live stream.
+/// Strictly honors `BroadcastSafetyMode::SelfPlaySafe` by never leaking engine scores or best moves.
+pub fn render_template_broadcast_narration(
+    evidence: &PositionEvidence,
+    safety_mode: BroadcastSafetyMode,
+    eval_delta_cp: Option<i32>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let moved_side_zh = if evidence.side_to_move == "black" {
+        "红方"
+    } else {
+        "黑方"
+    };
+
+    if let Some(last_move) = evidence.recent_moves_wxf.last() {
+        if let Some(ref opening) = evidence.opening_name_zh {
+            if evidence.phase_zh == "开局" && evidence.recent_moves_wxf.len() <= 10 {
+                parts.push(format!("{moved_side_zh}走出{last_move}，进入{opening}。"));
+            } else {
+                parts.push(format!("{moved_side_zh}走出{last_move}。"));
+            }
+        } else {
+            parts.push(format!("{moved_side_zh}走出{last_move}。"));
+        }
+    } else if let Some(ref opening) = evidence.opening_name_zh {
+        parts.push(format!("当前进入{opening}，轮到{}行棋。", evidence.side_to_move_zh));
+    } else {
+        parts.push(format!("当前处于{}阶段，轮到{}行棋。", evidence.phase_zh, evidence.side_to_move_zh));
+    }
+
+    if evidence.is_checkmate_or_stalemate {
+        parts.push("绝杀已成，本局胜负已分！".to_string());
+        return sanitize_for_speech(&parts.join(""));
+    }
+
+    if evidence.in_check {
+        parts.push("这一步直接将军，盘面顿时紧张起来！".to_string());
+    }
+
+    match safety_mode {
+        BroadcastSafetyMode::SelfPlaySafe => {
+            if !evidence.in_check && !evidence.material.summary_zh.trim().is_empty() {
+                parts.push(format!("目前{}，轮到{}应对。", evidence.material.summary_zh, evidence.side_to_move_zh));
+            }
+        }
+        BroadcastSafetyMode::Spectator => {
+            if let Some(ref cmp) = evidence.move_comparison {
+                match cmp.quality.as_deref() {
+                    Some("妙") => parts.push("这步棋堪称妙着！".to_string()),
+                    Some("败") => parts.push("可惜这步出现明显漏着，局势波动很大！".to_string()),
+                    Some("缓") => parts.push("这手略显偏缓。".to_string()),
+                    Some("疑") => parts.push("这步选择值得商榷。".to_string()),
+                    _ => {}
+                }
+            } else if let Some(delta) = eval_delta_cp {
+                if delta >= 120 {
+                    parts.push("红方形势明显走高！".to_string());
+                } else if delta <= -120 {
+                    parts.push("黑方抓住机会反先！".to_string());
+                }
+            }
+
+            if let Some(top) = evidence.candidates.first() {
+                if let Some(first_pv) = top.pv_wxf.first() {
+                    parts.push(format!("目前{}，接下来可关注{}。", top.score_text_zh, first_pv));
+                } else {
+                    parts.push(format!("目前{}。", top.score_text_zh));
+                }
+            } else if !evidence.in_check && !evidence.material.summary_zh.trim().is_empty() {
+                parts.push(format!("当前{}。", evidence.material.summary_zh));
+            }
+        }
+    }
+
+    sanitize_for_speech(&parts.join(""))
+}
+
+/// Sanitize Markdown tokens and `<think>` blocks so external TTS / digital humans never read out syntax.
+pub fn sanitize_for_speech(raw: &str) -> String {
+    let stripped = strip_think_tags(raw);
+    let mut out = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
             '*' | '#' | '`' | '~' | '_' => {
@@ -383,6 +503,8 @@ pub struct SentenceChunker {
     buf: String,
     soft_min_chars: usize,
     max_chars: usize,
+    in_think: bool,
+    tag_buf: String,
 }
 
 impl Default for SentenceChunker {
@@ -397,39 +519,92 @@ impl SentenceChunker {
             buf: String::new(),
             soft_min_chars: soft_min_chars.max(4),
             max_chars: max_chars.max(16),
+            in_think: false,
+            tag_buf: String::new(),
+        }
+    }
+
+    fn push_normal_char(&mut self, ch: char, emitted: &mut Vec<String>) {
+        if matches!(ch, '*' | '#' | '`' | '~' | '\r') {
+            return;
+        }
+        self.buf.push(ch);
+        let char_count = self.buf.chars().count();
+        let should_emit = if is_strong_boundary(ch) {
+            char_count >= 2
+        } else if is_soft_boundary(ch) {
+            char_count >= self.soft_min_chars
+        } else {
+            char_count >= self.max_chars
+        };
+
+        if should_emit {
+            let cleaned = sanitize_for_speech(&self.buf);
+            self.buf.clear();
+            if has_speakable_chars(&cleaned) {
+                emitted.push(cleaned);
+            }
         }
     }
 
     /// Push a streaming LLM delta and return zero or more speakable segments ready for immediate dispatch.
+    /// Automatically suppresses `<think>...</think>` / `<thinking>...</thinking>` reasoning blocks across chunks.
     pub fn push(&mut self, delta: &str) -> Vec<String> {
         let mut emitted = Vec::new();
         for ch in delta.chars() {
-            if matches!(ch, '*' | '#' | '`' | '~' | '\r') {
+            if self.in_think {
+                if !self.tag_buf.is_empty() {
+                    self.tag_buf.push(ch);
+                    let lower = self.tag_buf.to_ascii_lowercase();
+                    if lower == "</think>" || lower == "</thinking>" {
+                        self.in_think = false;
+                        self.tag_buf.clear();
+                    } else if !"</think>".starts_with(&lower) && !"</thinking>".starts_with(&lower) {
+                        self.tag_buf.clear();
+                        if ch == '<' {
+                            self.tag_buf.push('<');
+                        }
+                    }
+                } else if ch == '<' {
+                    self.tag_buf.push('<');
+                }
                 continue;
             }
-            self.buf.push(ch);
-            let char_count = self.buf.chars().count();
-            let should_emit = if is_strong_boundary(ch) {
-                char_count >= 2
-            } else if is_soft_boundary(ch) {
-                char_count >= self.soft_min_chars
-            } else {
-                char_count >= self.max_chars
-            };
 
-            if should_emit {
-                let cleaned = sanitize_for_speech(&self.buf);
-                self.buf.clear();
-                if has_speakable_chars(&cleaned) {
-                    emitted.push(cleaned);
+            if !self.tag_buf.is_empty() {
+                self.tag_buf.push(ch);
+                let lower = self.tag_buf.to_ascii_lowercase();
+                if lower == "<think>" || lower == "<thinking>" {
+                    self.in_think = true;
+                    self.tag_buf.clear();
+                } else if !"<think>".starts_with(&lower) && !"<thinking>".starts_with(&lower) {
+                    let pending = std::mem::take(&mut self.tag_buf);
+                    for p in pending.chars() {
+                        self.push_normal_char(p, &mut emitted);
+                    }
                 }
+                continue;
             }
+
+            if ch == '<' {
+                self.tag_buf.push('<');
+                continue;
+            }
+
+            self.push_normal_char(ch, &mut emitted);
         }
         emitted
     }
 
     /// Flush any remaining buffered text when the LLM stream finishes.
     pub fn flush(&mut self) -> Option<String> {
+        if !self.in_think && !self.tag_buf.is_empty() {
+            let lower = self.tag_buf.to_ascii_lowercase();
+            if !"<think>".starts_with(&lower) && !"<thinking>".starts_with(&lower) {
+                self.buf.push_str(&self.tag_buf);
+            }
+        }
+        self.tag_buf.clear();
         if self.buf.trim().is_empty() {
             self.buf.clear();
             return None;
@@ -590,6 +765,70 @@ mod tests {
             infer_broadcast_emotion(&ev, BroadcastSafetyMode::SelfPlaySafe, Some(-350)),
             BroadcastEmotion::Calm
         );
+    }
+
+    #[test]
+    fn sentence_chunker_and_sanitizer_strip_think_tags_across_chunks() {
+        let mut chunker = SentenceChunker::new(12, 48);
+        let mut out = Vec::new();
+        out.extend(chunker.push("<thi"));
+        out.extend(chunker.push("nk>内部思考：先算一下炮二平五..."));
+        out.extend(chunker.push("不应该被念出来。</thi"));
+        out.extend(chunker.push("nk>红方炮二平五，直接架起中炮！"));
+        if let Some(tail) = chunker.flush() {
+            out.push(tail);
+        }
+        let joined = out.join("");
+        assert!(!joined.contains("内部思考"), "think content leaked: {joined}");
+        assert!(!joined.contains("think"), "think tag leaked: {joined}");
+        assert_eq!(joined, "红方炮二平五，直接架起中炮！");
+
+        assert_eq!(
+            sanitize_for_speech("<THINK>草稿</THINK>黑方跳马稳守。"),
+            "黑方跳马稳守。"
+        );
+        assert_eq!(
+            sanitize_for_speech("红方出车。<think>未闭合的思考"),
+            "红方出车。"
+        );
+    }
+
+    #[test]
+    fn template_broadcast_fallback_respects_self_play_safe() {
+        let cmp = MoveComparisonInput {
+            ply: 1,
+            played_uci: "h2e2".to_string(),
+            best_uci: Some("b2e2".to_string()),
+            quality: Some("败".to_string()),
+            loss_cp: Some(260),
+            pre_red_cp: Some(30),
+            post_red_cp: Some(-230),
+        };
+        let ev = build_position_evidence(
+            START_FEN,
+            Some(START_FEN),
+            &["h2e2".to_string()],
+            Some("中炮局"),
+            &[EngineCandidateInput {
+                multipv: 1,
+                depth: 18,
+                red_cp: Some(-230),
+                mate: None,
+                pv_uci: vec!["h9g7".to_string()],
+            }],
+            Some(&cmp),
+        )
+        .unwrap();
+
+        let safe_text = render_template_broadcast_narration(&ev, BroadcastSafetyMode::SelfPlaySafe, Some(-260));
+        assert!(safe_text.contains("炮二平五"));
+        assert!(!safe_text.contains("漏着"));
+        assert!(!safe_text.contains("可关注"));
+        assert!(!safe_text.contains("马8进7"));
+
+        let spec_text = render_template_broadcast_narration(&ev, BroadcastSafetyMode::Spectator, Some(-260));
+        assert!(spec_text.contains("炮二平五"));
+        assert!(spec_text.contains("漏着"));
     }
 
     #[test]
