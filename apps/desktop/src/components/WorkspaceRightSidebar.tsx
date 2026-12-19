@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, BookMarked, BookOpen, ChevronRight, ChevronUp, Sparkles } from 'lucide-react';
+import { Award, BookMarked, BookOpen, ChevronRight, Sparkles } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
 import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
@@ -607,22 +607,12 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onOpenEngineSettings={() => props.onOpenModal('settings')}
           onToggleAnalysis={props.onToggleLiveAnalysis}
           onToggleCompare={props.onToggleCompareMode}
+          onCollapseEngine={props.engineStatus === 'ready' ? handleToggleEngineCompact : undefined}
           onSelectMultiPVMove={props.onExecuteMoveOnBoard}
           onPlayMultiPVStep={props.onPlayMultiPVStep}
           onInsertMultiPVLine={props.onInsertMultiPVLine}
           onHoverMultiPVMove={props.onHoverArrow}
         />
-        {props.engineStatus === 'ready' && (
-          <button
-            type="button"
-            onClick={handleToggleEngineCompact}
-            title="收起为 32px 单行估值摘要条（释放下方阅读空间）"
-            aria-label="收起引擎分析舱"
-            className="w-full h-4 border-b xq-border bg-[var(--xq-bg-canvas)]/45 hover:bg-[var(--xq-bg-hover)] flex items-center justify-center xq-text-muted hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer shrink-0"
-          >
-            <ChevronUp className="w-3 h-3" />
-          </button>
-        )}
         </div>
       ) : null}
 
@@ -761,19 +751,6 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
 
               <button
                 type="button"
-                onClick={() => props.onChangeRightTab('review')}
-                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                  rightTab === 'review'
-                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
-                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                }`}
-              >
-                <Award className="w-3.5 h-3.5" />
-                <span>复盘报告</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => props.onChangeRightTab('opening')}
                 className={`${wideThreeCol ? 'flex min-[1440px]:hidden' : 'flex'} pb-2.5 border-b-2 transition-colors items-center gap-1 cursor-pointer whitespace-nowrap ${
                   rightTab === 'opening'
@@ -783,6 +760,19 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               >
                 <BookMarked className="w-3.5 h-3.5" />
                 <span>定式参考</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('review')}
+                className={`pb-2.5 border-b-2 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  rightTab === 'review'
+                    ? 'border-[var(--xq-accent-gold)] text-[var(--xq-accent-gold)] font-semibold'
+                    : 'border-transparent xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>复盘报告</span>
               </button>
 
               <button
@@ -968,10 +958,6 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 }}
                 onStartRetryMistake={props.onStartRetryMistake}
                 onDemoBestAlternative={props.onDemoBestAlternative}
-                isOnVariation={
-                  getActiveBranchTimeline(props.studyMoveTree).isVariationActive
-                }
-                onReturnToMainline={props.onReturnToMainline}
                 isMistakeSaved={props.isMistakeMoveSaved}
                 mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
                 onAddMistakeCard={props.onAddMistakeCard}
@@ -984,41 +970,19 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                   props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
                 }
                 coachSection={
-                  <div className="mt-3 p-3 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold xq-text-primary">
-                        <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                        <span>AI 教练深度解读</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
-                        className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
-                      >
-                        模型设置
-                      </button>
-                    </div>
-                    <p className="text-xs xq-text-muted leading-relaxed">
-                      结合本局复盘与引擎主变，一键讲清关键失误的棋理与后续计划。
-                    </p>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => triggerCoachAction('review')}
-                        className="px-2.5 py-1 rounded-md xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        <span>总结整盘转折点</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerCoachAction('position')}
-                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <span>讲解当前第 {props.currentPly} 手</span>
-                      </button>
-                    </div>
-                  </div>
+                  props.reviewRuntime?.status === 'done' ? (
+                    <button
+                      type="button"
+                      onClick={() => triggerCoachAction('review')}
+                      className="mt-2 w-full px-3 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] hover:border-[var(--xq-accent-gold)]/60 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-medium xq-text-primary">
+                        <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        <span>用 AI 教练总结本局转折点</span>
+                      </span>
+                      <span className="text-[var(--xq-accent-gold)] shrink-0">前往讲解 →</span>
+                    </button>
+                  ) : null
                 }
               />
             </React.Suspense>
