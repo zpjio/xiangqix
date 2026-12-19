@@ -71,6 +71,11 @@ interface CachedCommentary {
   meta: string;
   ply: number;
   fen: string;
+  question: string | null;
+}
+
+function buildProviderSig(cfg: CoachConfigDto): string {
+  return `${cfg.provider}|${cfg.baseUrl}|${cfg.model}|${cfg.hasApiKey ? '1' : '0'}`;
 }
 
 const MAX_SESSION_CACHE = 30;
@@ -184,11 +189,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const [commentary, setCommentary] = useState<string | null>(null);
   const [commentaryMeta, setCommentaryMeta] = useState<string | null>(null);
   const [commentaryPly, setCommentaryPly] = useState<number | null>(null);
+  const [commentaryQuestion, setCommentaryQuestion] = useState<string | null>(null);
   const [commentaryFromCache, setCommentaryFromCache] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const activeRequestIdRef = useRef<string | null>(null);
+  const providerSigRef = useRef<string>('');
+  const lastRecalledCacheKeyRef = useRef<string>('');
   const cacheRef = useRef<Map<string, CachedCommentary>>(new Map());
   const stageEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -198,6 +206,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     coachGetConfig()
       .then((cfg) => {
         if (!active) return;
+        providerSigRef.current = buildProviderSig(cfg);
         setConfig(cfg);
         setStyle(cfg.style);
         onMcpRunningChange?.(cfg.mcpRunning);
@@ -208,7 +217,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       if (!active) return;
       setConfig(nextCfg);
       setStyle(nextCfg.style);
-      setErrorMsg(null);
+      const nextSig = buildProviderSig(nextCfg);
+      if (nextSig !== providerSigRef.current) {
+        providerSigRef.current = nextSig;
+        setErrorMsg(null);
+      }
       onMcpRunningChange?.(nextCfg.mcpRunning);
     });
 
@@ -245,18 +258,21 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const configured = isCoachConfigured(config);
 
   const currentCacheKey = useMemo(
-    () => buildPositionCacheKey(currentFen, style, question, candidates, moveComparison),
-    [currentFen, style, question, candidates, moveComparison],
+    () => buildPositionCacheKey(currentFen, style, '', candidates, moveComparison),
+    [currentFen, style, candidates, moveComparison],
   );
 
   // Instant 0ms recall when revisiting a ply that was already explained in this session.
   useEffect(() => {
     if (loadingMode !== null) return;
+    if (currentCacheKey === lastRecalledCacheKeyRef.current) return;
+    lastRecalledCacheKeyRef.current = currentCacheKey;
     const hit = cacheRef.current.get(currentCacheKey);
     if (hit) {
       setCommentary(hit.commentary);
       setCommentaryMeta(hit.meta);
       setCommentaryPly(hit.ply);
+      setCommentaryQuestion(hit.question);
       setCommentaryFromCache(true);
       setErrorMsg(null);
     }
@@ -295,9 +311,18 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const handleCancel = useCallback(async () => {
     const rid = activeRequestIdRef.current;
     activeRequestIdRef.current = null;
+    const wasMode = loadingMode;
     setLoadingMode(null);
+    setCommentary((prev) => (prev && prev.trim().length > 0 ? prev : null));
+    setCommentaryMeta((prev) =>
+      wasMode === 'review'
+        ? '整盘复盘 · 已停止生成'
+        : prev && prev.includes('正在流式生成')
+          ? `第 ${currentPly} 手 · 已停止生成`
+          : prev,
+    );
     await coachCancelRequest(rid ?? undefined);
-  }, []);
+  }, [loadingMode, currentPly]);
 
   const handleExplainPosition = useCallback(
     async (opts?: { overrideQuestion?: string; bypassCache?: boolean }) => {
@@ -305,7 +330,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         onOpenMembership?.();
         return;
       }
-      const effectiveQuestion = (opts?.overrideQuestion ?? question).trim();
+      const usedInputQuestion = opts?.overrideQuestion === undefined;
+      const effectiveQuestion = (usedInputQuestion ? question : opts.overrideQuestion ?? '').trim();
+      if (usedInputQuestion && question.length > 0) {
+        setQuestion('');
+      }
       const cacheKey = buildPositionCacheKey(
         currentFen,
         style,
@@ -320,6 +349,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           setCommentary(cached.commentary);
           setCommentaryMeta(cached.meta);
           setCommentaryPly(cached.ply);
+          setCommentaryQuestion(cached.question);
           setCommentaryFromCache(true);
           setErrorMsg(null);
           return;
@@ -333,9 +363,15 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       setCommentary('');
       setCommentaryMeta(`第 ${currentPly} 手 · 正在流式生成讲解…`);
       setCommentaryPly(currentPly);
+      setCommentaryQuestion(effectiveQuestion || null);
       setCommentaryFromCache(false);
 
       try {
+        // Yield any in-flight live broadcast LLM call so manual follow-ups don't queue/rate-limit behind it.
+        if (liveBroadcast?.enabled && liveBroadcast.narrating) {
+          await liveBroadcast.stopNarration().catch(() => {});
+          if (activeRequestIdRef.current !== requestId) return;
+        }
         const resp = await coachExplainPosition({
           requestId,
           fen: currentFen,
@@ -353,20 +389,26 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         setCommentary(resp.commentary);
         setCommentaryMeta(meta);
         setCommentaryPly(currentPly);
+        setCommentaryQuestion(effectiveQuestion || null);
         setCommentaryFromCache(false);
         putCache(cacheKey, {
           commentary: resp.commentary,
           meta,
           ply: currentPly,
           fen: currentFen,
+          question: effectiveQuestion || null,
         });
       } catch (e) {
         if (activeRequestIdRef.current !== requestId) return;
         const msg = String(e);
+        setCommentary((prev) => (prev && prev.trim().length > 0 ? prev : null));
         if (msg.includes(COACH_REQUEST_CANCELLED)) {
           setCommentaryMeta(`第 ${currentPly} 手 · 已停止生成`);
           return;
         }
+        setCommentaryMeta((prev) =>
+          prev && prev.includes('正在流式生成') ? `第 ${currentPly} 手 · 生成失败` : prev,
+        );
         setErrorMsg(msg);
       } finally {
         if (activeRequestIdRef.current === requestId) {
@@ -388,6 +430,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       putCache,
       canUseAiCoach,
       onOpenMembership,
+      liveBroadcast,
     ],
   );
 
@@ -396,6 +439,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       onOpenMembership?.();
       return;
     }
+    const effectiveQuestion = question.trim();
+    if (question.length > 0) {
+      setQuestion('');
+    }
     const requestId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeRequestIdRef.current = requestId;
     setLoadingMode('review');
@@ -403,9 +450,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     setCommentary('');
     setCommentaryMeta('整盘复盘 · 正在流式生成总结…');
     setCommentaryPly(null);
+    setCommentaryQuestion(effectiveQuestion || null);
     setCommentaryFromCache(false);
 
     try {
+      if (liveBroadcast?.enabled && liveBroadcast.narrating) {
+        await liveBroadcast.stopNarration().catch(() => {});
+        if (activeRequestIdRef.current !== requestId) return;
+      }
       const resp = await coachExplainGameReview({
         requestId,
         redPlayer: redPlayer ?? '红方',
@@ -415,7 +467,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         startFen: reviewStartFen ?? startFen,
         movesUci: reviewMovesUci ?? movesUci,
         reviewJson: reviewJson ?? null,
-        userQuestion: question.trim() ? question.trim() : null,
+        userQuestion: effectiveQuestion || null,
         style,
         maxTurningPoints: 5,
       });
@@ -428,10 +480,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     } catch (e) {
       if (activeRequestIdRef.current !== requestId) return;
       const msg = String(e);
+      setCommentary((prev) => (prev && prev.trim().length > 0 ? prev : null));
       if (msg.includes(COACH_REQUEST_CANCELLED)) {
         setCommentaryMeta('整盘复盘 · 已停止生成');
         return;
       }
+      setCommentaryMeta((prev) =>
+        prev && prev.includes('正在流式生成') ? '整盘复盘 · 生成失败' : prev,
+      );
       setErrorMsg(msg);
     } finally {
       if (activeRequestIdRef.current === requestId) {
@@ -453,6 +509,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     style,
     canUseAiCoach,
     onOpenMembership,
+    liveBroadcast,
   ]);
 
   // Execute contextual actions triggered from GameReviewPanel
@@ -466,10 +523,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     if (pendingAction.type === 'review') {
       void handleExplainReview();
     } else {
-      if (pendingAction.question) {
-        setQuestion(pendingAction.question);
-      }
-      void handleExplainPosition({ overrideQuestion: pendingAction.question });
+      void handleExplainPosition({ overrideQuestion: pendingAction.question ?? '' });
     }
   }, [
     pendingAction,
@@ -740,7 +794,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => handleExplainPosition()}
+              onClick={() => handleExplainPosition({ overrideQuestion: '' })}
               className="px-2 py-0.5 rounded xq-btn-primary text-xs shrink-0 cursor-pointer"
             >
               讲第 {currentPly} 手
@@ -831,7 +885,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <div className="space-y-2.5">
             <button
               type="button"
-              onClick={() => handleExplainPosition()}
+              onClick={() => handleExplainPosition({ overrideQuestion: '' })}
               className="w-full p-3 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] hover:border-[var(--xq-accent-gold)]/70 hover:bg-[var(--xq-bg-hover)]/40 text-left transition-all cursor-pointer group"
             >
               <div className="flex items-center justify-between gap-2">
@@ -905,7 +959,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   {commentaryPly !== null && (
                     <button
                       type="button"
-                      onClick={() => handleExplainPosition({ bypassCache: true })}
+                      onClick={() =>
+                        handleExplainPosition({
+                          overrideQuestion: commentaryQuestion ?? '',
+                          bypassCache: true,
+                        })
+                      }
                       title="重新生成（跳过缓存）"
                       className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] cursor-pointer"
                     >
@@ -928,13 +987,26 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               )}
             </div>
 
+            {commentaryQuestion && (
+              <div className="px-3 py-1.5 border-b xq-border bg-[var(--xq-bg-surface)]/70 flex items-start gap-1.5 text-xs">
+                <span className="shrink-0 font-medium text-[var(--xq-accent-gold)]">追问</span>
+                <span className="xq-text-secondary break-words leading-relaxed">
+                  {commentaryQuestion}
+                </span>
+              </div>
+            )}
+
             <div className="p-3">
               {commentary ? (
                 <FormattedCommentary text={commentary} streaming={loadingMode !== null} />
-              ) : (
+              ) : loadingMode !== null ? (
                 <div className="flex items-center gap-2 py-2 text-xs xq-text-muted">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--xq-accent-gold)]" />
                   <span>正在结合引擎主变思考中…</span>
+                </div>
+              ) : (
+                <div className="py-1 text-xs xq-text-muted">
+                  暂无讲解内容，可点击下方「讲当前」或输入问题重新生成。
                 </div>
               )}
             </div>
@@ -951,7 +1023,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => handleExplainPosition()}
+                  onClick={() => handleExplainPosition({ overrideQuestion: '' })}
                   className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary hover:border-[var(--xq-accent-gold)] inline-flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
@@ -974,7 +1046,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   key={chip.label}
                   type="button"
                   onClick={() => {
-                    setQuestion(chip.prompt);
                     void handleExplainPosition({ overrideQuestion: chip.prompt });
                   }}
                   className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer"
