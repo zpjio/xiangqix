@@ -116,6 +116,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           XIANGQIX_ASSET_KEY_SEED: ${{ secrets.XIANGQIX_ASSET_KEY_SEED }}
+          XIANGQIX_ENTITLEMENT_PUBKEY_HEX: ${{ secrets.XIANGQIX_ENTITLEMENT_PUBKEY_HEX }}
         run: npm run tauri build
       - name: checksums
         working-directory: xiangqix/apps/desktop/src-tauri/target/release/bundle
@@ -189,6 +190,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           XIANGQIX_ASSET_KEY_SEED: ${{ secrets.XIANGQIX_ASSET_KEY_SEED }}
+          XIANGQIX_ENTITLEMENT_PUBKEY_HEX: ${{ secrets.XIANGQIX_ENTITLEMENT_PUBKEY_HEX }}
         run: npm run tauri build
       - name: checksums
         shell: bash
@@ -314,6 +316,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           XIANGQIX_ASSET_KEY_SEED: ${{ secrets.XIANGQIX_ASSET_KEY_SEED }}
+          XIANGQIX_ENTITLEMENT_PUBKEY_HEX: ${{ secrets.XIANGQIX_ENTITLEMENT_PUBKEY_HEX }}
         run: npm run tauri build -- --target universal-apple-darwin -b app,dmg
       - name: notarize and verify dmg
         working-directory: xiangqix/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg
