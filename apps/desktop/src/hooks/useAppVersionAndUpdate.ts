@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkAppUpdate,
-  downloadAndInstallAppUpdate,
+  downloadAppUpdateBundle,
   getAppVersion,
+  installStagedAppUpdate,
   getProductLinks,
   getValidCachedUpdate,
   listenUpdateProgress,
@@ -78,10 +79,14 @@ function writeAutoUpdateState(state: CachedAutoUpdateState): void {
 }
 
 export interface UseAppVersionAndUpdateOptions {
+  autoDownloadUpdate?: boolean;
   onStatusMessage?: (msg: string) => void;
 }
 
-export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpdateOptions = {}) {
+export function useAppVersionAndUpdate({
+  autoDownloadUpdate = true,
+  onStatusMessage,
+}: UseAppVersionAndUpdateOptions = {}) {
   const initialCachedRef = useRef<CachedAutoUpdateState | null | undefined>(undefined);
   if (initialCachedRef.current === undefined) {
     initialCachedRef.current = readAutoUpdateState();
@@ -106,12 +111,16 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
   const [updateDownloadProgress, setUpdateDownloadProgress] =
     useState<UpdateDownloadProgress | null>(null);
   const [updateDownloaded, setUpdateDownloaded] = useState<UpdateDownloadResult | null>(null);
+  const [updateReadyVersion, setUpdateReadyVersion] = useState<string | null>(null);
+  const [updateInstalledOnDisk, setUpdateInstalledOnDisk] = useState(false);
   const [hasManualCheckResult, setHasManualCheckResult] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() => readDismissedVersion());
 
   const manualCheckedRef = useRef(false);
   const manualCheckInFlightRef = useRef(false);
   const autoCheckInFlightRef = useRef(false);
+  const updateDownloadingRef = useRef(false);
+  const autoDownloadedVersionRef = useRef<string | null>(null);
   const lastCheckedAtRef = useRef<number | null>(lastCheckedAt);
 
   useEffect(() => {
@@ -298,30 +307,80 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     [updateInfo, productLinks, onStatusMessage],
   );
 
+  const downloadUpdateBundle = useCallback(
+    async ({ silent }: { silent: boolean }) => {
+      if (updateDownloadingRef.current) return;
+      updateDownloadingRef.current = true;
+      setUpdateDownloading(true);
+      setUpdateDownloaded(null);
+      setUpdateDownloadProgress({ downloaded: 0, total: 0 });
+      let unlisten: (() => void) | undefined;
+      try {
+        unlisten = await listenUpdateProgress(setUpdateDownloadProgress);
+        const staged = await downloadAppUpdateBundle();
+        const readyVer = staged.version?.trim() || updateInfo?.latest?.trim() || null;
+        setUpdateReadyVersion(readyVer);
+        setUpdateInstalledOnDisk(staged.installedOnDisk);
+        if (!silent) {
+          onStatusMessage?.(
+            staged.installedOnDisk
+              ? '新版本已下载就绪，可点击「重启更新」或下次启动时生效'
+              : '新版本已下载就绪，点击「重启更新」即可完成升级',
+          );
+        }
+      } catch (e) {
+        if (!silent) {
+          const message = String(e).replace(/^Error:\s*/, '') || '更新下载失败';
+          onStatusMessage?.(`${message}，可使用「手动下载」前往官网获取安装包`);
+        }
+      } finally {
+        unlisten?.();
+        updateDownloadingRef.current = false;
+        setUpdateDownloading(false);
+        setUpdateDownloadProgress(null);
+      }
+    },
+    [onStatusMessage, updateInfo?.latest],
+  );
+
+  // Silent background auto-download once per detected version when enabled in Tauri.
+  useEffect(() => {
+    const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (!isTauri || !autoDownloadUpdate) return;
+    const latest = updateInfo?.hasUpdate ? updateInfo.latest?.trim() : null;
+    if (!latest) return;
+    if (
+      updateReadyVersion === latest ||
+      autoDownloadedVersionRef.current === latest ||
+      updateDownloadingRef.current
+    ) {
+      return;
+    }
+    autoDownloadedVersionRef.current = latest;
+    void downloadUpdateBundle({ silent: true });
+  }, [autoDownloadUpdate, downloadUpdateBundle, updateInfo?.hasUpdate, updateInfo?.latest, updateReadyVersion]);
+
   /**
-   * One-click update: download the signed update bundle via tauri-plugin-updater,
-   * verify its signature, install in-place, and restart the app. The browser
-   * download link remains available as a manual fallback.
+   * Two-step update:
+   * - If not yet downloaded: download & verify the signed bundle without auto-restarting.
+   * - If already staged: apply & restart when the user clicks "重启更新".
    */
   const oneClickUpdate = useCallback(async () => {
-    if (updateDownloading) return;
-    setUpdateDownloading(true);
-    setUpdateDownloaded(null);
-    setUpdateDownloadProgress({ downloaded: 0, total: 0 });
-    let unlisten: (() => void) | undefined;
-    try {
-      unlisten = await listenUpdateProgress(setUpdateDownloadProgress);
-      await downloadAndInstallAppUpdate();
-      onStatusMessage?.('更新已安装，正在重启应用…');
-    } catch (e) {
-      const message = String(e).replace(/^Error:\s*/, '') || '一键更新失败';
-      onStatusMessage?.(`${message}，可使用「手动下载」前往官网获取安装包`);
-    } finally {
-      unlisten?.();
-      setUpdateDownloading(false);
-      setUpdateDownloadProgress(null);
+    if (updateDownloadingRef.current) return;
+    const latest = updateInfo?.latest?.trim();
+    const isReady = Boolean(updateReadyVersion && (!latest || updateReadyVersion === latest));
+    if (isReady) {
+      try {
+        onStatusMessage?.('正在重启应用以完成更新…');
+        await installStagedAppUpdate();
+      } catch (e) {
+        const message = String(e).replace(/^Error:\s*/, '') || '重启更新失败';
+        onStatusMessage?.(`${message}，可使用「手动下载」前往官网获取安装包`);
+      }
+      return;
     }
-  }, [onStatusMessage, updateDownloading]);
+    await downloadUpdateBundle({ silent: false });
+  }, [downloadUpdateBundle, onStatusMessage, updateInfo?.latest, updateReadyVersion]);
 
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
   const showUpdateBanner = hasUpdate && updateInfo?.latest !== dismissedVersion;
@@ -334,6 +393,8 @@ export function useAppVersionAndUpdate({ onStatusMessage }: UseAppVersionAndUpda
     updateDownloading,
     updateDownloadProgress,
     updateDownloaded,
+    updateReadyVersion,
+    updateInstalledOnDisk,
     hasManualCheckResult,
     lastCheckedAt,
     hasUpdate,
