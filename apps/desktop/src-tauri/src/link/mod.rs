@@ -2064,13 +2064,7 @@ pub(crate) fn load_active_ai_models_report(
     }
 }
 
-/// Convenience helper for single-image detection callers that only accept `DetectorBackend`.
-pub(crate) fn load_active_detector_report(
-    app: &AppHandle,
-) -> (Option<Box<dyn DetectorBackend>>, Option<String>) {
-    let (models, warn) = load_active_ai_models_report(app);
-    (models.detector, warn)
-}
+
 
 fn normalize_window_title_for_cache_key(raw: &str) -> String {
     let mut s = raw.trim().to_string();

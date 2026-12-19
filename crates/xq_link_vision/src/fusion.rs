@@ -1038,38 +1038,38 @@ impl HybridRecognizer {
         // Detector fallback / DetectorOnly path
         if self.strategy != RecognitionStrategy::TemplateOnly {
             if let Some(det) = self.detector.as_mut() {
-            let out = det.detect(frame)?;
-            let orientation = self
-                .orientation_override
-                .unwrap_or_else(|| infer_orientation_from_detections(&out, &geom));
-            let det_cells = detections_to_cells(&out, &geom, orientation);
-            let (mean_c, min_c) = summarize_cell_confidence(&det_cells);
-            let visibility = self.compute_visibility(&quality, &det_cells, 0, mean_c);
-            let obs = Observation {
-                frame_ts_ms: ts_ms,
-                geometry: geom.clone(),
-                cells: det_cells,
-                orientation,
-                quality,
-                source: RecognizerUsed::Detector,
-                mean_confidence: mean_c,
-                min_confidence: min_c,
-                drifted_cells: 0,
-                drifted_squares: 0,
-                visibility,
-                skin_fingerprint: None,
-            };
-            if self.templates.is_none() && min_c >= 0.72 {
-                if let Some(pos) = obs.argmax_position(Color::Red) {
-                    if let Ok(bank) =
-                        TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
-                    {
-                        self.templates_from_cache = false;
-                        self.templates_dirty = true;
-                        self.templates = Some(bank);
+                let out = det.detect(frame)?;
+                let orientation = self
+                    .orientation_override
+                    .unwrap_or_else(|| infer_orientation_from_detections(&out, &geom));
+                let det_cells = detections_to_cells(&out, &geom, orientation);
+                let (mean_c, min_c) = summarize_cell_confidence(&det_cells);
+                let visibility = self.compute_visibility(&quality, &det_cells, 0, mean_c);
+                let obs = Observation {
+                    frame_ts_ms: ts_ms,
+                    geometry: geom.clone(),
+                    cells: det_cells,
+                    orientation,
+                    quality,
+                    source: RecognizerUsed::Detector,
+                    mean_confidence: mean_c,
+                    min_confidence: min_c,
+                    drifted_cells: 0,
+                    drifted_squares: 0,
+                    visibility,
+                    skin_fingerprint: None,
+                };
+                if self.templates.is_none() && min_c >= 0.72 {
+                    if let Some(pos) = obs.argmax_position(Color::Red) {
+                        if let Ok(bank) =
+                            TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
+                        {
+                            self.templates_from_cache = false;
+                            self.templates_dirty = true;
+                            self.templates = Some(bank);
+                        }
                     }
                 }
-            }
                 return Ok(obs);
             }
         }
@@ -1077,51 +1077,52 @@ impl HybridRecognizer {
         // Lightweight 90-cell 15-class ONNX classifier fallback when no templates exist yet.
         if self.strategy != RecognitionStrategy::TemplateOnly {
             if let Some(cls) = self.cell_classifier.as_mut() {
-            let skin = analyze_board_skin(frame, &geom);
-            let skin_fp = Some(skin.profile.fingerprint);
-            let mut orientation = self
-                .orientation_override
-                .or(skin.inferred_orientation)
-                .or_else(|| infer_orientation_from_chroma(frame, &geom))
-                .unwrap_or(self.active_orientation);
-            self.last_skin = Some(skin);
-            let mut cls_cells = cls.classify_board(frame, &geom, orientation)?;
-            if self.orientation_override.is_none() {
-                let flipped = rotate_cells_180(&cls_cells);
-                if orientation_legality_score(&flipped) > orientation_legality_score(&cls_cells) + 20
-                {
-                    orientation = orientation.flipped();
-                    cls_cells = flipped;
-                }
-                self.active_orientation = orientation;
-            }
-            let (mean_c, min_c) = summarize_cell_confidence(&cls_cells);
-            let visibility = self.compute_visibility(&quality, &cls_cells, 0, mean_c);
-            let obs = Observation {
-                frame_ts_ms: ts_ms,
-                geometry: geom.clone(),
-                cells: cls_cells,
-                orientation,
-                quality,
-                source: RecognizerUsed::Detector,
-                mean_confidence: mean_c,
-                min_confidence: min_c,
-                drifted_cells: 0,
-                drifted_squares: 0,
-                visibility,
-                skin_fingerprint: skin_fp,
-            };
-            if self.templates.is_none() && min_c >= 0.72 {
-                if let Some(pos) = obs.argmax_position(Color::Red) {
-                    if let Ok(bank) =
-                        TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
+                let skin = analyze_board_skin(frame, &geom);
+                let skin_fp = Some(skin.profile.fingerprint);
+                let mut orientation = self
+                    .orientation_override
+                    .or(skin.inferred_orientation)
+                    .or_else(|| infer_orientation_from_chroma(frame, &geom))
+                    .unwrap_or(self.active_orientation);
+                self.last_skin = Some(skin);
+                let mut cls_cells = cls.classify_board(frame, &geom, orientation)?;
+                if self.orientation_override.is_none() {
+                    let flipped = rotate_cells_180(&cls_cells);
+                    if orientation_legality_score(&flipped)
+                        > orientation_legality_score(&cls_cells) + 20
                     {
-                        self.templates_from_cache = false;
-                        self.templates_dirty = true;
-                        self.templates = Some(bank);
+                        orientation = orientation.flipped();
+                        cls_cells = flipped;
+                    }
+                    self.active_orientation = orientation;
+                }
+                let (mean_c, min_c) = summarize_cell_confidence(&cls_cells);
+                let visibility = self.compute_visibility(&quality, &cls_cells, 0, mean_c);
+                let obs = Observation {
+                    frame_ts_ms: ts_ms,
+                    geometry: geom.clone(),
+                    cells: cls_cells,
+                    orientation,
+                    quality,
+                    source: RecognizerUsed::Detector,
+                    mean_confidence: mean_c,
+                    min_confidence: min_c,
+                    drifted_cells: 0,
+                    drifted_squares: 0,
+                    visibility,
+                    skin_fingerprint: skin_fp,
+                };
+                if self.templates.is_none() && min_c >= 0.72 {
+                    if let Some(pos) = obs.argmax_position(Color::Red) {
+                        if let Ok(bank) =
+                            TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
+                        {
+                            self.templates_from_cache = false;
+                            self.templates_dirty = true;
+                            self.templates = Some(bank);
+                        }
                     }
                 }
-            }
                 return Ok(obs);
             }
         }
@@ -2021,6 +2022,16 @@ pub fn recognize_static_image<'d>(
     detector: Option<&mut (dyn DetectorBackend + 'd)>,
     side_to_move: Color,
 ) -> Result<StaticRecognitionResult, VisionError> {
+    recognize_static_image_with_ai(frame, bank, detector, None, side_to_move)
+}
+
+pub fn recognize_static_image_with_ai<'d, 'c>(
+    frame: &RgbaFrame,
+    bank: Option<&TemplateBank>,
+    detector: Option<&mut (dyn DetectorBackend + 'd)>,
+    cell_classifier: Option<&mut (dyn CellClassifierBackend + 'c)>,
+    side_to_move: Color,
+) -> Result<StaticRecognitionResult, VisionError> {
     let mut warnings = Vec::new();
     let located = BoardLocator::locate(frame);
 
@@ -2035,8 +2046,8 @@ pub fn recognize_static_image<'d>(
         (None, None) => return Err(VisionError::BoardNotFound),
     };
 
-    let (cells, orientation, source_used, min_conf) = match (bank, det_out) {
-        (Some(b), Some(out)) if b.is_complete() => {
+    let (cells, orientation, source_used, min_conf) = match (bank, det_out, cell_classifier) {
+        (Some(b), Some(out), _) if b.is_complete() => {
             let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
             let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
             let det = detections_to_cells(&out, &geom, orient);
@@ -2044,17 +2055,40 @@ pub fn recognize_static_image<'d>(
             let (_, mc) = summarize_cell_confidence(&fused);
             (fused, orient, RecognizerUsed::Fused, mc)
         }
-        (Some(b), None) if b.is_complete() => {
+        (Some(b), None, Some(cls)) if b.is_complete() => {
+            let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
+            let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
+            if let Ok(cls_cells) = cls.classify_board(frame, &geom, orient) {
+                let fused = fuse_cells(&tpl, &cls_cells, 0.50, 0.50);
+                let (_, mc) = summarize_cell_confidence(&fused);
+                (fused, orient, RecognizerUsed::Fused, mc)
+            } else {
+                let (_, mc) = summarize_cell_confidence(&tpl);
+                (tpl, orient, RecognizerUsed::Template, mc)
+            }
+        }
+        (Some(b), None, None) if b.is_complete() => {
             let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
             let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
             let (_, mc) = summarize_cell_confidence(&tpl);
             (tpl, orient, RecognizerUsed::Template, mc)
         }
-        (_, Some(out)) => {
+        (_, Some(out), _) => {
             let orient = infer_orientation_from_detections(&out, &geom);
             let det = detections_to_cells(&out, &geom, orient);
             let (_, mc) = summarize_cell_confidence(&det);
             (det, orient, RecognizerUsed::Detector, mc)
+        }
+        (_, None, Some(cls)) => {
+            let skin = analyze_board_skin(frame, &geom);
+            let init_orient = skin
+                .inferred_orientation
+                .or_else(|| infer_orientation_from_chroma(frame, &geom))
+                .unwrap_or(Orientation::RedBottom);
+            let cls_raw = cls.classify_board(frame, &geom, init_orient)?;
+            let (orient, cls_cells, _) = choose_best_orientation(&cls_raw, init_orient);
+            let (_, mc) = summarize_cell_confidence(&cls_cells);
+            (cls_cells, orient, RecognizerUsed::Detector, mc)
         }
         _ => {
             // Try start-board template bootstrapping as a helpful last resort for static start images
@@ -3234,6 +3268,28 @@ mod tests {
             obs.source,
             RecognizerUsed::Detector,
             "TemplateOnly strategy must never invoke cell_classifier"
+        );
+    }
+
+    #[test]
+    fn recognize_static_image_with_ai_uses_cell_classifier_without_templates() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let mut mock_cls = crate::cell_classifier::MockCellClassifier {
+            cells: crate::cell_classifier::cells_from_position(&midgame, 0.93),
+        };
+
+        let res =
+            recognize_static_image_with_ai(&frame, None, None, Some(&mut mock_cls), Color::Red)
+                .expect("static recognition with cell classifier");
+        assert_eq!(res.source_used, RecognizerUsed::Detector);
+        assert!(res.valid_setup);
+        assert_eq!(
+            res.fen.split_whitespace().next(),
+            midgame.to_fen().split_whitespace().next()
         );
     }
 }

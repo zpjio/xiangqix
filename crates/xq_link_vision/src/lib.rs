@@ -29,9 +29,9 @@ pub use detector::{
     MockDetector,
 };
 pub use fusion::{
-    recognize_static_image, BoardVisibility, CellDiagnosis, Observation, OccupiedConfidence,
-    RecognitionReport, RecognitionStage, RecognitionStrategy, RecognizerUsed,
-    StaticRecognitionResult,
+    recognize_static_image, recognize_static_image_with_ai, BoardVisibility, CellDiagnosis,
+    Observation, OccupiedConfidence, RecognitionReport, RecognitionStage, RecognitionStrategy,
+    RecognizerUsed, StaticRecognitionResult,
 };
 pub use geometry::{BoardGeometry, Mat3, Orientation, ScreenMap};
 pub use glyph_prior::solve_zero_shot_cells;

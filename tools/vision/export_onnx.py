@@ -176,7 +176,7 @@ def main() -> int:
 
     if args.manifest_out is not None:
         urls = args.urls or [
-            f"https://{BRAND_ID}/models/{args.model_id}.onnx",
+            f"https://api.{BRAND_ID}/v1/download/models/{args.model_id}.onnx",
             f"https://github.com/zpjio/xiangqix/releases/download/models-v1/{args.model_id}.onnx",
         ]
         manifest: dict[str, Any] = {
