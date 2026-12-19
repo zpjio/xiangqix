@@ -31,17 +31,9 @@ pub trait CellClassifierBackend: Send + Sync {
 }
 
 /// Deterministic mock cell classifier for unit & fusion testing.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MockCellClassifier {
     pub cells: [[CellDist; 9]; 10],
-}
-
-impl Default for MockCellClassifier {
-    fn default() -> Self {
-        Self {
-            cells: [[CellDist::uniform(); 9]; 10],
-        }
-    }
 }
 
 impl CellClassifierBackend for MockCellClassifier {
@@ -151,12 +143,12 @@ pub fn logits_to_board_cells(logits: &[f32]) -> Result<[[CellDist; 9]; 10], Visi
         )));
     }
     let mut cells = [[CellDist::uniform(); 9]; 10];
-    for rank in 0..RANKS as usize {
-        for file in 0..FILES as usize {
+    for (rank, row) in cells.iter_mut().enumerate() {
+        for (file, dist) in row.iter_mut().enumerate() {
             let off = (rank * (FILES as usize) + file) * 15;
             let mut scores = [0.0f32; 15];
             scores.copy_from_slice(&logits[off..off + 15]);
-            cells[rank][file] = CellDist::from_scores(&scores, 1.0);
+            *dist = CellDist::from_scores(&scores, 1.0);
         }
     }
     Ok(cells)
