@@ -55,15 +55,29 @@ pub struct ModelLockFile {
     pub installed: Vec<InstalledModelRecord>,
 }
 
+fn default_model_task() -> String {
+    "piece_board_det".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledModelRecord {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_model_task")]
+    pub task: String,
     pub input: usize,
     pub sha256: String,
     pub path: String,
     pub watermark_verified: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveModelSpec {
+    pub id: String,
+    pub task: String,
+    pub path: PathBuf,
+    pub input: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,16 +156,25 @@ fn save_lock(app: &AppHandle, lock: &ModelLockFile) -> Result<(), String> {
     crate::download::atomic_write_bytes(&path, json.as_bytes())
 }
 
-pub fn resolve_active_model(app: &AppHandle) -> Option<(String, PathBuf, usize)> {
+pub fn resolve_active_model_spec(app: &AppHandle) -> Option<ActiveModelSpec> {
     let lock = load_lock(app).ok()?;
     let active_id = lock.active_model_id?;
     let rec = lock.installed.into_iter().find(|r| r.id == active_id)?;
     let p = PathBuf::from(&rec.path);
     if p.is_file() {
-        Some((rec.id, p, rec.input))
+        Some(ActiveModelSpec {
+            id: rec.id,
+            task: rec.task,
+            path: p,
+            input: rec.input,
+        })
     } else {
         None
     }
+}
+
+pub fn resolve_active_model(app: &AppHandle) -> Option<(String, PathBuf, usize)> {
+    resolve_active_model_spec(app).map(|s| (s.id, s.path, s.input))
 }
 
 pub fn canonical_manifest_payload(manifest: &SignedModelManifest) -> Result<Vec<u8>, String> {
@@ -404,6 +427,7 @@ pub async fn model_install(
         lock.installed.push(InstalledModelRecord {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            task: entry.task.clone(),
             input: entry.input,
             sha256: entry.sha256.clone(),
             path: final_path.display().to_string(),

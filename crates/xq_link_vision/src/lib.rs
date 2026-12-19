@@ -3,6 +3,7 @@
 //! and dataset auto-labeling.
 
 pub mod autolabel;
+pub mod cell_classifier;
 pub mod detector;
 pub mod fusion;
 pub mod geometry;
@@ -15,6 +16,12 @@ pub mod static_fastpath;
 pub mod template;
 
 pub use autolabel::{export_sample, AutoLabelMeta, AutoLabelSidecar};
+#[cfg(feature = "ai")]
+pub use cell_classifier::TractCellClassifier;
+pub use cell_classifier::{
+    cells_from_position, extract_cell_rgb_nchw, logits_to_board_cells, CellClassifierBackend,
+    MockCellClassifier, CELL_CLS_CROP_SCALE, DEFAULT_CELL_CLS_INPUT,
+};
 #[cfg(feature = "ai")]
 pub use detector::TractYoloDetector;
 pub use detector::{

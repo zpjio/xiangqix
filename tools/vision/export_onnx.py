@@ -36,6 +36,7 @@ def stamp_onnx_metadata(
     dst_path: Path,
     model_id: str,
     input_size: int,
+    task: str = "piece_board_det",
 ) -> bool:
     """
     Embed `xiangqix.com` / `XiangqiX-Asset-1.0` metadata properties into an ONNX graph.
@@ -58,6 +59,7 @@ def stamp_onnx_metadata(
             "brand": BRAND_ID,
             "asset_license": ASSET_LICENSE,
             "model_id": model_id,
+            "task": task,
             "classes": "15",
             "input": str(input_size),
         }
@@ -80,13 +82,14 @@ def build_manifest_entry(
     input_size: int,
     urls: list[str],
     min_app: str,
+    task: str = "piece_board_det",
 ) -> dict[str, Any]:
     digest, size = sha256_file(model_path)
     # Key order intentionally matches `ModelCatalogEntry` in `model_install.rs`.
     return {
         "id": model_id,
         "name": model_name,
-        "task": "piece_board_det",
+        "task": task,
         "classes": 15,
         "input": input_size,
         "format": "onnx",
@@ -133,6 +136,12 @@ def main() -> int:
     parser.add_argument("--onnx", type=Path, required=True, help="Input ONNX file path")
     parser.add_argument("--out", type=Path, required=True, help="Stamped output ONNX file path")
     parser.add_argument("--manifest-out", type=Path, default=None, help="Optional manifest JSON path")
+    parser.add_argument(
+        "--task",
+        default="piece_board_det",
+        choices=["piece_board_det", "piece_cell_cls"],
+        help="Model task type recorded in ONNX metadata and manifest",
+    )
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
     parser.add_argument("--model-name", default=DEFAULT_MODEL_NAME)
     parser.add_argument("--input-size", type=int, default=416)
@@ -154,7 +163,7 @@ def main() -> int:
     if not args.onnx.is_file():
         raise FileNotFoundError(f"ONNX file not found: {args.onnx}")
 
-    stamped = stamp_onnx_metadata(args.onnx, args.out, args.model_id, args.input_size)
+    stamped = stamp_onnx_metadata(args.onnx, args.out, args.model_id, args.input_size, task=args.task)
     raw = args.out.read_bytes()
     has_watermark = BRAND_ID.encode("utf-8") in raw
     digest, size = sha256_file(args.out)
@@ -182,6 +191,7 @@ def main() -> int:
                     args.input_size,
                     urls,
                     args.min_app,
+                    task=args.task,
                 )
             ],
             "signatureHex": "",
