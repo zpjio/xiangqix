@@ -1154,19 +1154,31 @@ pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
 /// Relaunch XiangqiX cleanly (e.g. after macOS Screen Recording permission grant, or
 /// on Windows when elevating via UAC `runas` to interact with an admin-level target window).
 #[tauri::command]
-pub fn link_relaunch_app(
+pub async fn link_relaunch_app(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     elevated: Option<bool>,
 ) -> Result<(), String> {
     let want_elevated = elevated.unwrap_or(false);
+    let link_state = link_state.inner().clone();
     if want_elevated {
         #[cfg(target_os = "windows")]
         {
-            // Spawn the elevated instance before exiting so a cancelled UAC prompt keeps
+            if xq_link_input::is_process_elevated() {
+                return Ok(());
+            }
+            // Run ShellExecuteW("runas") off the IPC/main thread so the UAC dialog does
+            // not freeze the WebView UI, and spawn before exiting so cancelling UAC keeps
             // the current window open without losing the user's session.
-            xq_link_input::relaunch_as_administrator().map_err(|e| e.to_string())?;
-            link_state.stop(&app);
+            tauri::async_runtime::spawn_blocking(xq_link_input::relaunch_as_administrator)
+                .await
+                .map_err(|e| format!("拉起管理员实例任务失败：{e}"))?
+                .map_err(|e| e.to_string())?;
+            let app_for_stop = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                link_state.stop(&app_for_stop);
+            })
+            .await;
             crate::window_state::save_window_state(&app);
             app.exit(0);
             return Ok(());
@@ -1177,7 +1189,11 @@ pub fn link_relaunch_app(
             return Err("当前系统不支持以管理员身份重启".into());
         }
     }
-    link_state.stop(&app);
+    let app_for_stop = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        link_state.stop(&app_for_stop);
+    })
+    .await;
     crate::window_state::save_window_state(&app);
     app.restart();
 }

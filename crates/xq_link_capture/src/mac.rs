@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -231,13 +232,19 @@ pub fn open_screen_permission_settings() -> Result<(), CaptureError> {
     Ok(())
 }
 
+static SCREEN_PERMISSION_PROMPTED: AtomicBool = AtomicBool::new(false);
+
 pub struct MacEnumerator;
 
 impl WindowEnumerator for MacEnumerator {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, CaptureError> {
         // Include covered / other-Space windows. OnScreenOnly made the picker look
         // like “only works when tiled next to 象棋X”.
-        if check_screen_permission() == PermissionState::Denied {
+        // Request TCC registration at most once per launch during enumeration so repeated
+        // picker refreshes do not spam the macOS permission prompt.
+        if check_screen_permission() == PermissionState::Denied
+            && !SCREEN_PERMISSION_PROMPTED.swap(true, Ordering::AcqRel)
+        {
             let _ = request_screen_permission();
         }
         Ok(list_windows_filtered(false))

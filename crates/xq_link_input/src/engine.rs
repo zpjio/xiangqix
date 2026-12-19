@@ -18,7 +18,7 @@ fn blocked_injection_msg() -> &'static str {
     }
     #[cfg(target_os = "windows")]
     {
-        "系统拦截了自动走棋鼠标移动（目标窗口可能以管理员权限运行或开启了输入保护）；请右键以管理员身份运行象棋X后重试"
+        "系统拦截了自动走棋鼠标移动（目标窗口可能以管理员权限运行或开启了输入保护）；请在连线设置中点击「以管理员身份重启」后重试"
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
