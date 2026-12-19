@@ -18,7 +18,7 @@ describe('deriveLinkTelemetryAlert & registeredHotkey state', () => {
     expect(
       deriveLinkTelemetryAlert({
         confidencePct: 85,
-        diagnostics: { ...baseDiag, latencyP95Ms: 200 },
+        diagnostics: { ...baseDiag, latencyP95Ms: 300 },
       }),
     ).toBeNull();
     expect(deriveLinkTelemetryAlert({ confidencePct: null, diagnostics: null })).toBeNull();
@@ -27,19 +27,56 @@ describe('deriveLinkTelemetryAlert & registeredHotkey state', () => {
   it('alerts on low confidence (< 85%) and prioritizes it over high latency', () => {
     const lowConf = deriveLinkTelemetryAlert({
       confidencePct: 78,
-      diagnostics: { ...baseDiag, latencyP95Ms: 260 },
+      diagnostics: { ...baseDiag, latencyP95Ms: 360 },
     });
     expect(lowConf?.kind).toBe('low_confidence');
     expect(lowConf?.label).toBe('识别偏低 78%');
   });
 
-  it('alerts on high latency (> 200ms) when confidence is healthy', () => {
+  it('alerts on high latency (> 300ms) when confidence is healthy', () => {
     const highLat = deriveLinkTelemetryAlert({
       confidencePct: 96,
-      diagnostics: { ...baseDiag, latencyP95Ms: 245 },
+      diagnostics: { ...baseDiag, latencyP95Ms: 345 },
     });
     expect(highLat?.kind).toBe('high_latency');
-    expect(highLat?.label).toBe('延迟偏高 245ms');
+    expect(highLat?.label).toBe('延迟偏高 345ms');
+  });
+
+  it('applies consecutive-tick hysteresis for high latency in linkReducer', () => {
+    const diagEvent = (latencyP95Ms: number) =>
+      ({
+        type: 'event',
+        event: {
+          type: 'diagnostics',
+          fps: 12,
+          latency_p95_ms: latencyP95Ms,
+          recognizer: 'template',
+          has_templates: true,
+          pieces_ready: true,
+          is_animating: false,
+          follow_status: 'unchanged',
+          confidence_pct: 98,
+        },
+      }) as const;
+
+    let s = linkReducer(initialLinkUiState, {
+      type: 'session_started',
+      targetLabel: '测试窗口',
+    });
+    s = linkReducer(s, diagEvent(340));
+    expect(deriveLinkTelemetryAlert(s)).toBeNull();
+    s = linkReducer(s, diagEvent(340));
+    expect(deriveLinkTelemetryAlert(s)).toBeNull();
+    s = linkReducer(s, diagEvent(340));
+    expect(deriveLinkTelemetryAlert(s)?.kind).toBe('high_latency');
+
+    // Stays active inside hysteresis band (251..300ms)
+    s = linkReducer(s, diagEvent(270));
+    expect(deriveLinkTelemetryAlert(s)?.kind).toBe('high_latency');
+
+    // Clears once latency drops to <= 250ms
+    s = linkReducer(s, diagEvent(250));
+    expect(deriveLinkTelemetryAlert(s)).toBeNull();
   });
 
   it('tracks registeredHotkey in linkReducer and resets on session_stopped', () => {

@@ -148,6 +148,8 @@ export const initialLinkUiState: LinkUiState = {
   lastWarning: null,
   preview: null,
   diagnostics: null,
+  highLatencyStreak: 0,
+  highLatencyAlertActive: false,
   unreadCount: 0,
 };
 
@@ -257,6 +259,21 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         case 'diagnostics': {
           const nextConf = ev.confidence_pct ?? state.confidencePct;
           const nextOrient = ev.orientation ?? state.lastOrientation;
+          const prevHighLatencyStreak = state.highLatencyStreak ?? 0;
+          const prevHighLatencyActive = state.highLatencyAlertActive ?? false;
+          let nextHighLatencyStreak = prevHighLatencyStreak;
+          let nextHighLatencyActive = prevHighLatencyActive;
+          if (ev.latency_p95_ms > 300) {
+            nextHighLatencyStreak = Math.min(prevHighLatencyStreak + 1, 3);
+            if (nextHighLatencyStreak >= 3) {
+              nextHighLatencyActive = true;
+            }
+          } else if (ev.latency_p95_ms <= 250) {
+            nextHighLatencyStreak = 0;
+            nextHighLatencyActive = false;
+          } else if (!prevHighLatencyActive) {
+            nextHighLatencyStreak = 0;
+          }
           const nextDiag = {
             fps: ev.fps,
             latencyP95Ms: ev.latency_p95_ms,
@@ -275,6 +292,8 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             prev &&
             nextConf === state.confidencePct &&
             nextOrient === state.lastOrientation &&
+            nextHighLatencyStreak === prevHighLatencyStreak &&
+            nextHighLatencyActive === prevHighLatencyActive &&
             prev.fps === nextDiag.fps &&
             prev.latencyP95Ms === nextDiag.latencyP95Ms &&
             prev.recognizer === nextDiag.recognizer &&
@@ -293,6 +312,8 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             ...state,
             confidencePct: nextConf,
             lastOrientation: nextOrient,
+            highLatencyStreak: nextHighLatencyStreak,
+            highLatencyAlertActive: nextHighLatencyActive,
             diagnostics: nextDiag,
           };
         }

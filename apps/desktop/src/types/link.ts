@@ -368,6 +368,8 @@ export interface LinkUiState {
     recognizedPieceCount?: number | null;
     diagnosis?: RecognitionDiagnosisDto | null;
   } | null;
+  highLatencyStreak?: number;
+  highLatencyAlertActive?: boolean;
   unreadCount: number;
 }
 

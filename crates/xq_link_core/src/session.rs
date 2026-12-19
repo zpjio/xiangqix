@@ -1004,6 +1004,7 @@ impl Session {
                                             effects,
                                             Some("已对齐当前对局，保留历史着法".into()),
                                         );
+                                        self.emit_rate(effects);
                                         if analyze {
                                             self.begin_our_turn(now_ms, effects);
                                         }
@@ -1186,6 +1187,7 @@ impl Session {
                 };
                 self.tracker.our_side_override = side_override;
                 self.tracker.force_resync(pos.clone(), side, orient);
+                self.tracker.mark_stm_uncertain_if_unknown();
                 self.state = SessionState::Tracking;
                 self.paused_from = None;
                 self.sync_wait_frames = 0;
@@ -1193,7 +1195,7 @@ impl Session {
                 self.sync_auto_reidentify_attempts = 0;
                 self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
-                let analyze = self.wants_stm_analysis_for(&pos);
+                let analyze = self.wants_stm_analysis();
                 self.phase = Some(if analyze {
                     TurnPhase::OurTurn
                 } else {
@@ -1204,7 +1206,7 @@ impl Session {
                     .clone()
                     .unwrap_or_else(|| BoardGeometry::from_affine(0.0, 0.0, 1.0, 1.0));
                 effects.push(Effect::Emit(LinkEvent::PositionConfirmed {
-                    fen: pos.to_fen(),
+                    fen: self.tracker.confirmed.to_fen(),
                     uci: None,
                     wxf: None,
                     ply: 0,
@@ -1216,6 +1218,7 @@ impl Session {
                     confidence_pct: None,
                 }));
                 self.emit_state(effects, Some("已重新同步当前画面".into()));
+                self.emit_rate(effects);
                 if analyze {
                     self.begin_our_turn(now_ms, effects);
                 }
