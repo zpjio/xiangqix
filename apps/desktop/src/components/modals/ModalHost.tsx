@@ -75,7 +75,11 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
                 activeModal === 'help'
               ? 'max-w-3xl'
               : 'max-w-2xl'
-        } max-h-[90vh] overflow-y-auto rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
+        } ${
+          activeModal === 'settings'
+            ? 'h-[min(680px,86vh)] overflow-hidden flex flex-col'
+            : 'max-h-[90vh] overflow-y-auto'
+        } rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
       >
         <React.Suspense
           fallback={<div className="p-8 text-center text-sm xq-text-muted">加载中…</div>}
