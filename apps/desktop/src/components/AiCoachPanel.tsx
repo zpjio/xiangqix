@@ -503,30 +503,43 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--xq-bg-surface)]">
-      {/* 1. 顶部精简状态栏：盘面上下文 + 模型配置入口 + 风格切换 */}
-      <div className="px-3.5 py-2.5 border-b xq-border space-y-2 shrink-0 bg-[var(--xq-bg-canvas)]/50">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0 text-xs">
-            <span className="font-semibold xq-text-primary shrink-0">
-              {currentPly > 0 ? `第 ${currentPly} 手` : '初始局面'}
+      {/* 1. 单行顶部状态栏：盘面上下文 + 轻量风格切换 + 模型配置入口 */}
+      <div className="px-3.5 py-2 border-b xq-border flex items-center justify-between gap-2 shrink-0 bg-[var(--xq-bg-canvas)]/50">
+        <div className="flex items-center gap-1.5 min-w-0 text-xs">
+          <span className="font-semibold xq-text-primary shrink-0">
+            {currentPly > 0 ? `第 ${currentPly} 手` : '初始局面'}
+          </span>
+          {openingNameZh && (
+            <span
+              className="text-xs xq-text-muted truncate"
+              title={openingNameZh}
+            >
+              · {openingNameZh}
             </span>
-            {openingNameZh && (
-              <span
-                className="text-xs xq-text-muted truncate"
-                title={openingNameZh}
-              >
-                · {openingNameZh}
-              </span>
-            )}
+          )}
+        </div>
 
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <select
+            aria-label="讲解风格"
+            title="切换教练讲解风格"
+            value={style}
+            onChange={(e) => setStyle(e.target.value as CoachStyle)}
+            className="h-6 px-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer focus:outline-none focus:border-[var(--xq-accent-gold)]"
+          >
+            {STYLE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
 
           {canUseAiCoach ? (
             <button
               type="button"
               onClick={onOpenSettings}
               title="配置 AI 模型与直播讲棋"
-              className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[165px] ${
+              className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[140px] ${
                 configured
                   ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
                   : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
@@ -552,49 +565,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <Crown className="w-3 h-3 shrink-0" />
               <span>Pro 会员</span>
             </button>
-          )}
-        </div>
-
-        {/* 风格切换 + 快捷双动作（仅在已有讲解时紧凑显示在顶栏） */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center p-0.5 rounded-md bg-[var(--xq-bg-subtle)] border xq-border">
-            {STYLE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStyle(opt.id)}
-                className={`px-2 py-0.5 rounded text-xs transition-colors cursor-pointer ${
-                  style === opt.id
-                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] font-semibold shadow-xs'
-                    : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {canUseAiCoach && configured && (commentary !== null || loadingMode !== null) && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={loadingMode !== null}
-                onClick={() => handleExplainPosition()}
-                className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-              >
-                <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                <span>讲当前</span>
-              </button>
-              <button
-                type="button"
-                disabled={loadingMode !== null || movesUci.length === 0}
-                onClick={() => handleExplainReview()}
-                className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-              >
-                <BookOpenCheck className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                <span>总结整盘</span>
-              </button>
-            </div>
           )}
         </div>
       </div>
@@ -912,22 +882,43 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
       {/* 3. 底部固定对话输入坞（快捷芯片 + 圆角输入框 + 发送/停止内嵌按钮） */}
       <div className="px-3.5 py-2.5 border-t xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
-        {canUseAiCoach && configured && loadingMode === null && (commentary === null || isStalePly) && (
+        {canUseAiCoach && configured && loadingMode === null && (
           <div className="flex flex-wrap gap-1">
-            {quickPrompts.map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                disabled={loadingMode !== null}
-                onClick={() => {
-                  setQuestion(chip.prompt);
-                  void handleExplainPosition({ overrideQuestion: chip.prompt });
-                }}
-                className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer disabled:opacity-45"
-              >
-                {chip.label}
-              </button>
-            ))}
+            {commentary !== null && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleExplainPosition()}
+                  className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary hover:border-[var(--xq-accent-gold)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                  <span>讲当前</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={movesUci.length === 0}
+                  onClick={() => handleExplainReview()}
+                  className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-primary hover:border-[var(--xq-accent-jade)] inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                >
+                  <BookOpenCheck className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                  <span>总结整盘</span>
+                </button>
+              </>
+            )}
+            {(commentary === null || isStalePly) &&
+              quickPrompts.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => {
+                    setQuestion(chip.prompt);
+                    void handleExplainPosition({ overrideQuestion: chip.prompt });
+                  }}
+                  className="px-2 py-0.5 rounded-full border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:border-[var(--xq-accent-gold)]/70 hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer"
+                >
+                  {chip.label}
+                </button>
+              ))}
           </div>
         )}
 
