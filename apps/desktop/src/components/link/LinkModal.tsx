@@ -368,10 +368,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     try {
       let spec = selectedSpecRef.current;
       let label = selectedLabel;
+      let latestTargets = targets;
       if (!spec) {
         const reqId = ++refreshReqIdRef.current;
         const probed = await linkListTargets(true, showAllWindows);
         if (!mountedRef.current) return;
+        latestTargets = probed;
         if (reqId === refreshReqIdRef.current) {
           applyTargetList(probed, true);
         }
@@ -398,6 +400,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       saveStickyTarget(spec, label);
       const wantAutoPlay =
         canLinkAutoPlay && linkConfig.mode === 'auto_play' && spec.kind === 'window';
+      if (wantAutoPlay && latestTargets?.canRelaunchElevated) {
+        const candidate = latestTargets.windows.find((w) => w.window.id === spec.value);
+        if (candidate?.requiresElevation) {
+          onStatus('所选窗口以管理员权限运行，请先点上方「以管理员身份重启」后再启用自动走棋');
+          return;
+        }
+      }
       await onStartLink(
         spec,
         label,
@@ -469,15 +478,23 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     selectedWindowCandidate?.requiresElevation && targets?.canRelaunchElevated,
   );
 
-  // Poll macOS TCC status every 1s while a permission banner is visible so Accessibility
-  // grants unlock AutoPlay live without requiring an app restart.
+  // Poll macOS TCC status every 1s (and immediately on window focus) while a permission
+  // banner is visible so Accessibility grants unlock AutoPlay live without an app restart.
   useEffect(() => {
     if (!needsScreenPerm && !needsAccessPerm) return;
     let active = true;
-    const timer = setInterval(() => {
+    let announcedAccess = false;
+    let announcedScreen = false;
+    const pollPermissions = () => {
       void linkPermissionsStatus()
         .then((nextPerms) => {
           if (!active || !mountedRef.current) return;
+          const accessJustGranted =
+            needsAccessPerm && !announcedAccess && nextPerms.accessibility === 'granted';
+          const screenJustGranted =
+            needsScreenPerm && !announcedScreen && nextPerms.screenRecording === 'granted';
+          if (accessJustGranted) announcedAccess = true;
+          if (screenJustGranted) announcedScreen = true;
           setTargets((prev) => {
             if (!prev) return prev;
             const prevScreen = prev.permissions.screenRecording;
@@ -487,12 +504,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               prevAccess !== nextPerms.accessibility ||
               prev.permissions.note !== nextPerms.note;
             if (!changed) return prev;
-            if (prevAccess === 'denied' && nextPerms.accessibility === 'granted') {
-              onStatus('辅助功能权限已实时生效，无需重启即可自动走棋');
-            }
-            if (prevScreen === 'denied' && nextPerms.screenRecording === 'granted') {
-              setRestartHint(null);
-            }
             return {
               ...prev,
               permissions: nextPerms,
@@ -504,14 +515,24 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   : prev.inputNote,
             };
           });
+          if (accessJustGranted) {
+            onStatus('辅助功能权限已实时生效，无需重启即可自动走棋');
+          }
+          if (screenJustGranted) {
+            setRestartHint(null);
+            void refreshTargets();
+          }
         })
         .catch(() => {});
-    }, 1000);
+    };
+    const timer = setInterval(pollPermissions, 1000);
+    window.addEventListener('focus', pollPermissions);
     return () => {
       active = false;
       clearInterval(timer);
+      window.removeEventListener('focus', pollPermissions);
     };
-  }, [needsScreenPerm, needsAccessPerm, onStatus]);
+  }, [needsScreenPerm, needsAccessPerm, onStatus, refreshTargets]);
 
   const handleRelaunch = useCallback(
     async (elevated: boolean) => {
@@ -537,6 +558,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         <div className="flex items-center gap-2">
           <Link2 className="w-5 h-5 text-[var(--xq-accent-gold)]" />
           <h2 className="font-serif-sc font-bold text-base xq-text-primary">外部连线</h2>
+          {targets?.isElevated && (
+            <span className="text-[0.65rem] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium">
+              管理员
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {uiState.active ? (
@@ -592,10 +618,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             <div className="space-y-1 flex-1 min-w-0">
               <div className="font-medium">
                 {needsScreenPerm && needsAccessPerm
-                  ? '建议先开启「屏幕录制」与「辅助功能」，再点下方重启一次生效'
+                  ? '需要「屏幕录制」与「辅助功能」权限，建议按顺序开启后一次重启'
                   : needsScreenPerm
-                    ? '请开启「屏幕录制」权限，开启后需重启一次象棋X生效'
-                    : '请开启「辅助功能」权限以支持自动走棋（开启后实时生效，无需重启）'}
+                    ? '需要「屏幕录制」权限以识别外部棋盘，开启后需重启生效'
+                    : '需要「辅助功能」权限以自动走棋，在系统设置中勾选后即刻生效，无需重启'}
+                {perms?.note?.includes('xiangqix-desktop')
+                  ? '（开发版列表中显示为 xiangqix-desktop）'
+                  : ''}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.7rem] xq-text-muted">
                 {perms?.screenRecording !== 'not_required' && (
@@ -688,8 +717,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         </div>
       )}
 
-      {/* 输入能力说明（如纯 Wayland 无 DISPLAY 时自动走棋不可用） */}
-      {targets && targets.inputReady === false && targets.inputNote ? (
+      {/* 输入能力说明（如纯 Wayland 无 DISPLAY 时自动走棋不可用；macOS 辅助功能缺权已由上方卡片引导） */}
+      {targets && targets.inputReady === false && targets.inputNote && !needsAccessPerm ? (
         <div className="rounded-lg border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/8 p-3 text-xs flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
           <div>
