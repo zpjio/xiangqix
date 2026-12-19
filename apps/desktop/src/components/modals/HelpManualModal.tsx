@@ -70,104 +70,103 @@ const TABS: { id: HelpManualTab; label: string }[] = [
   { id: 'about', label: '关于与更新' },
 ];
 
+type HelpActionType =
+  | 'settings'
+  | 'library'
+  | 'link'
+  | 'import'
+  | 'export'
+  | 'account'
+  | 'study'
+  | 'play'
+  | 'setup';
+
 interface FaqItem {
   id: string;
   question: string;
   answer: string;
   keywords: string;
-  actionType?: 'settings' | 'library' | 'link' | 'import' | 'account';
+  actionType?: HelpActionType;
   actionLabel?: string;
 }
 
 const FAQ_ITEMS: FaqItem[] = [
   {
     id: 'faq-engine',
-    question: '打开就能直接用 AI 吗？想换成更强的外部引擎怎么办？',
+    question: '装好软件就能直接用 AI 吗？想换成外部强引擎怎么办？',
     answer:
-      '可以开箱即用。象棋X 已内置自主研发的开源纯 Rust 象棋引擎 xiangqix-engine，装好软件即可直接拆棋、复盘和人机练棋。如果你需要接入第三方 UCI / UCCI 外部引擎，可在右上角「设置」中点击「外部引擎指南」查看导入说明，下载官方压缩包（.7z / .zip）后用「导入压缩包」或「更换…」随时切换，也可一键切回内置引擎。',
-    keywords: '引擎 内置引擎 xiangqix-engine 外部引擎 第三方引擎 更换 下载 导入 安装 ai 离线',
+      '可以开箱即用。象棋X 已内置开源自研引擎 xiangqix-engine，装好即可完全离线拆棋、复盘和人机练棋。如需更高棋力，点击左侧工具轨左下角「设置 → 引擎与棋力」，可下载官方棋力资源，或点击「外部引擎指南」获取压缩包后用「导入压缩包」自动配置第三方 UCI / UCCI 引擎，随时可一键切回内置引擎。',
+    keywords: '引擎 内置引擎 xiangqix-engine 外部引擎 第三方引擎 官方棋力 更换 下载 导入 安装 ai 离线',
     actionType: 'settings',
     actionLabel: '前往引擎设置',
   },
   {
     id: 'faq-engine-compat',
-    question: '外部引擎启动失败、格式不兼容、提示 SIGILL / SIGKILL 或闪退怎么办？',
+    question: '导入外部引擎后启动失败、提示不兼容或闪退怎么办？',
     answer: [
-      '请按以下 4 点逐项排查（推荐优先使用设置里的「导入压缩包」自动挑选兼容构建与权限）：',
-      '1. 系统与架构匹配：macOS 请选 Mach-O（arm64 / x86_64 / universal），Windows 请选 .exe（勿选 .7z / .zip 压缩包或 .nnue 权重文件），Linux 请选对应 x86_64 / arm64 可执行文件。',
-      '2. CPU 指令集不兼容（SIGILL / 信号 4 / 退出码 132）：若较老处理器运行高指令集构建（如 AVX-512 / VNNI）会直接崩溃，请换用 AVX2、BMI2 或通用（universal / generic）编译版本；如在 macOS x86_64 机型上，可优先选用兼容 AVX2 的历史稳定版本。',
-      '3. macOS 系统隔离拦截（SIGKILL / 信号 9）：浏览器单独下载的未签名引擎会在启动时被系统拦截。请在「访达」中右键该引擎文件选「打开」放行（或在系统设置「隐私与安全性」中点击「仍要打开」），放行后点「重试启动」即可。',
-      '4. 权限与权重缺失：Linux / macOS 需具备可执行权限（chmod +x），Windows 若被杀毒软件拦截请加入白名单；若引擎依赖独立权重文件（如 engine.nnue），请确保权重文件就在引擎同一目录下且完整未损坏。',
+      '建议优先使用设置里的「导入压缩包」，软件会自动为你挑选匹配系统的版本。若手动选择仍无法启动，按以下 4 步排查：',
+      '1. 文件选对：Windows 请选 .exe，不要选 .zip/.7z 压缩包或 .nnue 权重文件；macOS / Linux 请选对应芯片架构的可执行文件。',
+      '2. 兼容老电脑：若出现指令集不兼容导致闪退，请改用 AVX2 或通用版（generic / universal）引擎构建。',
+      '3. macOS 系统拦截：单独下载的未签名引擎首次启动会被系统拦截，在「访达」右键该文件点「打开」放行，再回到设置点「重试启动」。',
+      '4. 权重与杀软：若引擎依赖独立权重文件（如 .nnue），请确保放在引擎同一目录下；Windows 如被安全软件误拦请加入白名单。',
     ].join('\n'),
     keywords:
-      '外部引擎 启动失败 格式不兼容 sigill sigkill 132 avx2 avx512 bmi2 通用版 universal macos windows linux arm64 x86_64 gatekeeper 隐私与安全性 放行 权重 nnue 副引擎 闪退 信号4 信号9',
+      '外部引擎 启动失败 格式不兼容 闪退 avx2 avx512 通用版 universal macos windows linux 隐私与安全性 放行 权重 nnue 副引擎',
     actionType: 'settings',
     actionLabel: '前往引擎设置',
   },
   {
     id: 'faq-score',
-    question: '棋盘旁的 红+1.50、黑+2.00、杀3 是什么意思？',
+    question: '盘面旁的 红+1.50、黑+2.00、杀3 是什么意思？',
     answer:
-      '数字代表 AI 评估的盘面优势（单位近似「兵」）：「均势」表示双方基本持平；「红+1.00」或「黑+1.00」说明对应方约领先一兵或明显先手，通常超过 +3.00 已属胜势；出现「杀3」表示 AI 已算清 3 步内必杀绝杀着法。',
+      '数字代表 AI 评估的盘面优势，单位近似「兵」：「均势」表示双方旗鼓相当；「红+1.00 / 黑+1.00」说明对应方约领先一兵或占明显先手，通常超过 +3.00 已属胜势；「杀3」表示 AI 已算清 3 步内必杀绝杀着法。',
     keywords: '评分 分数 评估条 红+ 黑+ 杀棋 杀3 均势 胜势 怎么看',
   },
   {
     id: 'faq-analysis-diff',
-    question: '「开始分析」和「复盘报告」有什么区别？我该用哪一个？',
+    question: '「开始分析」和「复盘报告」有什么区别？为什么分析到 24 层停了？',
     answer:
-      '「开始分析」像老师坐在旁边，随时对当前这一步给出最佳着法箭头与多路候选推演（MultiPV），点一下即可边走边看；「复盘报告」则是给整盘棋做一次全面体检，逐手评分并画出局势起伏图，自动标出漏招与败着，还支持错题重练。',
-    keywords: '开始分析 复盘报告 区别 棋谱分析 multipv 局势图 败着 漏招',
+      '「开始分析」像老师坐在旁边看当前这一步，实时画推荐箭头与多路候选主变；「复盘报告」则是给整盘棋做全面体检，逐手打分画出局势图并标出漏招败着。\n为兼顾棋力与电脑散热，拆棋默认算到 24 层自动停手；深挖复杂残局可在「设置 → 引擎与棋力」改为 30 层或不封顶。',
+    keywords: '开始分析 复盘报告 区别 深度 封顶 24层 30层 不封顶 停手 发热 multipv 局势图',
+    actionType: 'settings',
+    actionLabel: '调整分析深度',
+  },
+  {
+    id: 'faq-ai-coach',
+    question: '「AI 教练」和数字人直播讲棋怎么开启？API 密钥安全吗？',
+    answer:
+      '在拆棋右侧栏切换到「AI 教练」页签即可使用（Pro 会员专享），支持单步攻防讲解、自由追问与整盘复盘总结。需先在「设置 → AI 教练与模型」选择模型商并填入 API Key（请求直连所选模型商，密钥仅保存在本机）。\n年卡 / 终身版还支持「数字人直播讲棋」，一键开播后落子自动播报，未配置大模型时也可用本地模板零延迟播报。',
+    keywords: 'ai教练 讲棋 追问 复盘总结 模型 api key 密钥 隐私 直播 数字人 播报 会员 pro 年卡',
+    actionType: 'settings',
+    actionLabel: '配置 AI 教练',
   },
   {
     id: 'faq-link-perm',
-    question: '连线识别不到棋盘，或提示没有屏幕录制 / 辅助功能权限怎么办？',
-    answer:
-      '在 macOS 上首次使用连线，需前往「系统设置 → 隐私与安全性 → 屏幕录制」勾选本程序（勾选后请完全退出再打开）。开发态（tauri dev）列表里名称通常是「xiangqix-desktop」，正式安装包才显示「XiangqiX / 象棋X」——找不到时先在连线弹窗点「打开屏幕录制设置」触发一次申请。观棋请选外部象棋的「窗口」目标，不必并排同屏。若选了「全屏监视」才需要外部棋盘出现在同一块屏幕上。自动走棋还需开启「辅助功能」。Windows 下如目标棋盘软件以管理员权限运行，请让象棋X 也保持同权限；Linux 在 X11 下开箱可用，Wayland 下支持观棋并会按桌面限制自动降级。深色或非标皮肤可下载识别模型并把「棋盘怎么认」改成「AI」。',
-    keywords: '连线 识别不到 权限 mac 屏幕录制 xiangqix-desktop 开发 同屏 并排 窗口 全屏 辅助功能 windows linux wayland',
+    question: '连线识别不到棋盘、画面不同步，或无法自动走棋怎么办？',
+    answer: [
+      '1. 系统权限：macOS 首次使用需在系统设置开启「屏幕录制」，勾选后直接点连线弹窗内的「已开启，立即重启」即可自动生效；自动走棋另需「辅助功能」，勾选即实时生效无需重启。Windows 若目标软件以管理员运行，点弹窗内的「以管理员身份重启」即可（仅自动走棋需要，观棋不受影响）。',
+      '2. 画面不同步 / 跳跃：点提示进入「校准与预览」→ 确认预览画面与红黑朝向 → 待识别就绪且画面静止时点「同步当前画面」（开局中局均可，不用懂 FEN）。',
+      '3. 深色或特殊皮肤：在连线「高级设置」中按需下载轻量 AI 识别模型，并将识别方式设为「自动」或「AI」。日常观棋无需修改其他高级参数。',
+    ].join('\n'),
+    keywords:
+      '连线 识别不到 权限 mac 屏幕录制 辅助功能 重启 windows 管理员 提权 校准 局面跳跃 不同步 同步当前画面 模型 高级设置 自动走棋 观棋',
     actionType: 'link',
-    actionLabel: '打开连线设置',
-  },
-  {
-    id: 'faq-link-advanced',
-    question: '连线「高级设置」里那些选项是干什么的？一般要改吗？',
-    answer:
-      '一般不用改。默认即可观棋（拆棋实时 MultiPV 分析双方，不指定我方；推演时主谱后台同步，回主谱对齐最新手）。「对局总时间 / 每步加时 / 鼠标怎么走子 / 急停快捷键」主要给自动走棋用；「优先查开局库」让开局更快更稳；「对方思考时预先算棋」会多占一点 CPU；「棋盘识别模型」只在深色皮肤认不准时再下载；「自建开局库」可用自己的 PGN 生成私有库；「识别方案备份」用于备份某软件的校准模板。面板里带问号图标的项悬停即可看短说明。',
-    keywords: '连线 高级设置 时控 开局库 ponder 模型 方案 热键 自动走棋 观棋',
-    actionType: 'link',
-    actionLabel: '打开连线设置',
-  },
-  {
-    id: 'faq-link-calibrate',
-    question: '连线提示「局面不同步 / 局面跳跃」时怎么校准？',
-    answer:
-      '点提示进入「校准与预览」：①对照预览确认是外部棋盘并选对朝向；②等棋子识别就绪且画面相对静止，点「同步当前画面」（开局或中局均可）。象棋X拆棋会自动拉齐外部局面并持续跟谱，无需在象棋X里追着摆子。普通用户不用会局面码（FEN），它收在「高级」里。观棋无需选「我方」；仅自动走棋需要指定执色。',
-    keywords: '连线 校准 局面跳跃 不同步 同步当前画面 FEN 模板 观棋 我方',
-    actionType: 'link',
-    actionLabel: '打开连线设置',
+    actionLabel: '打开连线',
   },
   {
     id: 'faq-offline-backup',
-    question: '不登录账号可以用吗？换电脑或重装系统棋谱会丢吗？',
+    question: '不登录能用吗？免费版和会员有什么区别？换电脑棋谱会丢吗？',
     answer:
-      '分析、对弈、复盘、本地棋谱库与错题本永久离线可用，不设注册锁。连线需登录后使用（免费账号可观棋，自动走棋为付费会员）。所有自存棋谱保存在本机数据库中；需要换电脑搬家时，打开「棋谱库 → 备份与同步」即可导出全库 JSON 备份或跨设备同步文件；如需与手机小程序互通，也可按需开启账号云同步。',
-    keywords: '登录 账号 离线 免费 换电脑 重装 备份 同步 搬家 小程序 云同步 连线',
-    actionType: 'library',
-    actionLabel: '打开棋谱库',
-  },
-  {
-    id: 'faq-custom-engine-book',
-    question: '我自己有第三方引擎（UCI/UCCI）或本地开局库怎么用？',
-    answer:
-      '在「设置 → 引擎配置」中可直接挑选本机任意 UCI 或 UCCI 引擎可执行文件，支持保存多份引擎档案或挂载第二引擎做「双擎对比」；也可通过环境变量 XIANGQIX_ENGINE 指定路径。若收集了 .bin 或 .obk 开局库，可在设置或右侧「定式参考 → 外挂库」直接挂载检索。',
-    keywords: '自定义引擎 uci ucci 双擎 xiangqix_engine 开局库 bin obk 定式 外挂库',
-    actionType: 'settings',
-    actionLabel: '打开设置',
+      '本地引擎分析、对弈、复盘、棋谱库与错题本永久离线可用，不强制登录。免费登录即可使用「连线观棋」与基础云同步；Pro 会员解锁 AI 教练讲棋、5,000 局云同步（5 台设备）、Pro 谱库与每日 100 次 AI 识谱；年卡 / 终身版额外解锁「自动走棋」与「数字人直播讲棋」。\n换电脑前可在「棋谱库 → 备份与同步」导出全库备份文件，或登录账号开启跨端云同步。',
+    keywords: '登录 账号 离线 免费 会员 pro 年卡 终身 换电脑 备份 同步 搬家 小程序 云同步',
+    actionType: 'account',
+    actionLabel: '查看账号与权益',
   },
   {
     id: 'faq-encoding-format',
-    question: '导入网上下载的老棋谱（.pgn / .xqf）会乱码吗？支持哪些格式？',
+    question: '支持哪些棋谱格式？导入老棋谱（.pgn / .xqf）乱码怎么办？',
     answer:
-      '支持直接将 .pgn（含嵌套变着与画线标注）、.xqf（含变着树）、.fen、.txt 及象棋X 的 .json 备份拖入窗口导入。系统会自动识别 UTF-8 与老棋谱常见的 GB18030 中文编码，减少乱码；若是网页或聊天里的棋局截图，可在「导入 / 识盘 → 图片识别局面」直接识图摆盘。',
+      '支持直接将 .pgn（含变着与画线标注）、.xqf、.fen、.txt 及象棋X .json 备份拖入窗口打开，自动兼容 UTF-8 与老棋谱常见的 GB18030 中文编码。若仍有乱码，请直接拖入原文件而非从网页复制残缺文本；残局截图可在「导入 / 识盘 → 图片识别局面」直接粘贴识别。',
     keywords: '乱码 编码 gbk gb18030 utf8 导入 格式 pgn xqf fen 截图 识图 拖拽',
     actionType: 'import',
     actionLabel: '打开导入 / 识盘',
@@ -181,20 +180,30 @@ interface SearchEntry {
   title: string;
   summary: string;
   keywords: string;
-  actionType?: 'settings' | 'library' | 'link' | 'import' | 'export' | 'account' | 'study' | 'play' | 'setup';
+  actionType?: HelpActionType;
   actionLabel?: string;
 }
 
 const SEARCH_ENTRIES: SearchEntry[] = [
   {
+    id: 's-layout',
+    tab: 'quickstart',
+    tabLabel: '快速上手',
+    title: '界面布局 10 秒认路（顶栏 / 左侧工具轨 / 右侧栏）',
+    summary:
+      '顶栏切三大模式、命令面板、连线与账号；左侧工具轨放棋谱库、导入导出、宽屏三栏、音效、主题、帮助与设置；右侧栏切回合棋谱、定式、复盘与 AI 教练。',
+    keywords: '界面 布局 入口 顶栏 左侧 侧栏 工具轨 宽屏 三栏 主题 护眼 音效 设置 帮助 消息中心',
+  },
+  {
     id: 's-engine-install',
     tab: 'quickstart',
     tabLabel: '快速上手',
-    title: '开箱即用的内置引擎与外部引擎替换',
-    summary: '软件已内置开源自研引擎 xiangqix-engine 开箱即用；资深用户也可在设置中导入外部引擎压缩包（.7z / .zip）或本地 UCI / UCCI 可执行文件。',
-    keywords: '引擎 内置 xiangqix-engine 安装 导入 压缩包 官网 外部引擎 ai 配置 设置',
+    title: '内置引擎开箱即用、官方棋力资源与外部引擎导入',
+    summary:
+      '内置 xiangqix-engine 离线可用；在「设置 → 引擎与棋力」可下载官方棋力资源，或导入外部 .7z/.zip 引擎压缩包与本地 UCI/UCCI 引擎。',
+    keywords: '引擎 内置 xiangqix-engine 官方棋力 权重 导入 压缩包 外部引擎 ai 配置 设置',
     actionType: 'settings',
-    actionLabel: '去配置引擎',
+    actionLabel: '去引擎设置',
   },
   {
     id: 's-workspaces',
@@ -218,8 +227,9 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-tree-annotation',
     tab: 'study-play',
     tabLabel: '拆棋与对弈',
-    title: '着法树分支、右键画线标注、讲棋防剧透与镜像',
-    summary: '历史手改走自动生分支（↑/↓切换，可升为主变）；右键拖拽画箭头/单击标圈并可写批注；G 开关防剧透遮罩，X 镜像整谱。',
+    title: '着法树分支、右键画线标注、防剧透与镜像',
+    summary:
+      '历史步改走自动生分支（↑/↓切换，可升为主变）；右键拖拽画箭头/单击标圈并写批注；G 开关防剧透遮罩，X 左右镜像整谱。',
     keywords: '分支 变着 主变 画线 箭头 圆圈 批注 讲棋 防剧透 镜像 g x',
     actionType: 'study',
     actionLabel: '去拆棋复盘',
@@ -228,17 +238,32 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-engine-modes',
     tab: 'study-play',
     tabLabel: '拆棋与对弈',
-    title: '持续分析、深度封顶与双擎对比',
-    summary: '拆棋默认持续深算；设置里可选 18/24/30 层封顶。连续翻谱先给短时结果，停住后继续深算。悬停候选着法预览，Space 走最佳着，C 开启双擎对比。',
-    keywords: '持续分析 封顶 深度 翻谱 双擎对比 最佳着 space 存入变着',
+    title: '深度封顶（默认 24 层）、候选主变与双擎对比',
+    summary:
+      '默认算到 24 层自动停手（兼顾棋力与散热），可在设置切 30 层或不封顶；悬停候选变着预览，Space 走最佳着，C 开启双擎对比。',
+    keywords: '深度 封顶 24层 30层 不封顶 持续分析 翻谱 双擎对比 最佳着 space 存入变着',
+    actionType: 'settings',
+    actionLabel: '调整分析设置',
+  },
+  {
+    id: 's-ai-coach',
+    tab: 'study-play',
+    tabLabel: '拆棋与对弈',
+    title: 'AI 教练讲棋、整盘总结与数字人直播播报',
+    summary:
+      '结合引擎主变讲解每步攻防棋理、自由追问与总结整盘转折点（Pro）；年卡/终身版支持一键开播数字人直播讲棋（免模型亦可用本地模板）。',
+    keywords: 'ai 教练 讲棋 复盘总结 追问 直播 数字人 播报 风格 模型 api key mcp',
+    actionType: 'settings',
+    actionLabel: '配置 AI 教练',
   },
   {
     id: 's-play-book',
     tab: 'study-play',
     tabLabel: '拆棋与对弈',
     title: '人机让子对弈、加秒棋钟与四源开局定式参考',
-    summary: '可选执红/黑、让先/让左马/让双马、棋力与 5+3/10+5/20+10 棋钟；定式支持内置库、私人树、外挂 .bin/.obk 与可选云库。',
-    keywords: '实战 人机 让子 棋钟 定式 开局库 私人树 外挂库 云库 bin obk',
+    summary:
+      '支持分先/让先/让左马/让双马、4 档棋力与加秒棋钟；右侧「定式参考」支持内置库（含镜像）、私人树、外挂 .bin/.obk 与可选云库。',
+    keywords: '实战 人机 双人 让子 棋钟 定式 开局库 私人树 外挂库 云库 bin obk',
     actionType: 'play',
     actionLabel: '去实战对弈',
   },
@@ -247,7 +272,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     tab: 'library-link',
     tabLabel: '棋谱与连线',
     title: '拖拽导入棋谱与截图识盘',
-    summary: '把 .pgn/.xqf/.fen/.txt/.json 直接拖进窗口即可导入（自动兼容 GB18030 防乱码），也支持截图识别局面。',
+    summary: '把 .pgn/.xqf/.fen/.txt/.json 直接拖进窗口即可导入（自动防中文乱码），也支持粘贴残局截图自动识盘。',
     keywords: '导入 拖拽 pgn xqf fen 截图 识盘 图片识别 乱码',
     actionType: 'import',
     actionLabel: '打开导入 / 识盘',
@@ -256,50 +281,42 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-library-mistakes',
     tab: 'library-link',
     tabLabel: '棋谱与连线',
-    title: '棋谱库、搜同形（含镜像）与错题本盲走特训',
-    summary: '内置名局古谱与自存数据库，支持文件夹、标签、按当前局面全库搜同形，以及错题本盲走纠错练习。',
-    keywords: '棋谱库 古谱 残局 搜同形 镜像 错题本 盲走 文件夹',
+    title: '棋谱库、搜同形（含镜像）、错题本与战报分享',
+    summary:
+      '内置名局古谱与自存库，支持全库搜同形、错题本盲走重练，以及一键生成 1080×1400 高清战报图与微信纯中文棋谱。',
+    keywords: '棋谱库 古谱 残局 搜同形 镜像 错题本 盲走 战报 分享 微信 png',
     actionType: 'library',
     actionLabel: '打开棋谱库',
-  },
-  {
-    id: 's-share-export',
-    tab: 'library-link',
-    tabLabel: '棋谱与连线',
-    title: '生成高清战报图、微信纯中文棋谱与分享链接',
-    summary: '支持导出或复制 1080×1400 战报图发微信、复制微信纯中文棋谱、导出标准 PGN 与当前盘面 FEN。',
-    keywords: '分享 导出 战报 微信 图片 png 直链 fen pgn',
-    actionType: 'export',
-    actionLabel: '去分享与导出',
   },
   {
     id: 's-link-sync',
     tab: 'library-link',
     tabLabel: '棋谱与连线',
-    title: '连线外部象棋窗口（默认观棋）与备份 / 云同步',
-    summary: '需登录后连线；免费账号可观棋（拆棋 MultiPV、可推演不丢主谱），自动走棋为付费会员并须确认风险；局面不同步走校准三步；高级设置一般不用改。',
-    keywords: '连线 观棋 自动走棋 登录 会员 权限 备份 云同步 高级设置 校准',
+    title: '连线外部象棋软件（观棋 / 自动走棋 / 权限与校准）',
+    summary:
+      '免费账号即可观棋并拆变着；年卡/终身版支持自动走棋（走子速度决定单步思考上限）。macOS/Windows 权限与提权均支持弹窗一键引导。',
+    keywords: '连线 观棋 自动走棋 走子速度 新局自动续走 权限 提权 管理员 校准 模型',
     actionType: 'link',
     actionLabel: '打开连线',
   },
   {
-    id: 's-link-advanced',
+    id: 's-account-backup',
     tab: 'library-link',
     tabLabel: '棋谱与连线',
-    title: '连线高级设置怎么配？',
+    title: '免费/会员权益边界、换机备份与跨端云同步',
     summary:
-      '默认即可用。自动走棋才需要「走子快慢 / 对局总时间 / 鼠标怎么走子」；认不准棋盘再下识别模型并选「AI」；自建开局库与识别方案备份面向进阶用户。悬停问号图标有短说明。',
-    keywords: '连线 高级设置 走子快慢 开局库 识别模型 急停 热键 ponder',
-    actionType: 'link',
-    actionLabel: '打开连线设置',
+      '本地核心功能永久离线免费；换电脑可在棋谱库导出备份，或登录账号与手机端云同步；清晰区分免费、Pro 与年卡/终身版权益。',
+    keywords: '备份 搬家 云同步 会员 免费 pro 年卡 终身 小程序 跨端',
+    actionType: 'account',
+    actionLabel: '账号与云同步',
   },
   {
     id: 's-shortcuts-cmd',
     tab: 'shortcuts',
     tabLabel: '快捷键',
     title: '命令面板（Ctrl/Cmd + K）与常用快捷键',
-    summary: '记住 Ctrl/Cmd + K 即可搜遍全功能；←/→ 步进，↑/↓ 切分支，Space 走最佳着，F 翻盘，N 坐标，F1/? 打开帮助。',
-    keywords: '快捷键 命令面板 ctrl+k cmd+k f1 步进 翻转 坐标 鼠标 右键',
+    summary: '记不住快捷键按 Ctrl/Cmd + K 搜中文即可；←/→ 步进，↑/↓ 切分支，Space 走最佳着，C 双擎，H 支招，F 翻盘，N 坐标。',
+    keywords: '快捷键 命令面板 ctrl+k cmd+k f1 步进 翻转 坐标 鼠标 右键 c h g x',
   },
   ...FAQ_ITEMS.map((item) => ({
     id: `s-${item.id}`,
@@ -377,7 +394,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
     onClose();
   };
 
-  const runAction = (actionType?: SearchEntry['actionType']) => {
+  const runAction = (actionType?: HelpActionType) => {
     if (!actionType) return;
     switch (actionType) {
       case 'settings':
@@ -406,7 +423,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
     }
   };
 
-  const canRunAction = (actionType?: SearchEntry['actionType']): boolean => {
+  const canRunAction = (actionType?: HelpActionType): boolean => {
     if (!actionType) return false;
     if (actionType === 'settings') return true;
     if (actionType === 'study' || actionType === 'play' || actionType === 'setup') {
@@ -470,7 +487,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="搜索功能或问题，如：引擎、评分、连线、截图、权限、同步、快捷键…"
+          placeholder="搜索功能或问题，如：AI 教练、引擎、评分、连线、权限、截图、备份、快捷键…"
           aria-label="搜索用户手册"
           className="w-full pl-8 pr-8 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-xs xq-text-primary placeholder:text-[var(--xq-text-muted)] focus:outline-none focus:border-[var(--xq-accent-gold)]"
         />
@@ -557,7 +574,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                       </button>
                     </div>
                   </div>
-                  <p className="text-xs xq-text-secondary">{hit.summary}</p>
+                  <p className="text-xs xq-text-secondary whitespace-pre-line">{hit.summary}</p>
                 </div>
               ))}
             </div>
@@ -565,7 +582,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
             <div className="p-5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-center space-y-2.5">
               <div className="font-medium xq-text-primary">没有找到和「{searchQuery.trim()}」直接匹配的内容</div>
               <p className="text-xs xq-text-muted">
-                可以试试更简短的关键词（如「引擎」「评分」「连线」「乱码」「备份」），或看看常见问题排查。
+                可以试试更简短的关键词（如「引擎」「教练」「评分」「连线」「备份」），或查看常见问题排查。
               </p>
               <div className="flex items-center justify-center gap-2">
                 <button
@@ -590,7 +607,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
           )
         ) : activeTab === 'quickstart' ? (
           <>
-            {/* Step 1: Engine Readiness Status Card */}
+            {/* Engine Status Card */}
             {engineStatus === 'ready' ? (
               <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -600,7 +617,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                       AI 引擎已就绪（{engineLabel || '象棋X 引擎'}）
                     </div>
                     <p className="text-xs xq-text-secondary">
-                      内置自研开源引擎（xiangqix-engine）已就绪，可直接拆棋分析、生成复盘报告或在「实战对弈」中和电脑下棋；如需切换外部引擎，可随时打开引擎设置。
+                      内置引擎开箱即用、完全离线。如需下载官方棋力资源或更换外部引擎，可随时打开引擎设置。
                     </p>
                   </div>
                 </div>
@@ -618,9 +635,9 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="flex items-start gap-2.5 min-w-0">
                   <RefreshCw className="w-4 h-4 text-[var(--xq-accent-gold)] animate-spin shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
-                    <div className="font-semibold xq-text-primary">AI 引擎正在解压导入中…</div>
+                    <div className="font-semibold xq-text-primary">AI 引擎正在导入中…</div>
                     <p className="text-xs xq-text-secondary">
-                      导入完成后即可离线使用 AI 分析与人机对弈，你可以先浏览下方的界面玩法说明。
+                      导入完成后即可离线使用分析与对弈，可以先看看下方的界面认路。
                     </p>
                   </div>
                 </div>
@@ -637,7 +654,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
                     <Cpu className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-                    <span>第 1 步：配置本地 AI 引擎（推荐首次使用先做）</span>
+                    <span>AI 引擎待就绪（支持内置与外部引擎）</span>
                   </div>
                   <button
                     type="button"
@@ -645,18 +662,43 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                     className="px-2.5 py-1 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>前往设置导入引擎</span>
+                    <span>前往引擎设置</span>
                   </button>
                 </div>
                 <p className="text-xs xq-text-secondary">
-                  象棋X 已内置自主研发的开源引擎（<strong className="xq-text-primary font-medium">xiangqix-engine</strong>），开箱即用、完全离线；你也可以在设置中查看「外部引擎指南」，自行获取标准 UCI / UCCI 外部引擎压缩包后，通过「导入压缩包（.7z / .zip）」或「选择本地引擎」切换使用。
+                  软件内置开源引擎 <strong className="xq-text-primary font-medium">xiangqix-engine</strong>；也可在设置中下载官方棋力资源，或通过「导入压缩包」接入第三方 UCI / UCCI 引擎。
                 </p>
               </div>
             )}
 
+            {/* Step 1: 10s Layout Orientation */}
+            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+              <div className="font-semibold xq-text-primary">10 秒认清界面布局</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-0.5">
+                  <div className="font-medium xq-text-primary">左侧工具轨</div>
+                  <p className="xq-text-secondary leading-snug">
+                    棋谱库、导入/导出、宽屏三栏，底部为音效、主题、帮助与设置。
+                  </p>
+                </div>
+                <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-0.5">
+                  <div className="font-medium xq-text-primary">顶栏</div>
+                  <p className="xq-text-secondary leading-snug">
+                    切换三大模式、打开命令面板（⌘K），右侧放连线、消息中心与云同步。
+                  </p>
+                </div>
+                <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-0.5">
+                  <div className="font-medium xq-text-primary">右侧分析栏</div>
+                  <p className="xq-text-secondary leading-snug">
+                    上方为引擎实时分析，下方切换回合棋谱、定式参考、复盘报告与 AI 教练。
+                  </p>
+                </div>
+              </div>
+            </div>
+
             {/* Step 2: 3 Core Modes */}
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-              <div className="font-semibold xq-text-primary">第 2 步：按你的目的选一个模式（顶栏随时切换）</div>
+              <div className="font-semibold xq-text-primary">按你的目的选一个模式（顶栏随时切换）</div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] flex flex-col justify-between gap-2">
                   <div className="space-y-1">
@@ -665,7 +707,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                       <span>拆棋复盘</span>
                     </div>
                     <p className="text-xs xq-text-secondary leading-snug">
-                      看 AI 推荐着法、试走分支变化，给整盘棋打分挑出漏招。
+                      看 AI 推荐、试走分支、听 AI 教练讲棋，给整盘棋打分找漏招。
                     </p>
                   </div>
                   {onSwitchWorkspace && (
@@ -687,7 +729,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                       <span>实战对弈</span>
                     </div>
                     <p className="text-xs xq-text-secondary leading-snug">
-                      和电脑不同棋力练棋，或朋友同屏对下，支持让子与计时棋钟。
+                      和不同棋力的电脑练棋或朋友同屏对下，支持让子与加秒棋钟。
                     </p>
                   </div>
                   {onSwitchWorkspace && (
@@ -709,7 +751,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                       <span>局面编辑</span>
                     </div>
                     <p className="text-xs xq-text-secondary leading-snug">
-                      自己摆残局或贴入 FEN 局面，摆完一键拿去复盘或跟电脑开杀。
+                      自由摆残局或贴入 FEN，摆完一键拿去复盘或直接跟电脑开杀。
                     </p>
                   </div>
                   {onSwitchWorkspace && (
@@ -728,20 +770,20 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
 
             {/* Step 3: Score & Two Analysis Modes */}
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-              <div className="font-semibold xq-text-primary">第 3 步：30 秒看懂 AI 评分与两种分析</div>
+              <div className="font-semibold xq-text-primary">30 秒看懂 AI 评分与两种分析</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-elevated)] space-y-1">
                   <div className="font-medium xq-text-primary">盘面分值怎么读？</div>
                   <ul className="space-y-0.5 xq-text-secondary list-disc pl-4">
                     <li>
-                      <code className="font-mono-tabular xq-text-primary">均势</code>：双方基本持平，旗鼓相当
+                      <code className="font-mono-tabular xq-text-primary">均势</code>：双方旗鼓相当
                     </li>
                     <li>
                       <code className="font-mono-tabular xq-text-primary">红+1.00</code> /{' '}
                       <code className="font-mono-tabular xq-text-primary">黑+1.00</code>：约领先一兵（+3.00 以上常为胜势）
                     </li>
                     <li>
-                      <code className="font-mono-tabular xq-text-primary">杀3</code>：已算出 3 步内必杀绝杀着法
+                      <code className="font-mono-tabular xq-text-primary">杀3</code>：已算清 3 步内必杀着法
                     </li>
                   </ul>
                 </div>
@@ -750,12 +792,12 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <div className="font-medium xq-text-primary">「开始分析」和「复盘报告」选哪个？</div>
                   <ul className="space-y-0.5 xq-text-secondary list-disc pl-4">
                     <li>
-                      <strong className="xq-text-primary font-medium">开始分析</strong>：老师坐在旁边看
-                      <strong className="xq-text-primary font-medium">当前这一步</strong>，棋盘即时画箭头推荐着法。
+                      <strong className="xq-text-primary font-medium">开始分析</strong>：看
+                      <strong className="xq-text-primary font-medium">当前这一步</strong>，实时画箭头推荐着法。
                     </li>
                     <li>
                       <strong className="xq-text-primary font-medium">复盘报告</strong>：给
-                      <strong className="xq-text-primary font-medium">整盘棋做一次体检</strong>，逐手打分并标出漏招败着。
+                      <strong className="xq-text-primary font-medium">整盘棋体检</strong>，画局势图并标出漏招败着。
                     </li>
                   </ul>
                 </div>
@@ -766,7 +808,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
           <>
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold xq-text-primary">拆棋复盘怎么玩（分支、画线与防剧透）</span>
+                <span className="font-semibold xq-text-primary">拆棋复盘：分支、标注与推演</span>
                 {onSwitchWorkspace && (
                   <button
                     type="button"
@@ -780,43 +822,57 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">试走不怕覆盖原谱</strong>：在任意历史步改走一着会自动长出分支；按{' '}
+                  <strong className="xq-text-primary font-medium">试走不覆盖原谱</strong>：历史步改走自动生分支；按{' '}
                   <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↑</kbd> /{' '}
-                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↓</kbd> 切换同手变着，也可设为「升为主变」、调序或删除。
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">↓</kbd> 切换同手变着，支持升为主变或删除。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">画线与写笔记</strong>：右键在棋盘拖拽可画战术箭头、右键单击交点画圆圈；每步都能写文字批注和棋评符号（好棋/妙手/疑问手/漏招），导出 PGN 时完整保留。
+                  <strong className="xq-text-primary font-medium">画线写批注</strong>：右键拖拽画战术箭头、右键单击交点画圆圈；每步可写文字笔记与棋评符号，导出 PGN 完整保留。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">讲棋与翻转视角</strong>：按{' '}
-                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">G</kbd> 开关防剧透遮罩（练棋自测或录制讲棋不露答案）；按{' '}
-                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">X</kbd> 一键左右镜像整棵着法树。
-                </li>
-              </ul>
-            </div>
-
-            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-              <div className="font-semibold xq-text-primary">持续分析、深度封顶与双擎对比</div>
-              <ul className="space-y-1 xq-text-secondary list-disc pl-4">
-                <li>
-                  拆棋里的分析默认<strong className="xq-text-primary font-medium">一直深算</strong>，直到你停止或局面变化。设置里的层数是可选封顶（18 / 24 / 30），用来按同一深度对比局面。推演状态显示在「开始分析」旁边，不另占一行。
+                  <strong className="xq-text-primary font-medium">默认 24 层自动停手</strong>：兼顾棋力与发热，深挖残局可在设置切 30 层或不封顶；悬停候选着法即时预览，按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">Space</kbd> 走最佳着。
                 </li>
                 <li>
-                  连续翻谱时先给短时结果，停住约 1 秒后回到持续分析或当前封顶。
-                </li>
-                <li>
-                  鼠标悬停在候选着法上，棋盘会即时预览后续几步；点「存入变着」直接收入棋谱树，按{' '}
-                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">Space</kbd> 直接走出当前最佳着。
-                </li>
-                <li>
-                  在设置中添加第二引擎后，按 <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">C</kbd> 可开启「双擎对比」，让两个引擎同屏推演相互印证。
+                  <strong className="xq-text-primary font-medium">讲棋与双擎工具</strong>：按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">G</kbd> 开关防剧透遮罩，
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">X</kbd> 左右镜像整谱，挂载副引擎后按{' '}
+                  <kbd className="px-1 rounded border xq-border font-mono-tabular text-xs">C</kbd> 开启双擎对比。
                 </li>
               </ul>
             </div>
 
             <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-semibold xq-text-primary">人机对弈、局面开局与定式参考</span>
+                <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                  <span>AI 教练讲棋与数字人直播</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSettingsFromHelp}
+                  className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <span>配置模型</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+              <ul className="space-y-1 xq-text-secondary list-disc pl-4">
+                <li>
+                  <strong className="xq-text-primary font-medium">看懂每一步为什么好</strong>（Pro 会员）：右侧「AI 教练」页签结合引擎主变，提供单步攻防讲解、自由追问与整盘复盘总结，支持要点 / 教学 / 解说三种风格。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">密钥仅存本机</strong>：在「设置 → AI 教练与模型」选择模型商并填入 API Key，直连模型商不经第三方中转。
+                </li>
+                <li>
+                  <strong className="xq-text-primary font-medium">数字人直播讲棋</strong>（年卡 / 终身版）：一键开播后落子自动解说，支持观战/自弈防作弊切换；未配模型时也能用本地模板零延迟播报。
+                </li>
+              </ul>
+            </div>
+
+            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold xq-text-primary">实战对弈、残局开局与定式参考</span>
                 <div className="flex items-center gap-1.5">
                   {onSwitchWorkspace && (
                     <>
@@ -842,14 +898,14 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">实战玩法丰富</strong>：可选人机对弈或本地双人；人机可选执红/执黑、让子（分先/让先/让左马/让双马）、多档棋力与加秒棋钟（5+3 / 10+5 / 20+10），下完一键「转入复盘分析」。
+                  <strong className="xq-text-primary font-medium">灵活练棋</strong>：人机（4 档棋力：初级/中级/高级/大师）或本地双人；支持分先 / 让先 / 让左马 / 让双马与加秒棋钟，终局一键转入复盘。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">残局直接练</strong>：在「局面编辑」摆好残局或贴入 FEN 后，点「从当前局面开局实战」就能立刻跟电脑对攻。
+                  <strong className="xq-text-primary font-medium">残局直接对攻</strong>：在「局面编辑」摆好局面或贴入 FEN 后，可一键带入实战或拆棋。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">开局定式参考</strong>：右侧「定式参考」支持切换内置库（含左右镜像查找）、私人树（汇总你的个人棋谱库）、外挂库（本地{' '}
-                  <code className="font-mono-tabular text-xs">.bin/.obk</code>）及设置内开启的云库。
+                  <strong className="xq-text-primary font-medium">四源开局定式</strong>：支持内置库（含左右镜像）、私人树（汇总个人谱库）、外挂{' '}
+                  <code className="font-mono-tabular text-xs">.bin/.obk</code> 与设置内按需开启的公开云库；宽屏可点左侧工具轨开启三栏常驻。
                 </li>
               </ul>
             </div>
@@ -875,13 +931,11 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">最省事的导入</strong>：把电脑上的{' '}
-                  <code className="font-mono-tabular text-xs">.pgn</code>、<code className="font-mono-tabular text-xs">.xqf</code>、
-                  <code className="font-mono-tabular text-xs">.fen</code>、<code className="font-mono-tabular text-xs">.txt</code> 或{' '}
-                  <code className="font-mono-tabular text-xs">.json</code> 备份文件直接拖进软件窗口即可打开，自动兼容 UTF-8 与老棋谱 GB18030 中文编码。
+                  <strong className="xq-text-primary font-medium">拖入即开</strong>：把{' '}
+                  <code className="font-mono-tabular text-xs">.pgn / .xqf / .fen / .txt / .json</code> 文件直接拖进窗口即可打开，自动兼容 UTF-8 与老棋谱中文编码。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">看图摆盘</strong>：遇到微信群、网页里的残局截图或拍照，在「导入 / 识盘 → 图片识别局面」粘贴或选图即可自动还原局面。
+                  <strong className="xq-text-primary font-medium">截图自动摆盘</strong>：在「导入 / 识盘 → 图片识别局面」粘贴或选择网页/聊天里的残局截图即可自动还原。
                 </li>
               </ul>
             </div>
@@ -890,7 +944,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
                   <BookOpen className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                  <span>棋谱库、搜同形与战报分享</span>
+                  <span>棋谱库、错题本与战报分享</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {onOpenModal && (
@@ -917,15 +971,14 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">经典谱库与个人档案</strong>：内置经典名局、古谱与残局排局；自存棋谱支持文件夹整理、标签与筛选，支持按当前盘面全库
-                  <strong className="xq-text-primary font-medium">搜同形（含左右镜像）</strong>。
+                  <strong className="xq-text-primary font-medium">典籍与全库搜同形</strong>：内置名局古谱与残局排局；自存谱库支持文件夹与标签整理，并可按当前盘面全库搜同形（含左右镜像）。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">错题本与盲走练习</strong>：复盘标出的失误着法可存入错题本，反复做盲走重练巩固记忆。
+                  <strong className="xq-text-primary font-medium">错题本盲走特训</strong>：把复盘发现的漏招存入错题本，随时盲测重练。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">分享给棋友</strong>：「分享与导出」可一键生成{' '}
-                  <code className="font-mono-tabular text-xs">1080×1400</code> 高清战报图（支持直接复制图片发微信）、微信纯中文棋谱、标准 PGN 与 FEN。
+                  <strong className="xq-text-primary font-medium">高清战报发微信</strong>：「分享与导出」可生成{' '}
+                  <code className="font-mono-tabular text-xs">1080×1400</code> 战报图（支持直接复制图片）、微信纯中文棋谱、标准 PGN 与 FEN。
                 </li>
               </ul>
             </div>
@@ -934,7 +987,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
                   <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                  <span>连线外部棋盘与跨端云同步</span>
+                  <span>连线外部棋盘、备份与云同步</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {onOpenModal && (
@@ -953,7 +1006,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                         className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
                       >
                         <Cloud className="w-3 h-3" />
-                        <span>云同步</span>
+                        <span>账号与同步</span>
                       </button>
                     </>
                   )}
@@ -961,13 +1014,13 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">连线外部软件</strong>：需登录后使用。选择外部象棋窗口或屏幕区域后，默认「观棋」同步到拆棋复盘并持续 MultiPV 分析（免费账号可用；本地推演时主谱后台更新，「回主谱」对齐最新手）；自动走棋为付费会员功能，启用前须确认风险告知。
+                  <strong className="xq-text-primary font-medium">观棋与自动走棋</strong>：登录免费账号即可观棋分析双方着法（拆变着时主谱后台同步，点「回主谱」对齐）；年卡 / 终身版支持自动走棋（走子速度同时决定单步思考上限，支持新局自动续走）。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">系统权限提示</strong>：macOS 需授予「屏幕录制」（自动走棋另需「辅助功能」）；Windows 若目标软件以管理员运行请保持同权限；深色或特殊皮肤可在连线设置下载轻量识别模型。
+                  <strong className="xq-text-primary font-medium">权限一键引导</strong>：macOS 开启屏幕录制后点弹窗内「已开启，立即重启」（辅助功能勾选即生效）；Windows 遇管理员窗口可点弹窗「以管理员身份重启」；深色皮肤可按需下载 AI 识别模型。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">本地优先与云同步</strong>：分析 / 对弈 / 复盘等本地功能无需登录；连线需登录。想换机搬家可在棋谱库「备份与同步」导出备份，或在「云同步」登录后与手机小程序同步自存棋谱。
+                  <strong className="xq-text-primary font-medium">本地优先与跨端互通</strong>：本地分析、对弈、复盘与谱库永久离线可用；换机可在棋谱库导出备份，或登录账号与手机端云同步。
                 </li>
               </ul>
             </div>
@@ -1036,13 +1089,14 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-                <div className="font-semibold xq-text-primary">全局与常用</div>
+                <div className="font-semibold xq-text-primary">全局与界面</div>
                 <div className="space-y-1 text-xs">
                   {[
                     ['Ctrl/Cmd + K', '打开 / 关闭命令面板'],
                     ['F1 / ?', '打开帮助与用户手册'],
                     ['F', '上下翻转棋盘视角'],
                     ['N', '显示 / 隐藏路数坐标'],
+                    ['H', '请求引擎支招'],
                   ].map(([key, desc]) => (
                     <div key={key} className="flex items-center justify-between gap-2">
                       <span className="xq-text-secondary">{desc}</span>
@@ -1055,15 +1109,15 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
 
               <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-                <div className="font-semibold xq-text-primary">看谱与拆棋</div>
+                <div className="font-semibold xq-text-primary">拆棋与看谱</div>
                 <div className="space-y-1 text-xs">
                   {[
                     ['← / →', '退一步 / 进一步'],
                     ['Home / End', '跳至开局 / 终局'],
                     ['↑ / ↓', '切换同层兄弟变着'],
                     ['Space', '走出当前引擎最佳着'],
-                    ['G', '开关讲棋防剧透遮罩'],
-                    ['X', '左右镜像整棵着法树'],
+                    ['C', '开关双擎对比'],
+                    ['G / X', '防剧透遮罩 / 左右镜像整谱'],
                   ].map(([key, desc]) => (
                     <div key={key} className="flex items-center justify-between gap-2">
                       <span className="xq-text-secondary">{desc}</span>
@@ -1076,11 +1130,10 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
 
               <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-                <div className="font-semibold xq-text-primary">命令面板单键直达（打开 ⌘K 后直接按）</div>
+                <div className="font-semibold xq-text-primary">命令面板单键直达（先按 ⌘K）</div>
                 <div className="space-y-1 text-xs">
                   {[
                     ['1 / 2 / 3', '复盘 / 实战 / 局面编辑'],
-                    ['C / H', '双擎对比 / 引擎支招'],
                     ['K / W', '残局排局 / 错题局面库'],
                     ['E / F / I', '导出 / 导入 / 图片识谱'],
                     ['L / M', '自动连线 / 对局信息'],
@@ -1099,9 +1152,9 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
                 <div className="font-semibold xq-text-primary">鼠标与拖放技巧</div>
                 <ul className="space-y-1 text-xs xq-text-secondary list-disc pl-4">
-                  <li>左键点击或拖拽棋子走子；右键拖拽画战术箭头，右键单击交点画圆圈。</li>
-                  <li>将 <code className="font-mono-tabular">.pgn / .fen / .xqf / .json</code> 文件直接拖入窗口即可导入。</li>
-                  <li>鼠标悬停在着法列表或 MultiPV 候选主变上，可直接在棋盘预览走法。</li>
+                  <li>左键点击或拖拽走子；右键拖拽画战术箭头，右键单击交点画圆圈。</li>
+                  <li>将 <code className="font-mono-tabular">.pgn / .xqf / .fen / .json</code> 文件直接拖入窗口即可导入。</li>
+                  <li>鼠标悬停在候选主变上，可在棋盘即时预览后续走法。</li>
                 </ul>
               </div>
             </div>
@@ -1121,7 +1174,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                     象棋X / XiangqiX Desktop
                   </div>
                   <div className="text-xs xq-text-secondary">
-                    本地优先 · 跨平台象棋复盘、对弈与棋谱管理桌面工具
+                    本地优先 · 跨平台象棋复盘、AI 讲棋、对弈与棋谱管理桌面工具
                   </div>
                   <div className="text-xs xq-text-muted font-mono-tabular mt-0.5">
                     当前版本 {formatVersionLabel(appVersion)}
