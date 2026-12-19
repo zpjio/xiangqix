@@ -13,6 +13,7 @@ mod link;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 mod model_install;
+mod oss_proxy;
 mod window_state;
 
 use app_update::{
