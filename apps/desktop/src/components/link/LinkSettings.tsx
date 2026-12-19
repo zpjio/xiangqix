@@ -226,11 +226,13 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
     }
   };
 
-  const styleOptions: { id: StylePreset; label: string }[] = [
-    { id: 'fast', label: '偏快' },
-    { id: 'balanced', label: '适中' },
-    { id: 'calm', label: '偏慢' },
+  const styleOptions: { id: StylePreset; label: string; hint: string }[] = [
+    { id: 'fast', label: '偏快', hint: '单步思考上限 3.5s · 适合快棋抢时间' },
+    { id: 'balanced', label: '适中', hint: '单步思考上限 7.5s · 速度与棋力均衡' },
+    { id: 'calm', label: '偏慢', hint: '单步思考上限 14s · 思考更深、棋力更强' },
   ];
+  const activeStyleHint =
+    styleOptions.find((opt) => opt.id === config.style)?.hint ?? styleOptions[1].hint;
 
   const recOptions: { id: RecognitionMode; label: string }[] = [
     { id: 'auto', label: '自动' },
@@ -241,22 +243,31 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
   return (
     <div className="space-y-3">
       {showAutoPlayStyle && (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-medium xq-text-primary shrink-0">走子速度</span>
-          <div className="grid grid-cols-3 gap-1.5 w-48">
-            {styleOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => patchConfig({ style: opt.id })}
-                className={`px-2 py-1 rounded-md border text-xs text-center cursor-pointer ${
-                  config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-medium xq-text-primary shrink-0 inline-flex items-center gap-1">
+              <span>走子速度</span>
+              <FieldHint
+                align="left"
+                text="同时决定引擎单步思考时间上限：偏快 ≤3.5s、适中 ≤7.5s、偏慢 ≤14s。越慢思考越深、棋力越强；快棋局建议选偏快或适中。"
+              />
+            </span>
+            <div className="grid grid-cols-3 gap-1.5 w-48">
+              {styleOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => patchConfig({ style: opt.id })}
+                  className={`px-2 py-1 rounded-md border text-xs text-center cursor-pointer ${
+                    config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
+          <p className="text-[11px] xq-text-muted text-right leading-snug">{activeStyleHint}</p>
         </div>
       )}
 
