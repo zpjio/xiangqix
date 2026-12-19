@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Check,
   Copy,
   Download,
   FileCode2,
   Image as ImageIcon,
   Link2,
-  Share2,
-  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -323,7 +323,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <Upload className="w-3.5 h-3.5" />
+                <ArrowDownToLine className="w-3.5 h-3.5" />
                 <span>导入至复盘</span>
               </button>
               <button
@@ -338,7 +338,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <Share2 className="w-3.5 h-3.5" />
+                <ArrowUpFromLine className="w-3.5 h-3.5" />
                 <span>分享与导出</span>
               </button>
             </div>
@@ -690,7 +690,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Upload className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+                  <ArrowDownToLine className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
                   <div className="text-left min-w-0">
                     <div className="font-semibold text-[0.8125rem] xq-text-primary">
                       拖入或点击上传 .pgn / .xqf / .fen / .json 文件
