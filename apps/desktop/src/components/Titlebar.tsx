@@ -5,6 +5,7 @@ import {
   Link2,
   RefreshCw,
   Search,
+  User,
 } from 'lucide-react';
 import {
   ActiveModalId,
@@ -45,6 +46,10 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
     { id: 'play', label: '实战对弈' },
     { id: 'setup', label: '局面编辑' },
   ];
+
+  const avatarInitial = cloudNickname
+    ? Array.from(cloudNickname.trim())[0]?.toUpperCase() || ''
+    : '';
 
   return (
     <header className="h-10 px-3 border-b xq-surface flex items-center justify-between flex-nowrap gap-3 select-none shrink-0 z-40">
@@ -171,6 +176,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
         <button
           type="button"
           onClick={() => onOpenModal('account')}
+          aria-label={cloudSignedIn ? '个人中心与云同步' : '登录与云同步'}
           title={
             cloudSignedIn
               ? cloudEmailBound
@@ -180,29 +186,37 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           }
           className="relative h-7 px-2 rounded-md xq-btn-ghost flex items-center gap-1.5 text-xs shrink-0 cursor-pointer"
         >
-          {cloudSyncing ? (
+          {cloudSignedIn ? (
+            <span className="relative inline-flex items-center justify-center w-5 h-5 rounded-full bg-[var(--xq-accent-gold)]/18 border border-[var(--xq-accent-gold)]/45 text-[var(--xq-accent-gold)] font-semibold text-[11px] leading-none shrink-0">
+              {avatarInitial ? (
+                <span aria-hidden="true">{avatarInitial}</span>
+              ) : (
+                <User className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[var(--xq-bg-surface)] ${
+                  cloudSyncing
+                    ? 'bg-[var(--xq-accent-jade)] animate-pulse'
+                    : cloudEmailBound
+                      ? 'bg-[var(--xq-accent-jade)]'
+                      : 'bg-[var(--xq-accent-amber)]'
+                }`}
+                aria-hidden="true"
+              />
+            </span>
+          ) : cloudSyncing ? (
             <RefreshCw className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] animate-spin shrink-0" />
           ) : (
-            <Cloud
-              className={`w-4 h-4 shrink-0 ${
-                cloudSignedIn
-                  ? cloudEmailBound
-                    ? 'text-[var(--xq-accent-jade)]'
-                    : 'text-[var(--xq-accent-amber)]'
-                  : 'opacity-80'
-              }`}
-            />
+            <Cloud className="w-4 h-4 opacity-80 shrink-0" />
           )}
           {cloudSignedIn && cloudNickname && (
             <span className="hidden md:inline max-w-[6rem] truncate xq-text-secondary">
               {cloudNickname}
             </span>
           )}
-          {cloudSignedIn && !cloudSyncing && (
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                cloudEmailBound ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
-              }`}
+          {cloudSignedIn && cloudSyncing && (
+            <RefreshCw
+              className="w-3 h-3 text-[var(--xq-accent-jade)] animate-spin shrink-0"
               aria-hidden="true"
             />
           )}
