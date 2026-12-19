@@ -235,6 +235,46 @@ pub fn open_input_permission_settings() -> Result<(), InputError> {
     }
 }
 
+/// Returns true when the current process is already running with elevated (Administrator) privileges.
+pub fn is_process_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win::is_current_process_elevated()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Returns true on Windows when the target window runs at a higher integrity level than
+/// XiangqiX, meaning UIPI will block `SendInput` unless XiangqiX relaunches as administrator.
+pub fn target_window_requires_elevation(window_id: u64) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win::target_window_requires_elevation(window_id)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window_id;
+        false
+    }
+}
+
+/// Spawns an elevated copy of the current executable via UAC (`ShellExecuteW("runas")`).
+pub fn relaunch_as_administrator() -> Result<(), InputError> {
+    #[cfg(target_os = "windows")]
+    {
+        win::relaunch_as_administrator()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(InputError::Unsupported(
+            "当前系统不支持以管理员身份重启".into(),
+        ))
+    }
+}
+
 /// Keeps the host process responsive in the background (prevents OS timer
 /// coalescing / App Nap while a live link session is tracking an external board).
 pub struct ActivityGuard {
@@ -315,6 +355,17 @@ mod tests {
         assert!(matches!(
             driver.execute(&click_plan, None, &abort),
             Err(InputError::Aborted)
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_elevation_helpers_are_safe_noops() {
+        assert!(!is_process_elevated());
+        assert!(!target_window_requires_elevation(12345));
+        assert!(matches!(
+            relaunch_as_administrator(),
+            Err(InputError::Unsupported(_))
         ));
     }
 }

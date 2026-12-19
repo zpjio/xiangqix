@@ -34,9 +34,9 @@ use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
     count_pieces_in_fen, load_active_ai_models_report, load_active_detector_report,
-    load_cached_templates_for_skin, load_profile,
-    load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id, save_cached_templates,
-    try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot, VisionControlMsg,
+    load_cached_templates_for_skin, load_profile, load_profile_templates, now_ms,
+    resolve_source_cache_key, sanitize_id, save_cached_templates, try_load_compatible_skin_cache,
+    LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -96,6 +96,7 @@ fn read_zip_entry_capped<R: Read>(entry: R, name: &str) -> Result<Vec<u8>, Strin
 pub struct TargetCandidateWindowDto {
     pub window: WindowInfo,
     pub board_score: Option<f32>,
+    pub requires_elevation: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -106,6 +107,8 @@ pub struct TargetsListDto {
     pub permissions: CapturePermissions,
     pub input_ready: bool,
     pub input_note: String,
+    pub is_elevated: bool,
+    pub can_relaunch_elevated: bool,
     pub recommended_window_id: Option<u64>,
     pub hidden_window_count: usize,
 }
@@ -381,9 +384,11 @@ pub async fn link_list_targets(
             if let Some(s) = score {
                 scored_hits.push((w.id, s));
             }
+            let requires_elevation = xq_link_input::target_window_requires_elevation(w.id);
             candidates.push(TargetCandidateWindowDto {
                 window: w,
                 board_score: score,
+                requires_elevation,
             });
         }
 
@@ -401,12 +406,16 @@ pub async fn link_list_targets(
             None
         };
 
+        let is_elevated = xq_link_input::is_process_elevated();
+        let can_relaunch_elevated = cfg!(target_os = "windows") && !is_elevated;
         Ok(TargetsListDto {
             windows: candidates,
             monitors,
             permissions,
             input_ready: caps.foreground && caps.permission_granted,
             input_note: caps.note,
+            is_elevated,
+            can_relaunch_elevated,
             recommended_window_id,
             hidden_window_count,
         })
@@ -1140,6 +1149,37 @@ pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
         "accessibility" | "input" => open_input_permission_settings().map_err(|e| e.to_string()),
         _ => Err(format!("未知权限类型：{kind}")),
     }
+}
+
+/// Relaunch XiangqiX cleanly (e.g. after macOS Screen Recording permission grant, or
+/// on Windows when elevating via UAC `runas` to interact with an admin-level target window).
+#[tauri::command]
+pub fn link_relaunch_app(
+    app: AppHandle,
+    link_state: State<'_, LinkState>,
+    elevated: Option<bool>,
+) -> Result<(), String> {
+    let want_elevated = elevated.unwrap_or(false);
+    if want_elevated {
+        #[cfg(target_os = "windows")]
+        {
+            // Spawn the elevated instance before exiting so a cancelled UAC prompt keeps
+            // the current window open without losing the user's session.
+            xq_link_input::relaunch_as_administrator().map_err(|e| e.to_string())?;
+            link_state.stop(&app);
+            crate::window_state::save_window_state(&app);
+            app.exit(0);
+            return Ok(());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (&app, &link_state);
+            return Err("当前系统不支持以管理员身份重启".into());
+        }
+    }
+    link_state.stop(&app);
+    crate::window_state::save_window_state(&app);
+    app.restart();
 }
 
 #[tauri::command]

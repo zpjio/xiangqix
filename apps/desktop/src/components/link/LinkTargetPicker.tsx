@@ -1,5 +1,5 @@
 import React from 'react';
-import { Monitor, RefreshCw, Sparkles, AppWindow } from 'lucide-react';
+import { Monitor, RefreshCw, ShieldAlert, Sparkles, AppWindow } from 'lucide-react';
 import type { SourceSpecDto, TargetsListDto } from '../../types/link';
 
 export interface LinkTargetPickerProps {
@@ -71,7 +71,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                 : '未发现外部窗口，请打开象棋软件后点「刷新」'}
           </div>
         ) : (
-          targets.windows.map(({ window: w, boardScore }) => {
+          targets.windows.map(({ window: w, boardScore, requiresElevation }) => {
             const active = isSelected('window', w.id);
             const isRec = targets.recommendedWindowId === w.id;
             return (
@@ -93,6 +93,15 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {requiresElevation && (
+                    <span
+                      className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[0.65rem] flex items-center gap-0.5"
+                      title="该窗口以管理员权限运行，自动走棋需以管理员身份重启象棋X"
+                    >
+                      <ShieldAlert className="w-3 h-3" />
+                      <span>需管理员</span>
+                    </span>
+                  )}
                   {active && (
                     <span className="text-[0.65rem] text-[var(--xq-accent-jade)]">已选</span>
                   )}

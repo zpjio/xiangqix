@@ -1,13 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Link2, Lock, Play, Square, X } from 'lucide-react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  Link2,
+  Lock,
+  Play,
+  RotateCw,
+  ShieldAlert,
+  Square,
+  X,
+} from 'lucide-react';
+import {
+  clearLinkReopenAfterRestart,
+  consumeLinkRestartHint,
   formatHotkeyLabel,
   linkListBooks,
   linkListProfiles,
   linkListTargets,
   linkOpenPermissionSettings,
+  linkPermissionsStatus,
+  linkRelaunchApp,
+  markLinkReopenAfterRestart,
   modelListCatalog,
   onModelInstallProgress,
+  type LinkRestartReason,
 } from '../../linkBridge';
 import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
@@ -145,6 +161,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [probeHint, setProbeHint] = useState<string | null>(null);
   const [showAllWindows, setShowAllWindows] = useState(false);
   const [closeOnAutoplayReady, setCloseOnAutoplayReady] = useState(false);
+  const [relaunching, setRelaunching] = useState(false);
+  const [restartHint, setRestartHint] = useState<LinkRestartReason | null>(() =>
+    consumeLinkRestartHint(),
+  );
   /** Once the user picks a target, auto-recommend must not overwrite it. */
   const userPickedRef = useRef(false);
   const selectedSpecRef = useRef<SourceSpecDto | null>(null);
@@ -441,6 +461,76 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const needsScreenPerm = perms?.screenRecording === 'denied';
   const needsAccessPerm = perms?.accessibility === 'denied';
 
+  const selectedWindowCandidate =
+    selectedSpec?.kind === 'window'
+      ? targets?.windows.find((w) => w.window.id === selectedSpec.value)
+      : undefined;
+  const needsElevationForSelected = Boolean(
+    selectedWindowCandidate?.requiresElevation && targets?.canRelaunchElevated,
+  );
+
+  // Poll macOS TCC status every 1s while a permission banner is visible so Accessibility
+  // grants unlock AutoPlay live without requiring an app restart.
+  useEffect(() => {
+    if (!needsScreenPerm && !needsAccessPerm) return;
+    let active = true;
+    const timer = setInterval(() => {
+      void linkPermissionsStatus()
+        .then((nextPerms) => {
+          if (!active || !mountedRef.current) return;
+          setTargets((prev) => {
+            if (!prev) return prev;
+            const prevScreen = prev.permissions.screenRecording;
+            const prevAccess = prev.permissions.accessibility;
+            const changed =
+              prevScreen !== nextPerms.screenRecording ||
+              prevAccess !== nextPerms.accessibility ||
+              prev.permissions.note !== nextPerms.note;
+            if (!changed) return prev;
+            if (prevAccess === 'denied' && nextPerms.accessibility === 'granted') {
+              onStatus('辅助功能权限已实时生效，无需重启即可自动走棋');
+            }
+            if (prevScreen === 'denied' && nextPerms.screenRecording === 'granted') {
+              setRestartHint(null);
+            }
+            return {
+              ...prev,
+              permissions: nextPerms,
+              inputReady:
+                nextPerms.accessibility === 'granted' ? true : prev.inputReady,
+              inputNote:
+                nextPerms.accessibility === 'granted'
+                  ? 'macOS 前台指针已就绪'
+                  : prev.inputNote,
+            };
+          });
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [needsScreenPerm, needsAccessPerm, onStatus]);
+
+  const handleRelaunch = useCallback(
+    async (elevated: boolean) => {
+      setRelaunching(true);
+      if (selectedSpecRef.current) {
+        saveStickyTarget(selectedSpecRef.current, selectedLabel);
+      }
+      markLinkReopenAfterRestart(elevated ? 'elevate' : 'screen_permission');
+      try {
+        await linkRelaunchApp(elevated);
+      } catch (e) {
+        clearLinkReopenAfterRestart();
+        onStatus(String(e));
+        if (mountedRef.current) setRelaunching(false);
+      }
+    },
+    [onStatus, selectedLabel],
+  );
+
   return (
     <div className="p-5 space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -496,17 +586,56 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
       {/* 系统权限引导（macOS 屏幕录制 / 辅助功能） */}
       {(needsScreenPerm || needsAccessPerm) && (
-        <div className="rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 xq-text-primary">
-            <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-            <span>{perms?.note}</span>
+        <div className="rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 p-3 text-xs space-y-2">
+          <div className="flex items-start gap-2 xq-text-primary">
+            <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1 min-w-0">
+              <div className="font-medium">
+                {needsScreenPerm && needsAccessPerm
+                  ? '建议先开启「屏幕录制」与「辅助功能」，再点下方重启一次生效'
+                  : needsScreenPerm
+                    ? '请开启「屏幕录制」权限，开启后需重启一次象棋X生效'
+                    : '请开启「辅助功能」权限以支持自动走棋（开启后实时生效，无需重启）'}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.7rem] xq-text-muted">
+                {perms?.screenRecording !== 'not_required' && (
+                  <span className="inline-flex items-center gap-1">
+                    {needsScreenPerm ? (
+                      <span>1. 屏幕录制（勾选后需重启生效）</span>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                        <span className="text-[var(--xq-accent-jade)]">1. 屏幕录制已就绪</span>
+                      </>
+                    )}
+                  </span>
+                )}
+                {perms?.accessibility !== 'not_required' && (
+                  <span className="inline-flex items-center gap-1">
+                    {needsAccessPerm ? (
+                      <span>2. 辅助功能（开启即生效，无需重启）</span>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                        <span className="text-[var(--xq-accent-jade)]">2. 辅助功能已就绪</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+              {restartHint === 'screen_permission' && needsScreenPerm && (
+                <div className="text-[0.7rem] text-[var(--xq-accent-gold)]">
+                  重启后仍未生效？请在系统设置列表中选中「象棋X」点左下角「-」移除后重新添加，再点击重启。
+                </div>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {needsScreenPerm && (
               <button
                 type="button"
                 onClick={() => void linkOpenPermissionSettings('screen')}
-                className="px-2.5 py-1 rounded xq-btn-primary text-xs cursor-pointer"
+                className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer"
               >
                 打开屏幕录制设置
               </button>
@@ -520,7 +649,42 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 打开辅助功能设置
               </button>
             )}
+            {needsScreenPerm && (
+              <button
+                type="button"
+                disabled={relaunching}
+                onClick={() => void handleRelaunch(false)}
+                className="px-2.5 py-1 rounded xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
+                <span>{relaunching ? '正在重启…' : '已开启，立即重启'}</span>
+              </button>
+            )}
           </div>
+        </div>
+      )}
+
+      {/* Windows 按需提权引导（仅当选中高权限目标窗口且当前非管理员时显示） */}
+      {needsElevationForSelected && (
+        <div className="rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2 xq-text-primary min-w-0 flex-1">
+            <ShieldAlert className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-medium">所选窗口以管理员权限运行</div>
+              <div className="text-[0.7rem] xq-text-muted mt-0.5">
+                Windows 安全隔离会拦截自动走棋（观棋不受影响），可一键以管理员身份重启并自动返回此处。
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={relaunching}
+            onClick={() => void handleRelaunch(true)}
+            className="px-2.5 py-1 rounded xq-btn-primary text-xs inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
+            <span>{relaunching ? '等待授权…' : '以管理员身份重启'}</span>
+          </button>
         </div>
       )}
 

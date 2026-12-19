@@ -137,6 +137,7 @@ export interface TargetWindowDto {
 export interface TargetCandidateWindowDto {
   window: TargetWindowDto;
   boardScore: number | null;
+  requiresElevation?: boolean;
 }
 
 export interface TargetMonitorDto {
@@ -159,6 +160,8 @@ export interface TargetsListDto {
   permissions: LinkPermissionsDto;
   inputReady: boolean;
   inputNote: string;
+  isElevated?: boolean;
+  canRelaunchElevated?: boolean;
   recommendedWindowId: number | null;
   hiddenWindowCount?: number;
 }
