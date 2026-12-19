@@ -998,7 +998,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           <div className="space-y-1.5">
             {mergedAssetItems.map((merged) => {
               const item = merged.primary!;
-              const isBusy = assetBusyId === item.id;
               // 进度优先匹配主条目；否则匹配同 kind 正在下载的「重新下载」项
               const progressHere =
                 (assetProgress && assetProgress.assetId === item.id
@@ -1012,6 +1011,24 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 progressHere && progressHere.total > 0
                   ? Math.min(100, Math.round((progressHere.loaded / progressHere.total) * 100))
                   : null;
+              const getDownloadBtnState = (targetId: string, idleLabel: string) => {
+                const activeProgress =
+                  assetProgress && assetProgress.assetId === targetId ? assetProgress : null;
+                const busy = assetBusyId === targetId || activeProgress !== null;
+                if (!busy) return { busy: false, label: idleLabel };
+                if (activeProgress?.phase === 'verify') return { busy: true, label: '校验中…' };
+                if (activeProgress?.phase === 'auth') return { busy: true, label: '鉴权中…' };
+                if (activeProgress?.phase === 'manifest') return { busy: true, label: '准备中…' };
+                if (activeProgress && activeProgress.total > 0) {
+                  const p = Math.min(
+                    100,
+                    Math.round((activeProgress.loaded / activeProgress.total) * 100),
+                  );
+                  return { busy: true, label: `下载中 ${p}%` };
+                }
+                return { busy: true, label: '下载中…' };
+              };
+              const primaryDownload = getDownloadBtnState(item.id, '下载');
               const sizeLabel =
                 item.size >= 1024 * 1024
                   ? `${(item.size / (1024 * 1024)).toFixed(1)} MB`
@@ -1086,18 +1103,18 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                         {extraDownloads.length > 0 && (
                           <div className="flex items-center gap-1.5 shrink-0">
                             {extraDownloads.map((dl) => {
-                              const dlBusy = assetBusyId === dl.id;
+                              const dlState = getDownloadBtnState(dl.id, '重新下载');
                               return (
                                 <button
                                   key={dl.id}
                                   type="button"
-                                  disabled={Boolean(assetBusyId)}
+                                  disabled={Boolean(assetBusyId) || dlState.busy}
                                   onClick={() => void handleInstallAsset(dl.id)}
                                   title={dl.description}
-                                  className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular"
                                 >
                                   <Download className="w-3 h-3" />
-                                  <span>{dlBusy ? '下载中…' : '重新下载'}</span>
+                                  <span>{dlState.label}</span>
                                 </button>
                               );
                             })}
@@ -1109,12 +1126,12 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                         {!item.installed ? (
                           <button
                             type="button"
-                            disabled={Boolean(assetBusyId)}
+                            disabled={Boolean(assetBusyId) || primaryDownload.busy}
                             onClick={() => void handleInstallAsset(item.id)}
-                            className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular"
                           >
                             <Download className="w-3 h-3" />
-                            <span>{isBusy ? '下载中…' : '下载'}</span>
+                            <span>{primaryDownload.label}</span>
                           </button>
                         ) : (
                           <>
