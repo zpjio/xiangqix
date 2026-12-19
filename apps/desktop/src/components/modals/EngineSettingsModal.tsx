@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   activateAssetPack,
+  getCachedAssetCatalog,
   installAssetPack,
   listAssetCatalog,
   onAssetInstallProgress,
@@ -245,7 +246,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
     contentScrollRef.current?.scrollTo({ top: 0 });
   }, [activeSettingsTab]);
 
-  const [assetCatalog, setAssetCatalog] = useState<AssetCatalogListDto | null>(null);
+  const [assetCatalog, setAssetCatalog] = useState<AssetCatalogListDto | null>(
+    () => getCachedAssetCatalog(),
+  );
   const [assetLoading, setAssetLoading] = useState(false);
   const [assetBusyId, setAssetBusyId] = useState<string | null>(null);
   const [assetProgress, setAssetProgress] = useState<AssetInstallProgress | null>(null);
@@ -253,7 +256,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   const refreshAssetCatalog = useCallback(async (clearMessage = true, manual = false) => {
     setAssetLoading(true);
     try {
-      const list = await listAssetCatalog();
+      const list = await listAssetCatalog(manual);
       setAssetCatalog(list);
       if (manual) {
         const hasRemoteExtras = list.items.some((i) => !i.bundled);
@@ -272,7 +275,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   }, []);
 
   useEffect(() => {
-    void refreshAssetCatalog();
+    if (activeSettingsTab !== 'engine') return;
+    void refreshAssetCatalog(true, false);
+  }, [activeSettingsTab, refreshAssetCatalog]);
+
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void onAssetInstallProgress((p) => {
@@ -290,7 +297,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       disposed = true;
       unlisten?.();
     };
-  }, [refreshAssetCatalog]);
+  }, []);
 
   const handleInstallAsset = async (assetId: string) => {
     setAssetBusyId(assetId);

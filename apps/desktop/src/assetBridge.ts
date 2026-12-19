@@ -42,7 +42,13 @@ function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export async function listAssetCatalog(): Promise<AssetCatalogListDto> {
+let cachedAssetCatalog: AssetCatalogListDto | null = null;
+
+export function getCachedAssetCatalog(): AssetCatalogListDto | null {
+  return cachedAssetCatalog;
+}
+
+export async function listAssetCatalog(refreshRemote = false): Promise<AssetCatalogListDto> {
   if (!inTauri()) {
     return {
       items: [],
@@ -53,7 +59,9 @@ export async function listAssetCatalog(): Promise<AssetCatalogListDto> {
       remoteNotice: "仅桌面应用支持本地引擎资产包管理。",
     };
   }
-  return invoke<AssetCatalogListDto>("asset_catalog_list");
+  const list = await invoke<AssetCatalogListDto>("asset_catalog_list", { refreshRemote });
+  cachedAssetCatalog = list;
+  return list;
 }
 
 export async function installAssetPack(assetId: string): Promise<AssetCatalogItemDto> {
