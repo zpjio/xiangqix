@@ -3,6 +3,8 @@
 //! Product link placeholders — keep in sync with `apps/desktop/src/productLinks.ts`.
 //! Fill these in when the official site / support / download / manifest are ready.
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -634,6 +636,124 @@ pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
     launched
         .map(|_| ())
         .map_err(|e| format!("无法打开安装包：{e}"))
+}
+
+pub struct StagedAppUpdate {
+    pub version: String,
+    pub update: tauri_plugin_updater::Update,
+    pub bytes: Vec<u8>,
+    pub installed_on_disk: bool,
+}
+
+#[derive(Default)]
+pub struct PendingAppUpdateState(pub Mutex<Option<StagedAppUpdate>>);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedUpdateDto {
+    pub version: String,
+    pub installed_on_disk: bool,
+}
+
+/// Download and verify the signed update bundle without forcing an immediate restart.
+/// On macOS/Linux, installs in-place so the new version also takes effect on next launch;
+/// on Windows, defers `install()` until the user clicks "重启更新" because Windows
+/// installers terminate the running process immediately.
+#[tauri::command]
+pub async fn app_download_update_bundle(
+    app: AppHandle,
+    state: tauri::State<'_, PendingAppUpdateState>,
+) -> Result<StagedUpdateDto, String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("初始化更新器失败：{e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
+    let target_version = update.version.clone();
+
+    if let Ok(guard) = state.0.lock() {
+        if let Some(existing) = guard.as_ref() {
+            if existing.version == target_version {
+                return Ok(StagedUpdateDto {
+                    version: existing.version.clone(),
+                    installed_on_disk: existing.installed_on_disk,
+                });
+            }
+        }
+    }
+
+    let emit_app = app.clone();
+    let mut downloaded: u64 = 0;
+    let bytes = update
+        .download(
+            move |chunk_length, content_length| {
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                let _ = emit_app.emit(
+                    UPDATE_PROGRESS_EVENT,
+                    UpdateDownloadProgress {
+                        downloaded,
+                        total: content_length.unwrap_or(0),
+                    },
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("下载更新包失败：{e}"))?;
+
+    #[cfg(not(target_os = "windows"))]
+    let installed_on_disk = {
+        update
+            .install(&bytes)
+            .map_err(|e| format!("准备更新安装失败：{e}"))?;
+        true
+    };
+    #[cfg(target_os = "windows")]
+    let installed_on_disk = false;
+
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = Some(StagedAppUpdate {
+            version: target_version.clone(),
+            update,
+            bytes,
+            installed_on_disk,
+        });
+    }
+
+    Ok(StagedUpdateDto {
+        version: target_version,
+        installed_on_disk,
+    })
+}
+
+/// Apply the previously downloaded update (if not yet installed on disk) and restart.
+#[tauri::command]
+pub async fn app_install_staged_update(
+    app: AppHandle,
+    state: tauri::State<'_, PendingAppUpdateState>,
+) -> Result<(), String> {
+    let staged = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "更新状态锁异常，请重试".to_string())?;
+        guard.take()
+    }
+    .ok_or_else(|| "尚未下载更新包，请先下载更新".to_string())?;
+
+    if !staged.installed_on_disk {
+        if let Err(e) = staged.update.install(&staged.bytes) {
+            if let Ok(mut guard) = state.0.lock() {
+                *guard = Some(staged);
+            }
+            return Err(format!("安装更新失败：{e}"));
+        }
+    }
+
+    app.restart();
 }
 
 /// Download the signed update bundle via `tauri-plugin-updater`, verify its
