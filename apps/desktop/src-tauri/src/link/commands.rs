@@ -21,8 +21,7 @@ use xq_link_input::open_input_permission_settings;
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::{
     analyze_board_skin, infer_orientation_from_chroma, recognize_static_image_with_ai,
-    BoardGeometry,
-    BoardLocator, HybridRecognizer, Orientation, RecognitionStage, RgbaFrame,
+    BoardGeometry, BoardLocator, HybridRecognizer, Orientation, RecognitionStage, RgbaFrame,
     StaticRecognitionResult, TemplateBank,
 };
 use xq_rules::{Color, Piece, Position, Square};
@@ -34,10 +33,10 @@ use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
-    count_pieces_in_fen, load_active_ai_models_report,
-    load_cached_templates_for_skin, load_profile, load_profile_templates, now_ms,
-    resolve_source_cache_key, sanitize_id, save_cached_templates, try_load_compatible_skin_cache,
-    LinkState, LinkStatusSnapshot, VisionControlMsg,
+    count_pieces_in_fen, load_active_ai_models_report, load_cached_templates_for_skin,
+    load_profile, load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id,
+    save_cached_templates, try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot,
+    VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;

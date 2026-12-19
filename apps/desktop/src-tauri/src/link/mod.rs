@@ -30,13 +30,13 @@ use xq_link_core::event::{
 use xq_link_core::session::Session;
 use xq_link_input::{check_input_permission, default_driver, InputError, InputPlan, ScreenPx};
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
-#[cfg(feature = "ai")]
-use xq_link_vision::{TractCellClassifier, TractYoloDetector};
 use xq_link_vision::{
     BoardGeometry, CellClassifierBackend, DetectorBackend, HybridRecognizer, Orientation,
     RecognitionStage, RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, SkinProfile,
     TemplateBank, TemplateOrigin,
 };
+#[cfg(feature = "ai")]
+use xq_link_vision::{TractCellClassifier, TractYoloDetector};
 use xq_rules::{Move, Piece, Position, Square};
 use xq_storage::GameUpsert;
 
@@ -467,7 +467,8 @@ impl LinkState {
         let (active_models, detector_warn) = load_active_ai_models_report(&app);
         let strategy = config.derived_recognition_strategy();
         let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
-        let mut recognizer = HybridRecognizer::new(profile_templates, active_models.detector, strategy);
+        let mut recognizer =
+            HybridRecognizer::new(profile_templates, active_models.detector, strategy);
         recognizer.set_cell_classifier(active_models.cell_classifier);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
@@ -2013,9 +2014,7 @@ fn spawn_actuator_worker(
 /// Returns `(models, warning)` dispatching by manifest `task`:
 /// - `piece_cell_cls` -> `TractCellClassifier` (`[90, 3, 48, 48]` -> `[90, 15]`)
 /// - `piece_board_det` (default) -> `TractYoloDetector` (`[1, 3, 416, 416]`)
-pub(crate) fn load_active_ai_models_report(
-    app: &AppHandle,
-) -> (ActiveAiModels, Option<String>) {
+pub(crate) fn load_active_ai_models_report(app: &AppHandle) -> (ActiveAiModels, Option<String>) {
     #[cfg(feature = "ai")]
     {
         let Some(spec) = resolve_active_model_spec(app) else {
@@ -2063,8 +2062,6 @@ pub(crate) fn load_active_ai_models_report(
         (ActiveAiModels::none(), None)
     }
 }
-
-
 
 fn normalize_window_title_for_cache_key(raw: &str) -> String {
     let mut s = raw.trim().to_string();
