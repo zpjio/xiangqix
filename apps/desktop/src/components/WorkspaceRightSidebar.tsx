@@ -147,6 +147,7 @@ export interface WorkspaceRightSidebarProps {
   linkLiveTipPly?: number;
   canSaveCurrentGame: boolean;
   isExistingUserSave: boolean;
+  autoSaveState?: 'idle' | 'saving' | 'saved';
   activeLibraryGameId: string | null;
   retryMistakePly: number | null;
   retryFeedback: string | null;
@@ -904,6 +905,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onSaveToLibrary={props.onSaveCurrentGame}
               canSaveToLibrary={props.canSaveCurrentGame}
               isExistingUserSave={props.isExistingUserSave}
+              autoSaveState={props.autoSaveState}
               isLibraryLinked={props.activeLibraryGameId != null}
               onOpenOpeningTab={() => props.onChangeRightTab('opening')}
               onLoadSampleGame={props.onLoadSampleGame}
@@ -958,6 +960,10 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 }}
                 onStartRetryMistake={props.onStartRetryMistake}
                 onDemoBestAlternative={props.onDemoBestAlternative}
+                isOnVariation={
+                  getActiveBranchTimeline(props.studyMoveTree).isVariationActive
+                }
+                onReturnToMainline={props.onReturnToMainline}
                 isMistakeSaved={props.isMistakeMoveSaved}
                 mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
                 onAddMistakeCard={props.onAddMistakeCard}
