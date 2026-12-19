@@ -20,6 +20,7 @@ const SM_CYVIRTUALSCREEN: i32 = 79;
 
 const GA_ROOT: u32 = 2;
 const GW_OWNER: u32 = 4;
+const SW_SHOWNORMAL: i32 = 1;
 const SW_RESTORE: i32 = 9;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -115,6 +116,18 @@ extern "system" {
     fn CloseHandle(h_object: isize) -> i32;
     fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
     fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
 }
 
 #[link(name = "advapi32")]
@@ -262,6 +275,71 @@ fn current_process_integrity_rid() -> Option<u32> {
     })
 }
 
+pub fn is_current_process_elevated() -> bool {
+    current_process_integrity_rid().is_some_and(|rid| rid >= SECURITY_MANDATORY_HIGH_RID)
+}
+
+pub fn target_window_requires_elevation(window_id: u64) -> bool {
+    let hwnd = window_id as isize;
+    let mut target_pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, &mut target_pid);
+    }
+    if target_pid == 0 {
+        return false;
+    }
+    let our_rid = current_process_integrity_rid();
+    let h_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, target_pid) };
+    if h_proc == 0 {
+        let err = unsafe { GetLastError() };
+        return err == ERROR_ACCESS_DENIED
+            && our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID);
+    }
+    let _proc_guard = HandleGuard(h_proc);
+    match query_process_integrity_rid(h_proc) {
+        Err(ERROR_ACCESS_DENIED) if our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID) => true,
+        Ok(target_rid) if our_rid.is_some_and(|our| target_rid > our) => true,
+        _ => false,
+    }
+}
+
+fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn relaunch_as_administrator() -> Result<(), InputError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| InputError::Platform(format!("无法定位当前程序路径：{e}")))?;
+    let exe_w = to_wide_null(exe.as_os_str());
+    let verb_w = to_wide_null(std::ffi::OsStr::new("runas"));
+    let cwd_w = std::env::current_dir()
+        .ok()
+        .map(|d| to_wide_null(d.as_os_str()));
+    let cwd_ptr = cwd_w.as_ref().map_or(std::ptr::null(), |buf| buf.as_ptr());
+    let rc = unsafe {
+        ShellExecuteW(
+            0,
+            verb_w.as_ptr(),
+            exe_w.as_ptr(),
+            std::ptr::null(),
+            cwd_ptr,
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc <= 32 {
+        if rc == 5 {
+            return Err(InputError::PermissionDenied(
+                "已取消管理员权限确认，可稍后再次点击重试".into(),
+            ));
+        }
+        return Err(InputError::Platform(format!(
+            "拉起管理员实例失败（ShellExecuteW 返回 {rc}）"
+        )));
+    }
+    Ok(())
+}
+
 pub struct WinBackend;
 
 impl WinBackend {
@@ -290,34 +368,11 @@ impl PlatformBackend for WinBackend {
     }
 
     fn check_target_permission(&self, window_id: u64) -> Result<(), InputError> {
-        const UIPI_MSG: &str = "目标窗口权限高于象棋X（可能以管理员身份运行），Windows UIPI 会拦截自动走棋；请右键以管理员身份运行象棋X后重试";
-        let hwnd = window_id as isize;
-        let mut target_pid: u32 = 0;
-        unsafe {
-            let _ = GetWindowThreadProcessId(hwnd, &mut target_pid);
-        }
-        if target_pid == 0 {
-            return Ok(());
-        }
-        let our_rid = current_process_integrity_rid();
-        let h_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, target_pid) };
-        if h_proc == 0 {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_ACCESS_DENIED && our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID)
-            {
-                return Err(InputError::PermissionDenied(UIPI_MSG.into()));
-            }
-            return Ok(());
-        }
-        let _proc_guard = HandleGuard(h_proc);
-        match query_process_integrity_rid(h_proc) {
-            Err(ERROR_ACCESS_DENIED) if our_rid.is_none_or(|r| r < SECURITY_MANDATORY_HIGH_RID) => {
-                Err(InputError::PermissionDenied(UIPI_MSG.into()))
-            }
-            Ok(target_rid) if our_rid.is_some_and(|our| target_rid > our) => {
-                Err(InputError::PermissionDenied(UIPI_MSG.into()))
-            }
-            _ => Ok(()),
+        const UIPI_MSG: &str = "目标窗口权限高于象棋X（可能以管理员身份运行），Windows UIPI 会拦截自动走棋；请在连线设置中点击「以管理员身份重启」后重试";
+        if target_window_requires_elevation(window_id) {
+            Err(InputError::PermissionDenied(UIPI_MSG.into()))
+        } else {
+            Ok(())
         }
     }
 
