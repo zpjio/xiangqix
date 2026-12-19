@@ -562,9 +562,9 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), InputError> {
     };
     if sent == 0 {
         let err = unsafe { GetLastError() };
-        if err == 5 {
+        if err == ERROR_ACCESS_DENIED {
             return Err(InputError::PermissionDenied(
-                "Windows UIPI 拒绝发送输入，请以相同权限运行象棋X".into(),
+                "Windows UIPI 拒绝发送输入，请在连线设置中点击「以管理员身份重启」后重试".into(),
             ));
         }
         return Err(InputError::Platform(format!(
