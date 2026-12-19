@@ -72,7 +72,7 @@ pub fn install_macos_menu(app: &App) -> tauri::Result<()> {
         .id("menu:toggle-analysis")
         .accelerator("CmdOrCtrl+Shift+A")
         .build(app)?;
-    let toggle_theme = MenuItemBuilder::new("切换明暗主题")
+    let toggle_theme = MenuItemBuilder::new("切换配色主题")
         .id("menu:toggle-theme")
         .build(app)?;
 
@@ -96,16 +96,16 @@ pub fn install_macos_menu(app: &App) -> tauri::Result<()> {
         .build()?;
 
     // 6. 帮助菜单
+    let open_help = MenuItemBuilder::new("象棋X 帮助手册")
+        .id("menu:open-help")
+        .build(app)?;
     let open_website = MenuItemBuilder::new("访问官网")
         .id("menu:open-website")
         .build(app)?;
-    let open_engine_guide = MenuItemBuilder::new("外部引擎指南")
-        .id("menu:open-engine-guide")
-        .build(app)?;
 
     let help_menu = SubmenuBuilder::new(app, "帮助")
+        .item(&open_help)
         .item(&open_website)
-        .item(&open_engine_guide)
         .build()?;
 
     let menu = MenuBuilder::new(app)
