@@ -85,7 +85,7 @@ type CategoryFilter = 'all' | Exclude<OpeningBookCategory, '初始布局'>;
 export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
   turn,
   currentPly,
-  activeMoves,
+  activeMoves: _activeMoves,
   matchedNode,
   lastMatchedInfo,
   matchedLibraryCount,
@@ -129,11 +129,6 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
     if (categoryFilter === 'all') return OPENING_PRESETS;
     return OPENING_PRESETS.filter((p) => p.category === categoryFilter);
   }, [categoryFilter]);
-
-  const visibleBreadcrumbs = useMemo(() => {
-    const limit = Math.min(currentPly, activeMoves.length, 10);
-    return activeMoves.slice(0, limit);
-  }, [activeMoves, currentPly]);
 
   const personalFolderOptions = useMemo(() => {
     const base = [
@@ -326,61 +321,39 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-[0.8125rem]">
-      {/* 顶部栏：实时识别摘要 + 以局搜谱 / 同开局名局联动 */}
-      <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 shrink-0">
-        <span className="text-xs font-medium xq-text-secondary truncate">
-          多源开局参考
-        </span>
-        <div className="flex items-center gap-3 shrink-0">
-          {onOpenPositionSearch && (
-            <button
-              type="button"
-              onClick={onOpenPositionSearch}
-              className="text-xs text-[var(--xq-accent-jade)] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 font-mono-tabular"
-              title="按当前盘面指纹检索棋谱库同形对局（含左右镜像同形）"
-            >
-              <Search className="w-3 h-3" />
-              <span>搜同形局 ({positionHitsCount})</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onOpenMatchingLibrary(activeMatchKeyword)}
-            className="text-xs text-[var(--xq-accent-gold)] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 font-mono-tabular"
-            title="前往棋谱库查阅同开局整局名局"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>同开局 ({matchedLibraryCount})</span>
-          </button>
-        </div>
-      </div>
-
-      {/* P2 数据源切换条：内置库 | 私人树 | 外挂库 | 云库 */}
+      {/* 单行顶栏：数据源切换（内置库 | 私人树 | 外挂库 | 云库） */}
       {onChangeSourceMode && (
         <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--xq-bg-surface)] border xq-border text-xs">
             {(
               [
-                { id: 'builtin', label: '内置库' },
-                { id: 'personal', label: '私人树' },
+                { id: 'builtin', label: '内置库', activeDot: false },
+                { id: 'personal', label: '私人树', activeDot: false },
                 {
                   id: 'external',
                   label: externalBooks.length > 0 ? `外挂 (${externalBooks.length})` : '外挂库',
+                  activeDot: false,
                 },
-                { id: 'cloud', label: cloudBookEnabled ? '云库 · 开' : '云库' },
+                { id: 'cloud', label: '云库', activeDot: cloudBookEnabled },
               ] as const
             ).map((src) => (
               <button
                 key={src.id}
                 type="button"
                 onClick={() => onChangeSourceMode(src.id)}
-                className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors ${
+                className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors inline-flex items-center gap-1 ${
                   sourceMode === src.id
                     ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                {src.label}
+                <span>{src.label}</span>
+                {src.activeDot && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             ))}
           </div>
@@ -398,39 +371,6 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
               />
             </div>
           )}
-        </div>
-      )}
-
-      {/* 着法路径面包屑 */}
-      {visibleBreadcrumbs.length > 0 && (
-        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)] flex items-center gap-1 overflow-x-auto no-scrollbar text-xs shrink-0">
-          <button
-            type="button"
-            onClick={() => onJumpToPly(0)}
-            className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap shrink-0 ${
-              currentPly === 0
-                ? 'text-[var(--xq-accent-gold)] font-semibold'
-                : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
-            }`}
-          >
-            初始
-          </button>
-          {visibleBreadcrumbs.map((mv) => (
-            <React.Fragment key={mv.ply}>
-              <span className="xq-text-muted shrink-0">›</span>
-              <button
-                type="button"
-                onClick={() => onJumpToPly(mv.ply)}
-                className={`px-1.5 py-0.5 rounded font-serif-sc cursor-pointer whitespace-nowrap shrink-0 ${
-                  currentPly === mv.ply
-                    ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
-                    : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                }`}
-              >
-                {mv.ply}.{mv.notation}
-              </button>
-            </React.Fragment>
-          ))}
         </div>
       )}
 
@@ -807,6 +747,32 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
           </div>
         </div>
       )}
+
+      {/* 底部单行联动条：搜同形局 / 同开局名局 */}
+      <div className="px-3.5 py-1.5 border-t xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-xs shrink-0">
+        {onOpenPositionSearch ? (
+          <button
+            type="button"
+            onClick={onOpenPositionSearch}
+            className="text-[var(--xq-accent-jade)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular"
+            title="按当前盘面指纹检索棋谱库同形对局（含左右镜像同形）"
+          >
+            <Search className="w-3 h-3" />
+            <span>搜同形局 ({positionHitsCount})</span>
+          </button>
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          onClick={() => onOpenMatchingLibrary(activeMatchKeyword)}
+          className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular"
+          title="前往棋谱库查阅同开局整局名局"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>同开局 ({matchedLibraryCount})</span>
+        </button>
+      </div>
     </div>
   );
 });
