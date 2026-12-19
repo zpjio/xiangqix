@@ -16,45 +16,40 @@
 
 发版前置检查（官方加密资产，详见 [asset-distribution.md](asset-distribution.md)）：
 - **内置资产自 v1.5.0 起已全量加密**：权重、开局库、25 片残局库均打包为 `key_id=1` 的 `.xqpack`，
-  发布在 `https://www.xiangqix.com/assets/v7/`，由 `engine-net.json` 钉扎字节数与 SHA-256。
+  存放于 OSS `assets/v7/`，客户端统一经内网代理 `https://api.xiangqix.com/v1/download/assets/v7/` 读取（`oss_proxy::resolve_download_urls` 会把旧 OSS 公网 URL 改写为代理），由 `engine-net.json` 钉扎字节数与 SHA-256。
   打包目录中不得残留明文 `.xqnn` / `.xqbook` / `.xqtb`（`tauri.conf.json` 按整个目录打包）。
 - `release.yml` 三平台打包都会注入 CI Secret `XIANGQIX_ASSET_KEY_SEED`（64 位 hex）。**该 Secret 必须与资产打包时的
   `--seed-hex` 一致**，否则官方包解不开资产、内置引擎加载失败（无 seed 时构建仍成功，但只支持明文或 `key_id=0`
   测试包，易被忽略）。seed 生产后不可轮换，须离线备份。可用
   `XIANGQIX_ASSET_KEY_SEED=... cargo test --lib compiled_seed_unlocks_real_builtin_packs`
-- **按需资产清单自 v1.5.1 起启用**：`https://www.xiangqix.com/assets/manifest.json`（主）与 GitHub `assets-v1` tag 的 `manifest.json`（备）为 Ed25519 签名清单，客户端用 `model_install.rs::XIANGQIX_MODEL_PUBKEY_HEX` 验签。签名私钥离线保存在 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`，**不在仓库/CI**。自 v1.5.2 起清单已挂入三项官方资产（`xiangqix-nnue-v7`/`xiangqix-book-v7`/`xiangqix-tb-v7`，`channel=base`、`key_id=1` 由内置 seed 解密、OSS `/assets/v7/` 公开下载、`minApp=1.5.2`），双源 SHA-256 `50788bc0…39e8`。后续增删资产用同一私钥重签并更新两源即可，**无需再发版**。载荷格式为 `xq-asset-manifest-v1:<schema>:<brand>:<assetLicense>:<assets_json>`，其中 `assets_json` 必须与 Rust `serde_json::to_string` 逐字节一致（compact + camelCase + 字段顺序按 `AssetCatalogEntry` 定义）。
+- **按需资产清单自 v1.5.1 起启用**：主源 `https://api.xiangqix.com/v1/download/assets/manifest.json`（经 xiangqix-server 内网代理读取 OSS `assets/manifest.json`），备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag 中同名 `manifest.json`（两源保持逐字节一致），均为 Ed25519 签名清单，客户端用 `model_install.rs::XIANGQIX_MODEL_PUBKEY_HEX` 验签。签名私钥离线保存在 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`，**不在仓库/CI**。自 v1.5.2 起清单已挂入三项官方资产（`xiangqix-nnue-v7`/`xiangqix-book-v7`/`xiangqix-tb-v7`，`channel=base`、`key_id=1` 由内置 seed 解密、下载 URL 统一指向内网代理 `https://api.xiangqix.com/v1/download/assets/v7/*.xqpack`、`minApp=1.5.2`），2026-12-19 重签后双源 SHA-256 `244c807f…aa17`（签名已更新，旧清单 URL 在客户端也会被改写为代理）。后续增删资产用同一私钥重签并更新两源即可，**无需再发版**。载荷格式为 `xq-asset-manifest-v1:<schema>:<brand>:<assetLicense>:<assets_json>`，其中 `assets_json` 必须与 Rust `serde_json::to_string` 逐字节一致（compact + camelCase + 字段顺序按 `AssetCatalogEntry` 定义）。
   验证 build.rs 拆分的 seed 能解开真实资产。
-- 按需下载的资产目录清单 `https://xiangqix.com/assets/manifest.json`（备 GitHub `assets-v1` tag）由**离线私钥**做
-  Ed25519 签名，客户端用内置公钥验签；私钥不在仓库，更新 manifest 后须同步发布到 OSS 根与该 tag。
-  **该清单尚未部署**，按需扩展资产功能待清单签名上线后启用；内置资产不依赖此清单。
 - 若本轮升级了引擎，同步 `release.yml` 的 `ref`、`engine-net.json` 的 `engineRef`、`Cargo.lock` 三处版本。
 
 发版步骤：
 1. 修改 `package.json` / `tauri.conf.json` 版本号并推送（`ci.yml` 自动快速检查）。
 2. Actions → **release** → Run workflow（可传 tag，留空则用当前版本），或 `git tag v1.6.0 && git push origin v1.6.0`。release 会断言 tag 与代码版本一致，任一平台签名/公证缺失即失败。
 3. 在 Release 页确认安装包与 `SHA256SUMS-*.txt` 齐全。
-4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`，域名 `https://www.xiangqix.com`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_PUBLIC_BASE`。脚本先传版本化安装包并校验 URL，最后才更新 `version.json`，并保留 `version.json.bak` 供回滚。
+4. 先 `DRY_RUN=1 ./scripts/publish-release.sh` 预览，确认后运行 `./scripts/publish-release.sh`。OSS 凭证默认复用 WorkBuddy 已连接的阿里云（Workbench CLI 的 active profile，桶 `oss://xiangqix-website`），无需再配一套 AccessKey；如需覆盖可设 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`。`INTERNAL_DOWNLOAD_BASE` 默认 `https://api.xiangqix.com/v1/download`，脚本会拒绝指向 `www.xiangqix.com` / `xiangqix.com` / `dl.xiangqix.com` / `*.aliyuncs.com` 等 OSS 公网直连地址。脚本先传版本化安装包并逐个经代理 HEAD 校验，最后才更新 `version.json` 与 `latest.json`，并保留 `version.json.bak` 供回滚。
 
-> 注意：当前 `https://xiangqix.com/version.json` 会 301 到 `https://www.xiangqix.com/version.json`，而官网桶里还没有 `version.json`，访问时回落到官网 `index.html`。发布脚本会把真正的 JSON 放到该桶；发布前客户端更新检查会静默失败。
+> 注意：线上 `version.json`、`latest.json`、`assets/manifest.json` 已统一为内网代理 URL（2026-12-19 核验，无 OSS 公网直链）；客户端主清单入口为 `https://api.xiangqix.com/v1/download/version.json` / `latest.json`，不再读取 `www.xiangqix.com` 同源清单。服务端对官网桶缺失对象已改判 `404`（不再把 `index.html` fallback 当下载内容返回）。
 
 ### 下载链路（version.json + latest.json）
 
-所有下载都不走 GitHub。安装包本体存 OSS `https://www.xiangqix.com/dl/<version>/`，桌面端优先经内网代理下载：
+所有客户端下载统一经 `xiangqix-server` 内网代理 `https://api.xiangqix.com/v1/download/<key>`（在 `download_channel.mode=cdn` 且 key 命中白名单时 302 到 CDN 签名 URL），禁止直连 OSS 公网域名。安装包本体存 OSS `dl/<version>/`：
 
-- **桌面端手动下载 / 应用内检查更新**（v1.5.3 起）：`version.json` 的 `internalDownloadBase`（`https://api.xiangqix.com/v1/download`）+ `objectKeys.<os>` 拼出代理 URL（`GET /v1/download/dl/<version>/<file>`），由 xiangqix-server 用 OSS **内网 endpoint** 流式转发；带 `XiangqiX-Desktop/<version>` UA 供服务端统计来源。代理不可用（非 https / 服务未配置）时回退 `platforms` 的 OSS 公网直链。`publish-release.sh` 需带 `INTERNAL_DOWNLOAD_BASE=https://api.xiangqix.com/v1/download` 才会写入这两个字段。
-- **官网手动下载**：`version.json` 的 `platforms` 指向 OSS 直链 `XiangqiX-<version>-universal.dmg` / `-setup.exe` / `.AppImage`（作为代理回退 + 官网入口）。
-- **应用内自动更新**（tauri-plugin-updater，客户端主 endpoint 为 `https://xiangqix.com/latest.json`）：`latest.json` 四个平台 URL 指向 OSS：
+- **桌面端手动下载 / 应用内检查更新 / 一键更新**：`version.json` 的 `platforms`、`internalDownloadBase`（`https://api.xiangqix.com/v1/download`）+ `objectKeys.<os>` 均指向代理 URL（`GET /v1/download/dl/<version>/<file>`），由 xiangqix-server 用 OSS **内网 endpoint** 流式转发；带 `XiangqiX-Desktop/<version>` UA 供服务端统计来源。桌面端 `oss_proxy.rs` 会把清单中残留的官方 OSS URL 强制改写为代理 URL，仅保留 GitHub 等非 OSS 回退源，不再回退 OSS 公网直链。
+- **官网手动下载**：`DownloadCenter` 运行时读取代理 `version.json`，使用 `resolveReleaseDownloadUrl` 把下载地址统一解析为内网代理 / CDN URL，不回退同源 `/version.json` 或 OSS 公网直链。
+- **应用内自动更新**（tauri-plugin-updater，客户端主 endpoint 为 `https://api.xiangqix.com/v1/download/latest.json`）：`latest.json` 四个平台 URL 均指向代理：
   - macOS → `X.app.tar.gz`（**updater 专用 bundle，与 `.dmg` 字节不同**，发布脚本单独上传）
   - Windows → `XiangqiX-<version>-setup.exe`
   - Linux → `XiangqiX-<version>.AppImage`
 
 > 区分：`/v1/download/{key}` = 内网下载代理（安装包字节流，客户端用）；`/v1/admin/downloads` = 管理员下载**统计**接口（需 admin 鉴权、返回 JSON 汇总，供后台看板用）。二者不可混用。
 
-> tauri-plugin-updater 的 `latest.json` 下载仍走 OSS 公网直链（插件内部行为，不经过 version.json 代理字段）；内网代理仅作用于 version.json 链路的手动下载与检查更新。
+`release.yml` 生成的 `latest.json` 即使仍带旧 OSS URL，`publish-release.sh` 也会**再次强制改写**各平台 URL 为 `INTERNAL_DOWNLOAD_BASE/dl/<version>/...`，并在线上复验 `latest.json` 为合法 JSON、版本一致且所有 URL 走代理。minisign 签名绑定的是**文件字节而非 URL**，OSS 上放的是同字节文件，故签名仍有效；`.sig` 由 CI 用签名私钥生成，随 Release 上传。
 
-`release.yml` 生成 `latest.json` 时已直接写 OSS URL；`publish-release.sh` 还会**再次强制改写**各平台 URL 为 OSS（即使 CI 生成的是旧 GitHub URL 也能纠正），并逐个 HEAD 校验可达。minisign 签名绑定的是**文件字节而非 URL**，OSS 上放的是同字节文件，故签名仍有效；`.sig` 由 CI 用签名私钥生成，随 Release 上传。
-
-> GitHub Release 仍保留原始产物与一份 `latest.json` 作为备用 endpoint（`releases/latest/download/latest.json`），仅当 OSS 主 endpoint 故障时启用；其 URL 也可能是 GitHub 域名，属正常兜底。GitHub CDN 对该别名有缓存，更新后短期可能仍是旧内容，不影响主路径。
+> GitHub Release 仍保留原始产物与一份 `latest.json` 作为备用参考（`releases/latest/download/latest.json`），其 URL 可能是 GitHub 域名；生产客户端只配置代理主 endpoint，不会回退到 OSS 公网直链。GitHub CDN 对该别名有缓存，更新后短期可能仍是旧内容，不影响主路径。
 
 ## 一键脚本
 
@@ -140,7 +135,7 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 
 ## 应用更新清单（轻量检查）
 
-桌面端每 24 小时自动静默检查更新（含启动检查及长期驻留/休眠唤醒跨天检查，发现新版本并缓存结果），亦可在 **顶部 `?` 帮助与用户手册 → 关于与更新** 或 **设置 → 关于** 手动点击 **检查更新**（GET 远程 JSON；默认地址 `https://xiangqix.com/version.json`，与 `apps/desktop/src/productLinks.ts` / `src-tauri/src/app_update.rs` 同步，桌面端亦支持通过环境变量 `XIANGQIX_UPDATE_MANIFEST_URL` 覆盖为自定义 `https://` 清单地址）。
+桌面端每 24 小时自动静默检查更新（含启动检查及长期驻留/休眠唤醒跨天检查，发现新版本并缓存结果），亦可在 **顶部 `?` 帮助与用户手册 → 关于与更新** 或 **设置 → 关于** 手动点击 **检查更新**（GET 远程 JSON；默认地址 `https://api.xiangqix.com/v1/download/version.json`，与 `apps/desktop/src/productLinks.ts` / `src-tauri/src/app_update.rs` 同步，桌面端亦支持通过环境变量 `XIANGQIX_UPDATE_MANIFEST_URL` 覆盖为自定义 `https://` 清单地址）。
 
 约定字段：
 
@@ -149,9 +144,9 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
   "version": "1.6.0",
   "downloadUrl": "https://xiangqix.com",
   "platforms": {
-    "macos": "https://www.xiangqix.com/dl/1.6.0/XiangqiX-1.6.0-universal.dmg",
-    "windows": "https://www.xiangqix.com/dl/1.6.0/XiangqiX-1.6.0-setup.exe",
-    "linux": "https://www.xiangqix.com/dl/1.6.0/XiangqiX-1.6.0.AppImage"
+    "macos": "https://api.xiangqix.com/v1/download/dl/1.6.0/XiangqiX-1.6.0-universal.dmg",
+    "windows": "https://api.xiangqix.com/v1/download/dl/1.6.0/XiangqiX-1.6.0-setup.exe",
+    "linux": "https://api.xiangqix.com/v1/download/dl/1.6.0/XiangqiX-1.6.0.AppImage"
   },
   "notes": "",
   "internalDownloadBase": "https://api.xiangqix.com/v1/download",
@@ -164,8 +159,8 @@ CI：发布流水线 `release.yml` 的 `build-linux` job 在 Ubuntu 安装 WebKi
 ```
 
 - `version`：最新 semver；高于本机则触发顶部横幅与关于页下载提示
-- `platforms.<os>` / `downloadUrl`：可选 `https://` 下载地址（按 `platforms.<当前系统>` → `downloadUrl` → 默认 `DOWNLOAD_URL` `https://xiangqix.com` 顺序回退；非 `https://` 地址会被忽略）
+- `platforms.<os>` / `downloadUrl`：可选 `https://` 下载地址（按 `platforms.<当前系统>` → `downloadUrl` → 默认 `DOWNLOAD_URL` `https://xiangqix.com` 顺序回退；非 `https://` 地址会被忽略；官方 OSS 公网 URL 会被 `oss_proxy.rs` 强制改写为内网代理 URL，不会原样返回）
 - `notes`：可选短说明
-- `internalDownloadBase` + `objectKeys`：**内网下载代理**（v1.5.3 起客户端支持）。客户端优先以 `internalDownloadBase/<objectKeys.<当前系统>>` 下载安装包，经 xiangqix-server 的 `/v1/download/{key}` 从 OSS **内网 endpoint** 流式转发，规避 OSS 公网流出费用；代理不可用时回退 `platforms` 的 OSS 公网直链。两个字段由 `publish-release.sh` 在设置 `INTERNAL_DOWNLOAD_BASE` 时写入。注意 `/v1/admin/downloads` 是管理员**下载统计**接口（需鉴权、返回 JSON），不是安装包下载地址。
+- `internalDownloadBase` + `objectKeys`：**内网下载代理**（v1.5.3 起客户端支持）。客户端优先以 `internalDownloadBase/<objectKeys.<当前系统>>` 下载安装包，经 xiangqix-server 的 `/v1/download/{key}` 从 OSS **内网 endpoint** 流式转发，规避 OSS 公网流出费用；两个字段由 `publish-release.sh` 默认写入。主清单地址为 `https://api.xiangqix.com/v1/download/version.json`。注意 `/v1/admin/downloads` 是管理员**下载统计**接口（需鉴权、返回 JSON），不是安装包下载地址。
 
 官网与默认下载页常量均已指向 `https://xiangqix.com`；客服通道 `SUPPORT_URL` 仍留空占位。

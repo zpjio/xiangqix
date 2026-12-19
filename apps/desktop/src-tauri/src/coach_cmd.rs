@@ -1008,6 +1008,7 @@ fn format_http_error(status: reqwest::StatusCode, body_text: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn call_openai_compatible_chat_stream(
     app: &AppHandle,
     cfg: &CoachConfigFile,
@@ -1621,8 +1622,7 @@ pub async fn coach_list_models(
             http = http.bearer_auth(k);
         }
 
-        let mut primary_err: Option<String> = None;
-        match http.send() {
+        let primary_err: Option<String> = match http.send() {
             Ok(resp) => {
                 let status = resp.status();
                 let body = resp.text().unwrap_or_default();
@@ -1636,16 +1636,13 @@ pub async fn coach_list_models(
                             source: "openai-models".to_string(),
                         });
                     }
-                    primary_err =
-                        Some("服务商返回的可用对话模型列表为空，请手动输入模型名称".to_string());
+                    Some("服务商返回的可用对话模型列表为空，请手动输入模型名称".to_string())
                 } else {
-                    primary_err = Some(format_http_error(status, &body));
+                    Some(format_http_error(status, &body))
                 }
             }
-            Err(e) => {
-                primary_err = Some(format!("拉取模型列表失败：{e}"));
-            }
-        }
+            Err(e) => Some(format!("拉取模型列表失败：{e}")),
+        };
 
         // Local Ollama fallback: query native `/api/tags` when `/v1/models` is unavailable or empty.
         if let Some(tags_url) = build_ollama_tags_url(&base_url) {

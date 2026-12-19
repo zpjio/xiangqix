@@ -3,7 +3,7 @@
 桌面端随包分发 **xiangqix-engine v7.x** + **`xiangqix_v7_0.xqnn`**（约 7.6 MiB，`.xqnn` v4 架构，L1=512，清单见 [`xiangqix-engine` `docs/nets.md`](https://github.com/zpjio/xiangqix-engine/blob/v7.0.0/docs/nets.md)）。
 Web / 小程序走 **`xiangqix_v6_0_small.xqnn`**（约 2.0 MiB，L1=128，桌面端 `engine-net.json` 里的 `webSmallFile`），两者架构同为 `.xqnn` v4。
 
-## 现状（xiangqix-mobile，wasm ABI 4）
+## 现状（xiangqix-mobile，wasm ABI 5）
 
 **产物归属**：wasm 由 `xiangqix-engine` 在 tag 发布时于 CI 编译并发布（`xiangqix_engine-scalar.wasm` / `.wasm.br` / `wasm-scalar.json`），移动仓只消费：
 
@@ -14,23 +14,21 @@ Web / 小程序走 **`xiangqix_v6_0_small.xqnn`**（约 2.0 MiB，L1=128，桌�
 
 | 端 | 加载方式 | 权重来源 |
 |----|----------|----------|
-| H5 | Web Worker 内 `fetch('/engine/xiangqix_engine.wasm')` + `WebAssembly.instantiate` | Cache Storage 缓存；首次从 `TARO_APP_NNUE_URL`（默认小网 CDN）下载 |
+| H5 | Web Worker 内 `fetch('/engine/xiangqix_engine.wasm')` + `WebAssembly.instantiate` | Cache Storage 缓存；首次经内网代理 `https://api.xiangqix.com/v1/download/xqnn/...` 下载（`TARO_APP_NNUE_URL` 可覆盖，官方 OSS 覆盖值会被 `resolveNnueUrl` 改写为代理） |
 | 微信小程序 | Worker 内 `WXWebAssembly.instantiate('workers/xiangqix_engine.wasm.br')` | 主线程下载到 `USER_DATA_PATH/xqnn/`（不限制网络类型），Worker 读取 |
 
 - 唯一 import：`env.xiangqix_now_ms() -> f64`（实时毫秒）。**这是时间控制的前提**：搜索循环每 256 节点轮询一次，静态时钟会让 `movetime` 永不生效（旧 ABI v3 的缺陷）。`nnueWasmImports()` 默认给 `performance.now()`；核心层另加节点上限兜底，避免宿主时钟退化成常量时死循环。
 - 两端均在加载后以 `NNUE_NET_MANIFEST`（与 `engine.lock.json` 一致）校验字节数 + SHA-256；校验失败删除缓存并回退。
 - **渐进增强**：wasm/权重未就绪、下载失败、校验失败、wasm 运行异常时，`searchPosition` 自动使用原 TS 引擎；`engineClient` 协议不变，
-  可通过 `engineClient.nnueStatus` 观察状态（ABI 不匹配会显式报 `wasm ABI x != expected 4`，不再静默降级）。
-- 小程序需把权重所在域名加入 `downloadFile` 合法域名（推荐阿里云 OSS + CDN 自托管，域名须已 ICP 备案，并设置 `TARO_APP_NNUE_URL`）；H5 自托管需允许 CORS。
+  可通过 `engineClient.nnueStatus` 观察状态（ABI 不匹配会显式报 `wasm ABI x != expected 5`，不再静默降级；宿主 `NnueWasmBackend` 同时向后兼容 ABI 4）。
+- 小程序需把权重所在域名 `api.xiangqix.com` 加入 `downloadFile` 合法域名（域名须已 ICP 备案）；H5 需允许该域名的 CORS（服务端默认 CORS 已含官网源）。`core` 导出的 `resolveNnueUrl` / `rewriteToProxy` 会把 `TARO_APP_NNUE_URL` 或清单里的官方 OSS 公网直链（`www.xiangqix.com` / `xiangqix.com` / `dl.xiangqix.com` / `*.oss-*.aliyuncs.com`）统一归一化为内网代理地址，客户端不再直连 OSS 公网。
 
-> **✅ 权重已上线（2026-12-11 核查）**：`netManifest.ts` / `.env.local` 中的权重 URL
-> `https://dl.xiangqix.com/xqnn/v6_0_small/xiangqix_v6_0_small.xqnn`（2,074,060 B，sha256
-> `95cdd76f…`）与 `https://dl.xiangqix.com/xqnn/v7_0/xiangqix_v7_0.xqnn`（7,930,060 B，sha256
-> `66806544…`）均已上传至 `oss://xiangqix-dist`（华北2 北京），实测 **HTTP 200**、下载字节数与
-> SHA-256 与清单完全一致。`dl.xiangqix.com` 已加入小程序 `downloadFile` 合法域名。
-> 发版时新增权重版本只需 `ossutil cp` 到 `xqnn/<档>/` 对应路径，沿用
-> `--acl public-read --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"`
-> （文件路径含版本号，可安全长缓存）。
+> **✅ 权重已上线（2026-12-19 经内网代理核查）**：`netManifest.ts` / `engine.lock.json` / `.env.local` 中的权重 URL
+> `https://api.xiangqix.com/v1/download/xqnn/v6_0_small/xiangqix_v6_0_small.xqnn`（2,074,060 B，sha256
+> `95cdd76f…`）与 `https://api.xiangqix.com/v1/download/xqnn/v7_0/xiangqix_v7_0.xqnn`（7,930,060 B，sha256
+> `66806544…`）均经 `xiangqix-server` `/v1/download/xqnn/{档}/<file>` 从 `oss://xiangqix-dist`（华北2 北京，`XQS_OSS_DIST_BUCKET=xiangqix-dist`）内网读取：实测 **HTTP 200 / Range 206**、`application/octet-stream`、下载字节数与 SHA-256 与清单完全一致。
+> 服务端双桶路由：`xqnn/` 前缀走分发桶 `xiangqix-dist`（未配置 `XQS_OSS_DIST_BUCKET` 时回落主桶 `xiangqix-website`）；缺失对象不再返回官网桶的 `index.html` fallback，而是返回 `404 application/problem+json`。
+> 发版时新增权重版本只需 `ossutil cp` 到 `oss://xiangqix-dist/xqnn/<档>/` 对应路径（`--acl public-read --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"`，文件路径含版本号可安全长缓存）；客户端统一走代理 `https://api.xiangqix.com/v1/download/xqnn/<档>/<file>`，禁止回退 `dl.xiangqix.com` 等 OSS 公网直链。
 
 ## 分档策略（实测，Node 单线程 scalar wasm）
 

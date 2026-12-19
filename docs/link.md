@@ -59,7 +59,7 @@
 ## 品牌出处与资产保护
 
 - 本机配置文件、模板包、本地 `.xqbook.sqlite`、自动标注 sidecar 与模型清单均写入 `brand: "xiangqix.com"` 与 `asset_license: "XiangqiX-Asset-1.0"`。
-- AI 模型清单与权重下载支持 `https://xiangqix.com/models/manifest.json` 与镜像 URL，客户端使用内置 Ed25519 公钥校验清单签名，并校验 `.onnx` SHA-256。
+- AI 模型清单与权重下载默认走内网代理 `https://api.xiangqix.com/v1/download/models/manifest.json`（备用源 GitHub `models-v1`）；支持自定义镜像 URL，官方 OSS 直链会被改写为代理。客户端使用内置 Ed25519 公钥校验清单签名，并校验 `.onnx` SHA-256，禁止直连 OSS 公网下载权重。
 
 ## 验收门槛
 

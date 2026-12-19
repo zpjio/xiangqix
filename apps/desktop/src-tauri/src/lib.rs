@@ -11,6 +11,7 @@ mod engine_net;
 mod games_cmd;
 mod link;
 mod model_install;
+mod oss_proxy;
 mod window_state;
 
 use app_update::{

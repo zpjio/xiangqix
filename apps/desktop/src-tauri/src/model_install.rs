@@ -11,7 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::download::{download_file_with_progress, fetch_text, verify_sha256};
 use crate::link::LinkState;
 
-pub const DEFAULT_MANIFEST_PRIMARY: &str = "https://xiangqix.com/models/manifest.json";
+pub const DEFAULT_MANIFEST_PRIMARY: &str =
+    "https://api.xiangqix.com/v1/download/models/manifest.json";
 pub const DEFAULT_MANIFEST_FALLBACK: &str =
     "https://github.com/zpjio/xiangqix/releases/download/models-v1/manifest.json";
 
@@ -206,7 +207,7 @@ fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
         size: 5_242_880,
         sha256: String::new(),
         urls: vec![
-            "https://xiangqix.com/models/xq-det-v9t-416-v1.onnx".to_string(),
+            "https://api.xiangqix.com/v1/download/models/xq-det-v9t-416-v1.onnx".to_string(),
             "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-det-v9t-416-v1.onnx"
                 .to_string(),
         ],
@@ -219,9 +220,12 @@ fn fetch_signed_manifest(mirror_url: Option<&str>) -> Result<SignedModelManifest
     if let Some(m) = mirror_url {
         let trimmed = m.trim();
         if !trimmed.is_empty() {
-            xq_cloudbook::validate_http_endpoint(trimmed)
+            // 官方 OSS 镜像地址统一改写为内网代理，禁止客户端直连 OSS 公网。
+            let normalized =
+                crate::oss_proxy::rewrite_to_proxy(trimmed).unwrap_or_else(|| trimmed.to_string());
+            xq_cloudbook::validate_http_endpoint(&normalized)
                 .map_err(|e| format!("模型镜像地址无效：{e}"))?;
-            candidates.push(trimmed.to_string());
+            candidates.push(normalized);
         }
     }
     candidates.push(DEFAULT_MANIFEST_PRIMARY.to_string());
@@ -341,9 +345,14 @@ pub async fn model_install(
         let tmp_path = root.join("model.onnx.download");
         let final_path = root.join("model.onnx");
 
+        let download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
+        if download_urls.is_empty() {
+            return Err("模型清单未提供安全的下载地址".into());
+        }
+
         let mut downloaded = false;
         let mut last_err = String::from("无可用下载地址");
-        for url in &entry.urls {
+        for url in &download_urls {
             match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
                 emit_progress(
                     &app2,

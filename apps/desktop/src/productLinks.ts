@@ -39,4 +39,4 @@ export const DOWNLOAD_URL = "https://xiangqix.com";
  * Remote version.json for lightweight update checks.
  * Mirrored in `src-tauri/src/app_update.rs` — keep both in sync.
  */
-export const UPDATE_MANIFEST_URL = "https://xiangqix.com/version.json";
+export const UPDATE_MANIFEST_URL = "https://api.xiangqix.com/v1/download/version.json";

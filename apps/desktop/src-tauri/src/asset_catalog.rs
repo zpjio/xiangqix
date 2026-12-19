@@ -24,9 +24,8 @@ use crate::engine_net::{
 };
 use crate::model_install::XIANGQIX_MODEL_PUBKEY_HEX;
 
-pub const DEFAULT_ASSET_MANIFEST_PRIMARY: &str = "https://xiangqix.com/assets/manifest.json";
-pub const DEFAULT_ASSET_MANIFEST_FALLBACK: &str =
-    "https://github.com/zpjio/xiangqix/releases/download/assets-v1/manifest.json";
+pub const DEFAULT_ASSET_MANIFEST_PRIMARY: &str =
+    "https://api.xiangqix.com/v1/download/assets/manifest.json";
 pub const CLOUD_BOOK_MANIFEST_PATH: &str = "/v1/catalog/books/manifest";
 pub const BUILTIN_ASSET_SENTINEL: &str = "__builtin__";
 
@@ -407,13 +406,6 @@ pub fn verify_manifest_signature(
         .map_err(|_| "资产清单 Ed25519 签名校验未通过，已拒绝加载以防篡改".to_string())
 }
 
-fn is_public_xiangqix_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("https://xiangqix.com/")
-        || lower.starts_with("https://www.xiangqix.com/")
-        || lower.starts_with("https://dl.xiangqix.com/")
-}
-
 fn fallback_catalog_entries(has_bundled_tb: bool) -> Vec<AssetCatalogEntry> {
     let mut out = Vec::new();
     if has_bundled_tb {
@@ -421,7 +413,9 @@ fn fallback_catalog_entries(has_bundled_tb: bool) -> Vec<AssetCatalogEntry> {
     }
     if let Ok(m) = builtin_manifest() {
         if let (Some(url), Some(bytes), Some(sha)) = (
-            m.tablebase_url.filter(|u| is_public_xiangqix_url(u)),
+            m.tablebase_url
+                .as_deref()
+                .and_then(crate::oss_proxy::rewrite_to_proxy),
             m.tablebase_bytes,
             m.tablebase_sha256.filter(|s| !s.trim().is_empty()),
         ) {
@@ -464,10 +458,7 @@ fn fetch_signed_catalog(
     let mut notices: Vec<String> = Vec::new();
 
     let mut fetched_primary = false;
-    for url in [
-        DEFAULT_ASSET_MANIFEST_PRIMARY,
-        DEFAULT_ASSET_MANIFEST_FALLBACK,
-    ] {
+    for url in [DEFAULT_ASSET_MANIFEST_PRIMARY] {
         if let Ok(raw) = fetch_text(url, 8) {
             let trimmed = raw.trim_start();
             if trimmed.starts_with('<') {
@@ -1138,7 +1129,8 @@ pub async fn asset_catalog_install(
             ));
         }
 
-        let mut download_urls = entry.urls.clone();
+        // 所有官方 OSS 公网直链统一改写为 server 内网代理 / CDN 地址。
+        let mut download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
         if let Some(ref ep) = entry.download_endpoint {
             let safe_ep = validate_download_endpoint(ep)?;
             emit_progress(&app, &clean_id, "auth", "正在校验会员权限与签名地址…", 0, 0);

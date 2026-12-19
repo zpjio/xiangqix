@@ -2,14 +2,18 @@
 # L3 publish: GitHub Release -> OSS (versioned immutable paths) -> atomic version.json
 # update -> publish the tauri-plugin-updater latest.json manifest to the OSS root.
 #
-# This is the LAST step of a release. The client polls https://xiangqix.com/version.json
-# every 24h, so installer files MUST be uploaded and verified BEFORE the manifest
-# points at them, otherwise users see "update available" with a 404 download.
-# ALL downloads go through OSS: version.json (manual installer) and latest.json
-# (updater bundle) both point at $OSS_PUBLIC_BASE/dl/<version>/. latest.json is
-# published last, once the Release is known to be complete and every bundle is
-# uploaded and verified. Signatures are bound to file BYTES, not URLs, so serving
-# the same bytes from OSS keeps the minisign signature valid.
+# This is the LAST step of a release. The client polls
+# https://api.xiangqix.com/v1/download/version.json every 24h, so installer files
+# MUST be uploaded and verified BEFORE the manifest points at them, otherwise users
+# see "update available" with a 404 download.
+# ALL client downloads go through the xiangqix-server internal proxy
+# (https://api.xiangqix.com/v1/download/<key> -> OSS internal endpoint, or CDN
+# 302 in cdn mode): version.json (manual installer) and latest.json (updater
+# bundle) both point at $INTERNAL_DOWNLOAD_BASE/dl/<version>/ — never at a public
+# OSS hostname (www.xiangqix.com / xiangqix.com / dl.xiangqix.com / *.aliyuncs.com).
+# latest.json is published last, once the Release is known to be complete and
+# every bundle is uploaded and verified. Signatures are bound to file BYTES, not
+# URLs, so serving the same bytes from OSS keeps the minisign signature valid.
 #
 # OSS 账号沿用 WorkBuddy 里已连接的阿里云：从 Workbench CLI 的 active profile
 # (~/.workbench/config.json) 读取 AccessKey；本机 ossutil 的默认 profile 是另一个账号，
@@ -20,19 +24,18 @@
 # Environment variables (all optional, defaults shown):
 #   OSS_BUCKET          default: oss://xiangqix-website
 #   OSS_ENDPOINT        default: oss-cn-beijing.aliyuncs.com
-#   OSS_PUBLIC_BASE     default: https://www.xiangqix.com
-#   VERSION_JSON_URL    default: https://xiangqix.com/version.json
-#   LATEST_JSON_URL     default: https://xiangqix.com/latest.json (updater 主 endpoint 校验)
+#   INTERNAL_DOWNLOAD_BASE default: https://api.xiangqix.com/v1/download
+#                        内网代理下载 base（写入 version.json 的 internalDownloadBase，
+#                        同时作为 version.json / latest.json 中所有下载 URL 的前缀）。
+#                        禁止指向 OSS 公网域名（www.xiangqix.com / dl.xiangqix.com 等）。
+#   VERSION_JSON_URL    default: $INTERNAL_DOWNLOAD_BASE/version.json
+#   LATEST_JSON_URL     default: $INTERNAL_DOWNLOAD_BASE/latest.json (updater 主 endpoint 校验)
 #   SKIP_UPDATER_MANIFEST=1  skip latest.json publish (仅用于重跑历史 Release)
 #   WORKBENCH_PROFILE   optional Workbench profile name (default: active profile)
 #   OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET   override Workbench credentials
 #   RELEASE_TAG         e.g. v1.0.1 (default: latest release)
 #   RELEASE_NOTES       中文发布说明（写入 version.json 的 notes，供客户端展示；留空则不显示）
 #   CDN_PURGE_URL       optional: CDN refresh URL after upload
-#   INTERNAL_DOWNLOAD_BASE  内网代理下载 base（写入 version.json 的
-#                         internalDownloadBase，客户端优先经
-#                         xiangqix-server /v1/download 从 OSS 内网转发下载，
-#                         避免 OSS 公网流出费用）。留空则不启用（客户端直连 OSS）。
 #   DRY_RUN=1           only print actions, do not upload
 #
 # Usage:
@@ -47,16 +50,24 @@ cd "$ROOT"
 
 OSS_BUCKET="${OSS_BUCKET:-oss://xiangqix-website}"
 OSS_ENDPOINT="${OSS_ENDPOINT:-oss-cn-beijing.aliyuncs.com}"
-OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE:-https://www.xiangqix.com}"
-VERSION_JSON_URL="${VERSION_JSON_URL:-https://xiangqix.com/version.json}"
-LATEST_JSON_URL="${LATEST_JSON_URL:-https://xiangqix.com/latest.json}"
 SKIP_UPDATER_MANIFEST="${SKIP_UPDATER_MANIFEST:-0}"
-# 默认留空 = 不启用内网代理下载（客户端直连 OSS 公网）。
-# 只有在 xiangqix-server /v1/download 代理已上线并配置好 OSS 内网 endpoint 后，
-# 才由发布者显式设置，例如：
-#   INTERNAL_DOWNLOAD_BASE=https://api.xiangqix.com/v1/download ./scripts/publish-release.sh
-INTERNAL_DOWNLOAD_BASE="${INTERNAL_DOWNLOAD_BASE:-}"
-OSS_PUBLIC_BASE="${OSS_PUBLIC_BASE%/}"
+# 所有客户端下载统一走 xiangqix-server 内网代理 / CDN，禁止直连 OSS 公网。
+INTERNAL_DOWNLOAD_BASE="${INTERNAL_DOWNLOAD_BASE:-https://api.xiangqix.com/v1/download}"
+INTERNAL_DOWNLOAD_BASE="${INTERNAL_DOWNLOAD_BASE%/}"
+case "$INTERNAL_DOWNLOAD_BASE" in
+  https://www.xiangqix.com|https://www.xiangqix.com/*|https://xiangqix.com|https://xiangqix.com/*|https://dl.xiangqix.com|https://dl.xiangqix.com/*|https://*.aliyuncs.com|https://*.aliyuncs.com/*)
+    echo "错误：INTERNAL_DOWNLOAD_BASE 禁止指向 OSS 公网直连地址：$INTERNAL_DOWNLOAD_BASE" >&2
+    exit 1
+    ;;
+  https://*)
+    ;;
+  *)
+    echo "错误：INTERNAL_DOWNLOAD_BASE 必须是 https:// 地址：$INTERNAL_DOWNLOAD_BASE" >&2
+    exit 1
+    ;;
+esac
+VERSION_JSON_URL="${VERSION_JSON_URL:-$INTERNAL_DOWNLOAD_BASE/version.json}"
+LATEST_JSON_URL="${LATEST_JSON_URL:-$INTERNAL_DOWNLOAD_BASE/latest.json}"
 WORKBENCH_PROFILE="${WORKBENCH_PROFILE:-}"
 RELEASE_TAG="${RELEASE_TAG:-}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -198,21 +209,21 @@ upload_one() {
 if [[ ${#DMG[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-universal.dmg"
   upload_one "${DMG[0]}" "$DST"
-  MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  MACOS_URL="$INTERNAL_DOWNLOAD_BASE/dl/$VERSION/$DST"
   MACOS_KEY="dl/$VERSION/$DST"
   MACOS_SHA="$(sha_of "${DMG[0]}")"
 fi
 if [[ ${#EXE[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION-setup.exe"
   upload_one "${EXE[0]}" "$DST"
-  WINDOWS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  WINDOWS_URL="$INTERNAL_DOWNLOAD_BASE/dl/$VERSION/$DST"
   WINDOWS_KEY="dl/$VERSION/$DST"
   WINDOWS_SHA="$(sha_of "${EXE[0]}")"
 fi
 if [[ ${#APPIM[@]} -gt 0 ]]; then
   DST="XiangqiX-$VERSION.AppImage"
   upload_one "${APPIM[0]}" "$DST"
-  LINUX_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  LINUX_URL="$INTERNAL_DOWNLOAD_BASE/dl/$VERSION/$DST"
   LINUX_KEY="dl/$VERSION/$DST"
   LINUX_SHA="$(sha_of "${APPIM[0]}")"
 fi
@@ -227,7 +238,7 @@ done
 if [[ ${#TARGZ[@]} -gt 0 ]]; then
   DST="X.app.tar.gz"
   upload_one "${TARGZ[0]}" "$DST"
-  UPDATER_MACOS_URL="$OSS_PUBLIC_BASE/dl/$VERSION/$DST"
+  UPDATER_MACOS_URL="$INTERNAL_DOWNLOAD_BASE/dl/$VERSION/$DST"
 else
   echo "错误：Release 缺少 macOS updater bundle（*.app.tar.gz），一键更新会失效。" >&2
   exit 1
@@ -235,30 +246,22 @@ fi
 if [[ -n "$WINDOWS_URL" ]]; then UPDATER_WINDOWS_URL="$WINDOWS_URL"; fi
 if [[ -n "$LINUX_URL" ]]; then UPDATER_LINUX_URL="$LINUX_URL"; fi
 
-# 所有包上传完成后，HEAD 校验可达性
-echo "==> 校验安装包 URL 可达"
+# 所有包上传完成后，经内网代理 HEAD 校验可达性（禁止直连 OSS 公网）。
+# 代理 503 = 服务端未配置 OSS；404 = 服务端 bucket/key 与本脚本不一致 — 都要 fail-fast。
+echo "==> 校验内网代理下载 URL 可达"
 for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL" "$UPDATER_MACOS_URL"; do
   [[ -n "$url" ]] || continue
+  case "$url" in
+    https://www.xiangqix.com*|https://xiangqix.com*|https://dl.xiangqix.com*|https://*.aliyuncs.com*)
+      echo "错误：检测到 OSS 公网直连 URL，已中止：$url" >&2
+      exit 1
+      ;;
+  esac
   if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
   code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
-  [[ "$code" = "200" ]] || { echo "URL 不可达($code): $url" >&2; exit 1; }
+  [[ "$code" = "200" ]] || { echo "代理 URL 不可达(${code}): ${url}（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
   echo "  OK $url"
 done
-
-# 内网代理下载 URL 可达性（xiangqix-server /v1/download/<key>）。
-# 代理 503 = 服务端未配置 OSS；404 = 服务端 bucket/key 与本脚本不一致 — 都要 fail-fast。
-if [[ -n "${INTERNAL_DOWNLOAD_BASE// }" ]]; then
-  echo "==> 校验内网代理下载 URL 可达"
-  base="${INTERNAL_DOWNLOAD_BASE%/}"
-  for key in "$MACOS_KEY" "$WINDOWS_KEY" "$LINUX_KEY"; do
-    [[ -n "$key" ]] || continue
-    url="$base/$key"
-    if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
-    [[ "$code" = "200" ]] || { echo "代理 URL 不可达(${code}): ${url}（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
-    echo "  OK $url"
-  done
-fi
 
 # 原子更新 version.json：先下载旧清单，合并 platforms，写临时文件，上传覆盖。
 # 保留远端备份 version.json.bak，便于回滚。
@@ -288,12 +291,39 @@ else
   INTERNAL_DOWNLOAD_BASE="$INTERNAL_DOWNLOAD_BASE" \
   NOTES="$RELEASE_NOTES" OLD="$OLD" NEW="$NEW" python3 - <<'PY'
 import json, os
+from urllib.parse import urlparse
+
 old = json.load(open(os.environ["OLD"]))
 platforms = old.get("platforms") or {}
 sha256 = old.get("sha256") or {}
+base = os.environ["INTERNAL_DOWNLOAD_BASE"].strip().rstrip("/")
+PROXYABLE = ("dl/", "assets/", "models/", "xqnn/")
+
+def is_oss_host(host):
+    host = (host or "").lower()
+    return (
+        host in ("xiangqix.com", "www.xiangqix.com", "dl.xiangqix.com")
+        or host == "aliyuncs.com"
+        or (host.endswith(".aliyuncs.com") and (host.startswith("oss-") or ".oss-" in host))
+    )
+
+def normalize_url(value):
+    if not isinstance(value, str):
+        return value
+    parsed = urlparse(value.strip())
+    if parsed.scheme != "https" or not is_oss_host(parsed.hostname):
+        return value
+    key = parsed.path.lstrip("/")
+    if any(key.startswith(prefix) for prefix in PROXYABLE) or key in ("version.json", "latest.json"):
+        return f"{base}/{key}"
+    return value
+
 def setfield(target, k, v):
     if v:
         target[k] = v
+
+for platform in list(platforms.keys()):
+    platforms[platform] = normalize_url(platforms[platform])
 setfield(platforms, "macos", os.environ["MACOS_URL"])
 setfield(platforms, "windows", os.environ["WINDOWS_URL"])
 setfield(platforms, "linux", os.environ["LINUX_URL"])
@@ -305,19 +335,16 @@ out["version"] = os.environ["VERSION"]
 out["platforms"] = platforms
 out["sha256"] = sha256
 out["notes"] = os.environ.get("NOTES", "")[:500]
-# 内网代理下载：客户端优先经 xiangqix-server /v1/download/<key> 从 OSS 内网转发，
-# 避免 OSS 公网流出费用。base 留空则整体移除，客户端回退直连 OSS。
-base = os.environ.get("INTERNAL_DOWNLOAD_BASE", "").strip().rstrip("/")
-if base:
-    object_keys = old.get("objectKeys") or {}
-    setfield(object_keys, "macos", os.environ["MACOS_KEY"])
-    setfield(object_keys, "windows", os.environ["WINDOWS_KEY"])
-    setfield(object_keys, "linux", os.environ["LINUX_KEY"])
-    out["internalDownloadBase"] = base
-    out["objectKeys"] = object_keys
-else:
-    out.pop("internalDownloadBase", None)
-    out.pop("objectKeys", None)
+if "downloadUrl" in out:
+    out["downloadUrl"] = normalize_url(out["downloadUrl"])
+# 内网代理下载：客户端统一经 xiangqix-server /v1/download/<key> 从 OSS 内网转发，
+# 禁止在清单里写入任何 OSS 公网直链。
+object_keys = old.get("objectKeys") or {}
+setfield(object_keys, "macos", os.environ["MACOS_KEY"])
+setfield(object_keys, "windows", os.environ["WINDOWS_KEY"])
+setfield(object_keys, "linux", os.environ["LINUX_KEY"])
+out["internalDownloadBase"] = base
+out["objectKeys"] = object_keys
 json.dump(out, open(os.environ["NEW"], "w"), ensure_ascii=False, indent=2)
 print("新清单:", json.dumps(out, ensure_ascii=False))
 PY
@@ -331,10 +358,10 @@ run oss cp -f --content-type application/json --cache-control no-cache "$NEW" "$
 
 # 发布 tauri-plugin-updater 的 latest.json 到 OSS 根。
 # 该清单由 release.yml 生成并随 Release 一同上传，含 .sig 签名。这里强制把各平台
-# url 改写为 OSS 域名（即使 CI 生成的仍是旧 GitHub URL 也能纠正）；签名绑定文件
-# 字节而非 URL，OSS 上放的是同字节文件，故签名仍有效。必须在 Release 完成后、
+# url 改写为内网代理地址（即使 CI 生成的仍是旧 GitHub/OSS URL 也能纠正）；签名绑定
+# 文件字节而非 URL，OSS 上放的是同字节文件，故签名仍有效。必须在 Release 完成后、
 # 所有 bundle 上传并校验后，最后一步发布。客户端主 endpoint 就是本文件。
-echo "==> 发布 updater latest.json 到 $OSS_BUCKET/latest.json（URL 统一指向 OSS）"
+echo "==> 发布 updater latest.json 到 $OSS_BUCKET/latest.json（URL 统一指向内网代理）"
 LATEST="$DIST/latest.json"
 LATEST_OSS="$WORK/latest.oss.json"
 if [[ "$SKIP_UPDATER_MANIFEST" = "1" ]]; then
@@ -345,10 +372,10 @@ elif [[ ! -f "$LATEST" ]]; then
   exit 1
 else
   # 校验内容 + 改写 URL：合法 JSON、版本一致、四平台键齐全且每个都有非空 signature，
-  # 然后把 url 指向刚上传的 OSS 文件，signature 原样保留。
+  # 然后把 url 指向刚上传的内网代理文件，signature 原样保留。
   VERSION="$VERSION" LATEST="$LATEST" LATEST_OSS="$LATEST_OSS" \
   U_MACOS="${UPDATER_MACOS_URL}" U_WINDOWS="${UPDATER_WINDOWS_URL}" U_LINUX="${UPDATER_LINUX_URL}" \
-  OSS_BASE="${OSS_PUBLIC_BASE}/dl/${VERSION}" python3 - <<'PY'
+  PROXY_BASE="${INTERNAL_DOWNLOAD_BASE}/dl/${VERSION}" python3 - <<'PY'
 import json, os
 p = os.environ["LATEST"]
 try:
@@ -369,24 +396,24 @@ targets = {
     "windows-x86_64": os.environ["U_WINDOWS"],
     "linux-x86_64": os.environ["U_LINUX"],
 }
-base = os.environ["OSS_BASE"]
+base = os.environ["PROXY_BASE"]
 for k in sorted(expected):
     entry = platforms[k]
     if not isinstance(entry, dict) or not entry.get("signature"):
         raise SystemExit(f"错误：latest.json 平台 {k} 缺少 signature")
     url = targets[k]
     if not url or not url.startswith(base + "/"):
-        raise SystemExit(f"错误：平台 {k} 无对应 OSS bundle URL（期望前缀 {base}/）")
+        raise SystemExit(f"错误：平台 {k} 无对应内网代理 bundle URL（期望前缀 {base}/）")
     entry["url"] = url  # signature 绑定文件字节，URL 改变的字节远端一致，签名仍有效
 json.dump(m, open(os.environ["LATEST_OSS"], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 open(os.environ["LATEST_OSS"], "a", encoding="utf-8").write("\n")
-print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全，URL 已指向 OSS）")
+print(f"  OK latest.json v{version}（{len(expected)} 平台，签名齐全，URL 已指向内网代理）")
 for k in sorted(expected):
     print(f"    {k}: {platforms[k]['url']}")
 PY
   run oss cp -f --content-type application/json --cache-control no-cache "$LATEST_OSS" "$OSS_BUCKET/latest.json"
-  # 改写后的所有 updater URL 必须真实可达（去重后逐个 HEAD）。
-  echo "==> 校验 updater bundle URL 可达"
+  # 改写后的所有 updater URL 必须经代理真实可达。
+  echo "==> 校验 updater bundle 代理 URL 可达"
   for url in "$UPDATER_MACOS_URL" "$UPDATER_WINDOWS_URL" "$UPDATER_LINUX_URL"; do
     [[ -n "$url" ]] || continue
     if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
@@ -397,12 +424,12 @@ PY
   if [[ "$DRY_RUN" = "1" ]]; then
     echo "[dry-run] GET ${LATEST_JSON_URL}（应为合法 JSON 且 version=${VERSION}）"
   else
-    # xiangqix.com 会 301 到 www 域名，需 -L；且必须断言返回的是 JSON，避免 SPA fallback。
+    # 经内网代理读取线上 latest.json，且必须断言返回的是 JSON，避免 HTML fallback。
     if ! curl -fsSL "$LATEST_JSON_URL" -o "$WORK/latest.published.json"; then
       echo "错误：无法读取 $LATEST_JSON_URL" >&2
       exit 1
     fi
-    VERSION="$VERSION" FILE="$WORK/latest.published.json" python3 - <<'PY'
+    VERSION="$VERSION" FILE="$WORK/latest.published.json" PROXY_BASE="$INTERNAL_DOWNLOAD_BASE" python3 - <<'PY'
 import json, os
 try:
     m = json.load(open(os.environ["FILE"], encoding="utf-8"))
@@ -410,10 +437,14 @@ except Exception as e:
     raise SystemExit(f"错误：线上 latest.json 返回的不是 JSON（可能被官网 SPA fallback 覆盖）：{e}")
 if m.get("version") != os.environ["VERSION"]:
     raise SystemExit(f"错误：线上 latest.json version={m.get('version')!r}，期望 {os.environ['VERSION']!r}，可能存在 CDN 缓存")
+proxy_base = os.environ["PROXY_BASE"].rstrip("/")
 for k, e in (m.get("platforms") or {}).items():
-    if not str(e.get("url", "")).startswith("https://www.xiangqix.com/dl/"):
-        raise SystemExit(f"错误：线上 latest.json 平台 {k} 的 url 非 OSS 域名：{e.get('url')}")
-print(f"  OK 线上 latest.json = v{m['version']}（全部 URL 走 OSS）")
+    url = str(e.get("url", ""))
+    if not url.startswith(proxy_base + "/dl/"):
+        raise SystemExit(f"错误：线上 latest.json 平台 {k} 的 url 未走内网代理：{url}")
+    if "www.xiangqix.com" in url or "dl.xiangqix.com" in url or ".aliyuncs.com" in url:
+        raise SystemExit(f"错误：线上 latest.json 平台 {k} 仍指向 OSS 公网：{url}")
+print(f"  OK 线上 latest.json = v{m['version']}（全部 URL 走内网代理）")
 PY
   fi
 fi

@@ -129,6 +129,12 @@ fetch_one() {
   }
 
   if ! download_with_gh; then
+    case "$url" in
+      https://www.xiangqix.com/*|https://xiangqix.com/*|https://dl.xiangqix.com/*|https://*.aliyuncs.com/*)
+        echo "ERROR: 拒绝直连 OSS 公网地址下载 $fname：$url（请改用 https://api.xiangqix.com/v1/download/ 代理或 GitHub Release）" >&2
+        return 1
+        ;;
+    esac
     echo "==> gh download failed, trying $url" >&2
     curl -fL --retry 3 -o "$tmp" "$url"
     mv "$tmp" "$dest"

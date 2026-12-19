@@ -44,6 +44,97 @@ export function sanitizeHttpsUrl(url?: string | null): string | null {
   }
 }
 
+/** 官方内网代理下载入口（与 Rust `oss_proxy.rs` 保持一致）。 */
+const DOWNLOAD_PROXY_BASE = "https://api.xiangqix.com/v1/download";
+
+const PROXYABLE_OBJECT_PREFIXES = [
+  "dl/",
+  "assets/",
+  "models/",
+  "xqnn/",
+  "version.json",
+  "latest.json",
+  "manifest.json",
+];
+
+function isAliyunOssHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "aliyuncs.com" ||
+    (host.endsWith(".aliyuncs.com") && (host.startsWith("oss-") || host.includes(".oss-")))
+  );
+}
+
+/** 是否指向官方 OSS 公网直连域名（不含 dashscope 等非 OSS 阿里云服务）。 */
+export function isOfficialOssDirectHost(url: string): boolean {
+  const safe = sanitizeHttpsUrl(url);
+  if (!safe) return false;
+  try {
+    const host = new URL(safe).hostname.toLowerCase();
+    return (
+      host === "xiangqix.com" ||
+      host === "www.xiangqix.com" ||
+      host === "dl.xiangqix.com" ||
+      isAliyunOssHost(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isProxyOrCdnUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return (
+    lower.startsWith("https://api.xiangqix.com/v1/download/") ||
+    lower.startsWith("https://cdn.xiangqix.com/")
+  );
+}
+
+function normalizeObjectKey(path: string): string | null {
+  const trimmed = path.replace(/^\/+/, "");
+  if (!trimmed) return null;
+  const segments = trimmed.split("/");
+  if (segments.some((segment) => !segment || segment === "." || segment === "..")) return null;
+  return segments.join("/");
+}
+
+/** 官方 OSS URL 改写为内网代理 URL；已是代理/CDN 原样返回；非 OSS 返回 null。 */
+export function rewriteToProxy(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (isProxyOrCdnUrl(trimmed)) return trimmed;
+  if (!isOfficialOssDirectHost(trimmed)) return null;
+  const safe = sanitizeHttpsUrl(trimmed);
+  if (!safe) return null;
+  const key = normalizeObjectKey(new URL(safe).pathname);
+  if (!key) return null;
+  return `${DOWNLOAD_PROXY_BASE}/${key}`;
+}
+
+/** 仅改写安装包路径 `dl/<version>/<file>`；其他路径返回 null。 */
+export function rewriteDlUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (isProxyOrCdnUrl(trimmed)) return trimmed.includes("/dl/") ? trimmed : null;
+  const rewritten = rewriteToProxy(trimmed);
+  if (!rewritten) return null;
+  const key = rewritten.slice(DOWNLOAD_PROXY_BASE.length).replace(/^\/+/, "");
+  return key.startsWith("dl/") ? rewritten : null;
+}
+
+/** 通用下载地址：官方 OSS 对象路径改写为代理；官网页面链接保持原样。 */
+function normalizeDownloadUrl(raw?: string | null): string | null {
+  const safe = sanitizeHttpsUrl(raw);
+  if (!safe) return null;
+  if (!isOfficialOssDirectHost(safe)) return safe;
+  const rewritten = rewriteToProxy(safe);
+  if (rewritten) {
+    const key = rewritten.slice(DOWNLOAD_PROXY_BASE.length).replace(/^\/+/, "");
+    if (PROXYABLE_OBJECT_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+      return rewritten;
+    }
+  }
+  return safe;
+}
+
 export function parseSemver(v: string): [number, number, number] | null {
   const core = v.trim().replace(/^[vV]/, "").split(/[-+]/)[0] ?? "";
   if (!core) return null;
@@ -81,8 +172,8 @@ export function resolveUpdateDownloadUrl(
   links?: ProductLinks,
 ): string {
   return (
-    sanitizeHttpsUrl(updateInfo?.downloadUrl) ??
-    sanitizeHttpsUrl(links?.downloadUrl) ??
+    normalizeDownloadUrl(updateInfo?.downloadUrl) ??
+    normalizeDownloadUrl(links?.downloadUrl) ??
     sanitizeHttpsUrl(links?.websiteUrl) ??
     sanitizeHttpsUrl(DOWNLOAD_URL) ??
     WEBSITE_URL
@@ -143,27 +234,40 @@ export function parseUpdateManifest(
     const platObj = obj.platforms as Record<string, unknown>;
     const rawPlat = platObj[platform];
     if (typeof rawPlat === "string") {
-      platformDownload = sanitizeHttpsUrl(rawPlat);
+      // platform 下载地址只接受代理/CDN 或官方 OSS dl/ 链接（统一改写为代理），
+      // 禁止客户端直连 OSS 公网。
+      platformDownload = rewriteDlUrl(rawPlat);
     }
   }
 
   // 内网代理下载优先（与 Rust evaluate_manifest 保持一致）：
   // internalDownloadBase + objectKeys 拼出代理 URL，避免 OSS 公网流出费用。
   let proxyDownload: string | null = null;
-  const internalBase =
+  const internalBaseRaw =
     typeof obj.internalDownloadBase === "string"
       ? obj.internalDownloadBase.trim().replace(/\/+$/, "")
       : "";
-  if (internalBase.startsWith("https://") && platform && obj.objectKeys && typeof obj.objectKeys === "object" && !Array.isArray(obj.objectKeys)) {
+  const internalBase = sanitizeHttpsUrl(internalBaseRaw);
+  if (
+    internalBase &&
+    !isOfficialOssDirectHost(internalBase) &&
+    platform &&
+    obj.objectKeys &&
+    typeof obj.objectKeys === "object" &&
+    !Array.isArray(obj.objectKeys)
+  ) {
     const keyObj = obj.objectKeys as Record<string, unknown>;
     const rawKey = keyObj[platform];
-    if (typeof rawKey === "string" && rawKey.trim()) {
-      proxyDownload = sanitizeHttpsUrl(`${internalBase}/${rawKey.trim().replace(/^\/+/, "")}`);
+    if (typeof rawKey === "string") {
+      const key = normalizeObjectKey(rawKey.trim());
+      if (key) {
+        proxyDownload = sanitizeHttpsUrl(`${internalBase}/${key}`);
+      }
     }
   }
 
   const directDownload =
-    typeof obj.downloadUrl === "string" ? sanitizeHttpsUrl(obj.downloadUrl) : null;
+    typeof obj.downloadUrl === "string" ? normalizeDownloadUrl(obj.downloadUrl) : null;
   const downloadUrl = proxyDownload ?? platformDownload ?? directDownload ?? fallbackDownload;
 
   let sha256: string | null = null;
@@ -234,7 +338,7 @@ export function getValidCachedUpdate(
   return {
     ...res,
     current: currentVersion,
-    downloadUrl: sanitizeHttpsUrl(res.downloadUrl) ?? sanitizeHttpsUrl(DOWNLOAD_URL),
+    downloadUrl: normalizeDownloadUrl(res.downloadUrl) ?? sanitizeHttpsUrl(DOWNLOAD_URL),
     sha256: typeof res.sha256 === "string" && res.sha256.length === 64 ? res.sha256 : null,
   };
 }

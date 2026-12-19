@@ -5,8 +5,11 @@ import {
   isNewerVersion,
   openExternalUrl,
   parseSemver,
+  isOfficialOssDirectHost,
   parseUpdateManifest,
   resolveUpdateDownloadUrl,
+  rewriteDlUrl,
+  rewriteToProxy,
   sanitizeHttpsUrl,
   shouldRunDailyUpdateCheck,
 } from './appBridge';
@@ -52,7 +55,7 @@ describe('appBridge version & update helpers', () => {
     expect(res.hasUpdate).toBe(true);
     expect(res.status).toBe('ok');
     expect(res.latest).toBe('1.1.0');
-    expect(res.downloadUrl).toBe('https://xiangqix.com/dl/mac.dmg');
+    expect(res.downloadUrl).toBe('https://api.xiangqix.com/v1/download/dl/mac.dmg');
     expect(res.sha256).toBe('a'.repeat(64));
     expect(parseUpdateManifest('1.0.0', { version: '1.1.0', sha256: { macos: 'a'.repeat(64) } }, 'windows').sha256).toBeNull();
     expect(res.notes).toBe('新增用户手册与版本提示');
@@ -92,7 +95,60 @@ describe('appBridge version & update helpers', () => {
       },
       'macos',
     );
-    expect(fallback.downloadUrl).toBe('https://xiangqix.com/dl/mac.dmg');
+    expect(fallback.downloadUrl).toBe('https://api.xiangqix.com/v1/download/dl/mac.dmg');
+  });
+
+  it('rewrites official OSS links to the internal proxy and never returns direct OSS downloads', () => {
+    expect(isOfficialOssDirectHost('https://www.xiangqix.com/dl/a.dmg')).toBe(true);
+    expect(isOfficialOssDirectHost('https://dl.xiangqix.com/xqnn/a.xqnn')).toBe(true);
+    expect(isOfficialOssDirectHost('https://bucket.oss-cn-beijing.aliyuncs.com/a.dmg')).toBe(true);
+    expect(isOfficialOssDirectHost('https://api.xiangqix.com/v1/download/dl/a.dmg')).toBe(false);
+    expect(isOfficialOssDirectHost('https://dashscope.aliyuncs.com/compatible-mode/v1')).toBe(false);
+
+    expect(rewriteToProxy('https://www.xiangqix.com/assets/v7/a.xqpack')).toBe(
+      'https://api.xiangqix.com/v1/download/assets/v7/a.xqpack',
+    );
+    expect(rewriteDlUrl('https://xiangqix.com/dl/1.1.0/mac.dmg')).toBe(
+      'https://api.xiangqix.com/v1/download/dl/1.1.0/mac.dmg',
+    );
+    expect(
+      rewriteDlUrl('https://cdn.xiangqix.com/dl/1.1.0/mac.dmg?auth_key=x'),
+    ).toBe('https://cdn.xiangqix.com/dl/1.1.0/mac.dmg?auth_key=x');
+    expect(rewriteDlUrl('https://github.com/zpjio/x/releases/mac.dmg')).toBeNull();
+
+    // 即使清单里 internalDownloadBase 指向 OSS 公网域名，也必须忽略并改写 platforms。
+    const res = parseUpdateManifest(
+      '1.0.0',
+      {
+        version: '1.2.0',
+        internalDownloadBase: 'https://www.xiangqix.com',
+        objectKeys: { macos: 'dl/1.2.0/mac.dmg' },
+        platforms: {
+          macos: 'https://www.xiangqix.com/dl/1.2.0/mac.dmg',
+          windows: 'https://dl.xiangqix.com/dl/1.2.0/win.exe',
+        },
+      },
+      'macos',
+    );
+    expect(res.downloadUrl).toBe('https://api.xiangqix.com/v1/download/dl/1.2.0/mac.dmg');
+    expect(res.downloadUrl).not.toContain('www.xiangqix.com');
+    expect(parseUpdateManifest('1.0.0', {
+      version: '1.2.0',
+      platforms: { windows: 'https://dl.xiangqix.com/dl/1.2.0/win.exe' },
+    }, 'windows').downloadUrl).toBe('https://api.xiangqix.com/v1/download/dl/1.2.0/win.exe');
+
+    expect(
+      resolveUpdateDownloadUrl({
+        current: '1.0.0',
+        latest: '1.2.0',
+        hasUpdate: true,
+        downloadUrl: 'https://www.xiangqix.com/dl/1.2.0/mac.dmg',
+        sha256: null,
+        notes: null,
+        status: 'ok',
+        message: '发现新版本 v1.2.0',
+      }),
+    ).toBe('https://api.xiangqix.com/v1/download/dl/1.2.0/mac.dmg');
   });
 
   it('handles up-to-date manifests, invalid payloads, and non-https fallbacks', () => {
@@ -193,7 +249,7 @@ describe('appBridge version & update helpers', () => {
     const valid = getValidCachedUpdate(cachedNewer, '1.0.0');
     expect(valid?.hasUpdate).toBe(true);
     expect(valid?.latest).toBe('1.1.0');
-    expect(valid?.downloadUrl).toBe('https://xiangqix.com/dl/mac.dmg');
+    expect(valid?.downloadUrl).toBe('https://api.xiangqix.com/v1/download/dl/mac.dmg');
 
     expect(getValidCachedUpdate(cachedNewer, '1.1.0')).toBeNull();
     expect(getValidCachedUpdate(cachedNewer, '1.2.0')).toBeNull();

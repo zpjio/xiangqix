@@ -159,6 +159,12 @@ impl HybridRecognizer {
         self.inner.set_cached_templates(bank);
     }
 
+    /// Drop an incompatible template bank so zero-shot / startpos auto-learning can recover.
+    pub fn clear_mismatched_templates(&mut self) {
+        self.static_cache = None;
+        self.inner.clear_mismatched_templates();
+    }
+
     pub fn take_templates_if_dirty(&mut self) -> Option<TemplateBank> {
         self.inner.take_templates_if_dirty()
     }

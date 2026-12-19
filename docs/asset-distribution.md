@@ -66,7 +66,7 @@
 
 ## 四、统一 Ed25519 签名清单（`.xqpack` 资产目录）
 
-桌面端通过 `asset_catalog`（主源 `https://xiangqix.com/assets/manifest.json`，云端开局库叠加 `/v1/catalog/books/manifest`）管理按需下载的残局扩展包与云端开局库：
+桌面端通过 `asset_catalog`（主源 `https://api.xiangqix.com/v1/download/assets/manifest.json`，经 xiangqix-server 内网代理读取；云端开局库叠加 `/v1/catalog/books/manifest`）管理按需下载的残局扩展包与云端开局库。清单中的官方 OSS 公网 URL 会由 `oss_proxy::resolve_download_urls` 强制改写为内网代理地址，客户端不直连 OSS 公网：
 
 - 规范化签名载荷：`xq-asset-manifest-v1:<schema>:<brand>:<asset_license>:<canonical_assets_json>`
 - 验签通过后校验精确 `size` 与 `sha256`；对 `.xqpack` 文件会在落盘锁定前完成一次纯内存 `unpack_asset` 完整性校验。
@@ -90,19 +90,19 @@
 ## 六、当前部署状态（v1.5.0 起）
 
 - **已生效**：内置权重 / 开局库 / 25 片残局库全部为 `key_id=1` 的 `.xqpack`（ChaCha20-Poly1305），
-  发布在 `https://www.xiangqix.com/assets/v7/`，由 `engine-net.json` 钉扎字节数与 SHA-256。
+  存放于 OSS `assets/v7/`，客户端统一经内网代理 `https://api.xiangqix.com/v1/download/assets/v7/` 下载，由 `engine-net.json` 钉扎字节数与 SHA-256。
   安装包打包目录只保留 `.xqpack`，明文资产不入库、不进包。磁盘上无明文 `.xqnn` / `.xqbook` / `.xqtb` 落盘，
   客户端在内存解密后直接交给引擎；篡改任一字节或换用错误 seed 都会被 Poly1305 拒绝。
 - **验证命令**：`XIANGQIX_ASSET_KEY_SEED=<seed> cargo test --lib compiled_seed_unlocks_real_builtin_packs`
   可验证 build.rs 拆分的 seed 能在运行时解开三类真实资产。
-- **已启用（v1.5.1 起）**：按需资产清单双源上线——主源 `https://www.xiangqix.com/assets/manifest.json`，
-  备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag release 中同名 `manifest.json`。两源内容必须逐字节一致。
+- **已启用（v1.5.1 起）**：按需资产清单双源上线——主源 `https://api.xiangqix.com/v1/download/assets/manifest.json`
+  （代理读取 OSS `assets/manifest.json`），备用源 GitHub `zpjio/xiangqix` 的 `assets-v1` tag release 中同名 `manifest.json`。两源内容必须逐字节一致。
 - **v1.5.2 起清单含三项真实资产**：`xiangqix-nnue-v7` / `xiangqix-book-v7` / `xiangqix-tb-v7`
   （`kind=nnue|book|tablebase`、`channel=base`、`format=xqpack`、`key_id=1`、`minApp=1.5.2`），
-  公开下载 URL 为 `https://www.xiangqix.com/assets/v7/*.xqpack`，size/sha256 与 `engine-net.json` 钉扎值一致，
+  下载 URL 统一为内网代理 `https://api.xiangqix.com/v1/download/assets/v7/*.xqpack`，size/sha256 与 `engine-net.json` 钉扎值一致，
   残局库 `shardCount=25`。这是随包内置资产的**按需重下/跨设备复用入口**（id 与内置条目不同、不冲突）；
   下载后走签名→SHA-256→xqpack 认证头→内置 seed 解密全链路，无需会员鉴权。
-  双源 SHA-256 `50788bc0813c12d4065cfe4d0e88853918f3bc4eda7f59156863d94eb9e5398e`。
+  2026-12-19 重签后双源 SHA-256 `244c807f4ddd39c3843f3fe37d8d65fa1dea51ade6b08fcf5936c26b16aaae17`（仅 URL 改为代理并重签，资产字节与摘要不变）。
   后续上架云端开局库 `pro`、会员旗舰权重等 Tier2 资产时，用同一私钥重签并更新两源即可，**无需再发版**
   （客户端公钥已烧入 v1.5.1）。内置资产不依赖该清单，不影响离线开箱与加密加载。
 - **签名密钥**：Ed25519 私钥离线备份于 `~/Documents/苹果开发者/XiangqiX-asset-manifest.key`（600），
@@ -113,5 +113,5 @@
 - **重签流程**：用 Rust `canonical_manifest_payload` 生成载荷（compact + camelCase，字段顺序按 `AssetCatalogEntry`），
   `openssl pkeyutl -sign -inkey XiangqiX-asset-manifest.key` 得到 64 字节签名转 hex 填 `signatureHex`，
   上传覆盖 OSS 主源 + GitHub `assets-v1` release asset（后者注意资产名必须是 `manifest.json`）。
-- **Web/小程序**：`v6_0_small` 轻量权重当前仍以明文 `.xqnn` 从 CDN 分发（wasm 侧已有 `engine_load_pack`
-  AEAD 能力，但下载链路尚未接入自动解密），可纳入后续迭代。
+- **Web/小程序**：`v6_0_small` 轻量权重当前仍以明文 `.xqnn` 经内网代理 `https://api.xiangqix.com/v1/download/xqnn/v6_0_small/xiangqix_v6_0_small.xqnn` 从分发桶 `xiangqix-dist` 读取（wasm 侧已有 `engine_load_pack`
+  AEAD 能力，但下载链路尚未接入自动解密），可纳入后续迭代；客户端禁止回退 `dl.xiangqix.com` 等 OSS 公网直链。

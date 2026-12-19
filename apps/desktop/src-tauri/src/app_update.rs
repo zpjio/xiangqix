@@ -22,8 +22,8 @@ const PRIVACY_URL: &str = "https://xiangqix.com/privacy";
 const SUPPORT_URL: &str = "";
 /// Fallback download page when the manifest has no `downloadUrl`.
 const DOWNLOAD_URL: &str = "https://xiangqix.com";
-/// Remote version.json for update checks.
-const UPDATE_MANIFEST_URL: &str = "https://xiangqix.com/version.json";
+/// Remote version.json for update checks（经 server 内网代理，禁止直连 OSS 公网）.
+const UPDATE_MANIFEST_URL: &str = "https://api.xiangqix.com/v1/download/version.json";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,36 +243,57 @@ fn evaluate_manifest(current: &str, body: &str, platform: &str) -> UpdateCheckDt
             }
         });
 
-    let platform_url = manifest.platforms.as_ref().and_then(|p| match platform {
-        "macos" => p.macos.as_deref(),
-        "windows" => p.windows.as_deref(),
-        "linux" => p.linux.as_deref(),
-        _ => None,
-    });
+    let platform_url = manifest
+        .platforms
+        .as_ref()
+        .and_then(|p| match platform {
+            "macos" => p.macos.as_deref(),
+            "windows" => p.windows.as_deref(),
+            "linux" => p.linux.as_deref(),
+            _ => None,
+        })
+        .and_then(crate::oss_proxy::rewrite_dl_url);
 
     // 优先使用内网代理下载（internal_download_base + object_key），
-    // 避免 OSS 公网流出费用
+    // 禁止回退到 OSS 公网直链（避免预算外的外网流出流量）。
     let download = {
-        let proxy_url = manifest.internal_download_base.as_ref().and_then(|base| {
-            let key = manifest
-                .object_keys
-                .as_ref()
-                .and_then(|ok| match platform {
-                    "macos" => ok.macos.as_deref(),
-                    "windows" => ok.windows.as_deref(),
-                    "linux" => ok.linux.as_deref(),
-                    _ => None,
-                })?;
-            let base = base.trim_end_matches('/');
-            let key = key.trim_start_matches('/');
-            Some(format!("{base}/{key}"))
-        });
+        let proxy_url = manifest
+            .internal_download_base
+            .as_deref()
+            .filter(|base| !crate::oss_proxy::is_official_oss_direct_host(base))
+            .and_then(|base| {
+                let key = manifest
+                    .object_keys
+                    .as_ref()
+                    .and_then(|ok| match platform {
+                        "macos" => ok.macos.as_deref(),
+                        "windows" => ok.windows.as_deref(),
+                        "linux" => ok.linux.as_deref(),
+                        _ => None,
+                    })?;
+                let base = base.trim_end_matches('/');
+                let key = key.trim_start_matches('/');
+                Some(format!("{base}/{key}"))
+            });
+
+        let direct_download = manifest
+            .download_url
+            .as_deref()
+            .and_then(trim_https_url)
+            .map(|raw| {
+                if crate::oss_proxy::is_official_oss_direct_host(raw) {
+                    crate::oss_proxy::rewrite_downloadable_url(raw)
+                        .unwrap_or_else(|| raw.to_string())
+                } else {
+                    raw.to_string()
+                }
+            });
 
         proxy_url
             .as_deref()
             .and_then(trim_https_url)
-            .or_else(|| platform_url.and_then(trim_https_url))
-            .or_else(|| manifest.download_url.as_deref().and_then(trim_https_url))
+            .or_else(|| platform_url.as_deref().and_then(trim_https_url))
+            .or_else(|| direct_download.as_deref().and_then(trim_https_url))
             .or_else(|| trim_https_url(DOWNLOAD_URL))
             .map(str::to_string)
     };
@@ -825,7 +846,7 @@ mod tests {
         assert_eq!(mac.latest.as_deref(), Some("1.1.0"));
         assert_eq!(
             mac.download_url.as_deref(),
-            Some("https://xiangqix.com/dl/XiangqiX-1.1.0.dmg")
+            Some("https://api.xiangqix.com/v1/download/dl/XiangqiX-1.1.0.dmg")
         );
         assert_eq!(mac.notes.as_deref(), Some("优化引擎调度与棋谱库检索"));
         assert_eq!(mac.message, "发现新版本 v1.1.0");
@@ -833,14 +854,48 @@ mod tests {
         let win = evaluate_manifest("1.0.0", body, "windows");
         assert_eq!(
             win.download_url.as_deref(),
-            Some("https://xiangqix.com/dl/XiangqiX-1.1.0-setup.exe")
+            Some("https://api.xiangqix.com/v1/download/dl/XiangqiX-1.1.0-setup.exe")
         );
 
         let linux = evaluate_manifest("1.0.0", body, "linux");
         assert_eq!(
             linux.download_url.as_deref(),
-            Some("https://xiangqix.com/dl/XiangqiX-1.1.0.AppImage")
+            Some("https://api.xiangqix.com/v1/download/dl/XiangqiX-1.1.0.AppImage")
         );
+    }
+
+    #[test]
+    fn evaluate_manifest_never_returns_public_oss_download_links() {
+        let body = r#"{
+            "version": "1.2.0",
+            "internalDownloadBase": "https://www.xiangqix.com",
+            "objectKeys": { "macos": "dl/1.2.0/X.dmg" },
+            "platforms": {
+                "macos": "https://www.xiangqix.com/dl/1.2.0/X.dmg",
+                "windows": "https://dl.xiangqix.com/dl/1.2.0/X.exe"
+            },
+            "sha256": { "macos": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+        }"#;
+
+        let mac = evaluate_manifest("1.0.0", body, "macos");
+        assert_eq!(
+            mac.download_url.as_deref(),
+            Some("https://api.xiangqix.com/v1/download/dl/1.2.0/X.dmg")
+        );
+        assert!(!mac.download_url.unwrap().contains("www.xiangqix.com"));
+
+        let win = evaluate_manifest("1.0.0", body, "windows");
+        assert_eq!(
+            win.download_url.as_deref(),
+            Some("https://api.xiangqix.com/v1/download/dl/1.2.0/X.exe")
+        );
+        // 非 dl/ 路径的 OSS 公网链接不会作为更新下载地址
+        let unsupported = r#"{
+            "version": "1.2.0",
+            "platforms": { "linux": "https://www.xiangqix.com/assets/v7/x.xqpack" }
+        }"#;
+        let linux = evaluate_manifest("1.0.0", unsupported, "linux");
+        assert_eq!(linux.download_url.as_deref(), Some("https://xiangqix.com"));
     }
 
     #[test]
@@ -942,7 +997,7 @@ mod tests {
             _ => "AppImage",
         };
         let name = installer_file_name(
-            "https://www.xiangqix.com/dl/1.0.1/XiangqiX-1.0.1-universal.dmg?x=1",
+            "https://api.xiangqix.com/v1/download/dl/1.0.1/XiangqiX-1.0.1-universal.dmg?x=1",
             "1.0.1",
         );
         assert!(name.ends_with(&format!(".{ext}")));

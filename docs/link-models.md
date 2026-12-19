@@ -12,7 +12,7 @@
 
 ## 清单格式与密码学校验
 
-默认主清单：`https://xiangqix.com/models/manifest.json`（支持备用源与用户自定义镜像 URL）。
+默认主清单：`https://api.xiangqix.com/v1/download/models/manifest.json`（xiangqix-server 内网代理；备用源为 GitHub `models-v1` tag 的 `manifest.json`；支持用户自定义镜像 URL，若填官方 OSS 直链会被 `oss_proxy.rs` 改写为代理，客户端不直连 OSS 公网）。当前 OSS 未放置 `models/manifest.json` 时代理返回 `404`，客户端自动回退 GitHub 备用源与内置占位目录。
 
 ```json
 {
@@ -31,7 +31,8 @@
       "size": 5242880,
       "sha256": "...",
       "urls": [
-        "https://xiangqix.com/models/xq-det-v9t-416-v1.onnx"
+        "https://api.xiangqix.com/v1/download/models/xq-det-v9t-416-v1.onnx",
+        "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-det-v9t-416-v1.onnx"
       ],
       "min_app": "1.0.0"
     }

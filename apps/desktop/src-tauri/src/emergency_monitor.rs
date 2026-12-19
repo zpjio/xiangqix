@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
-use xq_link_core::event::PauseReason;
 use xq_link_core::event::Command;
+use xq_link_core::event::PauseReason;
 
 use crate::link::LinkState;
 
