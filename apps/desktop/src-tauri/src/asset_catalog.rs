@@ -5,7 +5,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,51 @@ pub const BUILTIN_ASSET_SENTINEL: &str = "__builtin__";
 
 const MAX_ZIP_FILES: usize = 256;
 const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const REMOTE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+
+struct CachedRemoteCatalog {
+    entries: Vec<AssetCatalogEntry>,
+    notice: Option<String>,
+    fetched_at: Instant,
+    has_bundled_tb: bool,
+}
+
+static REMOTE_CATALOG_CACHE: OnceLock<Mutex<Option<CachedRemoteCatalog>>> = OnceLock::new();
+
+fn remote_catalog_cache() -> &'static Mutex<Option<CachedRemoteCatalog>> {
+    REMOTE_CATALOG_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn fetch_signed_catalog_cached(
+    app: &AppHandle,
+    has_bundled_tb: bool,
+    force_refresh: bool,
+) -> (Vec<AssetCatalogEntry>, Option<String>) {
+    if !force_refresh {
+        let guard = remote_catalog_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.has_bundled_tb == has_bundled_tb
+                && cached.fetched_at.elapsed() < REMOTE_CATALOG_CACHE_TTL
+            {
+                return (cached.entries.clone(), cached.notice.clone());
+            }
+        }
+    }
+
+    let (entries, notice) = fetch_signed_catalog(app, has_bundled_tb);
+    let mut guard = remote_catalog_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CachedRemoteCatalog {
+        entries: entries.clone(),
+        notice: notice.clone(),
+        fetched_at: Instant::now(),
+        has_bundled_tb,
+    });
+    (entries, notice)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -981,12 +1027,15 @@ pub fn apply_active_overrides_on_startup(app: &AppHandle, engine_state: &EngineS
 pub async fn asset_catalog_list(
     app: AppHandle,
     engine_state: State<'_, Arc<EngineState>>,
+    refresh_remote: Option<bool>,
 ) -> Result<AssetCatalogListDto, String> {
     let engine_arc = Arc::clone(engine_state.inner());
+    let force_refresh = refresh_remote.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let lock = load_lock(&app)?;
         let (mut items, has_bundled_tb) = bundled_summary_items(&app, &engine_arc, &lock);
-        let (catalog, remote_notice) = fetch_signed_catalog(&app, has_bundled_tb);
+        let (catalog, remote_notice) =
+            fetch_signed_catalog_cached(&app, has_bundled_tb, force_refresh);
 
         for entry in catalog {
             let installed_rec = lock.installed.iter().find(|r| r.id == entry.id);
