@@ -19,7 +19,6 @@ import { ModalHost } from './components/modals/ModalHost';
 import { buildModalHostProps } from './components/modals/buildModalHostProps';
 import { SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
 import { stopLiveAnalysis } from './hostEngine';
-import { consumeLinkReopenModalFlag } from './linkBridge';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
 import { useBoardGameplayController } from './hooks/useBoardGameplayController';
 import {
@@ -33,6 +32,7 @@ import { useLibraryController } from './hooks/useLibraryController';
 import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesController';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
 import { canUseAiCoach, canUseLiveBroadcast, cloudMessagesUnreadCount } from './cloudBridge';
+import { listenAppMenuAction, type AppMenuAction } from './appBridge';
 import { useAppVersionAndUpdate } from './hooks/useAppVersionAndUpdate';
 import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
@@ -703,19 +703,6 @@ export default function App() {
   }, [activeModal, accountReturnModal]);
 
   useEffect(() => {
-    const reason = consumeLinkReopenModalFlag();
-    if (!reason) return;
-    handleOpenModal('link', { linkTab: 'setup' });
-    setStatusMessage(
-      reason === 'elevate'
-        ? '已以管理员身份重启，已自动回到连线设置'
-        : '重启完成，已自动回到连线设置',
-    );
-    // Intentionally run once on mount to resume LinkModal after a permission/elevation restart.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
     const outcome = shouldReturnAfterAccountLogin({
       activeModal,
       returnModal: accountReturnModal,
@@ -841,6 +828,64 @@ export default function App() {
     setFlipped: sess.setFlipped,
     setShowBoardCoordinates,
   });
+
+  const menuActionHandlerRef = useRef<(action: AppMenuAction) => void>(() => {});
+  menuActionHandlerRef.current = (action: AppMenuAction) => {
+    switch (action) {
+      case 'menu:settings':
+        handleOpenModal('settings');
+        break;
+      case 'menu:check-updates':
+        handleOpenModal('settings', { settingsTab: 'appearance' });
+        void appUpdate.checkForUpdates({ manual: true });
+        break;
+      case 'menu:new-game':
+        setActiveModal(null);
+        gameplay.handleNewGame();
+        break;
+      case 'menu:import-game':
+        handleOpenModal('fen-pgn', { importMode: 'fen-pgn', ioTab: 'import' });
+        break;
+      case 'menu:export-game':
+        handleOpenModal('fen-pgn', { importMode: 'fen-pgn', ioTab: 'export' });
+        break;
+      case 'menu:flip-board':
+        sess.setFlipped((prev) => !prev);
+        break;
+      case 'menu:toggle-analysis':
+        handleToggleLiveAnalysis();
+        break;
+      case 'menu:toggle-theme':
+        setAppTheme((prev) => (prev === 'dark' ? 'light' : prev === 'light' ? 'eyecare' : 'dark'));
+        break;
+      case 'menu:open-website':
+        void appUpdate.openWebsite();
+        break;
+      case 'menu:open-engine-guide':
+        eng.handleOpenEngineGuidePage();
+        break;
+    }
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenAppMenuAction((action) => {
+      if (!disposed) {
+        menuActionHandlerRef.current(action);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const lastMove = sess.currentPly > 0 ? activeMovesList[sess.currentPly - 1] || null : null;
   const currentEngineEval = useMemo(() => {
@@ -1301,7 +1346,6 @@ export default function App() {
         updateDownloading={appUpdate.updateDownloading}
         updateDownloadProgress={appUpdate.updateDownloadProgress}
         updateReadyVersion={appUpdate.updateReadyVersion}
-        updateInstalledOnDisk={appUpdate.updateInstalledOnDisk}
         onOpenWebsite={() => {
           void appUpdate.openWebsite();
         }}
