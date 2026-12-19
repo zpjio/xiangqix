@@ -273,6 +273,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     linkLiveTipPly: a.link.liveTipPly,
     canSaveCurrentGame: a.lib.canSaveCurrentGame,
     isExistingUserSave: a.lib.isExistingUserSave,
+    autoSaveState: a.lib.autoSaveState,
     activeLibraryGameId: a.sess.activeLibraryGameId,
     retryMistakePly: a.review.retryMistakePly,
     retryFeedback: a.review.retryFeedback,

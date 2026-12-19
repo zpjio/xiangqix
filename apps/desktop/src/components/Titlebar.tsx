@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Bell,
-  Cloud,
   Link2,
   RefreshCw,
   Search,
@@ -207,7 +206,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(({
           ) : cloudSyncing ? (
             <RefreshCw className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] animate-spin shrink-0" />
           ) : (
-            <Cloud className="w-4 h-4 opacity-80 shrink-0" />
+            <User className="w-4 h-4 opacity-85 shrink-0" />
           )}
           {cloudSignedIn && cloudNickname && (
             <span className="hidden md:inline max-w-[6rem] truncate xq-text-secondary">
