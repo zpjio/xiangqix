@@ -114,6 +114,8 @@ export async function linkListTargets(
       },
       inputReady: false,
       inputNote: '仅桌面客户端支持连线与自动走棋',
+      isElevated: false,
+      canRelaunchElevated: false,
       recommendedWindowId: null,
       hiddenWindowCount: 0,
     };
@@ -274,6 +276,90 @@ export async function linkPermissionsStatus(): Promise<LinkPermissionsDto> {
 export async function linkOpenPermissionSettings(kind: 'screen' | 'accessibility'): Promise<void> {
   requireTauri('打开系统设置');
   await invoke('link_open_permission_settings', { kind });
+}
+
+export async function linkRelaunchApp(elevated = false): Promise<void> {
+  requireTauri(elevated ? '以管理员身份重启' : '重启应用');
+  await invoke('link_relaunch_app', { elevated });
+}
+
+export type LinkRestartReason = 'screen_permission' | 'elevate';
+
+const LINK_REOPEN_AFTER_RESTART_KEY = 'xiangqix_link_reopen_after_restart_v1';
+const LINK_REOPEN_TTL_MS = 5 * 60 * 1000;
+
+interface StoredLinkReopenState {
+  reason: LinkRestartReason;
+  createdAt: number;
+  modalOpened: boolean;
+}
+
+function readLinkReopenState(now = Date.now()): StoredLinkReopenState | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LINK_REOPEN_AFTER_RESTART_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredLinkReopenState>;
+    if (
+      (parsed.reason !== 'screen_permission' && parsed.reason !== 'elevate') ||
+      typeof parsed.createdAt !== 'number'
+    ) {
+      localStorage.removeItem(LINK_REOPEN_AFTER_RESTART_KEY);
+      return null;
+    }
+    if (now - parsed.createdAt > LINK_REOPEN_TTL_MS || parsed.createdAt > now + 60_000) {
+      localStorage.removeItem(LINK_REOPEN_AFTER_RESTART_KEY);
+      return null;
+    }
+    return {
+      reason: parsed.reason,
+      createdAt: parsed.createdAt,
+      modalOpened: Boolean(parsed.modalOpened),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function markLinkReopenAfterRestart(reason: LinkRestartReason, now = Date.now()): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const payload: StoredLinkReopenState = { reason, createdAt: now, modalOpened: false };
+    localStorage.setItem(LINK_REOPEN_AFTER_RESTART_KEY, JSON.stringify(payload));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
+export function clearLinkReopenAfterRestart(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(LINK_REOPEN_AFTER_RESTART_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Called once on App mount to auto-reopen LinkModal after a permission/elevation restart. */
+export function consumeLinkReopenModalFlag(now = Date.now()): LinkRestartReason | null {
+  const state = readLinkReopenState(now);
+  if (!state || state.modalOpened) return null;
+  try {
+    localStorage.setItem(
+      LINK_REOPEN_AFTER_RESTART_KEY,
+      JSON.stringify({ ...state, modalOpened: true }),
+    );
+  } catch {
+    /* ignore */
+  }
+  return state.reason;
+}
+
+/** Called once inside LinkModal mount to inspect why the app just restarted and clear the flag. */
+export function consumeLinkRestartHint(now = Date.now()): LinkRestartReason | null {
+  const state = readLinkReopenState(now);
+  clearLinkReopenAfterRestart();
+  return state?.reason ?? null;
 }
 
 export async function linkListProfiles(): Promise<ProfileSummaryDto[]> {
