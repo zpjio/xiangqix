@@ -143,6 +143,7 @@ pub struct CoachMcpStatusDto {
     pub running: bool,
     pub port: u16,
     pub url: String,
+    pub auth_token: String,
     pub read_only: bool,
     pub last_error: Option<String>,
 }
@@ -301,17 +302,36 @@ struct ActiveCoachRequest {
     cancel: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CoachState {
     live_context: Arc<Mutex<Option<LiveGameContext>>>,
     mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     mcp_allowed: Arc<AtomicBool>,
+    mcp_token: Arc<String>,
     mcp_last_error: Arc<Mutex<Option<String>>>,
     cached_config: Arc<Mutex<Option<CoachConfigFile>>>,
     cached_api_key: Arc<Mutex<Option<Option<String>>>>,
     active_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
     active_broadcast_request: Arc<Mutex<Option<ActiveCoachRequest>>>,
     broadcast: Arc<BroadcastDispatcher>,
+}
+
+impl Default for CoachState {
+    fn default() -> Self {
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        Self {
+            live_context: Arc::new(Mutex::new(None)),
+            mcp_server: Arc::new(Mutex::new(None)),
+            mcp_allowed: Arc::new(AtomicBool::new(false)),
+            mcp_token: Arc::new(token),
+            mcp_last_error: Arc::new(Mutex::new(None)),
+            cached_config: Arc::new(Mutex::new(None)),
+            cached_api_key: Arc::new(Mutex::new(None)),
+            active_request: Arc::new(Mutex::new(None)),
+            active_broadcast_request: Arc::new(Mutex::new(None)),
+            broadcast: Arc::new(BroadcastDispatcher::default()),
+        }
+    }
 }
 
 impl CoachState {
@@ -490,6 +510,7 @@ impl CoachState {
         let stop_flag = Arc::clone(&stop);
         let live_ctx = Arc::clone(&self.live_context);
         let mcp_allowed = Arc::clone(&self.mcp_allowed);
+        let mcp_token = Arc::clone(&self.mcp_token);
         let sse_hub = Arc::clone(&self.broadcast.sse_hub);
         let active_conns = Arc::new(AtomicUsize::new(0));
 
@@ -514,6 +535,7 @@ impl CoachState {
                         let app_c = app.clone();
                         let ctx_c = Arc::clone(&live_ctx);
                         let mcp_c = Arc::clone(&mcp_allowed);
+                        let tok_c = Arc::clone(&mcp_token);
                         let hub_c = Arc::clone(&sse_hub);
                         let stop_c = Arc::clone(&stop_flag);
                         let conns_c = Arc::clone(&active_conns);
@@ -521,7 +543,7 @@ impl CoachState {
                             .name("xq-coach-mcp-req".to_string())
                             .spawn(move || {
                                 let released = handle_http_connection(
-                                    stream, &app_c, &ctx_c, &mcp_c, &hub_c, &stop_c, &conns_c, port,
+                                    stream, &app_c, &ctx_c, &mcp_c, &tok_c, &hub_c, &stop_c, &conns_c, port,
                                 );
                                 if !released {
                                     conns_c.fetch_sub(1, Ordering::SeqCst);
@@ -651,14 +673,50 @@ impl ApiKeyVault {
     }
 }
 
-fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
+fn validate_llm_base_url(trimmed: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("请先配置模型接口地址（Base URL）".to_string());
     }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("模型接口地址必须以 https:// 或 http:// 开头".to_string());
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("模型接口地址必须以 https:// 或本地 http:// 开头".to_string());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|end| &host_port[1..end])
+            .unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("模型接口地址缺少有效主机名".to_string());
     }
+    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        if v4.is_link_local() || v4.is_unspecified() {
+            return Err("模型接口地址不允许指向链路本地或元数据 IP".to_string());
+        }
+    }
+    if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() {
+            return Err("模型接口地址不允许指向链路本地或未指定 IPv6 地址".to_string());
+        }
+    }
+    if !is_https && !is_local_llm_url(trimmed) {
+        return Err("远程模型接口必须使用 https://（仅本机 Ollama/vLLM 允许 http://）".to_string());
+    }
+    Ok(())
+}
+
+fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    validate_llm_base_url(trimmed)?;
     if trimmed.ends_with("/chat/completions") {
         Ok(trimmed.to_string())
     } else {
@@ -668,12 +726,7 @@ fn build_chat_completions_url(base_url: &str) -> Result<String, String> {
 
 fn build_models_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err("请先配置模型接口地址（Base URL）".to_string());
-    }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("模型接口地址必须以 https:// 或 http:// 开头".to_string());
-    }
+    validate_llm_base_url(trimmed)?;
     let base = trimmed
         .strip_suffix("/chat/completions")
         .unwrap_or(trimmed)
@@ -1242,11 +1295,43 @@ impl<'a> CoachBackend for DesktopCoachBackend<'a> {
     }
 }
 
-fn is_allowed_origin(origin: &str) -> bool {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_query_token(path: &str) -> Option<&str> {
+    let (_, query) = path.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" && !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn is_allowed_origin(origin: &str, mcp_port: u16) -> bool {
     let lower = origin.trim().to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("http://") {
         let authority = rest.split('/').next().unwrap_or("");
-        return is_loopback_host(authority);
+        let expected_self_ip = format!("127.0.0.1:{mcp_port}");
+        let expected_self_host = format!("localhost:{mcp_port}");
+        if authority == expected_self_ip || authority == expected_self_host {
+            return true;
+        }
+        #[cfg(debug_assertions)]
+        if authority == "localhost:1420" || authority == "127.0.0.1:1420" {
+            return true;
+        }
+        return false;
     }
     if let Some(rest) = lower.strip_prefix("tauri://") {
         let authority = rest.split('/').next().unwrap_or("");
@@ -1274,6 +1359,7 @@ fn handle_http_connection(
     app: &AppHandle,
     live_ctx: &Arc<Mutex<Option<LiveGameContext>>>,
     mcp_allowed: &Arc<AtomicBool>,
+    mcp_token: &str,
     sse_hub: &Arc<BroadcastSseHub>,
     stop_flag: &Arc<AtomicBool>,
     active_conns: &Arc<AtomicUsize>,
@@ -1335,9 +1421,11 @@ fn handle_http_connection(
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
 
+    let mut auth_bearer: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("host") && !is_loopback_host(v) {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("host") && !is_loopback_host(v) {
                 write_http_response(
                     &mut stream,
                     "403 Forbidden",
@@ -1345,7 +1433,7 @@ fn handle_http_connection(
                 );
                 return false;
             }
-            if k.trim().eq_ignore_ascii_case("origin") && !is_allowed_origin(v) {
+            if key.eq_ignore_ascii_case("origin") && !is_allowed_origin(v, port) {
                 write_http_response(
                     &mut stream,
                     "403 Forbidden",
@@ -1353,8 +1441,24 @@ fn handle_http_connection(
                 );
                 return false;
             }
+            if key.eq_ignore_ascii_case("authorization") {
+                let val = v.trim();
+                if let Some(tok) = val
+                    .strip_prefix("Bearer ")
+                    .or_else(|| val.strip_prefix("bearer "))
+                {
+                    auth_bearer = Some(tok.trim().to_string());
+                }
+            }
         }
     }
+    let token_valid = auth_bearer
+        .as_deref()
+        .map(|t| constant_time_eq(t.as_bytes(), mcp_token.as_bytes()))
+        .unwrap_or(false)
+        || extract_query_token(path)
+            .map(|t| constant_time_eq(t.as_bytes(), mcp_token.as_bytes()))
+            .unwrap_or(false);
 
     if method == "GET" && path == "/health" {
         let body = json!({
@@ -1383,6 +1487,14 @@ fn handle_http_connection(
     }
 
     if method == "GET" && (path == "/live/events" || path.starts_with("/live/events?")) {
+        if !token_valid {
+            write_http_response(
+                &mut stream,
+                "401 Unauthorized",
+                r#"{"error":"missing or invalid local auth token"}"#,
+            );
+            return false;
+        }
         // Release MCP request slot before entering long-lived SSE loop (hub enforces its own cap).
         active_conns.fetch_sub(1, Ordering::SeqCst);
         serve_sse_connection(stream, sse_hub, stop_flag);
@@ -1399,6 +1511,19 @@ fn handle_http_connection(
             &mut stream,
             "403 Forbidden",
             r#"{"error":"local MCP server is disabled"}"#,
+        );
+        return false;
+    }
+
+    let mcp_bearer_ok = auth_bearer
+        .as_deref()
+        .map(|t| constant_time_eq(t.as_bytes(), mcp_token.as_bytes()))
+        .unwrap_or(false);
+    if !mcp_bearer_ok {
+        write_http_response(
+            &mut stream,
+            "401 Unauthorized",
+            r#"{"error":"missing or invalid Bearer token"}"#,
         );
         return false;
     }
@@ -1709,6 +1834,7 @@ pub async fn coach_explain_position(
     state: State<'_, CoachState>,
     req: ExplainPositionRequest,
 ) -> Result<ExplainPositionResponse, String> {
+    crate::entitlement_guard::require_ai_coach(&app).await?;
     let cfg = state.get_config(&app)?;
     let api_key = state.get_api_key(&app);
     let request_id = req
@@ -1767,6 +1893,7 @@ pub async fn coach_explain_game_review(
     state: State<'_, CoachState>,
     req: ExplainGameReviewRequest,
 ) -> Result<ExplainGameReviewResponse, String> {
+    crate::entitlement_guard::require_ai_coach(&app).await?;
     let cfg = state.get_config(&app)?;
     let api_key = state.get_api_key(&app);
     let request_id = req
@@ -1832,6 +1959,7 @@ pub async fn coach_mcp_status(
         running: server_running && cfg.mcp_enabled,
         port,
         url: format!("http://127.0.0.1:{port}/mcp"),
+        auth_token: state.mcp_token.as_ref().clone(),
         read_only: true,
         last_error,
     })
@@ -1844,6 +1972,9 @@ pub async fn coach_mcp_set_enabled(
     enabled: bool,
     port: Option<u16>,
 ) -> Result<CoachMcpStatusDto, String> {
+    if enabled {
+        crate::entitlement_guard::require_ai_coach(&app).await?;
+    }
     let mut cfg = state.get_config(&app)?;
     if let Some(p) = port {
         if p < 1024 {
@@ -1870,6 +2001,9 @@ pub async fn coach_broadcast_set_config(
     state: State<'_, CoachState>,
     patch: CoachBroadcastConfigPatch,
 ) -> Result<CoachConfigDto, String> {
+    if patch.enabled == Some(true) {
+        crate::entitlement_guard::require_live_broadcast(&app).await?;
+    }
     let mut cfg = state.get_config(&app)?;
     let prev_safety = cfg.broadcast.safety_mode;
     cfg.broadcast.apply_patch(patch)?;
@@ -1909,8 +2043,9 @@ pub async fn coach_broadcast_status(
     Ok(CoachBroadcastStatusDto {
         config: cfg.broadcast,
         local_server_running,
-        overlay_url: format!("http://127.0.0.1:{port}/live/overlay"),
-        events_url: format!("http://127.0.0.1:{port}/live/events"),
+        overlay_url: format!("http://127.0.0.1:{port}/live/overlay?token={}", state.mcp_token),
+        events_url: format!("http://127.0.0.1:{port}/live/events?token={}", state.mcp_token),
+        auth_token: state.mcp_token.as_ref().clone(),
         sse_clients: state.broadcast.sse_hub.client_count(),
         stats: state.broadcast.stats_snapshot(),
     })
@@ -1923,6 +2058,7 @@ pub async fn coach_broadcast_test(
     text: Option<String>,
     override_config: Option<CoachBroadcastConfigPatch>,
 ) -> Result<BroadcastTestResponse, String> {
+    crate::entitlement_guard::require_live_broadcast(&app).await?;
     let mut cfg = state.get_config(&app)?.broadcast;
     if let Some(patch) = override_config {
         cfg.apply_patch(patch)?;
@@ -1939,6 +2075,7 @@ pub async fn coach_broadcast_narrate_move(
     state: State<'_, CoachState>,
     req: BroadcastNarrateMoveRequest,
 ) -> Result<BroadcastNarrateMoveResponse, String> {
+    crate::entitlement_guard::require_live_broadcast(&app).await?;
     let cfg = state.get_config(&app)?;
     if !cfg.broadcast.enabled {
         return Err("直播数字人推送尚未开启".to_string());

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Cryptographic Ed25519 entitlement lease verification and backend Rust capability gates.
 //!
 //! Prevents DevTools / WebView tampering from bypassing paid gates (AI Coach, Live Broadcast,
@@ -9,6 +8,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::cloud_sync::{self, CloudSyncState};
+use crate::games_cmd::GamesState;
 
 mod embedded_pubkey {
     include!(concat!(env!("OUT_DIR"), "/entitlement_pubkey.rs"));
@@ -116,6 +119,69 @@ pub fn verify_embedded_lease(
     verify_lease_with_key(&key, token, expected_user_id, now_unix_sec())
 }
 
+fn require_ai_coach_blocking(app: &AppHandle) -> Result<(), String> {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let snap = cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    if !snap.signed_in {
+        return Err("请先登录象棋X云端账号后再使用 AI 教练功能".to_string());
+    }
+    if snap.ai_coach {
+        return Ok(());
+    }
+    let _ = cloud_sync::try_refresh_entitlements_blocking(
+        app,
+        games_state.inner(),
+        cloud_state.inner(),
+    );
+    let refreshed =
+        cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    if refreshed.signed_in && refreshed.ai_coach {
+        Ok(())
+    } else {
+        Err("AI 教练解说与本地只读 MCP 服务需要象棋X会员权益，请先开通会员".to_string())
+    }
+}
+
+fn require_live_broadcast_blocking(app: &AppHandle) -> Result<(), String> {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let snap = cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    if !snap.signed_in {
+        return Err("请先登录象棋X云端账号后再使用直播数字人功能".to_string());
+    }
+    if snap.live_broadcast {
+        return Ok(());
+    }
+    let _ = cloud_sync::try_refresh_entitlements_blocking(
+        app,
+        games_state.inner(),
+        cloud_state.inner(),
+    );
+    let refreshed =
+        cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    if refreshed.signed_in && refreshed.live_broadcast {
+        Ok(())
+    } else {
+        Err("直播数字人推流解说仅限年卡或终身会员使用，请先升级会员方案".to_string())
+    }
+}
+
+/// Enforces Pro / Paid membership in Rust before executing AI Coach commands.
+pub async fn require_ai_coach(app: &AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || require_ai_coach_blocking(&app_clone))
+        .await
+        .map_err(|e| format!("会员权益校验任务失败：{e}"))?
+}
+
+/// Enforces Annual / Lifetime membership in Rust before executing Live Broadcast commands.
+pub async fn require_live_broadcast(app: &AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || require_live_broadcast_blocking(&app_clone))
+        .await
+        .map_err(|e| format!("会员权益校验任务失败：{e}"))?
+}
 #[cfg(test)]
 mod tests {
     use super::*;

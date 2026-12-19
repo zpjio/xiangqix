@@ -62,6 +62,8 @@ struct PendingAuth {
 struct CloudRuntimeInfo {
     last_error: Option<String>,
     entitlements: Option<EntitlementsResponse>,
+    /// Ed25519-verified entitlement lease returned via `X-XiangqiX-Entitlement-Token`.
+    verified_lease: Option<crate::entitlement_guard::EntitlementLeaseClaims>,
     server_meta: Option<MetaResponse>,
     /// Auth approved by QR (or email verify) but waiting for account-link strategy.
     pending_auth: Option<PendingAuth>,
@@ -491,6 +493,7 @@ fn clear_local_session_only(
     });
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.entitlements = None;
+        rt.verified_lease = None;
         rt.pending_auth = None;
     }
     // Host-side: unsigned users must not keep a live Link session.
@@ -578,6 +581,87 @@ fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTok
     };
     TokenVault::save(ctx.app, &next)?;
     Ok(next)
+}
+
+
+const ENTITLEMENT_TOKEN_HEADER: &str = "x-xiangqix-entitlement-token";
+
+fn send_entitlements_request(
+    client: &Client,
+    url: &str,
+    bearer: &str,
+) -> Result<(EntitlementsResponse, Option<String>), HttpFailure> {
+    let resp = client
+        .request(Method::GET, url)
+        .bearer_auth(bearer)
+        .send()
+        .map_err(|e| HttpFailure {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            message: format!("无法连接云服务：{e}"),
+            body: String::new(),
+        })?;
+    let status = resp.status();
+    let lease_header = resp
+        .headers()
+        .get(ENTITLEMENT_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        return Err(HttpFailure {
+            status,
+            message: format_problem_error(status, &text),
+            body: text,
+        });
+    }
+    let ent = serde_json::from_str::<EntitlementsResponse>(&text).map_err(|e| HttpFailure {
+        status,
+        message: format!("解析云服务响应失败：{e}"),
+        body: text,
+    })?;
+    Ok((ent, lease_header))
+}
+
+fn fetch_and_verify_entitlements(
+    ctx: CloudCtx<'_>,
+) -> Result<(EntitlementsResponse, Option<crate::entitlement_guard::EntitlementLeaseClaims>), String> {
+    let mut tokens = TokenVault::load(ctx.app).ok_or_else(|| "尚未登录云端账号".to_string())?;
+    let url = format!("{}/v1/me/entitlements", ctx.api_base);
+
+    if tokens.expires_at_ms > 0 && now_ms() + 30_000 >= tokens.expires_at_ms {
+        tokens = refresh_tokens(ctx, &tokens)?;
+    }
+
+    let (ent, lease_raw) = match send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token) {
+        Ok(v) => v,
+        Err(err) if err.status == reqwest::StatusCode::UNAUTHORIZED => {
+            tokens = refresh_tokens(ctx, &tokens)?;
+            send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token)
+                .map_err(|e| e.message)?
+        }
+        Err(err) => return Err(err.message),
+    };
+
+    let expected_uid = if tokens.user_id.trim().is_empty() {
+        None
+    } else {
+        Some(tokens.user_id.as_str())
+    };
+
+    let verified_lease = if crate::entitlement_guard::has_embedded_pubkey() {
+        let raw = lease_raw
+            .as_deref()
+            .ok_or_else(|| "服务端未返回权益签名凭证，已拒绝未签名权益".to_string())?;
+        let claims = crate::entitlement_guard::verify_embedded_lease(raw, expected_uid)?;
+        Some(claims)
+    } else if let Some(ref raw) = lease_raw {
+        crate::entitlement_guard::verify_embedded_lease(raw, expected_uid).ok()
+    } else {
+        None
+    };
+
+    Ok((ent, verified_lease))
 }
 
 fn authorized_json<B: Serialize, R: DeserializeOwned>(
@@ -934,30 +1018,75 @@ fn set_last_error(cloud_state: &CloudSyncState, msg: Option<String>) {
     }
 }
 
-/// `(signed_in, plan_code)` snapshot for Link access gates.
-pub fn peek_link_credentials(
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntitlementSnapshot {
+    pub signed_in: bool,
+    pub link_auto_play: bool,
+    pub ai_coach: bool,
+    pub live_broadcast: bool,
+}
+
+/// Authoritative backend capability snapshot (uses verified Ed25519 lease when embedded).
+pub fn peek_entitlement_snapshot(
     app: &AppHandle,
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
-) -> (bool, bool) {
-    let has_tokens = TokenVault::load(app).is_some();
+) -> EntitlementSnapshot {
+    let tokens = TokenVault::load(app);
     let user = with_db(app, games_state, |db| {
         let user_raw = db.get_sync_meta(META_USER_JSON)?;
         Ok(user_raw.and_then(|s| serde_json::from_str::<UserProfile>(&s).ok()))
     })
     .ok()
     .flatten();
-    let signed_in = has_tokens && user.is_some();
-    let link_auto_play = cloud_state
+    let signed_in = tokens.is_some() && user.is_some();
+    if !signed_in {
+        return EntitlementSnapshot::default();
+    }
+    let now_sec = crate::entitlement_guard::now_unix_sec();
+    let (link_auto_play, ai_coach, live_broadcast) = cloud_state
         .runtime
         .lock()
         .ok()
-        .and_then(|rt| rt.entitlements.as_ref().map(|e| e.features.link_auto_play))
-        .unwrap_or(false);
-    (signed_in, link_auto_play)
+        .map(|rt| {
+            if crate::entitlement_guard::has_embedded_pubkey() {
+                match rt.verified_lease.as_ref() {
+                    Some(lease) if lease.exp > now_sec => {
+                        (lease.link_auto_play, lease.ai_coach, lease.live_broadcast)
+                    }
+                    _ => (false, false, false),
+                }
+            } else if let Some(lease) = rt.verified_lease.as_ref().filter(|l| l.exp > now_sec) {
+                (lease.link_auto_play, lease.ai_coach, lease.live_broadcast)
+            } else if let Some(ent) = rt.entitlements.as_ref() {
+                let paid = !ent.plan_code.is_empty() && ent.plan_code != "free";
+                let lap = ent.features.link_auto_play;
+                (lap, paid, lap)
+            } else {
+                (false, false, false)
+            }
+        })
+        .unwrap_or((false, false, false));
+
+    EntitlementSnapshot {
+        signed_in,
+        link_auto_play,
+        ai_coach,
+        live_broadcast,
+    }
 }
 
-/// Best-effort entitlements refresh for Link start; failures leave cache unchanged.
+/// `(signed_in, link_auto_play)` snapshot for Link access gates.
+pub fn peek_link_credentials(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+) -> (bool, bool) {
+    let snap = peek_entitlement_snapshot(app, games_state, cloud_state);
+    (snap.signed_in, snap.link_auto_play)
+}
+
+/// Best-effort entitlements refresh; verifies Ed25519 lease when embedded.
 pub fn try_refresh_entitlements_blocking(
     app: &AppHandle,
     games_state: &GamesState,
@@ -972,8 +1101,7 @@ pub fn try_refresh_entitlements_blocking(
         api_base: &api_base,
         device_id: &device_id,
     };
-    let ent: EntitlementsResponse =
-        authorized_json::<(), EntitlementsResponse>(ctx, Method::GET, "/v1/me/entitlements", None)?;
+    let (ent, verified_lease) = fetch_and_verify_entitlements(ctx)?;
     if let Ok(profile) = authorized_json::<(), UserProfile>(ctx, Method::GET, "/v1/me", None) {
         if let Ok(profile_json) = serde_json::to_string(&profile) {
             let _ = with_db(app, games_state, |db| {
@@ -991,6 +1119,7 @@ pub fn try_refresh_entitlements_blocking(
     }
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.entitlements = Some(ent.clone());
+        rt.verified_lease = verified_lease;
         rt.last_error = None;
     }
     Ok(ent)
@@ -1544,14 +1673,10 @@ pub async fn cloud_redeem_code(
         };
         let req = RedeemRequest { code: clean };
         let res: RedeemResponse = authorized_json(ctx, Method::POST, "/v1/redeem", Some(&req))?;
-        if let Ok(ent) = authorized_json::<(), EntitlementsResponse>(
-            ctx,
-            Method::GET,
-            "/v1/me/entitlements",
-            None,
-        ) {
+        if let Ok((ent, lease)) = fetch_and_verify_entitlements(ctx) {
             if let Ok(mut rt) = cloud_state.runtime.lock() {
                 rt.entitlements = Some(ent);
+                rt.verified_lease = lease;
             }
         }
         let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
@@ -1684,14 +1809,10 @@ pub async fn cloud_billing_get_order(
         let order: BillingOrderDto =
             authorized_json::<(), BillingOrderDto>(ctx, Method::GET, &path, None)?;
         if order.status == BillingOrderStatus::Paid {
-            if let Ok(ent) = authorized_json::<(), EntitlementsResponse>(
-                ctx,
-                Method::GET,
-                "/v1/me/entitlements",
-                None,
-            ) {
+            if let Ok((ent, lease)) = fetch_and_verify_entitlements(ctx) {
                 if let Ok(mut rt) = cloud_state.runtime.lock() {
                     rt.entitlements = Some(ent);
+                    rt.verified_lease = lease;
                 }
             }
             let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
@@ -2090,17 +2211,13 @@ fn run_sync_blocking(
             db.cloud_count_dirty()
         })?;
 
-        let entitlements = authorized_json::<(), EntitlementsResponse>(
-            ctx,
-            Method::GET,
-            "/v1/me/entitlements",
-            None,
-        )
-        .ok();
+        let ent_res = fetch_and_verify_entitlements(ctx).ok();
+        let entitlements = ent_res.as_ref().map(|(e, _)| e.clone());
 
         if let Ok(mut rt) = cloud_state.runtime.lock() {
-            if let Some(ref ent) = entitlements {
-                rt.entitlements = Some(ent.clone());
+            if let Some((ent, lease)) = ent_res {
+                rt.entitlements = Some(ent);
+                rt.verified_lease = lease;
             }
             rt.last_error = None;
         }
