@@ -35,6 +35,7 @@ interface StatusBarProps {
   updateDownloading?: boolean;
   updateDownloadProgress?: UpdateDownloadProgress | null;
   updateReadyVersion?: string | null;
+  updateInstalledOnDisk?: boolean;
   onOpenWebsite?: () => void;
   onOpenVersionAbout?: () => void;
   onOneClickUpdateDownload?: () => void;
