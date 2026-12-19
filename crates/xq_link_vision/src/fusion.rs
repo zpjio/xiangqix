@@ -325,6 +325,20 @@ impl HybridRecognizer {
         self.prev_classified = None;
     }
 
+    /// Drops an incompatible template bank (e.g. a stale manual profile applied to a
+    /// different platform/skin) so zero-shot / startpos auto-learning can recover cleanly.
+    pub fn clear_mismatched_templates(&mut self) {
+        self.flip_candidate_streak = 0;
+        self.expected_patches = None;
+        self.expected_geom = None;
+        self.calm_mismatch_streak = 0;
+        self.templates_from_cache = false;
+        self.templates_dirty = false;
+        self.templates = None;
+        self.last_valid_geom = None;
+        self.prev_classified = None;
+    }
+
     pub fn take_templates_if_dirty(&mut self) -> Option<TemplateBank> {
         if self.templates_dirty {
             self.templates_dirty = false;
@@ -632,6 +646,17 @@ impl HybridRecognizer {
         frame: &RgbaFrame,
         ts_ms: u64,
     ) -> Result<Observation, VisionError> {
+        if self.last_valid_geom_dims != Some((frame.width, frame.height)) {
+            if self.last_valid_geom_dims.is_some() {
+                self.expected_patches = None;
+                self.expected_geom = None;
+                self.calm_mismatch_streak = 0;
+                self.prev_classified = None;
+            }
+            self.last_valid_geom = None;
+            self.last_valid_geom_dims = Some((frame.width, frame.height));
+        }
+
         let located = self.tracker.update(frame);
 
         let mut geom = match (&located, self.strategy) {
@@ -785,9 +810,14 @@ impl HybridRecognizer {
                 .flatten()
                 .filter(|c| c.argmax().0 != CellClass::Empty)
                 .count();
-            if (self.templates_from_cache || bank_incomplete)
+            let setup_valid = cells_have_valid_setup(&tpl_cells);
+            let severe_skin_mismatch = !setup_valid
+                && stats.mean_confidence < 0.55
+                && !quality.is_animating
+                && !quality.is_exposed_bad;
+            if (self.templates_from_cache || bank_incomplete || severe_skin_mismatch)
                 && ts_ms >= self.relearn_cooldown_until_ms
-                && (!cells_have_valid_setup(&tpl_cells)
+                && (!setup_valid
                     || stats.mean_confidence < 0.50
                     || (bank_incomplete && non_empty_est >= 30))
             {
@@ -827,10 +857,6 @@ impl HybridRecognizer {
             }
 
             let bank = self.templates.as_ref().expect("checked");
-            if self.last_valid_geom_dims != Some((frame.width, frame.height)) {
-                self.last_valid_geom = None;
-                self.last_valid_geom_dims = Some((frame.width, frame.height));
-            }
             if let Some(prev_g) = self.last_valid_geom.clone() {
                 let jumped = (geom.h_img_from_board.0[0][2] - prev_g.h_img_from_board.0[0][2])
                     .abs()
@@ -3022,5 +3048,51 @@ mod tests {
             BoardVisibility::TransientEffect,
             "dimmed overlay on same board must remain TransientEffect"
         );
+    }
+
+    #[test]
+    fn clear_mismatched_templates_resets_stale_bank_and_incremental_state() {
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        let bank = TemplateBank {
+            orientation: Orientation::RedBottom,
+            origin: crate::TemplateOrigin::StartposVerified,
+            ..TemplateBank::default()
+        };
+        rec.set_templates(bank);
+        rec.calm_mismatch_streak = 3;
+        rec.last_valid_geom = Some(BoardGeometry::from_affine(40.0, 40.0, 48.0, 48.0));
+        assert!(rec.templates().is_some());
+
+        rec.clear_mismatched_templates();
+
+        assert!(rec.templates().is_none());
+        assert!(!rec.templates_from_cache);
+        assert!(!rec.templates_dirty);
+        assert!(rec.expected_patches.is_none());
+        assert!(rec.expected_geom.is_none());
+        assert!(rec.last_valid_geom.is_none());
+        assert!(rec.prev_classified.is_none());
+        assert_eq!(rec.calm_mismatch_streak, 0);
+    }
+
+    #[test]
+    fn frame_dimension_change_clears_stale_geometry_and_incremental_patches() {
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        let geom = BoardGeometry::from_affine(40.0, 40.0, 48.0, 48.0);
+        rec.last_valid_geom = Some(geom.clone());
+        rec.last_valid_geom_dims = Some((800, 900));
+        rec.expected_geom = Some(geom);
+        rec.calm_mismatch_streak = 2;
+
+        // Feeding a frame with different dimensions (e.g. window resize / DPI switch)
+        // must clear stale geometry and incremental patch state before re-detecting.
+        let resized = RgbaFrame::new(640, 720, vec![0u8; 640 * 720 * 4]).expect("frame");
+        let _ = rec.process_frame(&resized, 100);
+
+        assert_eq!(rec.last_valid_geom_dims, Some((640, 720)));
+        assert!(rec.expected_patches.is_none());
+        assert!(rec.expected_geom.is_none());
+        assert!(rec.prev_classified.is_none());
+        assert_eq!(rec.calm_mismatch_streak, 0);
     }
 }

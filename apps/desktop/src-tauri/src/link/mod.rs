@@ -2180,13 +2180,29 @@ pub(crate) fn try_load_compatible_skin_cache(
     if cur_ok {
         return false;
     }
-    let Some(cached) =
+    if let Some(cached) =
         load_cached_templates_for_skin(app, cache_key, obs.skin_fingerprint, live_skin.as_ref())
-    else {
-        return false;
-    };
-    if recognizer.templates().is_none() || cached.is_complete() {
-        recognizer.set_cached_templates(cached);
+    {
+        if recognizer.templates().is_none() || cached.is_complete() {
+            recognizer.set_cached_templates(cached);
+            return true;
+        }
+    }
+    // If a loaded bank (e.g. a mismatched manual profile) has an incompatible skin AND
+    // fails recognition badly, clear it so zero-shot / startpos auto-learning can take over.
+    let skin_incompatible = recognizer.templates().is_some_and(|b| {
+        b.skin_profile.is_some()
+            && live_skin.is_some()
+            && !bank_matches_live_skin(b, live_skin.as_ref(), obs.skin_fingerprint)
+    });
+    if skin_incompatible
+        && !obs.quality.is_animating
+        && !obs.quality.is_exposed_bad
+        && obs.mean_confidence < 0.55
+        && obs.argmax_position(xq_rules::Color::Red).is_none()
+        && obs.argmax_position(xq_rules::Color::Black).is_none()
+    {
+        recognizer.clear_mismatched_templates();
         return true;
     }
     false
@@ -2217,6 +2233,11 @@ fn prune_old_skin_caches(app_dir: &Path, keep: usize) {
     }
 }
 
+/// Short cooldown after a disk cache miss for `(cache_key, skin_fp)` so an unknown
+/// midgame skin does not re-scan and deserialize up to 24 sibling banks on every frame.
+static SKIN_CACHE_MISS_COOLDOWN: Mutex<Option<(String, Option<u64>, Instant)>> = Mutex::new(None);
+const SKIN_CACHE_MISS_TTL: Duration = Duration::from_secs(5);
+
 pub(crate) fn load_cached_templates_for_skin(
     app: &AppHandle,
     cache_key: &str,
@@ -2225,6 +2246,13 @@ pub(crate) fn load_cached_templates_for_skin(
 ) -> Option<TemplateBank> {
     if skin_fp.is_none() && live_skin.is_none() {
         return None;
+    }
+    if let Ok(guard) = SKIN_CACHE_MISS_COOLDOWN.lock() {
+        if let Some((ref last_key, last_fp, at)) = *guard {
+            if last_key == cache_key && last_fp == skin_fp && at.elapsed() < SKIN_CACHE_MISS_TTL {
+                return None;
+            }
+        }
     }
     let app_dir = LinkState::template_cache_dir(app)
         .ok()?
@@ -2292,6 +2320,58 @@ pub(crate) fn load_cached_templates_for_skin(
             }
         }
     }
+
+    // 4) Global Skin Pool fallback: reuse a verified complete 15-class StartposVerified bank
+    //    from sibling app/window buckets when the live Lab skin matches (e.g. Web vs WeChat
+    //    Mini-Program of the same platform, or Monitor/Fullscreen capture).
+    if let Some(live) = live_skin {
+        if let Ok(cache_root) = LinkState::template_cache_dir(app) {
+            let own_bucket = sanitize_id(cache_key);
+            let mut global_candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
+            if let Ok(app_entries) = fs::read_dir(&cache_root) {
+                for app_entry in app_entries.flatten() {
+                    let sibling_app = app_entry.path();
+                    if !sibling_app.is_dir() {
+                        continue;
+                    }
+                    if sibling_app
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n == own_bucket)
+                    {
+                        continue;
+                    }
+                    if let Ok(skin_entries) = fs::read_dir(&sibling_app) {
+                        for skin_entry in skin_entries.flatten() {
+                            let skin_dir = skin_entry.path();
+                            let tpl = skin_dir.join("templates.json");
+                            if skin_dir.is_dir() && tpl.is_file() {
+                                let mtime = fs::metadata(&tpl)
+                                    .and_then(|m| m.modified())
+                                    .unwrap_or(UNIX_EPOCH);
+                                global_candidates.push((mtime, skin_dir));
+                            }
+                        }
+                    }
+                }
+            }
+            global_candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, dir) in global_candidates.into_iter().take(24) {
+                if let Ok(bank) = TemplateBank::load_dir(&dir) {
+                    if bank.is_fresh_cache()
+                        && bank.is_complete()
+                        && bank.origin == TemplateOrigin::StartposVerified
+                        && bank_matches_live_skin(&bank, Some(live), skin_fp)
+                    {
+                        return Some(bank);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut guard) = SKIN_CACHE_MISS_COOLDOWN.lock() {
+        *guard = Some((cache_key.to_string(), skin_fp, Instant::now()));
+    }
     None
 }
 
@@ -2321,6 +2401,9 @@ pub(crate) fn save_cached_templates(app: &AppHandle, cache_key: &str, bank: &Tem
             }
         }
         let _ = bank.save_dir(&dir);
+        if let Ok(mut guard) = SKIN_CACHE_MISS_COOLDOWN.lock() {
+            *guard = None;
+        }
         prune_old_skin_caches(&app_dir, 8);
     }
 }
