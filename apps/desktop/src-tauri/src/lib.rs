@@ -5,7 +5,6 @@ mod cloud_sync;
 mod coach_broadcast;
 mod coach_cmd;
 mod download;
-mod emergency_monitor;
 mod engine_cmd;
 mod engine_install;
 mod engine_net;
@@ -15,8 +14,9 @@ mod model_install;
 mod window_state;
 
 use app_update::{
-    app_check_update, app_download_and_install_update, app_download_update, app_get_version,
-    app_install_update, app_open_url, app_product_links,
+    app_check_update, app_download_and_install_update, app_download_update,
+    app_download_update_bundle, app_get_version, app_install_staged_update, app_install_update,
+    app_open_url, app_product_links, PendingAppUpdateState,
 };
 use asset_catalog::{
     asset_catalog_activate, asset_catalog_install, asset_catalog_list, asset_catalog_uninstall,
@@ -106,6 +106,7 @@ pub fn run() {
         .manage(GamesState::default())
         .manage(CloudSyncState::default())
         .manage(CoachState::default())
+        .manage(PendingAppUpdateState::default())
         .manage(window_state::WindowStateStore::default())
         .setup(|app| {
             apply_window_icons(app.handle());
@@ -209,10 +210,6 @@ pub fn run() {
             }
             asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
             app.state::<CoachState>().maybe_autostart_mcp(app.handle());
-            emergency_monitor::spawn(
-                app.handle().clone(),
-                app.state::<LinkState>().inner().clone(),
-            );
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
             let coach_for_panic = app.state::<CoachState>().inner().clone();
@@ -278,6 +275,8 @@ pub fn run() {
             app_check_update,
             app_download_update,
             app_install_update,
+            app_download_update_bundle,
+            app_install_staged_update,
             app_download_and_install_update,
             engine_status,
             engine_start,

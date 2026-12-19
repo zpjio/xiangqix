@@ -73,6 +73,7 @@ interface MoveListProps {
   onSaveToLibrary?: () => void;
   canSaveToLibrary?: boolean;
   isExistingUserSave?: boolean;
+  autoSaveState?: 'idle' | 'saving' | 'saved';
   isLibraryLinked?: boolean;
   onOpenOpeningTab?: () => void;
   onLoadSampleGame: () => void;
@@ -579,6 +580,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onSaveToLibrary,
     canSaveToLibrary = true,
     isExistingUserSave = false,
+    autoSaveState = 'idle',
     isLibraryLinked = false,
     onOpenOpeningTab,
     onLoadSampleGame,
@@ -866,7 +868,21 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            {onSaveToLibrary && (
+            {isExistingUserSave ? (
+              <span
+                title="已关联自存棋谱，走子、变着与批注改动会自动保存"
+                className="h-6 px-1.5 inline-flex items-center gap-1 text-[11px] xq-text-muted select-none shrink-0 whitespace-nowrap"
+              >
+                {autoSaveState === 'saving' ? (
+                  <span>保存中…</span>
+                ) : (
+                  <>
+                    <Check className="w-3 h-3 text-[var(--xq-accent-jade)] opacity-80" />
+                    <span>已保存</span>
+                  </>
+                )}
+              </span>
+            ) : onSaveToLibrary ? (
               <button
                 type="button"
                 disabled={!canSaveToLibrary}
@@ -884,8 +900,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 title={
                   !canSaveToLibrary
                     ? '走子或导入局面后即可存入棋谱库'
-                    : isExistingUserSave
-                    ? '将当前新着法、变着树与棋盘标注更新至棋谱库中的本局'
                     : '将当前对局、变着树与全部批注保存至棋谱库「自存对局」'
                 }
                 className={`h-6 px-1.5 rounded-md flex items-center gap-1 text-xs leading-none shrink-0 whitespace-nowrap ${
@@ -899,11 +913,9 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 ) : (
                   <BookmarkPlus className="w-3 h-3 text-[var(--xq-accent-gold)]" />
                 )}
-                <span>
-                  {savedNotice ? '已入库' : isExistingUserSave ? '更新' : '存局'}
-                </span>
+                <span>{savedNotice ? '已入库' : '存局'}</span>
               </button>
-            )}
+            ) : null}
 
             {isLibraryLinked && (
               <button
@@ -960,7 +972,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 onClick={() => setMoreMenuOpen((o) => !o)}
                 aria-label="更多棋谱操作"
                 aria-expanded={moreMenuOpen}
-                title="更多操作（编辑对局信息、左右镜像整谱、分享与导出）"
+                title="更多操作（左右镜像整谱、分享与导出）"
                 className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer ${
                   moreMenuOpen ? 'xq-btn-option-active' : 'xq-btn-secondary'
                 }`}
@@ -973,18 +985,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   aria-label="棋谱操作"
                   className="absolute right-0 top-7 w-44 p-1 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)] shadow-xl z-40 space-y-0.5 text-xs"
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onOpenGameInfo();
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5 xq-text-muted shrink-0" />
-                    <span>编辑对局信息</span>
-                  </button>
                   {onMirrorMoveTree && (
                     <button
                       type="button"

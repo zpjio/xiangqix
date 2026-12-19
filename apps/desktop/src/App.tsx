@@ -81,6 +81,7 @@ export default function App() {
   const [appTheme, setAppTheme] = useState<AppTheme>(initialPrefs.uiTheme);
   const [fontScale, setFontScale] = useState<FontScale>(initialPrefs.uiScale);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(initialPrefs.soundEnabled);
+  const [autoDownloadUpdate, setAutoDownloadUpdate] = useState<boolean>(initialPrefs.autoDownloadUpdate);
   const [boardTheme, setBoardTheme] = useState<BoardTheme>(initialPrefs.boardTheme);
   const [fontScheme, setFontScheme] = useState<FontScheme>(initialPrefs.fontScheme);
   const [useTraditionalChar, setUseTraditionalChar] = useState<boolean>(initialPrefs.useTraditionalChar);
@@ -382,6 +383,7 @@ export default function App() {
   }, [cloud.isTauri, cloud.status?.signedIn, cloud.status?.lastSyncAt]);
 
   const appUpdate = useAppVersionAndUpdate({
+    autoDownloadUpdate,
     onStatusMessage: setStatusMessage,
   });
 
@@ -597,6 +599,7 @@ export default function App() {
     appTheme,
     fontScale,
     soundEnabled,
+    autoDownloadUpdate,
     boardTheme,
     fontScheme,
     useTraditionalChar,
@@ -892,6 +895,7 @@ export default function App() {
     appTheme,
     fontScale,
     soundEnabled,
+    autoDownloadUpdate,
     boardTheme,
     fontScheme,
     useTraditionalChar,
@@ -935,6 +939,7 @@ export default function App() {
       unlockAudioContext();
       setSoundEnabled(enabled);
     },
+    onChangeAutoDownloadUpdate: setAutoDownloadUpdate,
     onChangeBoardTheme: setBoardTheme,
     onChangeFontScheme: setFontScheme,
     onChangeUseTraditionalChar: setUseTraditionalChar,
@@ -1104,6 +1109,8 @@ export default function App() {
         }}
         updateDownloading={appUpdate.updateDownloading}
         updateDownloadProgress={appUpdate.updateDownloadProgress}
+        updateReadyVersion={appUpdate.updateReadyVersion}
+        updateInstalledOnDisk={appUpdate.updateInstalledOnDisk}
         onOpenUpdateDownload={() => {
           void appUpdate.openDownloadPage();
         }}
@@ -1277,6 +1284,9 @@ export default function App() {
         appVersion={appUpdate.appVersion}
         hasUpdate={appUpdate.hasUpdate}
         latestVersion={appUpdate.updateInfo?.latest ?? null}
+        updateDownloading={appUpdate.updateDownloading}
+        updateDownloadProgress={appUpdate.updateDownloadProgress}
+        updateReadyVersion={appUpdate.updateReadyVersion}
         onOpenWebsite={() => {
           void appUpdate.openWebsite();
         }}

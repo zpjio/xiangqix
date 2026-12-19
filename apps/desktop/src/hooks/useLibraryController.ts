@@ -293,6 +293,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const isExistingUserSave =
     activeLibraryGame != null && !isBuiltinGameId(activeLibraryGame.id);
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const lastAutoSavedTargetIdRef = useRef<string | null>(null);
+  const lastAutoSavedSnapshotRef = useRef<string | null>(null);
 
   const handleApplyFen = useCallback(
     (fenStr: string): boolean => {
@@ -1287,9 +1290,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     ],
   );
 
-  const handleSaveCurrentGame = useCallback(() => {
+  const persistCurrentGame = useCallback((silent: boolean) => {
     if (!canSaveCurrentGame) {
-      setStatusMessage('标准开局空谱不能保存');
+      if (!silent) setStatusMessage('标准开局空谱不能保存');
       return;
     }
     const sourceMoves = workspace === 'study' ? mainMoves : activeMovesList;
@@ -1359,22 +1362,33 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         setActiveLibraryGameId(newEntry.id);
         setLocalFallbackUserGames((prev) => [newEntry, ...prev]);
       }
-      setStatusMessage(existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+      setAutoSaveState('saved');
+      if (!silent) {
+        setStatusMessage(existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+      }
       return;
     }
 
+    setAutoSaveState('saving');
     void (async () => {
       try {
         const upserted = await gamesUpsert(libraryItemToUpsertPayload(newEntry, sessionStoreId));
         if (!upserted) {
-          setStatusMessage('保存失败');
+          setAutoSaveState('idle');
+          if (!silent) setStatusMessage('保存失败');
           return;
         }
         setActiveLibraryGameId(String(upserted.id));
         await refreshLibrary();
-        setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+        setAutoSaveState('saved');
+        if (!silent) {
+          setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+        }
       } catch (e) {
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '保存失败');
+        setAutoSaveState('idle');
+        if (!silent) {
+          setStatusMessage(String(e).replace(/^Error:\s*/, '') || '保存失败');
+        }
       }
     })();
   }, [
@@ -1396,6 +1410,72 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     setActiveLibraryGameId,
     setStatusMessage,
   ]);
+
+  const handleSaveCurrentGame = useCallback(() => {
+    persistCurrentGame(false);
+  }, [persistCurrentGame]);
+
+  const autoSaveSignature = useMemo(() => {
+    if (!isExistingUserSave || !activeLibraryGame || !canSaveCurrentGame) return null;
+    const reviewStatus = reviewRuntime?.status ?? '';
+    const treeCompact =
+      workspace === 'study' ? JSON.stringify(serializeMoveTreeToCompact(studyMoveTree)) : '';
+    const linearSig =
+      workspace === 'study'
+        ? ''
+        : activeMovesList.map((m) => `${m.from.row}${m.from.col}${m.to.row}${m.to.col}`).join(',');
+    return JSON.stringify([
+      activeLibraryGame.id,
+      workspace,
+      metadata.redPlayer,
+      metadata.blackPlayer,
+      metadata.event,
+      metadata.result,
+      metadata.opening,
+      metadata.isFavorite,
+      reviewStatus,
+      treeCompact,
+      linearSig,
+    ]);
+  }, [
+    isExistingUserSave,
+    activeLibraryGame,
+    canSaveCurrentGame,
+    workspace,
+    metadata.redPlayer,
+    metadata.blackPlayer,
+    metadata.event,
+    metadata.result,
+    metadata.opening,
+    metadata.isFavorite,
+    reviewRuntime?.status,
+    studyMoveTree,
+    activeMovesList,
+  ]);
+
+  useEffect(() => {
+    if (!isExistingUserSave || !activeLibraryGame || !autoSaveSignature) {
+      lastAutoSavedTargetIdRef.current = null;
+      lastAutoSavedSnapshotRef.current = null;
+      setAutoSaveState('idle');
+      return;
+    }
+    if (lastAutoSavedTargetIdRef.current !== activeLibraryGame.id) {
+      lastAutoSavedTargetIdRef.current = activeLibraryGame.id;
+      lastAutoSavedSnapshotRef.current = autoSaveSignature;
+      setAutoSaveState('saved');
+      return;
+    }
+    if (lastAutoSavedSnapshotRef.current === autoSaveSignature) {
+      return;
+    }
+    setAutoSaveState('saving');
+    const timer = window.setTimeout(() => {
+      lastAutoSavedSnapshotRef.current = autoSaveSignature;
+      persistCurrentGame(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isExistingUserSave, activeLibraryGame, autoSaveSignature, persistCurrentGame]);
 
   const handleToggleCurrentFavorite = useCallback(() => {
     if (!activeLibraryGameId) {
@@ -1538,6 +1618,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     libraryFolders,
     canSaveCurrentGame,
     isExistingUserSave,
+    autoSaveState,
     isRootFileDragging,
     pendingDroppedBackup,
     setPendingDroppedBackup,

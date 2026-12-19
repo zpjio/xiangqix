@@ -1,4 +1,5 @@
 import React from 'react';
+import type { UpdateDownloadProgress } from '../appBridge';
 import { WEBSITE_LABEL } from '../productLinks';
 import { Camp, DrawRuleStatus, GameTerminalState, PlayOpponentMode, WorkspaceMode } from '../types/xiangqi';
 
@@ -31,6 +32,9 @@ interface StatusBarProps {
   appVersion?: string;
   hasUpdate?: boolean;
   latestVersion?: string | null;
+  updateDownloading?: boolean;
+  updateDownloadProgress?: UpdateDownloadProgress | null;
+  updateReadyVersion?: string | null;
   onOpenWebsite?: () => void;
   onOpenVersionAbout?: () => void;
   onOneClickUpdateDownload?: () => void;
@@ -90,6 +94,9 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   appVersion = '1.0.0',
   hasUpdate = false,
   latestVersion = null,
+  updateDownloading = false,
+  updateDownloadProgress = null,
+  updateReadyVersion = null,
   onOpenWebsite,
   onOpenVersionAbout,
   onOneClickUpdateDownload,
@@ -265,16 +272,28 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
         >
           {/^[vV]/.test(appVersion.trim()) ? appVersion.trim() : `v${appVersion.trim() || '1.0.0'}`}
         </button>
-        {hasUpdate && latestVersion && (
-          <button
-            type="button"
-            onClick={onOneClickUpdateDownload ?? onOpenUpdateDownload}
-            title={`一键下载并安装新版本 ${/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`}`}
-            className="text-[var(--xq-accent-gold)] font-semibold hover:underline cursor-pointer"
-          >
-            ↑ {/^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`} 一键更新
-          </button>
-        )}
+        {hasUpdate && latestVersion && (() => {
+          const ver = /^[vV]/.test(latestVersion) ? latestVersion : `v${latestVersion}`;
+          const updateReady = Boolean(updateReadyVersion && updateReadyVersion === latestVersion);
+          const label = updateDownloading
+            ? updateDownloadProgress?.total
+              ? `下载中 ${Math.min(100, Math.round((updateDownloadProgress.downloaded / updateDownloadProgress.total) * 100))}%`
+              : '下载中…'
+            : updateReady
+              ? `↑ ${ver} 重启更新`
+              : `↑ ${ver} 更新`;
+          return (
+            <button
+              type="button"
+              disabled={updateDownloading}
+              onClick={onOneClickUpdateDownload ?? onOpenUpdateDownload}
+              title={updateReady ? `新版本 ${ver} 已下载就绪，点击重启更新` : `下载新版本 ${ver}`}
+              className="text-[var(--xq-accent-gold)] font-semibold hover:underline cursor-pointer disabled:opacity-60"
+            >
+              {label}
+            </button>
+          );
+        })()}
       </div>
     </footer>
   );

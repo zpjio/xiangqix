@@ -358,15 +358,36 @@ export async function listenUpdateProgress(
  * Download the installer declared by the official version.json and verify its
  * SHA-256 on the Rust side. Never accepts a URL supplied by the renderer.
  */
+export type StagedUpdateResult = {
+  version: string;
+  installedOnDisk: boolean;
+};
+
 export async function downloadAppUpdate(): Promise<UpdateDownloadResult> {
-  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
   return invoke<UpdateDownloadResult>("app_download_update");
 }
 
 /** Open the verified installer from the app cache. */
 export async function installAppUpdate(result: UpdateDownloadResult): Promise<void> {
-  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
   await invoke("app_install_update", { path: result.path });
+}
+
+/**
+ * Download and verify the signed update bundle without restarting the app.
+ */
+export async function downloadAppUpdateBundle(): Promise<StagedUpdateResult> {
+  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
+  return invoke<StagedUpdateResult>("app_download_update_bundle");
+}
+
+/**
+ * Apply the staged update bundle and restart the desktop application.
+ */
+export async function installStagedAppUpdate(): Promise<void> {
+  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
+  await invoke("app_install_staged_update");
 }
 
 /**
@@ -374,6 +395,6 @@ export async function installAppUpdate(result: UpdateDownloadResult): Promise<vo
  * and restart the desktop application.
  */
 export async function downloadAndInstallAppUpdate(): Promise<void> {
-  if (!inTauri()) throw new Error("一键更新仅支持桌面客户端");
+  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
   await invoke("app_download_and_install_update");
 }

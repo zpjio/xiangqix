@@ -56,6 +56,7 @@ export interface EngineSettingsModalProps {
   onOpenAccount?: () => void;
   fontScale: FontScale;
   soundEnabled: boolean;
+  autoDownloadUpdate?: boolean;
   boardTheme: BoardTheme;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
@@ -101,10 +102,13 @@ export interface EngineSettingsModalProps {
   onOneClickUpdate?: () => void;
   updateDownloading?: boolean;
   updateDownloadProgress?: UpdateDownloadProgress | null;
+  updateReadyVersion?: string | null;
+  updateInstalledOnDisk?: boolean;
   onOpenDownloadPage?: () => void;
   onClose: () => void;
   onChangeFontScale: (scale: FontScale) => void;
   onChangeSoundEnabled: (enabled: boolean) => void;
+  onChangeAutoDownloadUpdate?: (enabled: boolean) => void;
   onChangeBoardTheme: (theme: BoardTheme) => void;
   onChangeFontScheme: (scheme: FontScheme) => void;
   onChangeUseTraditionalChar: (useTrad: boolean) => void;
@@ -148,6 +152,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onOpenAccount,
   fontScale,
   soundEnabled,
+  autoDownloadUpdate = true,
   boardTheme,
   fontScheme,
   useTraditionalChar,
@@ -191,10 +196,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onOneClickUpdate,
   updateDownloading = false,
   updateDownloadProgress = null,
+  updateReadyVersion = null,
+  updateInstalledOnDisk = false,
   onOpenDownloadPage,
   onClose,
   onChangeFontScale,
   onChangeSoundEnabled,
+  onChangeAutoDownloadUpdate,
   onChangeBoardTheme,
   onChangeFontScheme,
   onChangeUseTraditionalChar,
@@ -391,6 +399,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   );
 
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
+  const updateReady = Boolean(updateReadyVersion && updateInfo?.latest && updateReadyVersion === updateInfo.latest);
   const versionLabel = /^[vV]/.test(appVersion.trim())
     ? appVersion.trim()
     : `v${appVersion.trim() || '1.0.0'}`;
@@ -1458,6 +1467,24 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             />
           </label>
         </div>
+
+        {onChangeAutoDownloadUpdate && (
+          <label className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 cursor-pointer">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-xs xq-text-secondary">后台自动下载新版本</span>
+              <FieldHint
+                align="left"
+                text="检测到新版本时静默在后台下载，不自动重启打断对局，由你决定何时重启更新。"
+              />
+            </div>
+            <input
+              type="checkbox"
+              checked={autoDownloadUpdate}
+              onChange={(e) => onChangeAutoDownloadUpdate(e.target.checked)}
+              className="w-4 h-4 accent-[var(--xq-accent-primary)]"
+            />
+          </label>
+        )}
       </div>
 
       )}
@@ -1500,8 +1527,17 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             {hasUpdate && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-[var(--xq-accent-gold)] font-semibold font-mono-tabular">
-                  发现新版本 {latestLabel}
+                <span
+                  className="text-[var(--xq-accent-gold)] font-semibold font-mono-tabular"
+                  title={
+                    updateReady
+                      ? updateInstalledOnDisk
+                        ? '已下载就绪，点击重启更新或下次启动生效'
+                        : '已下载就绪，点击重启更新生效'
+                      : undefined
+                  }
+                >
+                  {updateReady ? `新版本 ${latestLabel} 已就绪` : `发现新版本 ${latestLabel}`}
                 </span>
                 {onOneClickUpdate && (
                   <button
@@ -1516,7 +1552,9 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                         ? updateDownloadProgress?.total
                           ? `下载中 ${Math.min(100, Math.round((updateDownloadProgress.downloaded / updateDownloadProgress.total) * 100))}%`
                           : '下载中…'
-                        : '一键更新'}
+                        : updateReady
+                          ? '重启更新'
+                          : '更新'}
                     </span>
                   </button>
                 )}

@@ -57,6 +57,7 @@ export interface UseAppSideEffectsArgs {
   cloudBookEnabled: boolean;
   cloudBookEndpoint: string;
   playUseOpeningBook: boolean;
+  autoDownloadUpdate: boolean;
   impactEffect: ImpactEffect | null;
   setImpactEffect: React.Dispatch<React.SetStateAction<ImpactEffect | null>>;
   importBannerMessage: string | null;
@@ -83,7 +84,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
-    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, impactEffect, setImpactEffect,
+    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate, impactEffect, setImpactEffect,
     importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
     setLegalTargets, activeModal, studyMoveTree, activeMovesList, metadata, sessionStartPieces,
     sessionStartTurn, setExportedPgn,
@@ -131,6 +132,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       cloudBookEnabled,
       cloudBookEndpoint,
       playUseOpeningBook,
+      autoDownloadUpdate,
     });
   }, [
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
@@ -138,7 +140,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
-    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook,
+    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate,
   ]);
 
   useEffect(() => {
