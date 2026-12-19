@@ -87,12 +87,39 @@ pub fn is_official_oss_direct_host(raw: &str) -> bool {
     is_official_oss_host(host)
 }
 
-/// 将官方 OSS 公网 URL 改写为内网代理 URL；已是代理/CDN 地址则原样返回。
+/// 校验代理/CDN 地址路径不含 `..` / 空段 / NUL，同时保留 CDN 签名 query（如 `?auth_key=...`）。
+fn sanitize_proxy_or_cdn_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://api.xiangqix.com/v1/download/") {
+        let rest = &trimmed["https://api.xiangqix.com/v1/download/".len()..];
+        let key = normalize_key(rest)?;
+        return Some(format!("{DOWNLOAD_PROXY_BASE}/{key}"));
+    }
+    if lower.starts_with("https://cdn.xiangqix.com/") {
+        let rest = &trimmed["https://cdn.xiangqix.com/".len()..];
+        let key = normalize_key(rest)?;
+        let query = rest
+            .split('#')
+            .next()
+            .unwrap_or(rest)
+            .split_once('?')
+            .map(|(_, q)| q)
+            .filter(|q| !q.is_empty());
+        return match query {
+            Some(q) => Some(format!("https://cdn.xiangqix.com/{key}?{q}")),
+            None => Some(format!("https://cdn.xiangqix.com/{key}")),
+        };
+    }
+    None
+}
+
+/// 将官方 OSS 公网 URL 改写为内网代理 URL；已是代理/CDN 地址则做路径规范化校验后返回。
 /// 非官方域名（如 GitHub）或无法解析的地址返回 `None`。
 pub fn rewrite_to_proxy(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if is_proxy_or_cdn_url(trimmed) {
-        return Some(trimmed.to_string());
+        return sanitize_proxy_or_cdn_url(trimmed);
     }
     let (host, path) = split_https_url(trimmed)?;
     if !is_official_oss_host(host) {
@@ -106,8 +133,14 @@ pub fn rewrite_to_proxy(raw: &str) -> Option<String> {
 pub fn rewrite_dl_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if is_proxy_or_cdn_url(trimmed) {
-        return if trimmed.contains("/dl/") {
-            Some(trimmed.to_string())
+        let safe = sanitize_proxy_or_cdn_url(trimmed)?;
+        let (_, path) = split_https_url(&safe)?;
+        let path_no_q = strip_query(path);
+        let key = path_no_q
+            .strip_prefix("v1/download/")
+            .unwrap_or(path_no_q.trim_start_matches('/'));
+        return if key.starts_with("dl/") {
+            Some(safe)
         } else {
             None
         };
@@ -202,6 +235,14 @@ mod tests {
         assert_eq!(
             rewrite_to_proxy("https://cdn.xiangqix.com/dl/1.0/a.dmg?auth_key=x").as_deref(),
             Some("https://cdn.xiangqix.com/dl/1.0/a.dmg?auth_key=x")
+        );
+        assert_eq!(
+            rewrite_to_proxy("https://cdn.xiangqix.com/dl/../secret?auth_key=x"),
+            None
+        );
+        assert_eq!(
+            rewrite_to_proxy("https://api.xiangqix.com/v1/download/dl/../secret"),
+            None
         );
         assert_eq!(
             rewrite_to_proxy("https://github.com/zpjio/x/releases/a.onnx"),
