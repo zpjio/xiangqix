@@ -202,6 +202,9 @@ pub struct GameTracker {
     last_confirmed_was_capture: bool,
     last_confirmed_at_ms: Option<u64>,
     pending_fuzzy_undo: Option<(usize, u32)>,
+    /// Consecutive-frame stability guard for recovering a desynced STM when
+    /// `stm_uncertain` is false but a clean opposite-side 1-ply move persists.
+    pending_opposite_stm: Option<(String, u64, u32)>,
     pub verifying: Option<VerifyState>,
 }
 
@@ -240,6 +243,7 @@ impl GameTracker {
             last_confirmed_was_capture: false,
             last_confirmed_at_ms: None,
             pending_fuzzy_undo: None,
+            pending_opposite_stm: None,
             verifying: None,
         }
     }
@@ -293,12 +297,13 @@ impl GameTracker {
         self.last_confirmed_was_capture = false;
         self.last_confirmed_at_ms = None;
         self.pending_fuzzy_undo = None;
+        self.pending_opposite_stm = None;
         self.verifying = None;
         self.stm_uncertain = false;
         self.last_follow_status = "synced";
     }
 
-    fn mark_stm_uncertain_if_unknown(&mut self) {
+    pub fn mark_stm_uncertain_if_unknown(&mut self) {
         if is_start_board_fen(&self.confirmed.to_fen()) {
             self.stm_uncertain = false;
             return;
@@ -763,6 +768,9 @@ impl GameTracker {
         }
 
         let unchanged_argmax = matches_position_argmax(&self.confirmed, obs);
+        if unchanged_argmax {
+            self.pending_opposite_stm = None;
+        }
 
         // Primary Observe follow: confirm 1-ply by cell fit before NLL decode,
         // with an occluded-mate fallback when an endgame popup covers unrelated squares.
@@ -783,9 +791,42 @@ impl GameTracker {
                     if fit >= 88 {
                         self.set_resynced_side_to_move(flipped.side_to_move);
                         self.stm_uncertain = false;
+                        self.pending_opposite_stm = None;
                         one_ply = Some((mv, resulting, fit));
                     }
                 }
+            } else if one_ply.is_none()
+                && !self.stm_uncertain
+                && obs.visibility == BoardVisibility::Clear
+                && obs.mean_confidence >= 0.85
+                && obs.drifted_cells < 8
+            {
+                let mut flipped = self.confirmed.clone();
+                flipped.side_to_move = flipped.side_to_move.opposite();
+                if let Some((mv, resulting, fit)) = best_fit_one_ply(&flipped, obs) {
+                    if fit >= 89 {
+                        let fen = resulting.to_fen();
+                        let (first_seen_ms, streak) = match &self.pending_opposite_stm {
+                            Some((prev_fen, first_ms, prev_streak)) if prev_fen == &fen => {
+                                (*first_ms, prev_streak.saturating_add(1))
+                            }
+                            _ => (now_ms, 1),
+                        };
+                        if streak >= 2 && now_ms.saturating_sub(first_seen_ms) >= 500 {
+                            self.pending_opposite_stm = None;
+                            self.set_resynced_side_to_move(flipped.side_to_move);
+                            one_ply = Some((mv, resulting, fit));
+                        } else {
+                            self.pending_opposite_stm = Some((fen, first_seen_ms, streak));
+                        }
+                    } else {
+                        self.pending_opposite_stm = None;
+                    }
+                } else {
+                    self.pending_opposite_stm = None;
+                }
+            } else if one_ply.is_some() {
+                self.pending_opposite_stm = None;
             }
             let matched = one_ply.or_else(|| {
                 best_fit_occluded_mate(&self.confirmed, obs).map(|(mv, pos)| (mv, pos, 90))

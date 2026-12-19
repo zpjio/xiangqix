@@ -91,7 +91,9 @@ export function deriveLinkBannerPresentation(
 }
 
 export const LINK_TELEMETRY_LOW_CONFIDENCE_PCT = 85;
-export const LINK_TELEMETRY_HIGH_LATENCY_MS = 200;
+export const LINK_TELEMETRY_HIGH_LATENCY_MS = 300;
+export const LINK_TELEMETRY_HIGH_LATENCY_CLEAR_MS = 250;
+export const LINK_TELEMETRY_HIGH_LATENCY_STREAK = 3;
 
 export interface LinkTelemetryAlert {
   kind: 'low_confidence' | 'high_latency';
@@ -100,7 +102,7 @@ export interface LinkTelemetryAlert {
 }
 
 export function deriveLinkTelemetryAlert(
-  uiState: Pick<LinkUiState, 'confidencePct' | 'diagnostics'>,
+  uiState: Pick<LinkUiState, 'confidencePct' | 'diagnostics' | 'highLatencyAlertActive'>,
 ): LinkTelemetryAlert | null {
   if (
     uiState.confidencePct !== null &&
@@ -112,10 +114,14 @@ export function deriveLinkTelemetryAlert(
       detail: `当前棋盘识别置信度仅 ${uiState.confidencePct}%，可能存在遮挡或偏移`,
     };
   }
-  if (
-    uiState.diagnostics &&
-    uiState.diagnostics.latencyP95Ms > LINK_TELEMETRY_HIGH_LATENCY_MS
-  ) {
+  const highLatencyTriggered =
+    uiState.highLatencyAlertActive !== undefined
+      ? uiState.highLatencyAlertActive
+      : Boolean(
+          uiState.diagnostics &&
+            uiState.diagnostics.latencyP95Ms > LINK_TELEMETRY_HIGH_LATENCY_MS,
+        );
+  if (uiState.diagnostics && highLatencyTriggered) {
     return {
       kind: 'high_latency',
       label: `延迟偏高 ${uiState.diagnostics.latencyP95Ms}ms`,
