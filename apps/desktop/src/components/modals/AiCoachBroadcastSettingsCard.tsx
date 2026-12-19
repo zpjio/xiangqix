@@ -201,13 +201,13 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           <Radio className="w-4 h-4 text-[var(--xq-accent-crimson)] shrink-0" />
           <span className="font-semibold text-[0.8125rem] xq-text-primary">直播数字人讲棋</span>
           {!canUseLiveBroadcast ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-xs font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
               <Crown className="w-3 h-3" />
               <span>年卡 / 终身专属</span>
             </span>
           ) : (
             <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-xs font-medium ${
+              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium ${
                 b.enabled
                   ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
                   : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
@@ -251,36 +251,36 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
       </div>
 
       {!expanded && (
-        <p className="text-xs xq-text-muted">
-          落子后自动输出口播至 LiveTalking、Webhook 或 OBS 透明字幕源。
+        <p className="text-[11px] xq-text-muted">
+          配置 LiveTalking、Webhook 或 OBS 透明字幕源；配置后可在「AI 教练」顶部一键开播/下播。
         </p>
       )}
 
       {expanded && (
         <div className="pt-2 border-t xq-border space-y-3">
           {!canUseLiveBroadcast && (
-            <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-[11px]">
               <span className="xq-text-secondary">
                 数字人直播讲棋与「自动走棋」同为 <strong className="xq-text-primary">年卡 / 早鸟终身版</strong> 专属功能
               </span>
               <button
                 type="button"
                 onClick={() => onOpenMembership?.()}
-                className="px-2.5 py-1 rounded-md xq-btn-primary text-xs font-medium cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] font-medium cursor-pointer shrink-0"
               >
                 {cloudSignedIn ? '升级年卡 / 终身版' : '登录并升级'}
               </button>
             </div>
           )}
           {!isCoachConfigured(config) && (
-            <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 text-xs xq-text-secondary">
+            <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 text-[11px] xq-text-secondary">
               未配置模型，当前使用<strong className="xq-text-primary mx-0.5">本地模板播报</strong>（免 Key 零延迟）；配置上方快模型后自动升级为 AI 拟人解说。
             </div>
           )}
 
           {/* 输出目标（紧凑三段式） */}
           <div className="space-y-1.5">
-            <div className="text-xs font-semibold xq-text-secondary">输出方式</div>
+            <div className="text-[11px] font-semibold xq-text-secondary">输出方式</div>
             <div className="grid grid-cols-3 gap-1.5">
               {BROADCAST_TARGET_PRESETS.map((preset) => {
                 const active = targetKind === preset.id;
@@ -306,7 +306,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           {/* 外部数字人接口地址 */}
           {targetKind !== 'local-stream-only' && (
             <div className="space-y-1">
-              <label className="block text-xs font-semibold xq-text-secondary">
+              <label className="block text-[11px] font-semibold xq-text-secondary">
                 {targetKind === 'live-talking' ? 'LiveTalking 接口地址' : 'Webhook 地址'}
               </label>
               <input
@@ -326,12 +326,12 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           {/* 触发节奏 + 合规模式 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <div className="text-xs font-semibold xq-text-secondary">触发节奏</div>
+              <div className="text-[11px] font-semibold xq-text-secondary">触发节奏</div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setTriggerMode('every-move')}
-                  className={`px-2 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                     triggerMode === 'every-move'
                       ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
                       : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
@@ -342,7 +342,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 <button
                   type="button"
                   onClick={() => setTriggerMode('key-moments')}
-                  className={`px-2 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                     triggerMode === 'key-moments'
                       ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
                       : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
@@ -354,7 +354,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
             </div>
 
             <div className="space-y-1">
-              <div className="text-xs font-semibold xq-text-secondary flex items-center gap-1">
+              <div className="text-[11px] font-semibold xq-text-secondary flex items-center gap-1">
                 <Shield className="w-3 h-3 text-[var(--xq-accent-jade)]" />
                 <span>合规模式</span>
               </div>
@@ -362,7 +362,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 <button
                   type="button"
                   onClick={() => setSafetyMode('spectator')}
-                  className={`px-2 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                     safetyMode === 'spectator'
                       ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
                       : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
@@ -373,7 +373,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 <button
                   type="button"
                   onClick={() => setSafetyMode('self-play-safe')}
-                  className={`px-2 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer ${
                     safetyMode === 'self-play-safe'
                       ? 'border-[var(--xq-accent-jade)] bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)]'
                       : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary'
@@ -386,7 +386,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           </div>
 
           {/* OBS 透明字幕源（单行紧凑复制条） */}
-          <div className="px-2.5 py-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-xs">
+          <div className="px-2.5 py-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-2 min-w-0">
               <Tv className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
               <span className="font-medium xq-text-secondary shrink-0">OBS 字幕源</span>
@@ -397,7 +397,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
             <button
               type="button"
               onClick={() => handleCopy('overlay', config.broadcastOverlayUrl)}
-              className="px-2 py-0.5 rounded xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer shrink-0"
+              className="px-2 py-0.5 rounded xq-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer shrink-0"
             >
               {copiedUrl === 'overlay' ? (
                 <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
@@ -413,7 +413,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="text-xs xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+              className="text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-1 cursor-pointer"
             >
               <SlidersHorizontal className="w-3 h-3" />
               <span>高级参数</span>
@@ -425,7 +425,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
             </button>
 
             {showAdvanced && (
-              <div className="mt-2 p-2.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-2.5 text-xs">
+              <div className="mt-2 p-2.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-2.5 text-[11px]">
                 <div className="flex items-center gap-4 flex-wrap">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer xq-text-secondary">
                     <input

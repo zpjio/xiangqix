@@ -75,6 +75,22 @@ export interface UseGameReviewParams {
   pendingEngineReplyRef: React.MutableRefObject<boolean>;
 }
 
+const AUTO_REVIEW_COMMENT_RE =
+  /^(?:损失约\s+\d+cp；引擎正着\s+|(?:失分\s+[\d.]+|大亏\s+[\d.]+|漏杀\/陷入被杀)，推荐\s+)/;
+
+function formatAutoReviewComment(
+  quality: '缓' | '败',
+  lossCp: number,
+  bestMoveLabel: string,
+): string {
+  if (!Number.isFinite(lossCp) || lossCp >= 9000) {
+    return `漏杀/陷入被杀，推荐 ${bestMoveLabel}`;
+  }
+  const lossScore = Math.max(0.01, lossCp / 100).toFixed(2);
+  const severity = quality === '败' || lossCp >= 300 ? '大亏' : '失分';
+  return `${severity} ${lossScore}，推荐 ${bestMoveLabel}`;
+}
+
 export function useGameReviewController({
   initialProfile,
   engineStatus,
@@ -352,7 +368,9 @@ export function useGameReviewController({
           bestTo,
           comment:
             ann.quality === '缓' || ann.quality === '败'
-              ? `损失约 ${ann.lossCp}cp；引擎正着 ${bestAlternative || ann.bestmove}`
+              ? !mv.comment?.trim() || AUTO_REVIEW_COMMENT_RE.test(mv.comment.trim())
+                ? formatAutoReviewComment(ann.quality, ann.lossCp, bestAlternative || ann.bestmove)
+                : mv.comment
               : mv.comment,
         };
       });
@@ -395,7 +413,12 @@ export function useGameReviewController({
               enriched[idx] = {
                 ...enriched[idx],
                 motifs: combinedMotifs.length > 0 ? combinedMotifs : enriched[idx].motifs,
-                comment: explain.explanationZh || enriched[idx].comment,
+                comment:
+                  explain.explanationZh &&
+                  (!enriched[idx].comment?.trim() ||
+                    AUTO_REVIEW_COMMENT_RE.test(enriched[idx].comment.trim()))
+                    ? explain.explanationZh
+                    : enriched[idx].comment,
               };
               anyEnriched = true;
             } catch {
