@@ -50,13 +50,20 @@ where
     }
 
     let existing_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    let expected_range_prefix = format!("bytes {existing_len}-");
     let mut resp = if existing_len > 0 {
         let r = client
             .get(url)
             .header(reqwest::header::RANGE, format!("bytes={existing_len}-"))
             .send()
             .map_err(|e| format!("下载失败：{e}"))?;
-        if r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let bad_partial = r.status() == reqwest::StatusCode::PARTIAL_CONTENT
+            && !r
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with(&expected_range_prefix));
+        if r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE || bad_partial {
             let _ = fs::remove_file(dest);
             client
                 .get(url)
@@ -201,7 +208,7 @@ mod tests {
 
         let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
             .unwrap()
-            .filter_map(|e| e.ok())
+            .flatten()
             .collect();
         assert_eq!(entries.len(), 1);
         let _ = std::fs::remove_dir_all(&base);

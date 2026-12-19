@@ -127,6 +127,8 @@ pub struct AssetLockFile {
     pub active_nnue_id: Option<String>,
     pub active_book_id: Option<String>,
     pub active_tablebase_id: Option<String>,
+    #[serde(default)]
+    pub tablebase_auto_disabled: bool,
     pub installed: Vec<InstalledAssetRecord>,
 }
 
@@ -342,6 +344,7 @@ pub fn load_lock(app: &AppHandle) -> Result<AssetLockFile, String> {
             active_nnue_id: None,
             active_book_id: None,
             active_tablebase_id: None,
+            tablebase_auto_disabled: false,
             installed: Vec::new(),
         });
     }
@@ -1201,11 +1204,33 @@ pub async fn asset_catalog_list(
 }
 
 static TB_AUTO_ENSURE_RUNNING: AtomicBool = AtomicBool::new(false);
+static IN_FLIGHT_INSTALLS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
 struct ResetAtomicGuard(&'static AtomicBool);
 impl Drop for ResetAtomicGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+struct InFlightInstallGuard(String);
+impl InFlightInstallGuard {
+    fn acquire(asset_id: &str) -> Result<Self, String> {
+        let set = IN_FLIGHT_INSTALLS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(asset_id.to_string()) {
+            return Err("该资产包正在下载中，请稍候片刻".to_string());
+        }
+        Ok(Self(asset_id.to_string()))
+    }
+}
+impl Drop for InFlightInstallGuard {
+    fn drop(&mut self) {
+        if let Some(set) = IN_FLIGHT_INSTALLS.get() {
+            if let Ok(mut guard) = set.lock() {
+                guard.remove(&self.0);
+            }
+        }
     }
 }
 
@@ -1216,6 +1241,7 @@ fn install_catalog_entry_blocking(
     timeout_secs: u64,
 ) -> Result<AssetCatalogItemDto, String> {
     let clean_id = validate_asset_id(&entry.id)?.to_string();
+    let _in_flight = InFlightInstallGuard::acquire(&clean_id)?;
     let current_ver = env!("CARGO_PKG_VERSION");
     if !is_app_version_compatible(current_ver, &entry.min_app) {
         return Err(format!(
@@ -1250,18 +1276,25 @@ fn install_catalog_entry_blocking(
     fs::create_dir_all(&kind_dir).map_err(|e| e.to_string())?;
     let part_path = root.join(format!(".tmp-{clean_id}.part"));
 
-    // Preserve partial file for HTTP Range resume unless it exceeds expected size.
-    if entry.size > 0 {
-        if let Ok(meta) = fs::metadata(&part_path) {
-            if meta.len() > entry.size {
-                let _ = fs::remove_file(&part_path);
-            }
+    // Preserve partial file for HTTP Range resume; if already full size and valid, skip network.
+    let existing_part_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let mut downloaded_ok = false;
+    if entry.size > 0 && existing_part_len == entry.size {
+        let expected_sha = entry.sha256.trim();
+        if expected_sha.len() == 64 && verify_sha256(&part_path, expected_sha).is_ok() {
+            downloaded_ok = true;
+        } else {
+            let _ = fs::remove_file(&part_path);
         }
+    } else if entry.size > 0 && existing_part_len > entry.size {
+        let _ = fs::remove_file(&part_path);
     }
 
     let mut last_err = String::from("下载失败");
-    let mut downloaded_ok = false;
     for (idx, url) in download_urls.iter().enumerate() {
+        if downloaded_ok {
+            break;
+        }
         if let Err(e) = xq_cloudbook::validate_http_endpoint(url) {
             last_err = e;
             continue;
@@ -1403,7 +1436,10 @@ fn install_catalog_entry_blocking(
     match rec.kind.as_str() {
         "nnue" => lock.active_nnue_id = Some(rec.id.clone()),
         "book" => lock.active_book_id = Some(rec.id.clone()),
-        "tablebase" => lock.active_tablebase_id = Some(rec.id.clone()),
+        "tablebase" => {
+            lock.active_tablebase_id = Some(rec.id.clone());
+            lock.tablebase_auto_disabled = false;
+        }
         _ => {}
     }
     save_lock(app, &lock)?;
@@ -1453,8 +1489,11 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
                 return;
             };
 
-            // Reuse an already-downloaded valid copy in app_data_dir/assets without re-downloading.
+            // Respect user opt-out (explicit uninstall) and reuse any valid cached copy.
             if let Ok(mut lock) = load_lock(&app) {
+                if lock.tablebase_auto_disabled {
+                    return;
+                }
                 if let Some(rec) = lock
                     .installed
                     .iter()
@@ -1559,7 +1598,10 @@ pub async fn asset_catalog_activate(
         match rec.kind.as_str() {
             "nnue" => lock.active_nnue_id = Some(rec.id),
             "book" => lock.active_book_id = Some(rec.id),
-            "tablebase" => lock.active_tablebase_id = Some(rec.id),
+            "tablebase" => {
+                lock.active_tablebase_id = Some(rec.id);
+                lock.tablebase_auto_disabled = false;
+            }
             _ => {}
         }
         save_lock(&app, &lock)
@@ -1604,6 +1646,9 @@ pub async fn asset_catalog_uninstall(
         if lock.active_book_id.as_deref() == Some(clean_id.as_str()) {
             lock.active_book_id = None;
             restore_builtin_book(&app, &engine_arc);
+        }
+        if rec.kind == "tablebase" {
+            lock.tablebase_auto_disabled = true;
         }
         if lock.active_tablebase_id.as_deref() == Some(clean_id.as_str()) {
             lock.active_tablebase_id = None;
