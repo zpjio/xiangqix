@@ -246,8 +246,17 @@ fi
 if [[ -n "$WINDOWS_URL" ]]; then UPDATER_WINDOWS_URL="$WINDOWS_URL"; fi
 if [[ -n "$LINUX_URL" ]]; then UPDATER_LINUX_URL="$LINUX_URL"; fi
 
-# 所有包上传完成后，经内网代理 HEAD 校验可达性（禁止直连 OSS 公网）。
-# 代理 503 = 服务端未配置 OSS；404 = 服务端 bucket/key 与本脚本不一致 — 都要 fail-fast。
+# 经内网代理校验下载可达性（禁止直连 OSS 公网）。
+# 服务端可能处于 CDN 模式：代理返回 302 跳转到带签名的 cdn.xiangqix.com URL。
+# 302 即表示代理已确认 OSS 对象存在并签发了有效跳转，视为可达；不跟随到 CDN 域名，
+# 避免本机网络环境对该域名的 TLS 差异影响发版校验。直连模式返回 200/206。
+# 503 = 服务端未配置 OSS；404 = bucket/key 不一致；400 = key 未过白名单 — 都要 fail-fast。
+probe_url_code() {
+  curl -sS -o /dev/null -w '%{http_code}' -I --max-time 60 "$1"
+}
+url_reachable() {
+  case "$1" in 200|206|302) return 0 ;; *) return 1 ;; esac
+}
 echo "==> 校验内网代理下载 URL 可达"
 for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL" "$UPDATER_MACOS_URL"; do
   [[ -n "$url" ]] || continue
@@ -258,9 +267,9 @@ for url in "$MACOS_URL" "$WINDOWS_URL" "$LINUX_URL" "$UPDATER_MACOS_URL"; do
       ;;
   esac
   if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
-  code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
-  [[ "$code" = "200" ]] || { echo "代理 URL 不可达(${code}): ${url}（检查 xiangqix-server OSS 内网配置）" >&2; exit 1; }
-  echo "  OK $url"
+  code="$(probe_url_code "$url")"
+  url_reachable "$code" || { echo "代理 URL 不可达(${code}): ${url}（检查 xiangqix-server OSS 内网配置 / CDN 模式）" >&2; exit 1; }
+  echo "  OK $url (HTTP ${code})"
 done
 
 # 原子更新 version.json：先下载旧清单，合并 platforms，写临时文件，上传覆盖。
@@ -417,9 +426,9 @@ PY
   for url in "$UPDATER_MACOS_URL" "$UPDATER_WINDOWS_URL" "$UPDATER_LINUX_URL"; do
     [[ -n "$url" ]] || continue
     if [[ "$DRY_RUN" = "1" ]]; then echo "[dry-run] HEAD $url"; continue; fi
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
-    [[ "$code" = "200" ]] || { echo "updater URL 不可达($code): $url" >&2; exit 1; }
-    echo "  OK $url"
+    code="$(probe_url_code "$url")"
+    url_reachable "$code" || { echo "updater URL 不可达($code): $url" >&2; exit 1; }
+    echo "  OK $url (HTTP ${code})"
   done
   if [[ "$DRY_RUN" = "1" ]]; then
     echo "[dry-run] GET ${LATEST_JSON_URL}（应为合法 JSON 且 version=${VERSION}）"
