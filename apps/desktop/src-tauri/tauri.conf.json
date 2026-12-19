@@ -30,8 +30,7 @@
     "targets": ["nsis", "app", "dmg", "deb", "appimage"],
     "resources": {
       "resources/nets/": "nets/",
-      "resources/books/": "books/",
-      "resources/tablebase/": "tablebase/"
+      "resources/books/": "books/"
     },
     "windows": {
       "nsis": {

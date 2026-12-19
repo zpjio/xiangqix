@@ -45,20 +45,60 @@ where
         .timeout(std::time::Duration::from_secs(timeout_secs.max(15)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("下载失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下载失败：{e}"))?;
-    let total = resp.content_length().unwrap_or(0);
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut file = File::create(dest).map_err(|e| format!("无法写入临时文件：{e}"))?;
+
+    let existing_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    let mut resp = if existing_len > 0 {
+        let r = client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={existing_len}-"))
+            .send()
+            .map_err(|e| format!("下载失败：{e}"))?;
+        if r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            let _ = fs::remove_file(dest);
+            client
+                .get(url)
+                .send()
+                .map_err(|e| format!("下载失败：{e}"))?
+                .error_for_status()
+                .map_err(|e| format!("下载失败：{e}"))?
+        } else {
+            r.error_for_status().map_err(|e| format!("下载失败：{e}"))?
+        }
+    } else {
+        client
+            .get(url)
+            .send()
+            .map_err(|e| format!("下载失败：{e}"))?
+            .error_for_status()
+            .map_err(|e| format!("下载失败：{e}"))?
+    };
+
+    let resuming = existing_len > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    let remaining = resp.content_length().unwrap_or(0);
+    let total = if resuming && remaining > 0 {
+        existing_len.saturating_add(remaining)
+    } else {
+        remaining
+    };
+    let mut file = if resuming {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dest)
+            .map_err(|e| format!("无法续写临时文件：{e}"))?
+    } else {
+        File::create(dest).map_err(|e| format!("无法写入临时文件：{e}"))?
+    };
+
     let mut buf = [0u8; 64 * 1024];
-    let mut loaded = 0u64;
-    let mut last_emit = 0u64;
+    let mut loaded = if resuming { existing_len } else { 0 };
+    let mut last_emit = loaded;
+    if loaded > 0 {
+        on_progress(loaded, total.max(loaded));
+    }
     // Throttle progress callbacks to roughly one per 256 KiB so the UI event
     // stream stays cheap; always emit the first and final updates.
     loop {
@@ -69,7 +109,7 @@ where
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入失败：{e}"))?;
         loaded += n as u64;
-        if loaded == 0 || loaded - last_emit >= 256 * 1024 {
+        if loaded == 0 || loaded.saturating_sub(last_emit) >= 256 * 1024 {
             last_emit = loaded;
             on_progress(loaded, total);
         }
@@ -161,7 +201,7 @@ mod tests {
 
         let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
             .unwrap()
-            .flatten()
+            .filter_map(|e| e.ok())
             .collect();
         assert_eq!(entries.len(), 1);
         let _ = std::fs::remove_dir_all(&base);

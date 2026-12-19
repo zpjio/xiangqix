@@ -25,6 +25,7 @@ pub(crate) struct EngineNetManifest {
     pub tablebase_pack_file: Option<String>,
     pub tablebase_pack_bytes: Option<u64>,
     pub tablebase_pack_sha256: Option<String>,
+    pub tablebase_pack_url: Option<String>,
 }
 
 pub(crate) fn manifest() -> Result<EngineNetManifest, String> {
@@ -322,6 +323,10 @@ mod tests {
             )
             .expect("local tablebase pack should match manifest when present");
         }
+        assert!(m
+            .tablebase_pack_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://api.xiangqix.com/v1/download/")));
         assert_eq!(m.tablebase_unique_shards, Some(25));
     }
 }
