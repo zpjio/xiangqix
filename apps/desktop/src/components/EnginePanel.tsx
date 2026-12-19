@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertTriangle,
+  ChevronUp,
   CheckCircle2,
   CircleHelp,
   ExternalLink,
@@ -67,6 +68,7 @@ interface EnginePanelProps {
   maskedReasonText?: string;
   onRevealMasked?: () => void;
   onToggleCompare?: () => void;
+  onCollapseEngine?: () => void;
   onPickSecondaryEngine?: () => void;
   onImportSecondaryEngineArchive?: () => void;
   onUseBuiltinSecondaryEngine?: () => void;
@@ -123,6 +125,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   maskedReasonText,
   onRevealMasked,
   onToggleCompare,
+  onCollapseEngine,
   onPickSecondaryEngine,
   onImportSecondaryEngineArchive,
   onUseBuiltinSecondaryEngine,
@@ -538,6 +541,17 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 <GitCompare className="w-3.5 h-3.5" />
                 <span>双擎对比</span>
               </button>
+              {onCollapseEngine && (
+                <button
+                  type="button"
+                  onClick={onCollapseEngine}
+                  title="收起为 32px 单行估值摘要条（释放下方阅读空间）"
+                  aria-label="收起引擎分析舱"
+                  className="w-6 h-6 rounded-md xq-btn-ghost flex items-center justify-center xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </>
         ) : (

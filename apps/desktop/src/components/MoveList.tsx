@@ -13,6 +13,7 @@ import {
   FlipHorizontal2,
   GitBranch,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Share2,
   Sparkles,
@@ -181,7 +182,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                 {!maskDetails && redSiblingCount > 0 && (
                   <span
                     title={`此处含 ${redSiblingCount} 条分支变着`}
-                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs leading-tight shrink-0"
+                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[10px] leading-tight shrink-0"
                   >
                     +{redSiblingCount}变
                   </span>
@@ -253,7 +254,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                 {!maskDetails && blackSiblingCount > 0 && (
                   <span
                     title={`此处含 ${blackSiblingCount} 条分支变着`}
-                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs leading-tight shrink-0"
+                    className="ml-0.5 px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[10px] leading-tight shrink-0"
                   >
                     +{blackSiblingCount}变
                   </span>
@@ -413,7 +414,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                   type="button"
                   onClick={() => onReorderVariationNode(branchStartNode.id, -1)}
                   title="上移此变例优先级"
-                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <ArrowUp className="w-2.5 h-2.5" />
                   <span>上移</span>
@@ -430,7 +431,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                       ? '将此分支提升为主线着法（原主线自动转为变着保留）'
                       : '将此子变提升为上级分支首选续着'
                   }
-                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 hover:text-[var(--xq-accent-gold)]"
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0 hover:text-[var(--xq-accent-gold)]"
                 >
                   <Check className="w-2.5 h-2.5 text-[var(--xq-accent-gold)]" />
                   <span>{depth === 0 ? '升为主线' : '设为正变'}</span>
@@ -441,7 +442,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                   type="button"
                   onClick={() => onDeleteVariationNode(branchStartNode.id)}
                   title="删除此变着分支"
-                  className="p-0.5 rounded xq-btn-secondary text-xs hover:text-[var(--xq-accent-crimson)] cursor-pointer shrink-0"
+                  className="p-0.5 rounded xq-btn-secondary text-[11px] hover:text-[var(--xq-accent-crimson)] cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -482,7 +483,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                       }`}
                     >
                       {prefix && (
-                        <span className="font-mono-tabular text-xs opacity-75">
+                        <span className="font-mono-tabular text-[11px] opacity-75">
                           {prefix}
                         </span>
                       )}
@@ -496,7 +497,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
                         {mv.notation}
                       </span>
                       {mv.nag && (
-                        <span className="font-mono-tabular text-xs text-[var(--xq-accent-gold)]">
+                        <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-gold)]">
                           {mv.nag}
                         </span>
                       )}
@@ -513,7 +514,7 @@ const VariationBranchBlock: React.FC<VariationBranchBlockProps> = React.memo(
 
               {/* 若当前分支中某步自身有简短批注，内联显示首条重点批注预览 */}
               {spineNodes.some((n) => n.move?.comment) && (
-                <div className="text-xs xq-text-secondary px-1 leading-snug">
+                <div className="text-[11px] xq-text-secondary px-1 leading-snug">
                   {spineNodes
                     .filter((n) => n.move?.comment)
                     .slice(0, 2)
@@ -587,6 +588,25 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onMirrorMoveTree,
   }) => {
     const [savedNotice, setSavedNotice] = useState(false);
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+    const moreMenuRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+      if (!moreMenuOpen) return;
+      const onPointerDown = (e: PointerEvent) => {
+        if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+          setMoreMenuOpen(false);
+        }
+      };
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setMoreMenuOpen(false);
+      };
+      window.addEventListener('pointerdown', onPointerDown);
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('pointerdown', onPointerDown);
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    }, [moreMenuOpen]);
     const [editingNote, setEditingNote] = useState(false);
     const [draftNag, setDraftNag] = useState<MoveNag | undefined>(undefined);
     const [draftComment, setDraftComment] = useState('');
@@ -846,46 +866,6 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            {onToggleLectureSpoilerMask && (
-              <button
-                type="button"
-                onClick={onToggleLectureSpoilerMask}
-                aria-label={
-                  lectureSpoilerMask
-                    ? '关闭讲棋防剧透遮罩并展开谱面'
-                    : '开启讲棋防剧透遮罩'
-                }
-                aria-pressed={lectureSpoilerMask}
-                title={
-                  lectureSpoilerMask
-                    ? '讲棋模式已开启：点击或按 G 退出遮罩并展开全部谱面与引擎提示'
-                    : '讲棋模式 / 防剧透遮罩 (快捷键 G)：隐去后续着法、引擎分值与画线，棋盘可自由试走'
-                }
-                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
-                  lectureSpoilerMask ? 'xq-btn-option-active' : 'xq-btn-secondary'
-                }`}
-              >
-                {lectureSpoilerMask ? (
-                  <EyeOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                )}
-              </button>
-            )}
-
-            {onMirrorMoveTree && (
-              <button
-                type="button"
-                onClick={onMirrorMoveTree}
-                title="左右镜像整谱 (快捷键 X)：对称翻转起始局面、全部分支着法记谱与画线标注（不改变红黑先行权）"
-                aria-label="左右镜像整谱"
-                className="h-6 px-1.5 rounded-md flex items-center gap-1 text-xs leading-none shrink-0 whitespace-nowrap xq-btn-secondary cursor-pointer"
-              >
-                <FlipHorizontal2 className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                <span>镜像</span>
-              </button>
-            )}
-
             {onSaveToLibrary && (
               <button
                 type="button"
@@ -925,44 +905,123 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={!isLibraryLinked}
-              onClick={onToggleFavorite}
-              aria-label={metadata.isFavorite ? '取消收藏' : '星标收藏'}
-              title={
-                !isLibraryLinked
-                  ? '请先点击左侧「存局」入库后再标记收藏'
-                  : metadata.isFavorite
-                  ? '已加入「我的收藏」（点击取消星标）'
-                  : '标记为「我的收藏」星标'
-              }
-              className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 ${
-                !isLibraryLinked
-                  ? 'xq-btn-secondary opacity-35 cursor-not-allowed'
-                  : metadata.isFavorite
-                  ? 'xq-btn-option-active cursor-pointer'
-                  : 'xq-btn-secondary cursor-pointer'
-              }`}
-            >
-              <Star
-                className={`w-3.5 h-3.5 ${
-                  metadata.isFavorite && isLibraryLinked ? 'fill-current' : 'xq-text-muted'
-                }`}
-              />
-            </button>
-
-            {onOpenExportModal && (
+            {isLibraryLinked && (
               <button
                 type="button"
-                onClick={onOpenExportModal}
-                aria-label="分享战报或导出棋谱"
-                title="分享战报与导出 (快捷键 E)：生成高清战报图 (.png)、复制分享直链或导出含变着树的 PGN / FEN"
-                className="w-6 h-6 rounded-md xq-btn-secondary cursor-pointer flex items-center justify-center text-xs shrink-0"
+                onClick={onToggleFavorite}
+                aria-label={metadata.isFavorite ? '取消收藏' : '星标收藏'}
+                title={
+                  metadata.isFavorite
+                    ? '已加入「我的收藏」（点击取消星标）'
+                    : '标记为「我的收藏」星标'
+                }
+                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer ${
+                  metadata.isFavorite ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                }`}
               >
-                <Share2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    metadata.isFavorite ? 'fill-current' : 'xq-text-muted'
+                  }`}
+                />
               </button>
             )}
+
+            {onToggleLectureSpoilerMask && (
+              <button
+                type="button"
+                onClick={onToggleLectureSpoilerMask}
+                aria-label={
+                  lectureSpoilerMask
+                    ? '关闭讲棋防剧透遮罩并展开谱面'
+                    : '开启讲棋防剧透遮罩'
+                }
+                aria-pressed={lectureSpoilerMask}
+                title={
+                  lectureSpoilerMask
+                    ? '讲棋模式已开启：点击或按 G 退出遮罩并展开全部谱面与引擎提示'
+                    : '讲棋模式 / 防剧透遮罩 (快捷键 G)：隐去后续着法、引擎分值与画线，棋盘可自由试走'
+                }
+                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
+                  lectureSpoilerMask ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                }`}
+              >
+                {lectureSpoilerMask ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                )}
+              </button>
+            )}
+
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen((o) => !o)}
+                aria-label="更多棋谱操作"
+                aria-expanded={moreMenuOpen}
+                title="更多操作（编辑对局信息、左右镜像整谱、分享与导出）"
+                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer ${
+                  moreMenuOpen ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="棋谱操作"
+                  className="absolute right-0 top-7 w-44 p-1 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)] shadow-xl z-40 space-y-0.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenGameInfo();
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5 xq-text-muted shrink-0" />
+                    <span>编辑对局信息</span>
+                  </button>
+                  {onMirrorMoveTree && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onMirrorMoveTree();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <FlipHorizontal2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        <span>左右镜像整谱</span>
+                      </span>
+                      <kbd className="font-mono-tabular text-[10px] xq-text-muted">X</kbd>
+                    </button>
+                  )}
+                  {onOpenExportModal && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenExportModal();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Share2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        <span>分享与导出</span>
+                      </span>
+                      <kbd className="font-mono-tabular text-[10px] xq-text-muted">E</kbd>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -991,12 +1050,12 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                           : 'xq-btn-option'
                       }`}
                     >
-                      <span className="font-mono-tabular text-xs opacity-80">
+                      <span className="font-mono-tabular text-[11px] opacity-80">
                         {opt.label}:
                       </span>
                       <span>{opt.notation}</span>
                       {opt.nag && (
-                        <span className="font-mono-tabular text-xs text-[var(--xq-accent-gold)]">
+                        <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-gold)]">
                           {opt.nag}
                         </span>
                       )}
@@ -1004,7 +1063,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   ))}
                 </div>
               </div>
-              <span className="font-mono-tabular text-xs xq-text-muted whitespace-nowrap shrink-0">
+              <span className="font-mono-tabular text-[11px] xq-text-muted whitespace-nowrap shrink-0">
                 ↑/↓ 切变
               </span>
             </div>
@@ -1085,50 +1144,54 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
           </div>
         )}
 
-        {/* 棋谱表头（连续平整数据表格，对齐回合、红方着法/评估、黑方着法/评估） */}
-        <div className="grid grid-cols-12 items-center px-3 py-1 border-b xq-border bg-[var(--xq-bg-canvas)] text-xs font-medium xq-text-muted shrink-0">
-          <div className="col-span-2 text-center">回合</div>
-          <div className="col-span-5 px-2 flex items-center justify-between">
-            <span>红方着法</span>
-            <span>评估</span>
+        {/* 棋谱表头（有棋谱或变着时展示） */}
+        {(rounds.length > 0 || totalVariationCount > 0) && (
+          <div className="grid grid-cols-12 items-center px-3 py-1 border-b xq-border bg-[var(--xq-bg-canvas)] text-xs font-medium xq-text-muted shrink-0">
+            <div className="col-span-2 text-center">回合</div>
+            <div className="col-span-5 px-2 flex items-center justify-between">
+              <span>红方着法</span>
+              <span>评估</span>
+            </div>
+            <div className="col-span-5 px-2 flex items-center justify-between">
+              <span>黑方着法</span>
+              <span>评估</span>
+            </div>
           </div>
-          <div className="col-span-5 px-2 flex items-center justify-between">
-            <span>黑方着法</span>
-            <span>评估</span>
-          </div>
-        </div>
+        )}
 
         {/* 双栏回合制主线表格 + 分叉处缩进嵌套变着树块 */}
         <div className="flex-1 min-h-[5.5rem] overflow-y-auto xq-scrollbar divide-y divide-[var(--xq-border-subtle)] text-[0.8125rem]">
-          {/* 0. 初始阵列行 */}
-          <button
-            type="button"
-            onClick={() => {
-              if (onSelectNode && moveTree) {
-                onSelectNode(moveTree.rootId);
-              } else {
-                onSelectPly(0, false);
-              }
-            }}
-            className={`w-full px-3.5 py-1.5 text-left flex items-center justify-between transition-colors cursor-pointer ${
-              currentPly === 0
-                ? 'bg-[var(--xq-bg-active)] font-semibold text-[var(--xq-accent-gold)]'
-                : 'hover:bg-[var(--xq-bg-hover)] xq-text-secondary'
-            }`}
-          >
-            <span className="flex items-center gap-1.5">
-              <span>0. 初始棋盘（32子标准开局）</span>
-              {rootAnnotationsCount > 0 && !isFutureMasked && (
-                <span className="text-[var(--xq-accent-jade)] font-mono-tabular text-xs flex items-center gap-0.5">
-                  <Crosshair className="w-2.5 h-2.5" />
-                  <span>{rootAnnotationsCount}标注</span>
-                </span>
-              )}
-            </span>
-            <span className="font-mono-tabular text-xs xq-text-muted">
-              {isFutureMasked ? '?' : '—'}
-            </span>
-          </button>
+          {/* 0. 初始阵列行（有棋谱或变着时展示，空局直接进入起步引导） */}
+          {(rounds.length > 0 || totalVariationCount > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onSelectNode && moveTree) {
+                  onSelectNode(moveTree.rootId);
+                } else {
+                  onSelectPly(0, false);
+                }
+              }}
+              className={`w-full px-3.5 py-1.5 text-left flex items-center justify-between transition-colors cursor-pointer ${
+                currentPly === 0
+                  ? 'bg-[var(--xq-bg-active)] font-semibold text-[var(--xq-accent-gold)]'
+                  : 'hover:bg-[var(--xq-bg-hover)] xq-text-secondary'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <span>0. 初始棋盘（32子标准开局）</span>
+                {rootAnnotationsCount > 0 && !isFutureMasked && (
+                  <span className="text-[var(--xq-accent-jade)] font-mono-tabular text-[11px] flex items-center gap-0.5">
+                    <Crosshair className="w-2.5 h-2.5" />
+                    <span>{rootAnnotationsCount}标注</span>
+                  </span>
+                )}
+              </span>
+              <span className="font-mono-tabular text-xs xq-text-muted">
+                {isFutureMasked ? '?' : '—'}
+              </span>
+            </button>
+          )}
 
           {/* 空棋谱快捷起点引导（首次进入标准开局或新局时显示） */}
           {rounds.length === 0 && totalVariationCount === 0 && (
@@ -1379,14 +1442,14 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                         : ''}
                     </span>
                     {!isFutureMasked && isEditingVariation && (
-                      <span className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-xs">
+                      <span className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] font-mono-tabular text-[11px]">
                         变着节点
                       </span>
                     )}
                     {!isFutureMasked && activeNodeAnnotationsCount > 0 && (
                       <span
                         title="右键画线与圆圈标注已自动绑定保存在当前着法节点"
-                        className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-mono-tabular text-xs flex items-center gap-0.5"
+                        className="px-1.5 py-0.2 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-mono-tabular text-[11px] flex items-center gap-0.5"
                       >
                         <Crosshair className="w-2.5 h-2.5" />
                         <span>已存 {activeNodeAnnotationsCount} 处画线</span>
@@ -1446,7 +1509,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   : '开局整阵就绪 · 支持任意手分叉走子生成变着树，右键拖动画箭头/单击标圈随步自动保存'}
               </span>
               {!isFutureMasked && rootAnnotationsCount > 0 && (
-                <span className="font-mono-tabular text-xs text-[var(--xq-accent-jade)] shrink-0">
+                <span className="font-mono-tabular text-[11px] text-[var(--xq-accent-jade)] shrink-0">
                   已存 {rootAnnotationsCount} 处开局标注
                 </span>
               )}

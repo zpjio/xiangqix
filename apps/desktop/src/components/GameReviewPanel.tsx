@@ -200,19 +200,46 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
 
   return (
     <div className="flex-1 overflow-y-auto xq-scrollbar p-3.5 space-y-3.5 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="xq-text-secondary font-medium shrink-0">棋谱分析</span>
-          {openingNameZh && (
+      {/* 单行顶栏：开局识别 + 档位胶囊 + 分析动作 */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {openingNameZh ? (
             <span
               title={`布局识别：${openingNameZh}`}
-              className="px-2 py-0.5 rounded-full text-xs border xq-border bg-[var(--xq-bg-canvas)] text-[var(--xq-accent-gold)] truncate max-w-[11rem]"
+              className="px-2 py-0.5 rounded-full text-xs border xq-border bg-[var(--xq-bg-canvas)] text-[var(--xq-accent-gold)] truncate max-w-[10.5rem]"
             >
               {openingNameZh}
             </span>
+          ) : (
+            <span className="xq-text-secondary font-medium shrink-0">整局复盘</span>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            className="inline-flex items-center p-0.5 rounded-md bg-[var(--xq-bg-canvas)] border xq-border"
+            title="复盘思考档位"
+          >
+            {(
+              [
+                { id: 'shallow', label: '快速' },
+                { id: 'standard', label: '标准' },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                disabled={reviewStatus === 'running'}
+                onClick={() => onChangeProfile(p.id)}
+                className={`px-2 py-0.5 rounded text-xs cursor-pointer disabled:opacity-40 transition-colors ${
+                  reviewProfile === p.id
+                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] font-semibold shadow-2xs'
+                    : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           {reviewStatus === 'running' ? (
             <button
               type="button"
@@ -231,41 +258,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
             >
               重新分析
             </button>
-          ) : moves.length >= 1 && !engineUnavailable ? (
-            <button
-              type="button"
-              onClick={onStartReview}
-              title="对当前主线启动整局棋谱分析"
-              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
-            >
-              开始棋谱分析
-            </button>
           ) : null}
-        </div>
-      </div>
-
-      {/* 思考档位（偏好持久化） */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="xq-text-muted">思考档位</span>
-        <div className="flex items-center gap-1">
-          {(
-            [
-              { id: 'shallow', label: '浅' },
-              { id: 'standard', label: '标准' },
-            ] as const
-          ).map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              disabled={reviewStatus === 'running'}
-              onClick={() => onChangeProfile(p.id)}
-              className={`px-2.5 py-1 rounded-md text-xs cursor-pointer disabled:opacity-40 ${
-                reviewProfile === p.id ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -311,6 +304,26 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
         </div>
       )}
 
+      {reviewStatus === 'idle' && !engineUnavailable && moves.length >= 1 && (
+        <div className="p-4 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] text-center space-y-2.5">
+          <div className="text-[0.8125rem] font-semibold xq-text-primary">
+            已载入 {moves.length} 手棋谱，准备就绪
+          </div>
+          <p className="text-xs xq-text-muted leading-relaxed">
+            分析红黑精准度、开中残分段表现与关键失误，支持失误手一键重练。
+          </p>
+          <button
+            type="button"
+            onClick={onStartReview}
+            className="px-4 py-1.5 rounded-md xq-btn-primary text-xs font-medium cursor-pointer"
+          >
+            开始整局复盘（{reviewProfile === 'shallow' ? '快速' : '标准'}）
+          </button>
+        </div>
+      )}
+
+      {(reviewed || reviewStatus === 'running') && (
+        <>
       {/* 1. 红黑双方整局精准度对比 (Accuracy %) */}
       <div className="grid grid-cols-2 gap-3">
         {(
@@ -642,6 +655,8 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
         )}
         {coachSection}
       </div>
+        </>
+      )}
     </div>
   );
 });
