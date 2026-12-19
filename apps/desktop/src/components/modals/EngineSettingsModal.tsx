@@ -251,6 +251,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   );
   const [assetLoading, setAssetLoading] = useState(false);
   const [assetBusyId, setAssetBusyId] = useState<string | null>(null);
+  const assetBusyIdRef = useRef<string | null>(null);
+  assetBusyIdRef.current = assetBusyId;
   const [assetProgress, setAssetProgress] = useState<AssetInstallProgress | null>(null);
   const [assetMessage, setAssetMessage] = useState<string | null>(null);
   const refreshAssetCatalog = useCallback(async (clearMessage = true, manual = false) => {
@@ -283,9 +285,19 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void onAssetInstallProgress((p) => {
-      if (!disposed) {
-        setAssetProgress(p);
+      if (disposed) return;
+      if (p.phase === 'done') {
+        setAssetProgress(null);
+        void refreshAssetCatalog(false);
+        return;
       }
+      if (p.phase === 'error') {
+        if (!assetBusyIdRef.current || assetBusyIdRef.current !== p.assetId) {
+          setAssetProgress(null);
+        }
+        return;
+      }
+      setAssetProgress(p);
     }).then((fn) => {
       if (disposed) {
         fn();
@@ -297,7 +309,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [refreshAssetCatalog]);
 
   const handleInstallAsset = async (assetId: string) => {
     setAssetBusyId(assetId);
@@ -957,7 +969,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             </span>
             <FieldHint
               align="left"
-              text="已内置引擎、开局库与残局库，离线即用；可按需下载扩展包并随时切回内置。"
+              text="已内置引擎与开局库，离线即用；官方残局库首次启动自动后台下载并跨版本复用，也可按需管理扩展包。"
             />
           </div>
           <button

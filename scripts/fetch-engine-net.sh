@@ -235,13 +235,25 @@ PY
 
 fetch_one "builtin net" "$OUT_DIR" "$FILE" "$BYTES" "$SHA" "$URL"
 if [[ -n "$SMALL_FILE" ]]; then
-  fetch_one "web small net" "$WEB_OUT_DIR" "$SMALL_FILE" "$SMALL_BYTES" "$SMALL_SHA" "$SMALL_URL"
+  if [[ "${XIANGQIX_FETCH_WEB_NET:-0}" == "1" ]]; then
+    fetch_one "web small net" "$WEB_OUT_DIR" "$SMALL_FILE" "$SMALL_BYTES" "$SMALL_SHA" "$SMALL_URL"
+  else
+    rm -f "$WEB_OUT_DIR/$SMALL_FILE"
+    echo "==> web small net skipped for desktop build (set XIANGQIX_FETCH_WEB_NET=1 to fetch)"
+  fi
 fi
 if [[ -n "$BOOK_FILE" ]]; then
   fetch_one "builtin book" "$BOOK_OUT_DIR" "$BOOK_FILE" "$BOOK_BYTES" "$BOOK_SHA" "$BOOK_URL"
 fi
-if [[ -n "$TB_PACK_FILE" ]]; then
-  fetch_one "builtin tablebase pack" "$TB_OUT_DIR" "$TB_PACK_FILE" "$TB_PACK_BYTES" "$TB_PACK_SHA" "$TB_PACK_URL"
-elif [[ -n "$TB_ARCHIVE" ]]; then
-  fetch_tablebase "$TB_OUT_DIR" "$TB_ARCHIVE" "$TB_BYTES" "$TB_SHA" "$TB_URL" "$TB_SHARDS"
+if [[ "${XIANGQIX_BUNDLE_TB:-0}" == "1" && "${XIANGQIX_SKIP_TB:-0}" != "1" ]]; then
+  if [[ -n "$TB_PACK_FILE" ]]; then
+    fetch_one "builtin tablebase pack" "$TB_OUT_DIR" "$TB_PACK_FILE" "$TB_PACK_BYTES" "$TB_PACK_SHA" "$TB_PACK_URL"
+  elif [[ -n "$TB_ARCHIVE" ]]; then
+    fetch_tablebase "$TB_OUT_DIR" "$TB_ARCHIVE" "$TB_BYTES" "$TB_SHA" "$TB_URL" "$TB_SHARDS"
+  fi
+else
+  if [[ -n "$TB_PACK_FILE" ]]; then
+    rm -f "$TB_OUT_DIR/$TB_PACK_FILE"
+  fi
+  echo "==> builtin tablebase skipped (downloaded & verified in background on app startup; set XIANGQIX_BUNDLE_TB=1 to bundle offline)"
 fi

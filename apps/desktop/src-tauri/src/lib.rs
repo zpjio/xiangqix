@@ -216,6 +216,10 @@ pub fn run() {
                 }
             }
             asset_catalog::apply_active_overrides_on_startup(app.handle(), &engine_arc);
+            asset_catalog::spawn_background_tablebase_ensure(
+                app.handle().clone(),
+                Arc::clone(&engine_arc),
+            );
             app.state::<CoachState>().maybe_autostart_mcp(app.handle());
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();

@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ pub const DEFAULT_ASSET_MANIFEST_PRIMARY: &str =
     "https://api.xiangqix.com/v1/download/assets/manifest.json";
 pub const CLOUD_BOOK_MANIFEST_PATH: &str = "/v1/catalog/books/manifest";
 pub const BUILTIN_ASSET_SENTINEL: &str = "__builtin__";
+pub const OFFICIAL_TABLEBASE_ASSET_ID: &str = "xiangqix-tb-v7-dlc";
 
 const MAX_ZIP_FILES: usize = 256;
 const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
@@ -125,6 +127,8 @@ pub struct AssetLockFile {
     pub active_nnue_id: Option<String>,
     pub active_book_id: Option<String>,
     pub active_tablebase_id: Option<String>,
+    #[serde(default)]
+    pub tablebase_auto_disabled: bool,
     pub installed: Vec<InstalledAssetRecord>,
 }
 
@@ -340,6 +344,7 @@ pub fn load_lock(app: &AppHandle) -> Result<AssetLockFile, String> {
             active_nnue_id: None,
             active_book_id: None,
             active_tablebase_id: None,
+            tablebase_auto_disabled: false,
             installed: Vec::new(),
         });
     }
@@ -406,38 +411,68 @@ pub fn verify_manifest_signature(
         .map_err(|_| "资产清单 Ed25519 签名校验未通过，已拒绝加载以防篡改".to_string())
 }
 
+fn official_tablebase_entry_from_manifest() -> Option<AssetCatalogEntry> {
+    let m = builtin_manifest().ok()?;
+    if let (Some(url), Some(bytes), Some(sha)) = (
+        m.tablebase_pack_url
+            .as_deref()
+            .and_then(crate::oss_proxy::rewrite_to_proxy),
+        m.tablebase_pack_bytes,
+        m.tablebase_pack_sha256.filter(|s| !s.trim().is_empty()),
+    ) {
+        return Some(AssetCatalogEntry {
+            id: OFFICIAL_TABLEBASE_ASSET_ID.to_string(),
+            name: "官方残局库 v7（25 分片完整包）".to_string(),
+            description: "3–4 子精确胜负与杀法，首次启动自动校验下载并跨版本复用。".to_string(),
+            kind: "tablebase".to_string(),
+            channel: "base".to_string(),
+            version: "7.0.0".to_string(),
+            format: "xqpack".to_string(),
+            license: "XiangqiX-Asset-1.0".to_string(),
+            size: bytes,
+            sha256: sha,
+            key_id: Some(1),
+            urls: vec![url],
+            download_endpoint: None,
+            min_app: "1.0.0".to_string(),
+            shard_count: m.tablebase_unique_shards,
+        });
+    }
+    if let (Some(url), Some(bytes), Some(sha)) = (
+        m.tablebase_url
+            .as_deref()
+            .and_then(crate::oss_proxy::rewrite_to_proxy),
+        m.tablebase_bytes,
+        m.tablebase_sha256.filter(|s| !s.trim().is_empty()),
+    ) {
+        return Some(AssetCatalogEntry {
+            id: OFFICIAL_TABLEBASE_ASSET_ID.to_string(),
+            name: "官方残局库 v7（25 分片完整包）".to_string(),
+            description: "3–4 子精确胜负与杀法，首次启动自动校验下载并跨版本复用。".to_string(),
+            kind: "tablebase".to_string(),
+            channel: "dlc".to_string(),
+            version: "7.0.0".to_string(),
+            format: "xqtb_tar_zst".to_string(),
+            license: "XiangqiX-Asset-1.0".to_string(),
+            size: bytes,
+            sha256: sha,
+            key_id: None,
+            urls: vec![url],
+            download_endpoint: None,
+            min_app: "1.0.0".to_string(),
+            shard_count: m.tablebase_unique_shards,
+        });
+    }
+    None
+}
+
 fn fallback_catalog_entries(has_bundled_tb: bool) -> Vec<AssetCatalogEntry> {
     let mut out = Vec::new();
     if has_bundled_tb {
         return out;
     }
-    if let Ok(m) = builtin_manifest() {
-        if let (Some(url), Some(bytes), Some(sha)) = (
-            m.tablebase_url
-                .as_deref()
-                .and_then(crate::oss_proxy::rewrite_to_proxy),
-            m.tablebase_bytes,
-            m.tablebase_sha256.filter(|s| !s.trim().is_empty()),
-        ) {
-            out.push(AssetCatalogEntry {
-                id: "xiangqix-tb-v7-dlc".to_string(),
-                name: "象棋X 官方残局库 v7（25 分片完整包）".to_string(),
-                description: "覆盖常见 3–4 子精确胜负与 DTC 杀法残局库，支持按需下载与跨版本复用。"
-                    .to_string(),
-                kind: "tablebase".to_string(),
-                channel: "dlc".to_string(),
-                version: "7.0.0".to_string(),
-                format: "xqtb_tar_zst".to_string(),
-                license: "XiangqiX-Asset-1.0".to_string(),
-                size: bytes,
-                sha256: sha,
-                key_id: None,
-                urls: vec![url],
-                download_endpoint: None,
-                min_app: "1.0.0".to_string(),
-                shard_count: m.tablebase_unique_shards,
-            });
-        }
+    if let Some(entry) = official_tablebase_entry_from_manifest() {
+        out.push(entry);
     }
     out
 }
@@ -1168,6 +1203,334 @@ pub async fn asset_catalog_list(
     .map_err(|e| format!("读取资产目录失败：{e}"))?
 }
 
+static TB_AUTO_ENSURE_RUNNING: AtomicBool = AtomicBool::new(false);
+static IN_FLIGHT_INSTALLS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+struct ResetAtomicGuard(&'static AtomicBool);
+impl Drop for ResetAtomicGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct InFlightInstallGuard(String);
+impl InFlightInstallGuard {
+    fn acquire(asset_id: &str) -> Result<Self, String> {
+        let set = IN_FLIGHT_INSTALLS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(asset_id.to_string()) {
+            return Err("该资产包正在下载中，请稍候片刻".to_string());
+        }
+        Ok(Self(asset_id.to_string()))
+    }
+}
+impl Drop for InFlightInstallGuard {
+    fn drop(&mut self) {
+        if let Some(set) = IN_FLIGHT_INSTALLS.get() {
+            if let Ok(mut guard) = set.lock() {
+                guard.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn install_catalog_entry_blocking(
+    app: &AppHandle,
+    engine_arc: &Arc<EngineState>,
+    entry: &AssetCatalogEntry,
+    timeout_secs: u64,
+) -> Result<AssetCatalogItemDto, String> {
+    let clean_id = validate_asset_id(&entry.id)?.to_string();
+    let _in_flight = InFlightInstallGuard::acquire(&clean_id)?;
+    let current_ver = env!("CARGO_PKG_VERSION");
+    if !is_app_version_compatible(current_ver, &entry.min_app) {
+        return Err(format!(
+            "资产包 {} 需要象棋X v{} 及以上版本（当前为 v{current_ver}），请先升级应用",
+            entry.name, entry.min_app
+        ));
+    }
+
+    // 所有官方 OSS 公网直链统一改写为 server 内网代理 / CDN 地址。
+    let mut download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
+    if let Some(ref ep) = entry.download_endpoint {
+        let safe_ep = validate_download_endpoint(ep)?;
+        emit_progress(app, &clean_id, "auth", "正在校验会员权限与签名地址…", 0, 0);
+        let resp: CloudAssetDownloadResponse = cloud_authorized_post(app, safe_ep, None::<&()>)
+            .map_err(|e| format!("获取官方资产下载地址失败：{e}"))?;
+        if let (Some(kid), Some(khex)) = (resp.key_id, resp.key_hex.as_deref()) {
+            AssetKeyVault::save_key(app, kid, khex)?;
+        }
+        download_urls.insert(0, resp.url);
+    }
+    if download_urls.is_empty() {
+        return Err("资产包未提供可用下载地址".into());
+    }
+
+    let root = assets_root(app)?;
+    let kind_dir = match entry.kind.as_str() {
+        "tablebase" => root.join("tablebase"),
+        "book" => root.join("books"),
+        "nnue" => root.join("nets"),
+        other => return Err(format!("不支持的资产类型：{other}")),
+    };
+    fs::create_dir_all(&kind_dir).map_err(|e| e.to_string())?;
+    let part_path = root.join(format!(".tmp-{clean_id}.part"));
+
+    // Preserve partial file for HTTP Range resume; if already full size and valid, skip network.
+    let existing_part_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let mut downloaded_ok = false;
+    if entry.size > 0 && existing_part_len == entry.size {
+        let expected_sha = entry.sha256.trim();
+        if expected_sha.len() == 64 && verify_sha256(&part_path, expected_sha).is_ok() {
+            downloaded_ok = true;
+        } else {
+            let _ = fs::remove_file(&part_path);
+        }
+    } else if entry.size > 0 && existing_part_len > entry.size {
+        let _ = fs::remove_file(&part_path);
+    }
+
+    let mut last_err = String::from("下载失败");
+    for (idx, url) in download_urls.iter().enumerate() {
+        if downloaded_ok {
+            break;
+        }
+        if let Err(e) = xq_cloudbook::validate_http_endpoint(url) {
+            last_err = e;
+            continue;
+        }
+        if idx > 0 {
+            let _ = fs::remove_file(&part_path);
+        }
+        match download_file_with_progress(url, &part_path, timeout_secs, |loaded, total| {
+            emit_progress(
+                app,
+                &clean_id,
+                "download",
+                "正在下载官方资产包…",
+                loaded,
+                total,
+            );
+        }) {
+            Ok(_) => {
+                downloaded_ok = true;
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    if !downloaded_ok {
+        return Err(last_err);
+    }
+
+    emit_progress(
+        app,
+        &clean_id,
+        "verify",
+        "正在校验 SHA-256 与加密认证头…",
+        0,
+        0,
+    );
+    if entry.size > 0 {
+        let actual_size = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        if actual_size != entry.size {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!(
+                "资产包体积不匹配：期望 {} 字节，实际 {actual_size} 字节",
+                entry.size
+            ));
+        }
+    }
+    let expected_sha = entry.sha256.trim();
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let _ = fs::remove_file(&part_path);
+        return Err("资产目录缺少有效的 SHA-256 校验值，已拒绝安装".into());
+    }
+    if let Err(e) = verify_sha256(&part_path, expected_sha) {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+
+    let (final_path, resolved_key_id, shard_count) = match entry.format.as_str() {
+        "xqpack" => {
+            let (kid, shards) =
+                verify_downloaded_xqpack(app, &part_path, &entry.kind).map_err(|e| {
+                    let _ = fs::remove_file(&part_path);
+                    e
+                })?;
+            let dest = kind_dir.join(format!("{clean_id}.xqpack"));
+            replace_file_from_part(&part_path, &dest).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            (dest, Some(kid), shards.or(entry.shard_count))
+        }
+        "zip" if entry.kind == "tablebase" => {
+            let dest_dir = kind_dir.join(&clean_id);
+            let count = extract_zip_tablebase(&part_path, &dest_dir).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            let _ = fs::remove_file(&part_path);
+            (dest_dir, None, Some(count))
+        }
+        "xqtb_tar_zst" if entry.kind == "tablebase" => {
+            let dest_dir = kind_dir.join(&clean_id);
+            let count = extract_tar_zst_tablebase(&part_path, &dest_dir).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            let _ = fs::remove_file(&part_path);
+            (dest_dir, None, Some(count))
+        }
+        "xqbook" if entry.kind == "book" => {
+            xiangqix_engine::OpeningBook::load_from_file(&part_path).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            let dest = kind_dir.join(format!("{clean_id}.xqbook"));
+            replace_file_from_part(&part_path, &dest).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            (dest, None, None)
+        }
+        "xqnn" if entry.kind == "nnue" => {
+            xiangqix_engine::NnueWeights::load_from_file(&part_path).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            let dest = kind_dir.join(format!("{clean_id}.xqnn"));
+            replace_file_from_part(&part_path, &dest).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                e
+            })?;
+            (dest, None, None)
+        }
+        other => {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!("不支持的资产包格式：{other}"));
+        }
+    };
+
+    let rec = InstalledAssetRecord {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        kind: entry.kind.clone(),
+        channel: entry.channel.clone(),
+        version: entry.version.clone(),
+        format: entry.format.clone(),
+        sha256: entry.sha256.clone(),
+        size: entry.size,
+        path: final_path.display().to_string(),
+        key_id: resolved_key_id.or(entry.key_id),
+        shard_count,
+    };
+
+    let mut lock = load_lock(app)?;
+    lock.brand = "xiangqix.com".to_string();
+    lock.installed.retain(|r| r.id != rec.id);
+    lock.installed.push(rec.clone());
+    match rec.kind.as_str() {
+        "nnue" => lock.active_nnue_id = Some(rec.id.clone()),
+        "book" => lock.active_book_id = Some(rec.id.clone()),
+        "tablebase" => {
+            lock.active_tablebase_id = Some(rec.id.clone());
+            lock.tablebase_auto_disabled = false;
+        }
+        _ => {}
+    }
+    save_lock(app, &lock)?;
+    apply_record_to_engine(app, engine_arc, &rec)?;
+
+    emit_progress(app, &clean_id, "done", "资产包已就绪并生效", 1, 1);
+
+    Ok(AssetCatalogItemDto {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        description: entry.description.clone(),
+        kind: entry.kind.clone(),
+        channel: entry.channel.clone(),
+        version: entry.version.clone(),
+        encrypted: entry.format == "xqpack",
+        format: entry.format.clone(),
+        license: entry.license.clone(),
+        size: entry.size,
+        key_id: rec.key_id,
+        installed: true,
+        active: true,
+        bundled: false,
+        requires_auth: entry.download_endpoint.is_some(),
+        local_path: Some(rec.path),
+        shard_count: rec.shard_count,
+    })
+}
+
+/// Ensures the official endgame tablebase is verified and available locally in the background
+/// when not bundled inside the app installer. Never blocks startup and degrades silently offline.
+pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<EngineState>) {
+    if engine_state.resolved_tablebase_path().is_some() {
+        return;
+    }
+    if TB_AUTO_ENSURE_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawn_res = std::thread::Builder::new()
+        .name("xq-tb-ensure".to_string())
+        .spawn(move || {
+            let _guard = ResetAtomicGuard(&TB_AUTO_ENSURE_RUNNING);
+            std::thread::sleep(Duration::from_secs(2));
+            if engine_state.resolved_tablebase_path().is_some() {
+                return;
+            }
+            let Some(entry) = official_tablebase_entry_from_manifest() else {
+                return;
+            };
+
+            // Respect user opt-out (explicit uninstall) and reuse any valid cached copy.
+            if let Ok(mut lock) = load_lock(&app) {
+                if lock.tablebase_auto_disabled {
+                    return;
+                }
+                if let Some(rec) = lock
+                    .installed
+                    .iter()
+                    .find(|r| {
+                        r.kind == "tablebase"
+                            && r.sha256.eq_ignore_ascii_case(&entry.sha256)
+                            && Path::new(&r.path).is_file()
+                            && verify_sha256(Path::new(&r.path), &entry.sha256).is_ok()
+                    })
+                    .cloned()
+                {
+                    lock.active_tablebase_id = Some(rec.id.clone());
+                    let _ = save_lock(&app, &lock);
+                    if let Err(e) = apply_record_to_engine(&app, &engine_state, &rec) {
+                        eprintln!("xiangqix background tablebase activate failed: {e}");
+                    } else {
+                        emit_progress(&app, &rec.id, "done", "官方残局库已就绪并生效", 1, 1);
+                        return;
+                    }
+                }
+            }
+
+            match install_catalog_entry_blocking(&app, &engine_state, &entry, 300) {
+                Ok(_) => {
+                    eprintln!("xiangqix background tablebase ready: {}", entry.id);
+                }
+                Err(e) => {
+                    eprintln!("xiangqix background tablebase deferred: {e}");
+                    emit_progress(&app, &entry.id, "error", &e, 0, 0);
+                }
+            }
+        });
+    if spawn_res.is_err() {
+        TB_AUTO_ENSURE_RUNNING.store(false, Ordering::Release);
+    }
+}
+
 #[tauri::command]
 pub async fn asset_catalog_install(
     app: AppHandle,
@@ -1186,212 +1549,7 @@ pub async fn asset_catalog_install(
             .find(|e| e.id == clean_id)
             .ok_or_else(|| format!("未在官方签名清单中找到资产包：{clean_id}"))?;
 
-        let current_ver = env!("CARGO_PKG_VERSION");
-        if !is_app_version_compatible(current_ver, &entry.min_app) {
-            return Err(format!(
-                "资产包 {} 需要象棋X v{} 及以上版本（当前为 v{current_ver}），请先升级应用",
-                entry.name, entry.min_app
-            ));
-        }
-
-        // 所有官方 OSS 公网直链统一改写为 server 内网代理 / CDN 地址。
-        let mut download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
-        if let Some(ref ep) = entry.download_endpoint {
-            let safe_ep = validate_download_endpoint(ep)?;
-            emit_progress(&app, &clean_id, "auth", "正在校验会员权限与签名地址…", 0, 0);
-            let resp: CloudAssetDownloadResponse =
-                cloud_authorized_post(&app, safe_ep, None::<&()>)
-                    .map_err(|e| format!("获取官方资产下载地址失败：{e}"))?;
-            if let (Some(kid), Some(khex)) = (resp.key_id, resp.key_hex.as_deref()) {
-                AssetKeyVault::save_key(&app, kid, khex)?;
-            }
-            download_urls.insert(0, resp.url);
-        }
-        if download_urls.is_empty() {
-            return Err("资产包未提供可用下载地址".into());
-        }
-
-        let root = assets_root(&app)?;
-        let kind_dir = match entry.kind.as_str() {
-            "tablebase" => root.join("tablebase"),
-            "book" => root.join("books"),
-            "nnue" => root.join("nets"),
-            other => return Err(format!("不支持的资产类型：{other}")),
-        };
-        fs::create_dir_all(&kind_dir).map_err(|e| e.to_string())?;
-        let part_path = root.join(format!(".tmp-{}.part", clean_id));
-        let _ = fs::remove_file(&part_path);
-
-        let mut last_err = String::from("下载失败");
-        let mut downloaded_ok = false;
-        for url in &download_urls {
-            if let Err(e) = xq_cloudbook::validate_http_endpoint(url) {
-                last_err = e;
-                continue;
-            }
-            match download_file_with_progress(url, &part_path, 120, |loaded, total| {
-                emit_progress(
-                    &app,
-                    &clean_id,
-                    "download",
-                    "正在下载官方资产包…",
-                    loaded,
-                    total,
-                );
-            }) {
-                Ok(_) => {
-                    downloaded_ok = true;
-                    break;
-                }
-                Err(e) => {
-                    last_err = e;
-                    let _ = fs::remove_file(&part_path);
-                }
-            }
-        }
-        if !downloaded_ok {
-            let _ = fs::remove_file(&part_path);
-            return Err(last_err);
-        }
-
-        emit_progress(
-            &app,
-            &clean_id,
-            "verify",
-            "正在校验 SHA-256 与加密认证头…",
-            0,
-            0,
-        );
-        if entry.size > 0 {
-            let actual_size = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-            if actual_size != entry.size {
-                let _ = fs::remove_file(&part_path);
-                return Err(format!(
-                    "资产包体积不匹配：期望 {} 字节，实际 {actual_size} 字节",
-                    entry.size
-                ));
-            }
-        }
-        let expected_sha = entry.sha256.trim();
-        if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let _ = fs::remove_file(&part_path);
-            return Err("资产目录缺少有效的 SHA-256 校验值，已拒绝安装".into());
-        }
-        if let Err(e) = verify_sha256(&part_path, expected_sha) {
-            let _ = fs::remove_file(&part_path);
-            return Err(e);
-        }
-
-        let (final_path, resolved_key_id, shard_count) = match entry.format.as_str() {
-            "xqpack" => {
-                let (kid, shards) = verify_downloaded_xqpack(&app, &part_path, &entry.kind)
-                    .map_err(|e| {
-                        let _ = fs::remove_file(&part_path);
-                        e
-                    })?;
-                let dest = kind_dir.join(format!("{clean_id}.xqpack"));
-                replace_file_from_part(&part_path, &dest).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                (dest, Some(kid), shards.or(entry.shard_count))
-            }
-            "zip" if entry.kind == "tablebase" => {
-                let dest_dir = kind_dir.join(&clean_id);
-                let count = extract_zip_tablebase(&part_path, &dest_dir).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                let _ = fs::remove_file(&part_path);
-                (dest_dir, None, Some(count))
-            }
-            "xqtb_tar_zst" if entry.kind == "tablebase" => {
-                let dest_dir = kind_dir.join(&clean_id);
-                let count = extract_tar_zst_tablebase(&part_path, &dest_dir).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                let _ = fs::remove_file(&part_path);
-                (dest_dir, None, Some(count))
-            }
-            "xqbook" if entry.kind == "book" => {
-                xiangqix_engine::OpeningBook::load_from_file(&part_path).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                let dest = kind_dir.join(format!("{clean_id}.xqbook"));
-                replace_file_from_part(&part_path, &dest).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                (dest, None, None)
-            }
-            "xqnn" if entry.kind == "nnue" => {
-                xiangqix_engine::NnueWeights::load_from_file(&part_path).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                let dest = kind_dir.join(format!("{clean_id}.xqnn"));
-                replace_file_from_part(&part_path, &dest).map_err(|e| {
-                    let _ = fs::remove_file(&part_path);
-                    e
-                })?;
-                (dest, None, None)
-            }
-            other => {
-                let _ = fs::remove_file(&part_path);
-                return Err(format!("不支持的资产包格式：{other}"));
-            }
-        };
-
-        let rec = InstalledAssetRecord {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            kind: entry.kind.clone(),
-            channel: entry.channel.clone(),
-            version: entry.version.clone(),
-            format: entry.format.clone(),
-            sha256: entry.sha256.clone(),
-            size: entry.size,
-            path: final_path.display().to_string(),
-            key_id: resolved_key_id.or(entry.key_id),
-            shard_count,
-        };
-
-        let mut lock = load_lock(&app)?;
-        lock.brand = "xiangqix.com".to_string();
-        lock.installed.retain(|r| r.id != rec.id);
-        lock.installed.push(rec.clone());
-        match rec.kind.as_str() {
-            "nnue" => lock.active_nnue_id = Some(rec.id.clone()),
-            "book" => lock.active_book_id = Some(rec.id.clone()),
-            "tablebase" => lock.active_tablebase_id = Some(rec.id.clone()),
-            _ => {}
-        }
-        save_lock(&app, &lock)?;
-        apply_record_to_engine(&app, &engine_arc, &rec)?;
-
-        emit_progress(&app, &clean_id, "done", "资产包已就绪并生效", 1, 1);
-
-        Ok(AssetCatalogItemDto {
-            id: entry.id,
-            name: entry.name,
-            description: entry.description,
-            kind: entry.kind,
-            channel: entry.channel,
-            version: entry.version,
-            encrypted: entry.format == "xqpack",
-            format: entry.format,
-            license: entry.license,
-            size: entry.size,
-            key_id: rec.key_id,
-            installed: true,
-            active: true,
-            bundled: false,
-            requires_auth: entry.download_endpoint.is_some(),
-            local_path: Some(rec.path),
-            shard_count: rec.shard_count,
-        })
+        install_catalog_entry_blocking(&app, &engine_arc, &entry, 120)
     })
     .await
     .map_err(|e| format!("安装资产包失败：{e}"))?
@@ -1440,7 +1598,10 @@ pub async fn asset_catalog_activate(
         match rec.kind.as_str() {
             "nnue" => lock.active_nnue_id = Some(rec.id),
             "book" => lock.active_book_id = Some(rec.id),
-            "tablebase" => lock.active_tablebase_id = Some(rec.id),
+            "tablebase" => {
+                lock.active_tablebase_id = Some(rec.id);
+                lock.tablebase_auto_disabled = false;
+            }
             _ => {}
         }
         save_lock(&app, &lock)
@@ -1485,6 +1646,9 @@ pub async fn asset_catalog_uninstall(
         if lock.active_book_id.as_deref() == Some(clean_id.as_str()) {
             lock.active_book_id = None;
             restore_builtin_book(&app, &engine_arc);
+        }
+        if rec.kind == "tablebase" {
+            lock.tablebase_auto_disabled = true;
         }
         if lock.active_tablebase_id.as_deref() == Some(clean_id.as_str()) {
             lock.active_tablebase_id = None;
@@ -1711,5 +1875,22 @@ mod tests {
         assert!(!is_path_within_root(&outside, &root));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_catalog_exposes_pinned_tablebase_pack_when_unbundled() {
+        assert!(fallback_catalog_entries(true).is_empty());
+        let entries = fallback_catalog_entries(false);
+        assert_eq!(entries.len(), 1);
+        let tb = &entries[0];
+        assert_eq!(tb.id, OFFICIAL_TABLEBASE_ASSET_ID);
+        assert_eq!(tb.kind, "tablebase");
+        assert_eq!(tb.format, "xqpack");
+        assert_eq!(tb.size, 45_493_268);
+        assert_eq!(tb.shard_count, Some(25));
+        assert!(tb
+            .urls
+            .first()
+            .is_some_and(|u| u.starts_with("https://api.xiangqix.com/v1/download/")));
     }
 }
