@@ -190,6 +190,7 @@ export interface CoachBroadcastStatusDto {
   localServerRunning: boolean;
   overlayUrl: string;
   eventsUrl: string;
+  authToken?: string;
   sseClients: number;
   stats: BroadcastRuntimeStats;
 }
@@ -243,6 +244,7 @@ export interface CoachConfigDto {
   mcpPort: number;
   mcpRunning: boolean;
   mcpUrl: string;
+  mcpAuthToken?: string;
   broadcast: CoachBroadcastConfigDto;
   broadcastOverlayUrl: string;
   broadcastEventsUrl: string;
@@ -263,6 +265,7 @@ export interface CoachMcpStatusDto {
   running: boolean;
   port: number;
   url: string;
+  authToken?: string;
   readOnly: boolean;
   lastError?: string | null;
 }
@@ -565,14 +568,20 @@ export function buildPositionCacheKey(
   return `${fen.trim()}|${style}|${question.trim()}|${topPv}|${cmpSig}`;
 }
 
-export function buildMcpClientSnippet(mcpUrl: string): string {
+export function buildMcpClientSnippet(mcpUrl: string, authToken?: string): string {
+  const token = authToken?.trim();
+  const serverCfg: Record<string, unknown> = {
+    command: 'xq_mcp',
+    args: ['--url', mcpUrl],
+  };
+  if (token) {
+    serverCfg.headers = { Authorization: `Bearer ${token}` };
+    serverCfg.env = { XIANGQIX_MCP_TOKEN: token };
+  }
   return JSON.stringify(
     {
       mcpServers: {
-        xiangqix: {
-          command: 'xq_mcp',
-          args: ['--url', mcpUrl],
-        },
+        xiangqix: serverCfg,
       },
     },
     null,

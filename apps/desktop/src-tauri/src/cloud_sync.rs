@@ -583,7 +583,6 @@ fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTok
     Ok(next)
 }
 
-
 const ENTITLEMENT_TOKEN_HEADER: &str = "x-xiangqix-entitlement-token";
 
 fn send_entitlements_request(
@@ -625,7 +624,13 @@ fn send_entitlements_request(
 
 fn fetch_and_verify_entitlements(
     ctx: CloudCtx<'_>,
-) -> Result<(EntitlementsResponse, Option<crate::entitlement_guard::EntitlementLeaseClaims>), String> {
+) -> Result<
+    (
+        EntitlementsResponse,
+        Option<crate::entitlement_guard::EntitlementLeaseClaims>,
+    ),
+    String,
+> {
     let mut tokens = TokenVault::load(ctx.app).ok_or_else(|| "尚未登录云端账号".to_string())?;
     let url = format!("{}/v1/me/entitlements", ctx.api_base);
 
@@ -633,15 +638,16 @@ fn fetch_and_verify_entitlements(
         tokens = refresh_tokens(ctx, &tokens)?;
     }
 
-    let (ent, lease_raw) = match send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token) {
-        Ok(v) => v,
-        Err(err) if err.status == reqwest::StatusCode::UNAUTHORIZED => {
-            tokens = refresh_tokens(ctx, &tokens)?;
-            send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token)
-                .map_err(|e| e.message)?
-        }
-        Err(err) => return Err(err.message),
-    };
+    let (ent, lease_raw) =
+        match send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token) {
+            Ok(v) => v,
+            Err(err) if err.status == reqwest::StatusCode::UNAUTHORIZED => {
+                tokens = refresh_tokens(ctx, &tokens)?;
+                send_entitlements_request(&ctx.cloud_state.http, &url, &tokens.access_token)
+                    .map_err(|e| e.message)?
+            }
+            Err(err) => return Err(err.message),
+        };
 
     let expected_uid = if tokens.user_id.trim().is_empty() {
         None

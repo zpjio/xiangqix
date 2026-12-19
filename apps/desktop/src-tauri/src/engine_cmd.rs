@@ -423,11 +423,12 @@ fn compute_slot_allocation(
     }
 }
 
-
-static ALLOWED_PICKED_BINARIES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
-    std::sync::OnceLock::new();
-static ALLOWED_PICKED_EVAL_FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
-    std::sync::OnceLock::new();
+static ALLOWED_PICKED_BINARIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
+static ALLOWED_PICKED_EVAL_FILES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
 
 fn record_picked_binary(path: &std::path::Path) {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -490,6 +491,39 @@ fn validate_engine_path_authorized(
         }
     }
     Err("为防止任意可执行文件执行，外部引擎必须通过应用内文件选择器或内置引擎导入功能指定".into())
+}
+
+fn validate_eval_file_authorized(
+    app: &tauri::AppHandle,
+    existing_eval: Option<&str>,
+    raw_path: &str,
+) -> Result<(), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let path = std::path::Path::new(trimmed);
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("评估权重路径不可访问（{}）：{e}", path.display()))?;
+    if is_under_app_dirs(app, &canon) {
+        return Ok(());
+    }
+    if let Some(prev) = existing_eval.map(str::trim).filter(|s| !s.is_empty()) {
+        let prev_canon =
+            std::fs::canonicalize(prev).unwrap_or_else(|_| std::path::PathBuf::from(prev));
+        if prev_canon == canon {
+            return Ok(());
+        }
+    }
+    if let Ok(set) = ALLOWED_PICKED_EVAL_FILES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        if set.contains(&canon) {
+            return Ok(());
+        }
+    }
+    Err("为防止任意文件读取，外部评估权重（.nnue）必须通过应用内文件选择器指定".into())
 }
 
 fn validate_external_engine_path(slot_label: &str, path: &std::path::Path) -> Result<(), String> {
@@ -1540,8 +1574,26 @@ pub async fn engine_set_config(
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = args.path.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
-            let existing = state_arc.primary.program.lock().ok().and_then(|g| g.clone());
-            validate_engine_path_authorized(&app, existing.as_deref(), std::path::Path::new(trimmed))?;
+            let existing = state_arc
+                .primary
+                .program
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_engine_path_authorized(
+                &app,
+                existing.as_deref(),
+                std::path::Path::new(trimmed),
+            )?;
+        }
+        if let Some(ref eval_p) = args.eval_file {
+            let existing_eval = state_arc
+                .primary
+                .eval_file
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_eval_file_authorized(&app, existing_eval.as_deref(), eval_p)?;
         }
         state_arc.configure_slot_sync(SlotId::Primary, args)
     })
@@ -1566,8 +1618,26 @@ pub async fn engine_set_secondary_config(
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = args.path.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
-            let existing = state_arc.secondary.program.lock().ok().and_then(|g| g.clone());
-            validate_engine_path_authorized(&app, existing.as_deref(), std::path::Path::new(trimmed))?;
+            let existing = state_arc
+                .secondary
+                .program
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_engine_path_authorized(
+                &app,
+                existing.as_deref(),
+                std::path::Path::new(trimmed),
+            )?;
+        }
+        if let Some(ref eval_p) = args.eval_file {
+            let existing_eval = state_arc
+                .secondary
+                .eval_file
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_eval_file_authorized(&app, existing_eval.as_deref(), eval_p)?;
         }
         state_arc.configure_slot_sync(SlotId::Secondary, args)
     })
@@ -2804,8 +2874,8 @@ pub async fn engine_load_xqpack(
         if !is_xqpack_ext || !is_under_app_dirs(&app, &canon) {
             return Err("只允许加载应用资产目录内的 .xqpack 加密资源包".into());
         }
-        let meta = std::fs::metadata(&canon)
-            .map_err(|e| format!("读取 .xqpack 元数据失败：{e}"))?;
+        let meta =
+            std::fs::metadata(&canon).map_err(|e| format!("读取 .xqpack 元数据失败：{e}"))?;
         if !meta.is_file() || meta.len() > MAX_XQPACK_BYTES {
             return Err("资源包文件无效或体积超出安全上限（512 MiB）".into());
         }

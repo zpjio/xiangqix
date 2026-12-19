@@ -210,9 +210,6 @@ pub struct BroadcastRuntimeStats {
     pub last_latency_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-
 /// Validates an outbound broadcast webhook URL:
 /// - Must use `https://` for non-loopback hosts (`http://` is permitted only on loopback).
 /// - Blocks cloud metadata / link-local ranges (`169.254.0.0/16`, `fe80::/10`).
@@ -245,24 +242,38 @@ pub fn validate_broadcast_endpoint_url(raw: &str) -> Result<(), String> {
     let is_loopback = host == "localhost"
         || host == "127.0.0.1"
         || host == "::1"
-        || host.parse::<std::net::Ipv4Addr>().map(|ip| ip.is_loopback()).unwrap_or(false)
-        || host.parse::<std::net::Ipv6Addr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+        || host
+            .parse::<std::net::Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
     if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
         if v4.is_link_local() || v4.is_unspecified() {
             return Err("数字人推送接口地址不允许指向链路本地或元数据 IP".to_string());
         }
     }
     if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
-        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() {
+        let mapped_blocked = v6
+            .to_ipv4_mapped()
+            .map(|v4| v4.is_link_local() || v4.is_unspecified())
+            .unwrap_or(false);
+        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() || mapped_blocked {
             return Err("数字人推送接口地址不允许指向链路本地或未指定 IPv6 地址".to_string());
         }
     }
     if !is_https && !is_loopback {
-        return Err("远程数字人推送接口必须使用 https://（仅本机回环地址允许 http://）".to_string());
+        return Err(
+            "远程数字人推送接口必须使用 https://（仅本机回环地址允许 http://）".to_string(),
+        );
     }
     Ok(())
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CoachBroadcastStatusDto {
     pub config: BroadcastConfigFile,
     pub local_server_running: bool,

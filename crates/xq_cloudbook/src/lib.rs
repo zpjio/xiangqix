@@ -110,6 +110,9 @@ fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_broadcast()
         }
         std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(std::net::IpAddr::V4(v4));
+            }
             let segs = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()

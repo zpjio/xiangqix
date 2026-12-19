@@ -114,9 +114,25 @@ pub fn verify_embedded_lease(
     token: &str,
     expected_user_id: Option<&str>,
 ) -> Result<EntitlementLeaseClaims, String> {
-    let key = embedded_verifying_key()
-        .ok_or_else(|| "当前构建未嵌入服务端权益验签公钥".to_string())?;
+    let key =
+        embedded_verifying_key().ok_or_else(|| "当前构建未嵌入服务端权益验签公钥".to_string())?;
     verify_lease_with_key(&key, token, expected_user_id, now_unix_sec())
+}
+
+/// Non-blocking snapshot check for local HTTP endpoints (MCP / SSE) to prevent
+/// config-file tampering or post-logout/post-expiry bypass without blocking the request thread.
+pub fn is_ai_coach_entitled_now(app: &AppHandle) -> bool {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let snap = cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    snap.signed_in && snap.ai_coach
+}
+
+pub fn is_live_broadcast_entitled_now(app: &AppHandle) -> bool {
+    let games_state = app.state::<GamesState>();
+    let cloud_state = app.state::<CloudSyncState>();
+    let snap = cloud_sync::peek_entitlement_snapshot(app, games_state.inner(), cloud_state.inner());
+    snap.signed_in && snap.live_broadcast
 }
 
 fn require_ai_coach_blocking(app: &AppHandle) -> Result<(), String> {
@@ -230,6 +246,8 @@ mod tests {
         forged.plan_code = "lifetime".to_string();
         let forged_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).unwrap());
         parts[1] = &forged_b64;
-        assert!(verify_lease_with_key(&vk, &parts.join("."), Some("user-123"), 1_700_000_100).is_err());
+        assert!(
+            verify_lease_with_key(&vk, &parts.join("."), Some("user-123"), 1_700_000_100).is_err()
+        );
     }
 }

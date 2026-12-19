@@ -173,6 +173,7 @@ pub fn resolve_active_model_spec(app: &AppHandle) -> Option<ActiveModelSpec> {
     }
 }
 
+#[allow(dead_code)]
 pub fn resolve_active_model(app: &AppHandle) -> Option<(String, PathBuf, usize)> {
     resolve_active_model_spec(app).map(|s| (s.id, s.path, s.input))
 }

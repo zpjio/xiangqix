@@ -627,7 +627,10 @@ fn download_update_sync(
 /// (`app_download_and_install_update` / `app_download_update_bundle`) instead.
 #[tauri::command]
 pub async fn app_download_update(_app: AppHandle) -> Result<UpdateDownloadDto, String> {
-    Err("为保障安装安全，已停用未签名的旧版清单自动下载，请使用内建签名更新通道或前往官网下载".into())
+    Err(
+        "为保障安装安全，已停用未签名的旧版清单自动下载，请使用内建签名更新通道或前往官网下载"
+            .into(),
+    )
 }
 
 /// Open the verified installer. Keep this restricted to files downloaded by
@@ -649,7 +652,12 @@ pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
     let ext_ok = target
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "dmg" | "exe" | "msi" | "appimage"))
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "dmg" | "exe" | "msi" | "appimage"
+            )
+        })
         .unwrap_or(false);
     if !ext_ok {
         return Err("目标文件不是受支持的安装包格式，已拒绝打开".into());

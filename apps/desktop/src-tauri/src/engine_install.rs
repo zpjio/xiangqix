@@ -774,7 +774,7 @@ mod zip_slip_tests {
         assert!(sanitize_7z_relative_path("a/../../evil").is_err());
         assert!(sanitize_7z_relative_path("/etc/passwd").is_err());
         assert!(sanitize_7z_relative_path("C:\\Windows\\System32\\evil.dll").is_err());
-        assert!(sanitize_7z_relative_path("..\\..\\evil.exe").is_err());
+        assert!(sanitize_7z_relative_path(r"..\..\evil.exe").is_err());
         assert!(sanitize_7z_relative_path("pikafish/pikafish").is_ok());
     }
 }

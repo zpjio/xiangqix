@@ -118,6 +118,7 @@ pub struct CoachConfigDto {
     pub mcp_port: u16,
     pub mcp_running: bool,
     pub mcp_url: String,
+    pub mcp_auth_token: String,
     pub broadcast: BroadcastConfigFile,
     pub broadcast_overlay_url: String,
     pub broadcast_events_url: String,
@@ -318,7 +319,11 @@ pub struct CoachState {
 
 impl Default for CoachState {
     fn default() -> Self {
-        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
         Self {
             live_context: Arc::new(Mutex::new(None)),
             mcp_server: Arc::new(Mutex::new(None)),
@@ -543,7 +548,8 @@ impl CoachState {
                             .name("xq-coach-mcp-req".to_string())
                             .spawn(move || {
                                 let released = handle_http_connection(
-                                    stream, &app_c, &ctx_c, &mcp_c, &tok_c, &hub_c, &stop_c, &conns_c, port,
+                                    stream, &app_c, &ctx_c, &mcp_c, &tok_c, &hub_c, &stop_c,
+                                    &conns_c, port,
                                 );
                                 if !released {
                                     conns_c.fetch_sub(1, Ordering::SeqCst);
@@ -704,7 +710,11 @@ fn validate_llm_base_url(trimmed: &str) -> Result<(), String> {
         }
     }
     if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
-        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() {
+        let mapped_blocked = v6
+            .to_ipv4_mapped()
+            .map(|v4| v4.is_link_local() || v4.is_unspecified())
+            .unwrap_or(false);
+        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() || mapped_blocked {
             return Err("模型接口地址不允许指向链路本地或未指定 IPv6 地址".to_string());
         }
     }
@@ -1495,6 +1505,14 @@ fn handle_http_connection(
             );
             return false;
         }
+        if !crate::entitlement_guard::is_live_broadcast_entitled_now(app) {
+            write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"error":"live broadcast entitlement required"}"#,
+            );
+            return false;
+        }
         // Release MCP request slot before entering long-lived SSE loop (hub enforces its own cap).
         active_conns.fetch_sub(1, Ordering::SeqCst);
         serve_sse_connection(stream, sse_hub, stop_flag);
@@ -1524,6 +1542,14 @@ fn handle_http_connection(
             &mut stream,
             "401 Unauthorized",
             r#"{"error":"missing or invalid Bearer token"}"#,
+        );
+        return false;
+    }
+    if !crate::entitlement_guard::is_ai_coach_entitled_now(app) {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"error":"ai coach entitlement required"}"#,
         );
         return false;
     }
@@ -1564,9 +1590,16 @@ fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> 
         mcp_port: port,
         mcp_running: server_running && cfg.mcp_enabled,
         mcp_url: format!("http://127.0.0.1:{port}/mcp"),
+        mcp_auth_token: state.mcp_token.as_ref().clone(),
         broadcast: cfg.broadcast.clone(),
-        broadcast_overlay_url: format!("http://127.0.0.1:{port}/live/overlay"),
-        broadcast_events_url: format!("http://127.0.0.1:{port}/live/events"),
+        broadcast_overlay_url: format!(
+            "http://127.0.0.1:{port}/live/overlay?token={}",
+            state.mcp_token
+        ),
+        broadcast_events_url: format!(
+            "http://127.0.0.1:{port}/live/events?token={}",
+            state.mcp_token
+        ),
         local_server_running: server_running,
     }
 }
@@ -2043,8 +2076,14 @@ pub async fn coach_broadcast_status(
     Ok(CoachBroadcastStatusDto {
         config: cfg.broadcast,
         local_server_running,
-        overlay_url: format!("http://127.0.0.1:{port}/live/overlay?token={}", state.mcp_token),
-        events_url: format!("http://127.0.0.1:{port}/live/events?token={}", state.mcp_token),
+        overlay_url: format!(
+            "http://127.0.0.1:{port}/live/overlay?token={}",
+            state.mcp_token
+        ),
+        events_url: format!(
+            "http://127.0.0.1:{port}/live/events?token={}",
+            state.mcp_token
+        ),
         auth_token: state.mcp_token.as_ref().clone(),
         sse_clients: state.broadcast.sse_hub.client_count(),
         stats: state.broadcast.stats_snapshot(),
@@ -2285,14 +2324,14 @@ mod tests {
         assert!(!is_loopback_host("evil.example.com:19235"));
         assert!(!is_loopback_host("localhost.evil.com:19235"));
 
-        assert!(is_allowed_origin("http://127.0.0.1:1420"));
-        assert!(is_allowed_origin("http://localhost:1420"));
-        assert!(is_allowed_origin("tauri://localhost"));
-        assert!(is_allowed_origin("https://tauri.localhost"));
-        assert!(!is_allowed_origin("https://evil.example.com"));
-        assert!(!is_allowed_origin("http://localhost.evil.com"));
-        assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
-        assert!(!is_allowed_origin("https://tauri.localhost.evil.com"));
+        assert!(is_allowed_origin("http://127.0.0.1:1420", 1420));
+        assert!(is_allowed_origin("http://localhost:1420", 1420));
+        assert!(is_allowed_origin("tauri://localhost", 1420));
+        assert!(is_allowed_origin("https://tauri.localhost", 1420));
+        assert!(!is_allowed_origin("https://evil.example.com", 1420));
+        assert!(!is_allowed_origin("http://localhost.evil.com", 1420));
+        assert!(!is_allowed_origin("http://127.0.0.1.evil.com", 1420));
+        assert!(!is_allowed_origin("https://tauri.localhost.evil.com", 1420));
 
         assert!(is_local_llm_url("http://127.0.0.1:11434/v1"));
         assert!(is_local_llm_url("http://localhost:11434/v1"));
