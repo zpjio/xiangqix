@@ -10,8 +10,9 @@ mod engine_install;
 mod engine_net;
 mod games_cmd;
 mod link;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod model_install;
-mod oss_proxy;
 mod window_state;
 
 use app_update::{
@@ -68,10 +69,9 @@ use link::commands::{
     link_delete_profile, link_export_dataset, link_export_profile_zip, link_get_config,
     link_get_risk_notice, link_import_profile_zip, link_list_books, link_list_profiles,
     link_list_targets, link_open_permission_settings, link_pause, link_permissions_status,
-    link_pick_board_image, link_preview_target, link_recognize_image, link_relaunch_app,
-    link_resume, link_resync_fen, link_resync_vision, link_save_profile, link_set_config,
-    link_set_mode, link_set_orientation, link_set_preview_enabled, link_start, link_status,
-    link_stop, link_sync_our_turn,
+    link_pick_board_image, link_preview_target, link_recognize_image, link_resume, link_resync_fen,
+    link_resync_vision, link_save_profile, link_set_config, link_set_mode, link_set_orientation,
+    link_set_preview_enabled, link_start, link_status, link_stop, link_sync_our_turn,
 };
 use link::LinkState;
 use model_install::{model_install, model_list_catalog, model_set_active, model_uninstall};
@@ -111,6 +111,8 @@ pub fn run() {
         .manage(PendingAppUpdateState::default())
         .manage(window_state::WindowStateStore::default())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            macos_menu::install_macos_menu(app)?;
             apply_window_icons(app.handle());
             window_state::restore_main_window(app.handle());
             let engine_arc = Arc::clone(app.state::<Arc<EngineState>>().inner());
@@ -373,7 +375,6 @@ pub fn run() {
             link_status,
             link_permissions_status,
             link_open_permission_settings,
-            link_relaunch_app,
             link_list_profiles,
             link_save_profile,
             link_delete_profile,
