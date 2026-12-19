@@ -423,6 +423,109 @@ fn compute_slot_allocation(
     }
 }
 
+static ALLOWED_PICKED_BINARIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
+static ALLOWED_PICKED_EVAL_FILES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
+
+fn record_picked_binary(path: &std::path::Path) {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(mut set) = ALLOWED_PICKED_BINARIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        set.insert(canon);
+    }
+}
+
+fn record_picked_eval_file(path: &std::path::Path) {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(mut set) = ALLOWED_PICKED_EVAL_FILES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        set.insert(canon);
+    }
+}
+
+fn is_under_app_dirs(app: &tauri::AppHandle, canon: &std::path::Path) -> bool {
+    use tauri::Manager as _;
+    let dirs = [
+        app.path().app_data_dir().ok(),
+        app.path().app_local_data_dir().ok(),
+        app.path().resource_dir().ok(),
+    ];
+    for dir_opt in dirs.into_iter().flatten() {
+        let base = std::fs::canonicalize(&dir_opt).unwrap_or(dir_opt);
+        if canon.starts_with(&base) {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_engine_path_authorized(
+    app: &tauri::AppHandle,
+    existing_program: Option<&std::path::Path>,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("引擎路径不可访问（{}）：{e}", path.display()))?;
+    if is_under_app_dirs(app, &canon) {
+        return Ok(());
+    }
+    if let Some(prev) = existing_program {
+        let prev_canon = std::fs::canonicalize(prev).unwrap_or_else(|_| prev.to_path_buf());
+        if prev_canon == canon {
+            return Ok(());
+        }
+    }
+    if let Ok(set) = ALLOWED_PICKED_BINARIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        if set.contains(&canon) {
+            return Ok(());
+        }
+    }
+    Err("为防止任意可执行文件执行，外部引擎必须通过应用内文件选择器或内置引擎导入功能指定".into())
+}
+
+fn validate_eval_file_authorized(
+    app: &tauri::AppHandle,
+    existing_eval: Option<&str>,
+    raw_path: &str,
+) -> Result<(), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let path = std::path::Path::new(trimmed);
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("评估权重路径不可访问（{}）：{e}", path.display()))?;
+    if is_under_app_dirs(app, &canon) {
+        return Ok(());
+    }
+    if let Some(prev) = existing_eval.map(str::trim).filter(|s| !s.is_empty()) {
+        let prev_canon =
+            std::fs::canonicalize(prev).unwrap_or_else(|_| std::path::PathBuf::from(prev));
+        if prev_canon == canon {
+            return Ok(());
+        }
+    }
+    if let Ok(set) = ALLOWED_PICKED_EVAL_FILES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        if set.contains(&canon) {
+            return Ok(());
+        }
+    }
+    Err("为防止任意文件读取，外部评估权重（.nnue）必须通过应用内文件选择器指定".into())
+}
+
 fn validate_external_engine_path(slot_label: &str, path: &std::path::Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("{slot_label}路径不存在：{}", path.display()));
@@ -1463,11 +1566,35 @@ pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineCon
 
 #[tauri::command]
 pub async fn engine_set_config(
+    app: tauri::AppHandle,
     state: State<'_, Arc<EngineState>>,
     args: EngineConfigArgs,
 ) -> Result<EngineConfigDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = args.path.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
+            let existing = state_arc
+                .primary
+                .program
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_engine_path_authorized(
+                &app,
+                existing.as_deref(),
+                std::path::Path::new(trimmed),
+            )?;
+        }
+        if let Some(ref eval_p) = args.eval_file {
+            let existing_eval = state_arc
+                .primary
+                .eval_file
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_eval_file_authorized(&app, existing_eval.as_deref(), eval_p)?;
+        }
         state_arc.configure_slot_sync(SlotId::Primary, args)
     })
     .await
@@ -1483,11 +1610,35 @@ pub fn engine_get_secondary_config(
 
 #[tauri::command]
 pub async fn engine_set_secondary_config(
+    app: tauri::AppHandle,
     state: State<'_, Arc<EngineState>>,
     args: EngineConfigArgs,
 ) -> Result<EngineConfigDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = args.path.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
+            let existing = state_arc
+                .secondary
+                .program
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_engine_path_authorized(
+                &app,
+                existing.as_deref(),
+                std::path::Path::new(trimmed),
+            )?;
+        }
+        if let Some(ref eval_p) = args.eval_file {
+            let existing_eval = state_arc
+                .secondary
+                .eval_file
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            validate_eval_file_authorized(&app, existing_eval.as_deref(), eval_p)?;
+        }
         state_arc.configure_slot_sync(SlotId::Secondary, args)
     })
     .await
@@ -1553,7 +1704,10 @@ pub async fn engine_pick_binary() -> Result<Option<String>, String> {
         .set_title("选择 UCI / UCCI 引擎可执行文件")
         .pick_file()
         .await;
-    Ok(picked.map(|p| p.path().display().to_string()))
+    Ok(picked.map(|p| {
+        record_picked_binary(p.path());
+        p.path().display().to_string()
+    }))
 }
 
 #[tauri::command]
@@ -1563,7 +1717,10 @@ pub async fn engine_pick_eval_file() -> Result<Option<String>, String> {
         .add_filter("NNUE", &["nnue"])
         .pick_file()
         .await;
-    Ok(picked.map(|p| p.path().display().to_string()))
+    Ok(picked.map(|p| {
+        record_picked_eval_file(p.path());
+        p.path().display().to_string()
+    }))
 }
 
 #[tauri::command]
@@ -2706,9 +2863,25 @@ pub async fn engine_load_xqpack(
 ) -> Result<XqpackLoadResultDto, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        const MAX_XQPACK_BYTES: u64 = 512 * 1024 * 1024;
+        let canon = std::fs::canonicalize(path.trim())
+            .map_err(|e| format!("无法访问 .xqpack 路径（{}）：{e}", path.trim()))?;
+        let is_xqpack_ext = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("xqpack"))
+            .unwrap_or(false);
+        if !is_xqpack_ext || !is_under_app_dirs(&app, &canon) {
+            return Err("只允许加载应用资产目录内的 .xqpack 加密资源包".into());
+        }
+        let meta =
+            std::fs::metadata(&canon).map_err(|e| format!("读取 .xqpack 元数据失败：{e}"))?;
+        if !meta.is_file() || meta.len() > MAX_XQPACK_BYTES {
+            return Err("资源包文件无效或体积超出安全上限（512 MiB）".into());
+        }
         let host = state_arc.ensure_inprocess_host()?;
-        let data = std::fs::read(path.trim())
-            .map_err(|e| format!("读取 .xqpack 失败（{}）：{e}", path.trim()))?;
+        let data = std::fs::read(&canon)
+            .map_err(|e| format!("读取 .xqpack 失败（{}）：{e}", canon.display()))?;
         let hdr = xiangqix_engine::inspect_pack_header(&data)?;
         let key = match key_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(hex) => xiangqix_engine::parse_key_hex(hex)?,

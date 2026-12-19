@@ -100,6 +100,46 @@ fn is_blocked_outbound_host(host: &str) -> bool {
     false
 }
 
+fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(std::net::IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn verify_resolved_addrs_public(base: &str) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let host = extract_url_host(base).ok_or_else(|| "无效的云库地址".to_string())?;
+    let default_port = if base.to_ascii_lowercase().starts_with("https://") {
+        443
+    } else {
+        80
+    };
+    if let Ok(addrs) = (host.as_str(), default_port).to_socket_addrs() {
+        for addr in addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err("云库域名解析指向本机或内网地址，已拒绝访问".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String> {
     validate_http_endpoint(base)?;
     let trimmed = base.trim();
@@ -111,8 +151,13 @@ pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String>
         "{trimmed}{sep}action=queryall&board={}",
         urlencoding_fen(fen)
     );
-    let raw = ureq::get(&url)
+    verify_resolved_addrs_public(trimmed)?;
+    let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(3))
+        .redirects(0)
+        .build();
+    let raw = agent
+        .get(&url)
         .call()
         .map_err(|e| e.to_string())?
         .into_string()

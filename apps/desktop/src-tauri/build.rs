@@ -74,7 +74,31 @@ fn generate_asset_key_material() {
     fs::write(&dest, content).expect("failed to write asset_key_material.rs");
 }
 
+fn generate_entitlement_pubkey() {
+    println!("cargo:rerun-if-env-changed=XIANGQIX_ENTITLEMENT_PUBKEY_HEX");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
+    let dest = out_dir.join("entitlement_pubkey.rs");
+
+    let content = match env::var("XIANGQIX_ENTITLEMENT_PUBKEY_HEX") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            let pk = parse_seed_hex(&raw).expect("invalid XIANGQIX_ENTITLEMENT_PUBKEY_HEX");
+            format!(
+                "pub const HAS_ENTITLEMENT_PUBKEY: bool = true;\n\
+                 pub const ENTITLEMENT_PUBKEY: [u8; 32] = {};\n",
+                format_byte_array(&pk),
+            )
+        }
+        _ => String::from(
+            "pub const HAS_ENTITLEMENT_PUBKEY: bool = false;\n\
+             pub const ENTITLEMENT_PUBKEY: [u8; 32] = [0u8; 32];\n",
+        ),
+    };
+
+    fs::write(&dest, content).expect("failed to write entitlement_pubkey.rs");
+}
+
 fn main() {
     generate_asset_key_material();
+    generate_entitlement_pubkey();
     tauri_build::build()
 }

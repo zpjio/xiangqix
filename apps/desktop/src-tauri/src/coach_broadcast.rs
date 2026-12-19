@@ -155,11 +155,7 @@ impl BroadcastConfigFile {
         }
         if let Some(v) = patch.endpoint_url {
             let trimmed = v.trim();
-            if !trimmed.is_empty()
-                && !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            {
-                return Err("数字人推送接口地址必须以 http:// 或 https:// 开头".to_string());
-            }
+            validate_broadcast_endpoint_url(trimmed)?;
             self.endpoint_url = trimmed.to_string();
         }
         if let Some(v) = patch.session_id {
@@ -214,6 +210,68 @@ pub struct BroadcastRuntimeStats {
     pub last_latency_ms: Option<u64>,
 }
 
+/// Validates an outbound broadcast webhook URL:
+/// - Must use `https://` for non-loopback hosts (`http://` is permitted only on loopback).
+/// - Blocks cloud metadata / link-local ranges (`169.254.0.0/16`, `fe80::/10`).
+pub fn validate_broadcast_endpoint_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("数字人推送接口地址必须以 https:// 或本地 http:// 开头".to_string());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|end| &host_port[1..end])
+            .unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("数字人推送接口地址缺少有效主机名".to_string());
+    }
+    let is_loopback = host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+        || host
+            .parse::<std::net::Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        if v4.is_link_local() || v4.is_unspecified() {
+            return Err("数字人推送接口地址不允许指向链路本地或元数据 IP".to_string());
+        }
+    }
+    if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+        let mapped_blocked = v6
+            .to_ipv4_mapped()
+            .map(|v4| v4.is_link_local() || v4.is_unspecified())
+            .unwrap_or(false);
+        if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_unspecified() || mapped_blocked {
+            return Err("数字人推送接口地址不允许指向链路本地或未指定 IPv6 地址".to_string());
+        }
+    }
+    if !is_https && !is_loopback {
+        return Err(
+            "远程数字人推送接口必须使用 https://（仅本机回环地址允许 http://）".to_string(),
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoachBroadcastStatusDto {
@@ -221,6 +279,7 @@ pub struct CoachBroadcastStatusDto {
     pub local_server_running: bool,
     pub overlay_url: String,
     pub events_url: String,
+    pub auth_token: String,
     pub sse_clients: usize,
     pub stats: BroadcastRuntimeStats,
 }
@@ -758,7 +817,8 @@ pub const OBS_OVERLAY_HTML: &str = r#"<!doctype html>
   }
 
   function connect() {
-    const es = new EventSource('/live/events');
+    const _tok = new URLSearchParams(window.location.search).get('token');
+    const es = new EventSource(_tok ? '/live/events?token=' + encodeURIComponent(_tok) : '/live/events');
     es.addEventListener('commentary', (e) => {
       try { showSubtitle(JSON.parse(e.data)); } catch (_) {}
     });

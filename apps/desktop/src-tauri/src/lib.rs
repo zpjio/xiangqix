@@ -8,6 +8,7 @@ mod download;
 mod engine_cmd;
 mod engine_install;
 mod engine_net;
+mod entitlement_guard;
 mod games_cmd;
 mod link;
 #[cfg(target_os = "macos")]
@@ -225,6 +226,14 @@ pub fn run() {
                 if let Some(ref path) = panic_log_path {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
+                    }
+                    const MAX_PANIC_LOG_BYTES: u64 = 1024 * 1024;
+                    if std::fs::metadata(path)
+                        .map(|m| m.len() >= MAX_PANIC_LOG_BYTES)
+                        .unwrap_or(false)
+                    {
+                        let rotated = path.with_extension("log.old");
+                        let _ = std::fs::rename(path, rotated);
                     }
                     if let Ok(mut file) = std::fs::OpenOptions::new()
                         .create(true)

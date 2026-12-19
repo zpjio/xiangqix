@@ -768,8 +768,73 @@ fn extract_tar_zst_tablebase(archive_path: &Path, dest_dir: &Path) -> Result<usi
     }
     fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
 
+    // Pre-validate archive member types (`-tvf`) and raw paths (`-tf`, immune to spaces)
+    // before extraction to block Zip-Slip path traversal and symlinks/hardlinks/device nodes.
+    let verbose_listing = Command::new("tar")
+        .arg("--zstd")
+        .arg("-tvf")
+        .arg(archive_path)
+        .output();
+    match verbose_listing {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let first = trimmed.chars().next().unwrap_or('-');
+                if !matches!(first, '-' | 'd') {
+                    let _ = fs::remove_dir_all(&stage);
+                    return Err(
+                        "残局压缩包包含非普通文件/目录条目（如符号链接），已拒绝解压".into(),
+                    );
+                }
+            }
+        }
+        _ => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(
+                "当前系统 tar 不支持 zstd 预校验，请改用 .xqpack 或 .zip 格式残局包".into(),
+            );
+        }
+    }
+    let raw_listing = Command::new("tar")
+        .arg("--zstd")
+        .arg("-tf")
+        .arg(archive_path)
+        .output();
+    match raw_listing {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for member in stdout.lines() {
+                if member.is_empty() {
+                    continue;
+                }
+                if member.chars().any(|c| c.is_control()) {
+                    let _ = fs::remove_dir_all(&stage);
+                    return Err("残局压缩包包含非法控制字符路径，已拒绝解压".into());
+                }
+                let norm = member.replace('\\', "/");
+                if norm.starts_with('/')
+                    || norm.split('/').any(|seg| seg == ".." || seg.contains(':'))
+                {
+                    let _ = fs::remove_dir_all(&stage);
+                    return Err(format!("残局压缩包包含非法越界路径，已拒绝解压：{member}"));
+                }
+            }
+        }
+        _ => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(
+                "当前系统 tar 不支持 zstd 路径预校验，请改用 .xqpack 或 .zip 格式残局包".into(),
+            );
+        }
+    }
+
     let status = Command::new("tar")
         .arg("--zstd")
+        .arg("--no-same-owner")
         .arg("-xf")
         .arg(archive_path)
         .arg("-C")
@@ -1207,11 +1272,14 @@ pub async fn asset_catalog_install(
                 ));
             }
         }
-        if !entry.sha256.trim().is_empty() {
-            if let Err(e) = verify_sha256(&part_path, &entry.sha256) {
-                let _ = fs::remove_file(&part_path);
-                return Err(e);
-            }
+        let expected_sha = entry.sha256.trim();
+        if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let _ = fs::remove_file(&part_path);
+            return Err("资产目录缺少有效的 SHA-256 校验值，已拒绝安装".into());
+        }
+        if let Err(e) = verify_sha256(&part_path, expected_sha) {
+            let _ = fs::remove_file(&part_path);
+            return Err(e);
         }
 
         let (final_path, resolved_key_id, shard_count) = match entry.format.as_str() {

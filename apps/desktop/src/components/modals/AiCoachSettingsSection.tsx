@@ -298,6 +298,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
               mcpRunning: next.running,
               mcpPort: next.port,
               mcpUrl: next.url,
+              mcpAuthToken: next.authToken ?? prev.mcpAuthToken,
             }
           : prev,
       );
@@ -313,7 +314,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
   const handleCopyMcpSnippet = async () => {
     const url = config?.mcpUrl ?? `http://127.0.0.1:${mcpPortDraft || '19235'}/mcp`;
     try {
-      await navigator.clipboard.writeText(buildMcpClientSnippet(url));
+      await navigator.clipboard.writeText(buildMcpClientSnippet(url, config?.mcpAuthToken));
       setCopiedMcp(true);
       window.setTimeout(() => setCopiedMcp(false), 1800);
     } catch {
@@ -846,6 +847,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
               <pre className="p-2 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-[11px] font-mono-tabular xq-text-secondary overflow-x-auto leading-relaxed">
                 {buildMcpClientSnippet(
                   config?.mcpUrl ?? `http://127.0.0.1:${mcpPortDraft || '19235'}/mcp`,
+                  config?.mcpAuthToken,
                 )}
               </pre>
             )}

@@ -359,21 +359,70 @@ pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, Stri
     })
 }
 
+/// Validates a 7z archive entry name against Zip-Slip path traversal, absolute paths,
+/// Windows drive prefixes, and NUL bytes.
+fn sanitize_7z_relative_path(entry_name: &str) -> Result<PathBuf, String> {
+    if entry_name.is_empty() || entry_name.contains('\0') {
+        return Err("压缩包包含非法空路径或 NUL 字节".to_string());
+    }
+    let normalized = entry_name.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(format!("压缩包包含绝对路径，已拒绝：{entry_name}"));
+    }
+    let mut rel = PathBuf::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return Err(format!("压缩包包含非法越界路径，已拒绝：{entry_name}"));
+        }
+        rel.push(seg);
+    }
+    if rel.as_os_str().is_empty() {
+        return Err(format!("压缩包条目路径无效：{entry_name}"));
+    }
+    Ok(rel)
+}
+
+fn ensure_no_symlink_under(root: &Path, target: &Path) -> Result<(), String> {
+    let mut cur = root.to_path_buf();
+    if let Ok(rel) = target.strip_prefix(root) {
+        for comp in rel.components() {
+            cur.push(comp);
+            if let Ok(meta) = fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "压缩包目标路径包含符号链接，已拒绝：{}",
+                        cur.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("清理旧目录失败：{e}"))?;
     }
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let out_root = out_dir.canonicalize().map_err(|e| e.to_string())?;
 
     let mut extracted: u64 = 0;
-    sevenz_rust::decompress_file_with_extract_fn(archive, out_dir, |entry, reader, dest| {
+    sevenz_rust::decompress_file_with_extract_fn(archive, &out_root, |entry, reader, _dest| {
+        let rel = sanitize_7z_relative_path(entry.name()).map_err(sevenz_rust::Error::other)?;
+        let safe_dest = out_root.join(&rel);
+        ensure_no_symlink_under(&out_root, &safe_dest).map_err(sevenz_rust::Error::other)?;
+
         if entry.is_directory() {
-            if !dest.exists() {
-                fs::create_dir_all(dest).map_err(sevenz_rust::Error::io)?;
+            if !safe_dest.exists() {
+                fs::create_dir_all(&safe_dest).map_err(sevenz_rust::Error::io)?;
             }
             return Ok(true);
         }
-        if let Some(parent) = dest.parent() {
+        if let Some(parent) = safe_dest.parent() {
             if !parent.exists() {
                 fs::create_dir_all(parent).map_err(sevenz_rust::Error::io)?;
             }
@@ -385,8 +434,8 @@ fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
                 MAX_EXTRACT_BYTES / (1024 * 1024)
             )));
         }
-        let file = fs::File::create(dest).map_err(|e| {
-            sevenz_rust::Error::io_msg(e, format!("创建解压文件失败：{}", dest.display()))
+        let file = fs::File::create(&safe_dest).map_err(|e| {
+            sevenz_rust::Error::io_msg(e, format!("创建解压文件失败：{}", safe_dest.display()))
         })?;
         let mut writer = BufWriter::new(file);
         let mut buf = [0u8; 64 * 1024];
@@ -712,5 +761,20 @@ mod tests {
             None
         };
         assert_eq!(accepted().first().copied(), expected);
+    }
+}
+
+#[cfg(test)]
+mod zip_slip_tests {
+    use super::sanitize_7z_relative_path;
+
+    #[test]
+    fn sanitize_7z_relative_path_rejects_traversal() {
+        assert!(sanitize_7z_relative_path("../evil.sh").is_err());
+        assert!(sanitize_7z_relative_path("a/../../evil").is_err());
+        assert!(sanitize_7z_relative_path("/etc/passwd").is_err());
+        assert!(sanitize_7z_relative_path("C:\\Windows\\System32\\evil.dll").is_err());
+        assert!(sanitize_7z_relative_path(r"..\..\evil.exe").is_err());
+        assert!(sanitize_7z_relative_path("pikafish/pikafish").is_ok());
     }
 }

@@ -506,6 +506,7 @@ fn check_update_sync(app: AppHandle) -> UpdateCheckDto {
 
 /// Re-read the official manifest before downloading so the client cannot be
 /// tricked into fetching an arbitrary URL by a stale or tampered cache entry.
+#[allow(dead_code)]
 fn resolve_download_target(app: &AppHandle) -> Result<(String, String, String), String> {
     let manifest_url = resolve_manifest_url().ok_or_else(|| "更新清单地址未配置".to_string())?;
     let body = crate::download::fetch_text(&manifest_url, 15)?;
@@ -571,6 +572,7 @@ fn installer_file_name(url: &str, version: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 fn download_update_sync(
     app: AppHandle,
     version: String,
@@ -620,12 +622,15 @@ fn download_update_sync(
 
 /// Download the newest installer from the official manifest, verify SHA-256,
 /// and return its cache path. One-click UI should call the install command next.
+/// Legacy unsigned `version.json` installer downloads are disabled to prevent
+/// supply-chain tampering; use the minisign-verified `tauri-plugin-updater` flow
+/// (`app_download_and_install_update` / `app_download_update_bundle`) instead.
 #[tauri::command]
-pub async fn app_download_update(app: AppHandle) -> Result<UpdateDownloadDto, String> {
-    let (version, url, sha256) = resolve_download_target(&app)?;
-    tauri::async_runtime::spawn_blocking(move || download_update_sync(app, version, url, sha256))
-        .await
-        .map_err(|e| format!("下载任务失败：{e}"))?
+pub async fn app_download_update(_app: AppHandle) -> Result<UpdateDownloadDto, String> {
+    Err(
+        "为保障安装安全，已停用未签名的旧版清单自动下载，请使用内建签名更新通道或前往官网下载"
+            .into(),
+    )
 }
 
 /// Open the verified installer. Keep this restricted to files downloaded by
@@ -641,8 +646,21 @@ pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("下载目录不存在：{e}"))?;
     let target = std::fs::canonicalize(&path).map_err(|e| format!("安装包不存在：{e}"))?;
-    if !target.starts_with(&root) {
-        return Err("只允许打开本应用下载的安装包".into());
+    if !target.starts_with(&root) || target == root || !target.is_file() {
+        return Err("只允许打开本应用下载的单个安装包文件".into());
+    }
+    let ext_ok = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "dmg" | "exe" | "msi" | "appimage"
+            )
+        })
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("目标文件不是受支持的安装包格式，已拒绝打开".into());
     }
 
     #[cfg(target_os = "macos")]
