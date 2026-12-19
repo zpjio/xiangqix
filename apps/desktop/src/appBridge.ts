@@ -512,8 +512,8 @@ export type AppMenuAction =
   | "menu:flip-board"
   | "menu:toggle-analysis"
   | "menu:toggle-theme"
-  | "menu:open-website"
-  | "menu:open-engine-guide";
+  | "menu:open-help"
+  | "menu:open-website";
 
 const APP_MENU_ACTION_EVENT = "app://menu-action";
 

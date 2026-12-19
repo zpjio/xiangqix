@@ -872,11 +872,11 @@ export default function App() {
       case 'menu:toggle-theme':
         setAppTheme((prev) => (prev === 'dark' ? 'light' : prev === 'light' ? 'eyecare' : 'dark'));
         break;
+      case 'menu:open-help':
+        handleOpenModal('help', { helpTab: 'quickstart' });
+        break;
       case 'menu:open-website':
         void appUpdate.openWebsite();
-        break;
-      case 'menu:open-engine-guide':
-        eng.handleOpenEngineGuidePage();
         break;
     }
   };
