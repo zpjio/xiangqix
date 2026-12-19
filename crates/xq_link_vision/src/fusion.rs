@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use xq_rules::{Color, Position, Square, FILES, RANKS};
 
+use crate::cell_classifier::CellClassifierBackend;
 use crate::detector::{detections_to_cells, fit_grid_from_detections, DetectorBackend};
 use crate::geometry::{BoardGeometry, Orientation};
 use crate::glyph_prior::solve_zero_shot_cells;
@@ -228,6 +229,7 @@ pub struct HybridRecognizer {
     quality: QualityEvaluator,
     templates: Option<TemplateBank>,
     detector: Option<Box<dyn DetectorBackend>>,
+    cell_classifier: Option<Box<dyn CellClassifierBackend>>,
     strategy: RecognitionStrategy,
     orientation_override: Option<Orientation>,
     active_orientation: Orientation,
@@ -272,6 +274,7 @@ impl HybridRecognizer {
             quality: QualityEvaluator::default(),
             templates,
             detector,
+            cell_classifier: None,
             strategy,
             orientation_override: None,
             active_orientation: initial_orient,
@@ -354,6 +357,18 @@ impl HybridRecognizer {
 
     pub fn set_detector(&mut self, detector: Option<Box<dyn DetectorBackend>>) {
         self.detector = detector;
+    }
+
+    pub fn set_cell_classifier(&mut self, classifier: Option<Box<dyn CellClassifierBackend>>) {
+        self.cell_classifier = classifier;
+    }
+
+    pub fn has_cell_classifier(&self) -> bool {
+        self.cell_classifier.is_some()
+    }
+
+    pub fn has_ai_model(&self) -> bool {
+        self.detector.is_some() || self.cell_classifier.is_some()
     }
 
     pub fn set_initial_orientation(&mut self, orientation: Orientation) {
@@ -925,8 +940,9 @@ impl HybridRecognizer {
 
             let low_tpl = stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72;
             let cooled = ts_ms >= self.detector_cooldown_until_ms;
+            let has_ai = self.detector.is_some() || self.cell_classifier.is_some();
             let need_detector = self.strategy == RecognitionStrategy::Hybrid
-                && self.detector.is_some()
+                && has_ai
                 && (low_tpl || (drifted && cooled));
 
             if !need_detector {
@@ -978,6 +994,27 @@ impl HybridRecognizer {
                         skin_fingerprint: skin_fp,
                     });
                 }
+            } else if let Some(cls) = self.cell_classifier.as_mut() {
+                if let Ok(cls_cells) = cls.classify_board(frame, &geom, orientation) {
+                    let fused = fuse_cells(&tpl_cells, &cls_cells, 0.50, 0.50);
+                    let (mean_c, min_c) = summarize_cell_confidence(&fused);
+                    let visibility =
+                        self.compute_visibility(&quality, &fused, drifted_cells, mean_c);
+                    return Ok(Observation {
+                        frame_ts_ms: ts_ms,
+                        geometry: geom,
+                        cells: fused,
+                        orientation,
+                        quality,
+                        source: RecognizerUsed::Fused,
+                        mean_confidence: mean_c,
+                        min_confidence: min_c,
+                        drifted_cells: drifted_cells.min(90) as u8,
+                        drifted_squares,
+                        visibility,
+                        skin_fingerprint: skin_fp,
+                    });
+                }
             }
 
             let visibility =
@@ -999,7 +1036,8 @@ impl HybridRecognizer {
         }
 
         // Detector fallback / DetectorOnly path
-        if let Some(det) = self.detector.as_mut() {
+        if self.strategy != RecognitionStrategy::TemplateOnly {
+            if let Some(det) = self.detector.as_mut() {
             let out = det.detect(frame)?;
             let orientation = self
                 .orientation_override
@@ -1032,7 +1070,60 @@ impl HybridRecognizer {
                     }
                 }
             }
-            return Ok(obs);
+                return Ok(obs);
+            }
+        }
+
+        // Lightweight 90-cell 15-class ONNX classifier fallback when no templates exist yet.
+        if self.strategy != RecognitionStrategy::TemplateOnly {
+            if let Some(cls) = self.cell_classifier.as_mut() {
+            let skin = analyze_board_skin(frame, &geom);
+            let skin_fp = Some(skin.profile.fingerprint);
+            let mut orientation = self
+                .orientation_override
+                .or(skin.inferred_orientation)
+                .or_else(|| infer_orientation_from_chroma(frame, &geom))
+                .unwrap_or(self.active_orientation);
+            self.last_skin = Some(skin);
+            let mut cls_cells = cls.classify_board(frame, &geom, orientation)?;
+            if self.orientation_override.is_none() {
+                let flipped = rotate_cells_180(&cls_cells);
+                if orientation_legality_score(&flipped) > orientation_legality_score(&cls_cells) + 20
+                {
+                    orientation = orientation.flipped();
+                    cls_cells = flipped;
+                }
+                self.active_orientation = orientation;
+            }
+            let (mean_c, min_c) = summarize_cell_confidence(&cls_cells);
+            let visibility = self.compute_visibility(&quality, &cls_cells, 0, mean_c);
+            let obs = Observation {
+                frame_ts_ms: ts_ms,
+                geometry: geom.clone(),
+                cells: cls_cells,
+                orientation,
+                quality,
+                source: RecognizerUsed::Detector,
+                mean_confidence: mean_c,
+                min_confidence: min_c,
+                drifted_cells: 0,
+                drifted_squares: 0,
+                visibility,
+                skin_fingerprint: skin_fp,
+            };
+            if self.templates.is_none() && min_c >= 0.72 {
+                if let Some(pos) = obs.argmax_position(Color::Red) {
+                    if let Ok(bank) =
+                        TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
+                    {
+                        self.templates_from_cache = false;
+                        self.templates_dirty = true;
+                        self.templates = Some(bank);
+                    }
+                }
+            }
+                return Ok(obs);
+            }
         }
 
         // Stage B + Stage C zero-shot fallback when no templates or AI model exist yet.
@@ -3094,5 +3185,55 @@ mod tests {
         assert!(rec.expected_geom.is_none());
         assert!(rec.prev_classified.is_none());
         assert_eq!(rec.calm_mismatch_streak, 0);
+    }
+
+    #[test]
+    fn cell_classifier_zero_shot_recognizes_midgame_and_bootstraps_templates() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+
+        let mock_cells = crate::cell_classifier::cells_from_position(&midgame, 0.94);
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_cell_classifier(Some(Box::new(crate::cell_classifier::MockCellClassifier {
+            cells: mock_cells,
+        })));
+        assert!(rec.has_cell_classifier());
+        assert!(rec.has_ai_model());
+
+        let obs = rec.process_frame(&frame, 100).expect("obs");
+        assert_eq!(obs.source, RecognizerUsed::Detector);
+        assert!(obs.min_confidence >= 0.90);
+        let recognized = obs.argmax_position(Color::Red).expect("valid pos");
+        assert_eq!(
+            recognized.to_fen().split_whitespace().next(),
+            midgame.to_fen().split_whitespace().next()
+        );
+        // High-confidence cell classifier output must bootstrap partial templates automatically.
+        assert!(rec.templates().is_some());
+    }
+
+    #[test]
+    fn cell_classifier_is_skipped_when_strategy_is_template_only() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+
+        let mock_cells = crate::cell_classifier::cells_from_position(&midgame, 0.96);
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::TemplateOnly);
+        rec.set_cell_classifier(Some(Box::new(crate::cell_classifier::MockCellClassifier {
+            cells: mock_cells,
+        })));
+
+        let obs = rec.process_frame(&frame, 100).expect("obs");
+        assert_ne!(
+            obs.source,
+            RecognizerUsed::Detector,
+            "TemplateOnly strategy must never invoke cell_classifier"
+        );
     }
 }

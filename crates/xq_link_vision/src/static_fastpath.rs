@@ -14,6 +14,7 @@
 
 use xq_rules::{Color, Piece, Square};
 
+use crate::cell_classifier::CellClassifierBackend;
 use crate::detector::DetectorBackend;
 use crate::fusion::{
     BoardVisibility, HybridRecognizer as InnerHybridRecognizer, Observation, RecognitionReport,
@@ -178,6 +179,11 @@ impl HybridRecognizer {
         self.inner.set_detector(detector);
     }
 
+    pub fn set_cell_classifier(&mut self, classifier: Option<Box<dyn CellClassifierBackend>>) {
+        self.static_cache = None;
+        self.inner.set_cell_classifier(classifier);
+    }
+
     pub fn set_initial_orientation(&mut self, orientation: Orientation) {
         self.static_cache = None;
         self.inner.set_initial_orientation(orientation);
@@ -237,6 +243,14 @@ impl HybridRecognizer {
 
     pub fn has_detector(&self) -> bool {
         self.inner.has_detector()
+    }
+
+    pub fn has_cell_classifier(&self) -> bool {
+        self.inner.has_cell_classifier()
+    }
+
+    pub fn has_ai_model(&self) -> bool {
+        self.inner.has_ai_model()
     }
 
     pub fn orientation_override(&self) -> Option<Orientation> {

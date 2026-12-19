@@ -31,18 +31,18 @@ use xq_link_core::session::Session;
 use xq_link_input::{check_input_permission, default_driver, InputError, InputPlan, ScreenPx};
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 #[cfg(feature = "ai")]
-use xq_link_vision::TractYoloDetector;
+use xq_link_vision::{TractCellClassifier, TractYoloDetector};
 use xq_link_vision::{
-    BoardGeometry, DetectorBackend, HybridRecognizer, Orientation, RecognitionStage,
-    RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, SkinProfile, TemplateBank,
-    TemplateOrigin,
+    BoardGeometry, CellClassifierBackend, DetectorBackend, HybridRecognizer, Orientation,
+    RecognitionStage, RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, SkinProfile,
+    TemplateBank, TemplateOrigin,
 };
 use xq_rules::{Move, Piece, Position, Square};
 use xq_storage::GameUpsert;
 
 use crate::engine_cmd::EngineState;
 use crate::games_cmd::{save_linked_game, GamesState};
-use crate::model_install::resolve_active_model;
+use crate::model_install::resolve_active_model_spec;
 
 use engine_worker::{spawn_engine_worker, EngineWorkerMsg};
 
@@ -155,11 +155,34 @@ pub struct CorrectSquaresOutput {
     pub confidence_pct: Option<u8>,
 }
 
+pub struct ActiveAiModels {
+    pub detector: Option<Box<dyn DetectorBackend>>,
+    pub cell_classifier: Option<Box<dyn CellClassifierBackend>>,
+}
+
+impl ActiveAiModels {
+    pub fn none() -> Self {
+        Self {
+            detector: None,
+            cell_classifier: None,
+        }
+    }
+
+    pub fn is_any(&self) -> bool {
+        self.detector.is_some() || self.cell_classifier.is_some()
+    }
+
+    pub fn apply_to(self, recognizer: &mut HybridRecognizer) {
+        recognizer.set_detector(self.detector);
+        recognizer.set_cell_classifier(self.cell_classifier);
+    }
+}
+
 pub enum VisionControlMsg {
     Templates(TemplateBank),
     Orientation(Option<Orientation>),
     Strategy(RecognitionStrategy),
-    Detector(Option<Box<dyn DetectorBackend>>),
+    AiModels(ActiveAiModels),
     /// Last confirmed board FEN (placement prior for residual follow).
     ExpectedBoard(Option<String>),
     /// Clear cached ROI / residual baseline (and optionally piece templates) and
@@ -354,8 +377,8 @@ impl LinkState {
     }
 
     pub fn reload_active_detector(&self, app: &AppHandle) {
-        let det = load_active_detector(app);
-        self.notify_vision(VisionControlMsg::Detector(det));
+        let (models, _) = load_active_ai_models_report(app);
+        self.notify_vision(VisionControlMsg::AiModels(models));
     }
 
     pub fn permissions_status() -> CapturePermissions {
@@ -441,10 +464,11 @@ impl LinkState {
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
 
-        let (active_detector, detector_warn) = load_active_detector_report(&app);
+        let (active_models, detector_warn) = load_active_ai_models_report(&app);
         let strategy = config.derived_recognition_strategy();
         let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
-        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        let mut recognizer = HybridRecognizer::new(profile_templates, active_models.detector, strategy);
+        recognizer.set_cell_classifier(active_models.cell_classifier);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -969,7 +993,7 @@ fn spawn_vision_thread(
                                     save_cached_templates(&app, &cache_key, &bank);
                                 }
                                 let has_tpl = recognizer.templates().is_some_and(|b| b.is_usable());
-                                let has_det = recognizer.has_detector();
+                                let has_det = recognizer.has_ai_model();
                                 let geom = obs_res
                                     .as_ref()
                                     .map(|o| o.geometry.clone())
@@ -999,7 +1023,7 @@ fn spawn_vision_thread(
                             }
                         }
                         VisionControlMsg::Strategy(s) => recognizer.set_strategy(s),
-                        VisionControlMsg::Detector(det) => recognizer.set_detector(det),
+                        VisionControlMsg::AiModels(models) => models.apply_to(&mut recognizer),
                         VisionControlMsg::ExpectedBoard(fen) => {
                             recognizer.set_expected_board(fen.as_deref());
                         }
@@ -1050,7 +1074,7 @@ fn spawn_vision_thread(
                                     }
                                     let has_tpl =
                                         recognizer.templates().is_some_and(|b| b.is_usable());
-                                    let has_det = recognizer.has_detector();
+                                    let has_det = recognizer.has_ai_model();
                                     let geom = obs_res
                                         .as_ref()
                                         .map(|o| o.geometry.clone())
@@ -1124,7 +1148,7 @@ fn spawn_vision_thread(
                                     }
                                     let has_tpl =
                                         recognizer.templates().is_some_and(|b| b.is_usable());
-                                    let has_det = recognizer.has_detector();
+                                    let has_det = recognizer.has_ai_model();
                                     let geom = obs_res
                                         .as_ref()
                                         .map(|o| o.geometry.clone())
@@ -1213,7 +1237,7 @@ fn spawn_vision_thread(
                                     save_cached_templates(&app, &cache_key, &bank);
                                 }
                                 let has_tpl = recognizer.templates().is_some_and(|b| b.is_usable());
-                                let has_det = recognizer.has_detector();
+                                let has_det = recognizer.has_ai_model();
                                 let geom = obs_res
                                     .as_ref()
                                     .map(|o| o.geometry.clone())
@@ -1256,7 +1280,7 @@ fn spawn_vision_thread(
                 if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
                     recognizer.on_capture_suspended();
                     let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
-                    let has_detector = recognizer.has_detector();
+                    let has_detector = recognizer.has_ai_model();
                     let suspended_res: Result<
                         xq_link_vision::Observation,
                         xq_link_vision::VisionError,
@@ -1288,7 +1312,7 @@ fn spawn_vision_thread(
                     save_cached_templates(&app, &cache_key, &bank);
                 }
                 let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
-                let has_detector = recognizer.has_detector();
+                let has_detector = recognizer.has_ai_model();
                 let geom = obs_res
                     .as_ref()
                     .map(|o| o.geometry.clone())
@@ -1986,33 +2010,66 @@ fn spawn_actuator_worker(
     Ok((tx, handle))
 }
 
-fn load_active_detector(app: &AppHandle) -> Option<Box<dyn DetectorBackend>> {
-    load_active_detector_report(app).0
-}
-
-/// Returns `(detector, warning)`. Warning is set when an active model is configured
-/// but failed to load, so callers can notify the UI and fall back to templates.
-pub(crate) fn load_active_detector_report(
+/// Returns `(models, warning)` dispatching by manifest `task`:
+/// - `piece_cell_cls` -> `TractCellClassifier` (`[90, 3, 48, 48]` -> `[90, 15]`)
+/// - `piece_board_det` (default) -> `TractYoloDetector` (`[1, 3, 416, 416]`)
+pub(crate) fn load_active_ai_models_report(
     app: &AppHandle,
-) -> (Option<Box<dyn DetectorBackend>>, Option<String>) {
+) -> (ActiveAiModels, Option<String>) {
     #[cfg(feature = "ai")]
     {
-        let Some((id, path, input_dim)) = resolve_active_model(app) else {
-            return (None, None);
+        let Some(spec) = resolve_active_model_spec(app) else {
+            return (ActiveAiModels::none(), None);
         };
-        match TractYoloDetector::load_onnx(&path, id.clone(), input_dim, 0.35) {
-            Ok(d) => (Some(Box::new(d) as Box<dyn DetectorBackend>), None),
-            Err(e) => (
-                None,
-                Some(format!("AI 模型「{id}」加载失败，已降级为模板识别：{e}")),
-            ),
+        if spec.task == "piece_cell_cls" {
+            match TractCellClassifier::load_onnx(&spec.path, spec.id.clone(), spec.input) {
+                Ok(cls) => (
+                    ActiveAiModels {
+                        detector: None,
+                        cell_classifier: Some(Box::new(cls) as Box<dyn CellClassifierBackend>),
+                    },
+                    None,
+                ),
+                Err(e) => (
+                    ActiveAiModels::none(),
+                    Some(format!(
+                        "AI 分类模型「{}」加载失败，已降级为模板识别：{e}",
+                        spec.id
+                    )),
+                ),
+            }
+        } else {
+            match TractYoloDetector::load_onnx(&spec.path, spec.id.clone(), spec.input, 0.35) {
+                Ok(d) => (
+                    ActiveAiModels {
+                        detector: Some(Box::new(d) as Box<dyn DetectorBackend>),
+                        cell_classifier: None,
+                    },
+                    None,
+                ),
+                Err(e) => (
+                    ActiveAiModels::none(),
+                    Some(format!(
+                        "AI 检测模型「{}」加载失败，已降级为模板识别：{e}",
+                        spec.id
+                    )),
+                ),
+            }
         }
     }
     #[cfg(not(feature = "ai"))]
     {
         let _ = app;
-        (None, None)
+        (ActiveAiModels::none(), None)
     }
+}
+
+/// Convenience helper for single-image detection callers that only accept `DetectorBackend`.
+pub(crate) fn load_active_detector_report(
+    app: &AppHandle,
+) -> (Option<Box<dyn DetectorBackend>>, Option<String>) {
+    let (models, warn) = load_active_ai_models_report(app);
+    (models.detector, warn)
 }
 
 fn normalize_window_title_for_cache_key(raw: &str) -> String {

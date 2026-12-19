@@ -52,3 +52,28 @@ Evaluates predictions grouped strictly by `theme` and `source` (`screen | camera
 ```bash
 python3 tools/vision/eval.py --dataset fixtures/link/synthetic
 ```
+
+### 5. Lightweight 15-Class Cell Classifier Pipeline (`extract_cells.py` + `train/train_cell_cls.py`)
+
+Pairs with `xq_link_vision::RoiTracker` (`BoardGeometry`) and `TractCellClassifier` (`[90, 3, 48, 48]` -> `[90, 15]` logits, ~350 KB FP32 ONNX):
+
+1. **Extract 48×48 cell crops** from synthetic boards (`synth.py`) and/or desktop `autolabel.rs` captures (strict `(theme, source)` group isolation):
+
+```bash
+python3 tools/vision/extract_cells.py \
+  --input /tmp/xq_synth_wood \
+  --input /tmp/xq_synth_dark \
+  --input ~/Library/Application\ Support/com.xiangqix.desktop/link/autolabel \
+  --out /tmp/xq_cells_48 \
+  --size 48 --max-empty-per-board 18
+```
+
+2. **Train `XiangqiCellNet` and export watermarked ONNX + `manifest.json`**:
+
+```bash
+pip install -r tools/vision/train/requirements.txt
+python3 tools/vision/train/train_cell_cls.py \
+  --data /tmp/xq_cells_48 \
+  --out-dir /tmp/xq_cell_cls_run \
+  --epochs 40 --batch-size 128
+```

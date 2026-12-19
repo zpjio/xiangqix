@@ -33,7 +33,8 @@ use crate::engine_cmd::EngineState;
 use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
-    count_pieces_in_fen, load_active_detector_report, load_cached_templates_for_skin, load_profile,
+    count_pieces_in_fen, load_active_ai_models_report, load_active_detector_report,
+    load_cached_templates_for_skin, load_profile,
     load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id, save_cached_templates,
     try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
@@ -441,8 +442,8 @@ pub async fn link_preview_target(
 
         let config = link_state.get_config(&app)?;
         let strategy = config.derived_recognition_strategy();
-        let (active_detector, _) = load_active_detector_report(&app);
-        let has_detector = active_detector.is_some();
+        let (active_models, _) = load_active_ai_models_report(&app);
+        let has_detector = active_models.is_any();
 
         let cache_key = resolve_source_cache_key(&spec, &source_info.title);
         let profile_templates = profile_id
@@ -450,7 +451,9 @@ pub async fn link_preview_target(
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
 
-        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        let mut recognizer =
+            HybridRecognizer::new(profile_templates, active_models.detector, strategy);
+        recognizer.set_cell_classifier(active_models.cell_classifier);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -665,8 +668,8 @@ pub async fn link_correct_preview_squares(
 
         let config = link_state.get_config(&app)?;
         let strategy = config.derived_recognition_strategy();
-        let (active_detector, _) = load_active_detector_report(&app);
-        let has_detector = active_detector.is_some();
+        let (active_models, _) = load_active_ai_models_report(&app);
+        let has_detector = active_models.is_any();
 
         let cache_key = resolve_source_cache_key(&spec, &source_info.title);
         let profile_templates = args
@@ -692,7 +695,9 @@ pub async fn link_correct_preview_squares(
             None
         };
 
-        let mut recognizer = HybridRecognizer::new(profile_templates, active_detector, strategy);
+        let mut recognizer =
+            HybridRecognizer::new(profile_templates, active_models.detector, strategy);
+        recognizer.set_cell_classifier(active_models.cell_classifier);
         if let Some(cached) = cached_templates {
             recognizer.set_cached_templates(cached);
         }
