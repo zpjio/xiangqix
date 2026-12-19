@@ -19,6 +19,7 @@ import { ModalHost } from './components/modals/ModalHost';
 import { buildModalHostProps } from './components/modals/buildModalHostProps';
 import { SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
 import { stopLiveAnalysis } from './hostEngine';
+import { consumeLinkReopenModalFlag } from './linkBridge';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
 import { useBoardGameplayController } from './hooks/useBoardGameplayController';
 import {
@@ -703,6 +704,19 @@ export default function App() {
   }, [activeModal, accountReturnModal]);
 
   useEffect(() => {
+    const reason = consumeLinkReopenModalFlag();
+    if (!reason) return;
+    handleOpenModal('link', { linkTab: 'setup' });
+    setStatusMessage(
+      reason === 'elevate'
+        ? '已以管理员身份重启，已自动回到连线设置'
+        : '重启完成，已自动回到连线设置',
+    );
+    // Intentionally run once on mount to resume LinkModal after a permission/elevation restart.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     const outcome = shouldReturnAfterAccountLogin({
       activeModal,
       returnModal: accountReturnModal,
@@ -1346,6 +1360,7 @@ export default function App() {
         updateDownloading={appUpdate.updateDownloading}
         updateDownloadProgress={appUpdate.updateDownloadProgress}
         updateReadyVersion={appUpdate.updateReadyVersion}
+        updateInstalledOnDisk={appUpdate.updateInstalledOnDisk}
         onOpenWebsite={() => {
           void appUpdate.openWebsite();
         }}
