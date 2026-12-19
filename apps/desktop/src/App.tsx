@@ -850,7 +850,7 @@ export default function App() {
         handleOpenModal('settings');
         break;
       case 'menu:check-updates':
-        handleOpenModal('settings', { settingsTab: 'appearance' });
+        handleOpenModal('help', { helpTab: 'about' });
         void appUpdate.checkForUpdates({ manual: true });
         break;
       case 'menu:new-game':

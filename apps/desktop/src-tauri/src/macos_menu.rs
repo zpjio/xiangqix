@@ -72,7 +72,7 @@ pub fn install_macos_menu(app: &App) -> tauri::Result<()> {
         .id("menu:toggle-analysis")
         .accelerator("CmdOrCtrl+Shift+A")
         .build(app)?;
-    let toggle_theme = MenuItemBuilder::new("切换明暗主题")
+    let toggle_theme = MenuItemBuilder::new("切换配色主题")
         .id("menu:toggle-theme")
         .build(app)?;
 
