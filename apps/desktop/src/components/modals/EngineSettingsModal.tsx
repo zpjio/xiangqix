@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -229,9 +229,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
 }) => {
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(settingsTab);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     setActiveSettingsTab(settingsTab);
   }, [settingsTab]);
+  useEffect(() => {
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  }, [activeSettingsTab]);
 
   const [assetCatalog, setAssetCatalog] = useState<AssetCatalogListDto | null>(null);
   const [assetLoading, setAssetLoading] = useState(false);
@@ -398,8 +402,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   const displaySiteUrl = websiteUrl.trim() || `https://${WEBSITE_LABEL}`;
 
   return (
-    <div className="p-5 space-y-3 text-[0.8125rem]">
-      <div className="flex items-center justify-between flex-wrap gap-2 border-b xq-border pb-2.5">
+    <div className="h-full min-h-0 flex flex-col text-[0.8125rem]">
+      <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-3.5 border-b xq-border">
         <h3 className="text-base font-semibold">设置中心</h3>
         <button
           type="button"
@@ -410,34 +414,44 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         </button>
       </div>
 
-      {/* 分类导航（引擎与棋力 / AI 教练与模型 / 棋具与通用） */}
-      <div className="flex items-center gap-1.5 p-1 rounded-lg bg-[var(--xq-bg-canvas)] border xq-border">
-        {(
-          [
-            { id: 'engine', label: '引擎与棋力', icon: Cpu },
-            { id: 'ai-coach', label: 'AI 教练与模型', icon: Sparkles },
-            { id: 'appearance', label: '棋具与通用', icon: Palette },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = activeSettingsTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveSettingsTab(tab.id)}
-              className={`flex-1 py-1.5 px-3 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-sm border border-[var(--xq-accent-gold)]/40 font-semibold'
-                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] border border-transparent'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
+        {/* 左侧分类导航（引擎与棋力 / AI 教练与模型 / 棋具与通用） */}
+        <nav
+          aria-label="设置分类"
+          className="sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r xq-border bg-[var(--xq-bg-canvas)]/55 p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-x-visible"
+        >
+          {(
+            [
+              { id: 'engine', label: '引擎与棋力', icon: Cpu },
+              { id: 'ai-coach', label: 'AI 教练与模型', icon: Sparkles },
+              { id: 'appearance', label: '棋具与通用', icon: Palette },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSettingsTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSettingsTab(tab.id)}
+                className={`flex-1 sm:flex-none py-2 px-3 rounded-lg text-xs font-medium inline-flex items-center justify-center sm:justify-start gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-2xs border border-[var(--xq-accent-gold)]/40 font-semibold'
+                    : 'xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] border border-transparent'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 右侧独立滚动内容区 */}
+        <div
+          ref={contentScrollRef}
+          className="flex-1 min-w-0 overflow-y-auto p-5 space-y-3"
+        >
 
       {activeSettingsTab === 'ai-coach' && (
         <AiCoachSettingsSection
@@ -1448,8 +1462,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
 
       )}
 
-      {/* 底部内嵌关于栏 + 完成按钮 */}
-      <div className="pt-2.5 border-t xq-border space-y-1.5">
+        </div>
+      </div>
+
+      {/* 底部固定关于栏 + 完成按钮 */}
+      <div className="shrink-0 px-5 py-3 border-t xq-border space-y-1.5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center flex-wrap gap-2 text-xs xq-text-muted">
             <Info className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
