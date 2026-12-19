@@ -181,9 +181,16 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   ]);
 
   const setSelection = useCallback((spec: SourceSpecDto | null, label: string) => {
+    const prev = selectedSpecRef.current;
+    const changed = prev?.kind !== spec?.kind || prev?.value !== spec?.value;
     selectedSpecRef.current = spec;
     setSelectedSpec(spec);
     setSelectedLabel(label);
+    if (prev !== null && changed) {
+      // Switching to a different external window/platform resets manual profile
+      // selection back to automatic skin matching so old-platform templates never leak.
+      setSelectedProfileId(null);
+    }
   }, []);
 
   const applyTargetList = useCallback(
