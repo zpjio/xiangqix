@@ -33,6 +33,7 @@ import {
   type MoveComparisonInput,
 } from '../coachBridge';
 import type { LiveCoachBroadcastState } from '../hooks/useLiveCoachBroadcast';
+import { ThemeSelect } from './ThemeSelect';
 
 export interface CoachPendingAction {
   type: 'position' | 'review';
@@ -74,10 +75,10 @@ interface CachedCommentary {
 
 const MAX_SESSION_CACHE = 30;
 
-const STYLE_OPTIONS: readonly { id: CoachStyle; label: string }[] = [
-  { id: 'concise', label: '要点' },
-  { id: 'teaching', label: '教学' },
-  { id: 'commentary', label: '解说' },
+const STYLE_OPTIONS: { value: CoachStyle; label: string }[] = [
+  { value: 'concise', label: '要点' },
+  { value: 'teaching', label: '教学' },
+  { value: 'commentary', label: '解说' },
 ];
 
 /** Render inline **bold** segments safely without dangerouslySetInnerHTML. */
@@ -520,19 +521,16 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <select
-            aria-label="讲解风格"
-            title="切换教练讲解风格"
+          <ThemeSelect
+            ariaLabel="讲解风格"
             value={style}
-            onChange={(e) => setStyle(e.target.value as CoachStyle)}
-            className="h-6 px-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer focus:outline-none focus:border-[var(--xq-accent-gold)]"
-          >
-            {STYLE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={setStyle}
+            menuAlign="right"
+            containerClassName="w-[4.25rem] shrink-0"
+            triggerClassName="h-6 px-2 py-0 text-xs"
+            menuMinWidthClass="min-w-[5rem]"
+            options={STYLE_OPTIONS}
+          />
 
           {canUseAiCoach ? (
             <button
