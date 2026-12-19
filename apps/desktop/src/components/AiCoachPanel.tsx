@@ -521,6 +521,55 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {liveBroadcast && (
+            <button
+              type="button"
+              disabled={liveBroadcast.togglingEnabled}
+              onClick={() => {
+                if (!liveBroadcast.entitled) {
+                  onOpenMembership?.();
+                  return;
+                }
+                if (liveBroadcast.enabled) {
+                  void liveBroadcast.setBroadcastEnabled(false);
+                  return;
+                }
+                if (!liveBroadcast.endpointConfigured) {
+                  onOpenSettings();
+                  return;
+                }
+                void liveBroadcast.setBroadcastEnabled(true);
+              }}
+              title={
+                !liveBroadcast.entitled
+                  ? '年卡 / 终身版专属：开启数字人直播讲棋'
+                  : liveBroadcast.enabled
+                    ? '点击下播（停止数字人直播推送）'
+                    : liveBroadcast.endpointConfigured
+                      ? '一键开播（落子自动向数字人讲棋）'
+                      : '前往设置配置数字人直播接口'
+              }
+              className={`h-6 px-2 rounded-full border text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                liveBroadcast.enabled
+                  ? 'border-[var(--xq-accent-crimson)]/50 bg-[var(--xq-accent-crimson)]/12 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/18'
+                  : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary hover:border-[var(--xq-accent-gold)] hover:text-[var(--xq-text-primary)]'
+              }`}
+            >
+              <Radio
+                className={`w-3 h-3 shrink-0 ${
+                  liveBroadcast.enabled ? 'animate-pulse' : 'opacity-75'
+                }`}
+              />
+              <span>
+                {liveBroadcast.togglingEnabled
+                  ? '切换中'
+                  : liveBroadcast.enabled
+                    ? '下播'
+                    : '开播'}
+              </span>
+            </button>
+          )}
+
           <ThemeSelect
             ariaLabel="讲解风格"
             value={style}
@@ -570,20 +619,22 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       {/* 1.5 直播数字人实时状态控制条（仅在开启直播推送时展开） */}
       {liveBroadcast?.enabled && (
         <div className="px-3.5 py-2 border-b xq-border bg-[var(--xq-accent-crimson)]/6 space-y-1.5 shrink-0">
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
             <div className="flex items-center gap-1.5 min-w-0">
               <Radio
                 className={`w-3.5 h-3.5 shrink-0 ${
                   liveBroadcast.narrating
                     ? 'text-[var(--xq-accent-crimson)] animate-pulse'
-                    : 'text-[var(--xq-accent-jade)]'
+                    : liveBroadcast.autoNarrate
+                      ? 'text-[var(--xq-accent-jade)]'
+                      : 'text-[var(--xq-accent-gold)]'
                 }`}
               />
               <span className="font-semibold xq-text-primary shrink-0">
                 {liveBroadcast.narrating
                   ? '播报中…'
                   : liveBroadcast.autoNarrate
-                    ? '直播中'
+                    ? '自动跟手中'
                     : '已暂停'}
               </span>
               <span className="xq-text-muted font-mono-tabular truncate">
@@ -592,7 +643,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1 flex-wrap shrink-0">
               <button
                 type="button"
                 onClick={() => void liveBroadcast.toggleSafetyMode()}
@@ -605,18 +656,24 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               >
                 {liveBroadcast.config?.broadcast.safetyMode === 'self-play-safe'
                   ? '自弈安全'
-                  : '观战模式'}
+                  : '观战'}
               </button>
               <button
                 type="button"
                 onClick={() => void liveBroadcast.toggleAutoNarrate()}
                 title={liveBroadcast.autoNarrate ? '暂停落子自动讲棋' : '恢复落子自动讲棋'}
-                className="p-1 rounded xq-btn-secondary cursor-pointer"
+                className="px-1.5 py-0.5 rounded xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer"
               >
                 {liveBroadcast.autoNarrate ? (
-                  <Pause className="w-3 h-3" />
+                  <>
+                    <Pause className="w-3 h-3" />
+                    <span>暂停</span>
+                  </>
                 ) : (
-                  <Play className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                  <>
+                    <Play className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                    <span>恢复</span>
+                  </>
                 )}
               </button>
               {liveBroadcast.narrating ? (
@@ -643,6 +700,14 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   播当前
                 </button>
               )}
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="数字人直播接口与触发节奏设置"
+                className="p-1 rounded xq-btn-secondary cursor-pointer"
+              >
+                <Settings2 className="w-3 h-3" />
+              </button>
             </div>
           </div>
 

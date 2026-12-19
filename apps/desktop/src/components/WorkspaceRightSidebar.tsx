@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, BookMarked, BookOpen, ChevronRight, Sparkles } from 'lucide-react';
+import { Award, BookMarked, BookOpen, ChevronRight, Pause, Play, Radio, Sparkles, Square } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
 import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
@@ -802,6 +802,74 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               </button>
             </div>
           </div>
+
+          {liveBroadcast.enabled && rightTab !== 'coach' && (
+            <div className="px-3 py-1.5 border-b xq-border bg-[var(--xq-accent-crimson)]/8 flex items-center justify-between gap-2 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => props.onChangeRightTab('coach')}
+                title="切换到 AI 教练查看播报日志"
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer hover:opacity-85"
+              >
+                <Radio
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    liveBroadcast.narrating
+                      ? 'text-[var(--xq-accent-crimson)] animate-pulse'
+                      : liveBroadcast.autoNarrate
+                        ? 'text-[var(--xq-accent-jade)]'
+                        : 'text-[var(--xq-accent-gold)]'
+                  }`}
+                />
+                <span className="font-semibold xq-text-primary truncate">
+                  {liveBroadcast.narrating
+                    ? '数字人播报中…'
+                    : liveBroadcast.autoNarrate
+                      ? '数字人直播中'
+                      : '直播已暂停'}
+                </span>
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void liveBroadcast.toggleAutoNarrate()}
+                  title={liveBroadcast.autoNarrate ? '暂停落子自动讲棋' : '恢复落子自动讲棋'}
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {liveBroadcast.autoNarrate ? (
+                    <>
+                      <Pause className="w-2.5 h-2.5" />
+                      <span>暂停</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-2.5 h-2.5 text-[var(--xq-accent-jade)]" />
+                      <span>恢复</span>
+                    </>
+                  )}
+                </button>
+                {liveBroadcast.narrating && (
+                  <button
+                    type="button"
+                    onClick={() => void liveBroadcast.stopNarration()}
+                    title="立即停止当前播报"
+                    className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/25 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>停止</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={liveBroadcast.togglingEnabled}
+                  onClick={() => void liveBroadcast.setBroadcastEnabled(false)}
+                  title="结束数字人直播"
+                  className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] text-[var(--xq-accent-crimson)] cursor-pointer disabled:opacity-60"
+                >
+                  下播
+                </button>
+              </div>
+            </div>
+          )}
 
           {rightTab === 'coach' ? (
             <React.Suspense fallback={PANEL_LOADING_FALLBACK}>

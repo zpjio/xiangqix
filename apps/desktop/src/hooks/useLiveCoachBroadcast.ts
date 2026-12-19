@@ -32,6 +32,9 @@ export interface LiveBroadcastLogItem {
 export interface LiveCoachBroadcastState {
   config: CoachConfigDto | null;
   configured: boolean;
+  entitled: boolean;
+  endpointConfigured: boolean;
+  togglingEnabled: boolean;
   enabled: boolean;
   autoNarrate: boolean;
   narrating: boolean;
@@ -40,6 +43,7 @@ export interface LiveCoachBroadcastState {
   lastError: string | null;
   lastLatencyMs: number | null;
   recentLogs: LiveBroadcastLogItem[];
+  setBroadcastEnabled: (nextEnabled: boolean) => Promise<boolean>;
   toggleAutoNarrate: () => Promise<void>;
   toggleSafetyMode: () => Promise<void>;
   narrateNow: () => Promise<void>;
@@ -74,6 +78,7 @@ export function useLiveCoachBroadcast(
   const { currentFen, currentPly, pausedByWorkspace = false, entitled = true } = params;
 
   const [config, setConfig] = useState<CoachConfigDto | null>(null);
+  const [togglingEnabled, setTogglingEnabled] = useState(false);
   const [narrating, setNarrating] = useState(false);
   const [sentSegments, setSentSegments] = useState(0);
   const [failedSegments, setFailedSegments] = useState(0);
@@ -142,6 +147,10 @@ export function useLiveCoachBroadcast(
 
   const configured = isCoachConfigured(config);
   const broadcast = config?.broadcast;
+  const endpointConfigured = Boolean(
+    broadcast &&
+      (broadcast.targetKind === 'local-stream-only' || broadcast.endpointUrl.trim().length > 0),
+  );
   const enabled = Boolean(entitled && broadcast?.enabled);
   const autoNarrate = Boolean(broadcast?.autoNarrate);
 
@@ -303,9 +312,39 @@ export function useLiveCoachBroadcast(
     await coachBroadcastStop();
   }, []);
 
+  const setBroadcastEnabled = useCallback(
+    async (nextEnabled: boolean): Promise<boolean> => {
+      if (!entitled || !config) return false;
+      setTogglingEnabled(true);
+      setLastError(null);
+      try {
+        if (!nextEnabled) {
+          activeRequestIdRef.current = null;
+          inFlightRef.current = false;
+          setNarrating(false);
+          await coachBroadcastStop().catch(() => {});
+        }
+        const updated = await coachBroadcastSetConfig(
+          nextEnabled ? { enabled: true, autoNarrate: true } : { enabled: false },
+        );
+        setConfig(updated);
+        return Boolean(updated.broadcast.enabled);
+      } catch (e) {
+        setLastError(String(e));
+        return false;
+      } finally {
+        setTogglingEnabled(false);
+      }
+    },
+    [config, entitled],
+  );
+
   return {
     config,
     configured,
+    entitled,
+    endpointConfigured,
+    togglingEnabled,
     enabled,
     autoNarrate,
     narrating,
@@ -314,6 +353,7 @@ export function useLiveCoachBroadcast(
     lastError,
     lastLatencyMs,
     recentLogs,
+    setBroadcastEnabled,
     toggleAutoNarrate,
     toggleSafetyMode,
     narrateNow,
