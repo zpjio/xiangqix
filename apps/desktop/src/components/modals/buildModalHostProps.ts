@@ -39,6 +39,7 @@ export interface BuildModalHostArgs {
   appTheme: AppTheme;
   fontScale: FontScale;
   soundEnabled: boolean;
+  autoDownloadUpdate: boolean;
   boardTheme: BoardTheme;
   fontScheme: FontScheme;
   useTraditionalChar: boolean;
@@ -88,6 +89,7 @@ export interface BuildModalHostArgs {
   onChangeAppTheme: React.Dispatch<React.SetStateAction<AppTheme>>;
   onChangeFontScale: React.Dispatch<React.SetStateAction<FontScale>>;
   onChangeSoundEnabled: (enabled: boolean) => void;
+  onChangeAutoDownloadUpdate: (enabled: boolean) => void;
   onChangeBoardTheme: React.Dispatch<React.SetStateAction<BoardTheme>>;
   onChangeFontScheme: React.Dispatch<React.SetStateAction<FontScheme>>;
   onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
@@ -119,6 +121,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     appTheme: a.appTheme,
     fontScale: a.fontScale,
     soundEnabled: a.soundEnabled,
+    autoDownloadUpdate: a.autoDownloadUpdate,
     boardTheme: a.boardTheme,
     fontScheme: a.fontScheme,
     useTraditionalChar: a.useTraditionalChar,
@@ -224,6 +227,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeAppTheme: a.onChangeAppTheme,
     onChangeFontScale: a.onChangeFontScale,
     onChangeSoundEnabled: a.onChangeSoundEnabled,
+    onChangeAutoDownloadUpdate: a.onChangeAutoDownloadUpdate,
     onChangeBoardTheme: a.onChangeBoardTheme,
     onChangeFontScheme: a.onChangeFontScheme,
     onChangeUseTraditionalChar: a.onChangeUseTraditionalChar,
@@ -302,6 +306,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     },
     updateDownloading: a.appUpdate.updateDownloading,
     updateDownloadProgress: a.appUpdate.updateDownloadProgress,
+    updateReadyVersion: a.appUpdate.updateReadyVersion,
+    updateInstalledOnDisk: a.appUpdate.updateInstalledOnDisk,
     onOpenDownloadPage: () => {
       void a.appUpdate.openDownloadPage();
     },
