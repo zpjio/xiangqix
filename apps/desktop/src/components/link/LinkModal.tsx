@@ -1,12 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
+  Camera,
   CheckCircle2,
+  Crosshair,
   Link2,
   Lock,
   Play,
+  RefreshCw,
   RotateCw,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   X,
 } from 'lucide-react';
@@ -19,7 +24,9 @@ import {
   linkListTargets,
   linkOpenPermissionSettings,
   linkPermissionsStatus,
+  linkPreviewTarget,
   linkRelaunchApp,
+  linkSetPreviewEnabled,
   markLinkReopenAfterRestart,
   modelListCatalog,
   onModelInstallProgress,
@@ -38,20 +45,25 @@ import type {
   ProfileSummaryDto,
   SessionState,
   SourceSpecDto,
+  TargetPreviewDto,
   TargetsListDto,
 } from '../../types/link';
 import {
   isLinkRecognitionReady,
   shouldAutoCloseLinkModal,
 } from '../../hooks/useLinkController';
-import { ThemeSelect } from '../ThemeSelect';
-import { LinkCalibrateView } from './LinkCalibrateView';
-import { LinkModePicker, LinkSettings } from './LinkSettings';
+import { buildGridLines, LinkCalibrateView } from './LinkCalibrateView';
+import {
+  LinkAdvancedSettings,
+  LinkModePicker,
+  LinkQuickSettings,
+} from './LinkSettings';
 import { LinkTargetPicker } from './LinkTargetPicker';
 
 const LAST_TARGET_KEY = 'xiangqix_link_last_target_v1';
 
 type StickyTarget = { spec: SourceSpecDto; label: string };
+type LinkModalTab = 'setup' | 'calibrate' | 'advanced';
 
 function loadStickyTarget(): StickyTarget | null {
   try {
@@ -133,7 +145,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   onStatus,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'setup' | 'calibrate'>(
+  const [tab, setTab] = useState<LinkModalTab>(
     uiState.resyncPrompt ? 'calibrate' : (initialTab ?? 'setup'),
   );
 
@@ -149,6 +161,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       setTab(initialTab);
     }
   }, [initialTab]);
+
   const [targets, setTargets] = useState<TargetsListDto | null>(null);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [selectedSpec, setSelectedSpec] = useState<SourceSpecDto | null>(null);
@@ -166,6 +179,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [restartHint, setRestartHint] = useState<LinkRestartReason | null>(() =>
     consumeLinkRestartHint(),
   );
+  const [miniPreview, setMiniPreview] = useState<TargetPreviewDto | null>(null);
+  const [miniPreviewLoading, setMiniPreviewLoading] = useState(false);
+  const [miniPreviewError, setMiniPreviewError] = useState<string | null>(null);
+  const miniPreviewReqIdRef = useRef(0);
+
   /** Once the user picks a target, auto-recommend must not overwrite it. */
   const userPickedRef = useRef(false);
   const selectedSpecRef = useRef<SourceSpecDto | null>(null);
@@ -177,6 +195,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const mountedRef = useRef(true);
   const refreshReqIdRef = useRef(0);
   const modelRefreshReqIdRef = useRef(0);
+
+  // Keep live preview streaming while active and viewing setup/calibrate tabs.
+  useEffect(() => {
+    if (!uiState.active || tab === 'advanced') return;
+    void linkSetPreviewEnabled(true);
+    return () => {
+      void linkSetPreviewEnabled(false);
+    };
+  }, [uiState.active, tab]);
 
   useEffect(() => {
     const prevSessionState = prevSessionStateRef.current;
@@ -209,11 +236,40 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setSelectedSpec(spec);
     setSelectedLabel(label);
     if (prev !== null && changed) {
-      // Switching to a different external window/platform resets manual profile
-      // selection back to automatic skin matching so old-platform templates never leak.
       setSelectedProfileId(null);
+      setMiniPreview(null);
+      setMiniPreviewError(null);
     }
   }, []);
+
+  const fetchMiniPreview = useCallback(async () => {
+    if (uiState.active || !selectedSpec) return;
+    const reqId = ++miniPreviewReqIdRef.current;
+    setMiniPreviewLoading(true);
+    setMiniPreviewError(null);
+    try {
+      const res = await linkPreviewTarget(
+        selectedSpec,
+        selectedProfileId,
+        uiState.orientationMode === 'auto' ? null : uiState.orientationMode,
+      );
+      if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
+      setMiniPreview(res);
+    } catch (e) {
+      if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
+      setMiniPreview(null);
+      setMiniPreviewError(String(e).replace(/^Error:\s*/, ''));
+    } finally {
+      if (mountedRef.current && reqId === miniPreviewReqIdRef.current) {
+        setMiniPreviewLoading(false);
+      }
+    }
+  }, [uiState.active, selectedSpec, selectedProfileId, uiState.orientationMode]);
+
+  useEffect(() => {
+    if (tab !== 'setup' || uiState.active || !selectedSpec) return;
+    void fetchMiniPreview();
+  }, [tab, uiState.active, selectedSpec, fetchMiniPreview]);
 
   const applyTargetList = useCallback(
     (res: TargetsListDto, probed: boolean) => {
@@ -588,24 +644,429 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     [onStatus, selectedLabel],
   );
 
+  const activeMiniPreview = uiState.active ? uiState.preview : miniPreview;
+  const miniGridLines = useMemo(
+    () => buildGridLines(activeMiniPreview?.geometry ?? null),
+    [activeMiniPreview?.geometry],
+  );
+  const miniReady = uiState.active
+    ? Boolean(uiState.diagnostics?.piecesReady)
+    : Boolean(miniPreview?.piecesReady);
+  const miniConf = uiState.active
+    ? uiState.confidencePct
+    : (miniPreview?.confidencePct ?? null);
+  const needsCalibrateAttention = Boolean(
+    uiState.resyncPrompt || (activeMiniPreview && !miniReady),
+  );
+  const hasActiveModel = models.some((m) => m.active);
+  const hotkeyText = formatHotkeyLabel(linkConfig.advanced.emergencyHotkey);
+
   return (
-    <div className="p-5 space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Link2 className="w-5 h-5 text-[var(--xq-accent-gold)]" />
-          <h2 className="font-serif-sc font-bold text-base xq-text-primary">外部连线</h2>
+    <div className="flex flex-col h-full min-h-0">
+      {/* 固定顶栏：标题 + 运行状态 + 三段页签 + 关闭 */}
+      <header className="px-5 py-3 border-b xq-border flex items-center justify-between gap-3 shrink-0 bg-[var(--xq-bg-surface)]/60">
+        <div className="flex items-center gap-2 min-w-0">
+          <Link2 className="w-4.5 h-4.5 text-[var(--xq-accent-gold)] shrink-0" />
+          <h2 className="font-serif-sc font-bold text-base xq-text-primary shrink-0">外部连线</h2>
+          {uiState.active && (
+            <span
+              className={`text-[0.68rem] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                uiState.sessionState === 'paused'
+                  ? 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+                  : uiState.mode === 'auto_play'
+                    ? 'bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
+                    : 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+              }`}
+            >
+              {uiState.sessionState === 'paused'
+                ? '已暂停'
+                : uiState.mode === 'auto_play'
+                  ? '自动走棋中'
+                  : '观棋中'}
+            </span>
+          )}
           {targets?.isElevated && (
-            <span className="text-[0.65rem] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium">
+            <span className="text-[0.65rem] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium shrink-0">
               管理员
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+
+        <nav
+          aria-label="连线工作区页签"
+          className="inline-flex items-center rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setTab('setup')}
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              tab === 'setup'
+                ? 'xq-btn-option-active shadow-xs'
+                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>快速连线</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('calibrate')}
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              tab === 'calibrate'
+                ? 'xq-btn-option-active shadow-xs'
+                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>校准与纠错</span>
+            {needsCalibrateAttention && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-gold)]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('advanced')}
+            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              tab === 'advanced'
+                ? 'xq-btn-option-active shadow-xs'
+                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>识别与高级</span>
+            {hasActiveModel && (
+              <span
+                className="text-[0.62rem] px-1 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]"
+                title="AI 视觉模型已启用"
+              >
+                AI
+              </span>
+            )}
+          </button>
+        </nav>
+
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭"
+          className="p-1.5 rounded-md xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </header>
+
+      {/* 单条高优先级系统告警槽（避免多张权限/提权卡片堆叠占满首屏） */}
+      {needsScreenPerm || needsAccessPerm ? (
+        <div className="px-5 py-2 border-b border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+            <div className="min-w-0">
+              <span className="font-medium xq-text-primary">
+                {needsScreenPerm && needsAccessPerm
+                  ? '需开启「屏幕录制」与「辅助功能」权限'
+                  : needsScreenPerm
+                    ? '需开启「屏幕录制」权限以识别棋盘（勾选后需重启）'
+                    : '需开启「辅助功能」权限以自动走棋（勾选即刻生效）'}
+              </span>
+              {perms?.note?.includes('xiangqix-desktop') && (
+                <span className="ml-1 text-[0.7rem] xq-text-muted">（开发版显示为 xiangqix-desktop）</span>
+              )}
+              {restartHint === 'screen_permission' && needsScreenPerm && (
+                <div className="text-[0.68rem] text-[var(--xq-accent-gold)] mt-0.5">
+                  重启后仍未生效？请在系统设置选中「象棋X」点「-」移除后重新添加再重启。
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {needsScreenPerm && (
+              <button
+                type="button"
+                onClick={() => void linkOpenPermissionSettings('screen')}
+                className="px-2.5 py-1 rounded xq-btn-secondary text-[0.7rem] cursor-pointer"
+              >
+                屏幕录制设置
+              </button>
+            )}
+            {needsAccessPerm && (
+              <button
+                type="button"
+                onClick={() => void linkOpenPermissionSettings('accessibility')}
+                className="px-2.5 py-1 rounded xq-btn-secondary text-[0.7rem] cursor-pointer"
+              >
+                辅助功能设置
+              </button>
+            )}
+            {needsScreenPerm && (
+              <button
+                type="button"
+                disabled={relaunching}
+                onClick={() => void handleRelaunch(false)}
+                className="px-2.5 py-1 rounded xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
+                <span>{relaunching ? '重启中…' : '已开启，立即重启'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : needsElevationForSelected ? (
+        <div className="px-5 py-2 border-b border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <ShieldAlert className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="xq-text-primary truncate">
+              <strong className="font-medium">所选窗口以管理员权限运行</strong>
+              <span className="xq-text-muted ml-1.5">自动走棋需以管理员身份重启象棋X（观棋不受影响）</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={relaunching}
+            onClick={() => void handleRelaunch(true)}
+            className="px-2.5 py-1 rounded xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
+            <span>{relaunching ? '等待授权…' : '以管理员身份重启'}</span>
+          </button>
+        </div>
+      ) : targets && targets.inputReady === false && targets.inputNote ? (
+        <div className="px-5 py-2 border-b border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/8 text-xs flex items-center gap-2 shrink-0">
+          <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+          <span className="xq-text-primary font-medium">自动走棋输入暂不可用：</span>
+          <span className="xq-text-muted truncate">{targets.inputNote}</span>
+        </div>
+      ) : null}
+
+      {/* 主体工作区：各页签独立自适应视口 */}
+      <div className="flex-1 min-h-0 overflow-hidden p-5">
+        {tab === 'setup' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+            {/* 左栏：模式选择 + 弹性高度目标窗口列表 */}
+            <div className="lg:col-span-7 flex flex-col gap-3.5 min-h-0">
+              <LinkModePicker
+                mode={linkConfig.mode}
+                canLinkObserve={canLinkObserve}
+                canLinkAutoPlay={canLinkAutoPlay}
+                onSelectMode={handleModeSelect}
+                onRequireAccount={() =>
+                  requireAccount(
+                    canLinkObserve
+                      ? '自动走棋为付费会员功能，请升级会员后启用'
+                      : '连线需登录后使用（免费账号即可观棋）',
+                  )
+                }
+              />
+
+              <div className="border-t xq-border pt-3 flex-1 min-h-0 flex flex-col">
+                <LinkTargetPicker
+                  className="flex-1 min-h-0"
+                  targets={targets}
+                  loading={loadingTargets}
+                  selectedSpec={selectedSpec}
+                  probeHint={probeHint}
+                  showAllWindows={showAllWindows}
+                  onSelect={handleSelectTarget}
+                  onRefresh={() => void refreshTargets()}
+                  onToggleShowAllWindows={() => {
+                    const next = !showAllWindows;
+                    setShowAllWindows(next);
+                    void refreshTargets(next);
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* 右栏：目标画面即时预览卡 + 常用开关 */}
+            <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto xq-scrollbar pr-0.5">
+              <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-2.5 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-[0.7rem]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold xq-text-primary shrink-0">画面预览</span>
+                    {activeMiniPreview && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[0.65rem] font-medium shrink-0 ${
+                          miniReady
+                            ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                            : activeMiniPreview.geometry
+                              ? 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
+                              : 'bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
+                        }`}
+                      >
+                        {miniReady
+                          ? `就绪${miniConf != null ? ` ${miniConf}%` : ''}`
+                          : activeMiniPreview.geometry
+                            ? '已定位 · 待核对'
+                            : '未检测到棋盘'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!uiState.active && selectedSpec && (
+                      <button
+                        type="button"
+                        disabled={miniPreviewLoading}
+                        onClick={() => void fetchMiniPreview()}
+                        title="刷新预览画面"
+                        className="p-1 rounded xq-btn-secondary cursor-pointer disabled:opacity-45"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${miniPreviewLoading ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setTab('calibrate')}
+                      className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>精细校准</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-44 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/50 flex items-center justify-center overflow-hidden relative">
+                  {activeMiniPreview ? (
+                    <div className="relative inline-block max-w-full max-h-full">
+                      <img
+                        src={`data:image/jpeg;base64,${activeMiniPreview.jpegBase64}`}
+                        alt="所选棋盘预览"
+                        className="max-h-42 max-w-full w-auto rounded block select-none object-contain"
+                        draggable={false}
+                      />
+                      {miniGridLines.length > 0 && (
+                        <svg
+                          viewBox={`0 0 ${activeMiniPreview.width} ${activeMiniPreview.height}`}
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                        >
+                          {miniGridLines.map((ln, idx) => (
+                            <line
+                              key={idx}
+                              x1={ln.x1}
+                              y1={ln.y1}
+                              x2={ln.x2}
+                              y2={ln.y2}
+                              stroke="var(--xq-accent-jade)"
+                              strokeWidth={Math.max(1.5, activeMiniPreview.width / 240)}
+                              strokeOpacity={0.8}
+                            />
+                          ))}
+                        </svg>
+                      )}
+                    </div>
+                  ) : !selectedSpec ? (
+                    <div className="text-[0.72rem] xq-text-muted text-center px-4 space-y-1">
+                      <Camera className="w-5 h-5 mx-auto opacity-55" />
+                      <div>在左侧点选棋盘窗口后即时预览画面</div>
+                    </div>
+                  ) : miniPreviewLoading ? (
+                    <div className="text-[0.72rem] xq-text-muted text-center space-y-1">
+                      <RefreshCw className="w-4 h-4 mx-auto opacity-70 animate-spin" />
+                      <div>正在获取画面预览…</div>
+                    </div>
+                  ) : miniPreviewError ? (
+                    <div className="text-[0.7rem] text-[var(--xq-accent-gold)] text-center px-3">
+                      {miniPreviewError}
+                    </div>
+                  ) : (
+                    <div className="text-[0.72rem] xq-text-muted text-center space-y-1">
+                      <Camera className="w-5 h-5 mx-auto opacity-55" />
+                      <div>等待画面帧…</div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <LinkQuickSettings
+                config={linkConfig}
+                onChangeConfig={async (next) => {
+                  await onUpdateLinkConfig(next);
+                }}
+                syncStudyStrength={syncStudyStrength}
+                onChangeSyncStudyStrength={onChangeSyncStudyStrength}
+                onStatus={onStatus}
+              />
+            </div>
+          </div>
+        )}
+
+        {tab === 'calibrate' && (
+          <LinkCalibrateView
+            uiState={uiState}
+            profiles={profiles}
+            selectedProfileId={selectedProfileId}
+            selectedSpec={selectedSpec}
+            selectedLabel={selectedLabel}
+            linkMode={linkConfig.mode}
+            currentBoardFen={currentBoardFen}
+            initialStaticPreview={miniPreview}
+            onStaticPreviewChange={setMiniPreview}
+            onChangeOrientationPref={onChangeOrientationPref}
+            onRefreshProfiles={refreshProfiles}
+            onBackToSetup={() => setTab('setup')}
+            onSynced={onClose}
+            onStatus={onStatus}
+          />
+        )}
+
+        {tab === 'advanced' && (
+          <div className="h-full overflow-y-auto xq-scrollbar pr-1">
+            <LinkAdvancedSettings
+              config={linkConfig}
+              models={models}
+              books={books}
+              profiles={profiles}
+              selectedProfileId={selectedProfileId}
+              onSelectProfileId={setSelectedProfileId}
+              modelProgressMap={modelProgressMap}
+              onChangeConfig={async (next) => {
+                await onUpdateLinkConfig(next);
+              }}
+              onRefreshModels={refreshModels}
+              onRefreshBooks={refreshBooks}
+              onRefreshProfiles={refreshProfiles}
+              onStatus={onStatus}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 固定底栏：左侧急停与当前目标摘要 · 右侧主操作 CTA */}
+      <footer className="px-5 py-3 border-t xq-border bg-[var(--xq-bg-surface)]/80 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0 text-[0.72rem] xq-text-muted">
+          <span
+            className="inline-flex items-center gap-1 shrink-0"
+            title="自动走棋时按此快捷键或将鼠标移至屏幕左上角均可紧急暂停"
+          >
+            <span>急停</span>
+            <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem] xq-text-primary">
+              {hotkeyText}
+            </kbd>
+          </span>
+          <span className="hidden sm:inline opacity-40">·</span>
+          <span className="hidden sm:inline-flex items-center gap-1 truncate min-w-0">
+            {selectedLabel ? (
+              <>
+                {miniReady && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                )}
+                <span className="truncate xq-text-secondary" title={selectedLabel}>
+                  目标：{selectedLabel}
+                </span>
+              </>
+            ) : (
+              <span>未选择目标窗口</span>
+            )}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
           {uiState.active ? (
             <button
               type="button"
               onClick={() => void onStopLink()}
-              className="px-3 py-1.5 rounded-md xq-btn-danger text-xs flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-1.5 rounded-lg xq-btn-danger text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <Square className="w-3.5 h-3.5" />
               <span>断开连线</span>
@@ -615,7 +1076,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               type="button"
               disabled={starting}
               onClick={() => void handleOneClickStart()}
-              className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-4 py-1.5 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {canLinkObserve ? (
                 <Play className="w-3.5 h-3.5" />
@@ -635,250 +1096,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="p-1.5 rounded-md xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
-      </div>
-
-      {/* 系统权限引导（macOS 屏幕录制 / 辅助功能） */}
-      {(needsScreenPerm || needsAccessPerm) && (
-        <div className="rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 p-3 text-xs space-y-2">
-          <div className="flex items-start gap-2 xq-text-primary">
-            <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
-            <div className="space-y-1 flex-1 min-w-0">
-              <div className="font-medium">
-                {needsScreenPerm && needsAccessPerm
-                  ? '需要「屏幕录制」与「辅助功能」权限，建议按顺序开启后一次重启'
-                  : needsScreenPerm
-                    ? '需要「屏幕录制」权限以识别外部棋盘，开启后需重启生效'
-                    : '需要「辅助功能」权限以自动走棋，在系统设置中勾选后即刻生效，无需重启'}
-                {perms?.note?.includes('xiangqix-desktop')
-                  ? '（开发版列表中显示为 xiangqix-desktop）'
-                  : ''}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.7rem] xq-text-muted">
-                {perms?.screenRecording !== 'not_required' && (
-                  <span className="inline-flex items-center gap-1">
-                    {needsScreenPerm ? (
-                      <span>1. 屏幕录制（勾选后需重启生效）</span>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                        <span className="text-[var(--xq-accent-jade)]">1. 屏幕录制已就绪</span>
-                      </>
-                    )}
-                  </span>
-                )}
-                {perms?.accessibility !== 'not_required' && (
-                  <span className="inline-flex items-center gap-1">
-                    {needsAccessPerm ? (
-                      <span>2. 辅助功能（开启即生效，无需重启）</span>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                        <span className="text-[var(--xq-accent-jade)]">2. 辅助功能已就绪</span>
-                      </>
-                    )}
-                  </span>
-                )}
-              </div>
-              {restartHint === 'screen_permission' && needsScreenPerm && (
-                <div className="text-[0.7rem] text-[var(--xq-accent-gold)]">
-                  重启后仍未生效？请在系统设置列表中选中「象棋X」点左下角「-」移除后重新添加，再点击重启。
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {needsScreenPerm && (
-              <button
-                type="button"
-                onClick={() => void linkOpenPermissionSettings('screen')}
-                className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer"
-              >
-                打开屏幕录制设置
-              </button>
-            )}
-            {needsAccessPerm && (
-              <button
-                type="button"
-                onClick={() => void linkOpenPermissionSettings('accessibility')}
-                className="px-2.5 py-1 rounded xq-btn-secondary text-xs cursor-pointer"
-              >
-                打开辅助功能设置
-              </button>
-            )}
-            {needsScreenPerm && (
-              <button
-                type="button"
-                disabled={relaunching}
-                onClick={() => void handleRelaunch(false)}
-                className="px-2.5 py-1 rounded xq-btn-primary text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-              >
-                <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
-                <span>{relaunching ? '正在重启…' : '已开启，立即重启'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Windows 按需提权引导（仅当选中高权限目标窗口且当前非管理员时显示） */}
-      {needsElevationForSelected && (
-        <div className="rounded-lg border border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-start gap-2 xq-text-primary min-w-0 flex-1">
-            <ShieldAlert className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
-            <div>
-              <div className="font-medium">所选窗口以管理员权限运行</div>
-              <div className="text-[0.7rem] xq-text-muted mt-0.5">
-                Windows 安全隔离会拦截自动走棋（观棋不受影响），可一键以管理员身份重启并自动返回此处。
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={relaunching}
-            onClick={() => void handleRelaunch(true)}
-            className="px-2.5 py-1 rounded xq-btn-primary text-xs inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <RotateCw className={`w-3 h-3 ${relaunching ? 'animate-spin' : ''}`} />
-            <span>{relaunching ? '等待授权…' : '以管理员身份重启'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* 输入能力说明（如纯 Wayland 无 DISPLAY 时自动走棋不可用；macOS 辅助功能缺权已由上方卡片引导） */}
-      {targets && targets.inputReady === false && targets.inputNote && !needsAccessPerm ? (
-        <div className="rounded-lg border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/8 p-3 text-xs flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0 mt-0.5" />
-          <div>
-            <div className="font-medium xq-text-primary">自动走棋输入暂不可用</div>
-            <div className="xq-text-muted mt-0.5">{targets.inputNote}</div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* 页签切换 */}
-      <div className="flex items-center justify-between border-b xq-border pb-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('setup')}
-            className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-              tab === 'setup' ? 'xq-btn-option-active border' : 'xq-text-secondary'
-            }`}
-          >
-            目标与设置
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('calibrate')}
-            className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-              tab === 'calibrate' ? 'xq-btn-option-active border' : 'xq-text-secondary'
-            }`}
-          >
-            校准与预览
-          </button>
-        </div>
-
-        {profiles.length > 0 && (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="xq-text-muted">方案:</span>
-            <ThemeSelect
-              value={selectedProfileId ?? ''}
-              options={[
-                { value: '', label: '自动识别' },
-                ...profiles.map((p) => ({ value: p.id, label: p.name })),
-              ]}
-              onChange={(next) => setSelectedProfileId(next || null)}
-              ariaLabel="模板方案"
-              menuAlign="right"
-              triggerClassName="px-2.5 py-1 text-xs"
-            />
-          </div>
-        )}
-      </div>
-
-      {tab === 'setup' ? (
-        <div className="space-y-4">
-          <LinkModePicker
-            mode={linkConfig.mode}
-            canLinkObserve={canLinkObserve}
-            canLinkAutoPlay={canLinkAutoPlay}
-            onSelectMode={handleModeSelect}
-            onRequireAccount={() =>
-              requireAccount(
-                canLinkObserve
-                  ? '自动走棋为付费会员功能，请升级会员后启用'
-                  : '连线需登录后使用（免费账号即可观棋）',
-              )
-            }
-          />
-
-          <div className="border-t xq-border pt-3">
-            <LinkTargetPicker
-              targets={targets}
-              loading={loadingTargets}
-              selectedSpec={selectedSpec}
-              probeHint={probeHint}
-              showAllWindows={showAllWindows}
-              onSelect={handleSelectTarget}
-              onRefresh={() => void refreshTargets()}
-              onToggleShowAllWindows={() => {
-                const next = !showAllWindows;
-                setShowAllWindows(next);
-                void refreshTargets(next);
-              }}
-            />
-          </div>
-
-          <div className="border-t xq-border pt-3">
-            <LinkSettings
-              config={linkConfig}
-              models={models}
-              books={books}
-              profiles={profiles}
-              modelProgressMap={modelProgressMap}
-              onChangeConfig={async (next) => {
-                await onUpdateLinkConfig(next);
-              }}
-              onRefreshModels={refreshModels}
-              onRefreshBooks={refreshBooks}
-              onRefreshProfiles={refreshProfiles}
-              syncStudyStrength={syncStudyStrength}
-              onChangeSyncStudyStrength={onChangeSyncStudyStrength}
-              onStatus={onStatus}
-            />
-          </div>
-        </div>
-      ) : (
-        <LinkCalibrateView
-          uiState={uiState}
-          profiles={profiles}
-          selectedProfileId={selectedProfileId}
-          selectedSpec={selectedSpec}
-          selectedLabel={selectedLabel}
-          linkMode={linkConfig.mode}
-          currentBoardFen={currentBoardFen}
-          onChangeOrientationPref={onChangeOrientationPref}
-          onRefreshProfiles={refreshProfiles}
-          onBackToSetup={() => setTab('setup')}
-          onSynced={onClose}
-          onStatus={onStatus}
-        />
-      )}
-
-      <div className="pt-2 text-[0.7rem] xq-text-muted border-t xq-border">
-        <span>
-          急停快捷键：{formatHotkeyLabel(linkConfig.advanced.emergencyHotkey)} · 自动走棋时将鼠标移至屏幕左上角亦可紧急暂停
-        </span>
-      </div>
+      </footer>
     </div>
   );
 };

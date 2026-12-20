@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera,
   Check,
+  CheckCircle2,
   ChevronDown,
   Crosshair,
   Database,
@@ -46,6 +47,8 @@ export interface LinkCalibrateViewProps {
   selectedLabel?: string;
   linkMode: LinkMode;
   currentBoardFen: string;
+  initialStaticPreview?: TargetPreviewDto | null;
+  onStaticPreviewChange?: (preview: TargetPreviewDto | null) => void;
   onChangeOrientationPref?: (next: {
     orientationMode?: OrientationMode;
     ourSideChoice?: OurSideChoice;
@@ -56,7 +59,7 @@ export interface LinkCalibrateViewProps {
   onStatus: (msg: string) => void;
 }
 
-function projectBoardPoint(
+export function projectBoardPoint(
   h: number[][],
   bf: number,
   br: number,
@@ -72,7 +75,7 @@ function projectBoardPoint(
   return { x: nx / nw, y: ny / nw };
 }
 
-function buildGridLines(geom: BoardGeometryDto | null) {
+export function buildGridLines(geom: BoardGeometryDto | null) {
   if (!geom) return [];
   const lines: { x1: number; y1: number; x2: number; y2: number }[] = [];
   for (let r = 0; r < 10; r++) {
@@ -165,6 +168,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   selectedLabel,
   linkMode,
   currentBoardFen,
+  initialStaticPreview = null,
+  onStaticPreviewChange,
   onChangeOrientationPref,
   onRefreshProfiles,
   onBackToSetup,
@@ -199,7 +204,16 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [staticPreview, setStaticPreview] = useState<TargetPreviewDto | null>(null);
+  const [staticPreview, setStaticPreviewState] = useState<TargetPreviewDto | null>(
+    initialStaticPreview,
+  );
+  const setStaticPreview = useCallback(
+    (next: TargetPreviewDto | null) => {
+      setStaticPreviewState(next);
+      onStaticPreviewChange?.(next);
+    },
+    [onStaticPreviewChange],
+  );
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewReqIdRef = useRef(0);
@@ -243,7 +257,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         setPreviewLoading(false);
       }
     }
-  }, [uiState.active, selectedSpec, selectedProfileId, orientMode]);
+  }, [uiState.active, selectedSpec, selectedProfileId, orientMode, setStaticPreview]);
 
   useEffect(() => {
     if (uiState.active || !selectedSpec) {
@@ -256,7 +270,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       return;
     }
     void fetchStaticPreview();
-  }, [uiState.active, selectedSpec, fetchStaticPreview]);
+  }, [uiState.active, selectedSpec, fetchStaticPreview, setStaticPreview]);
 
   const activePreview = uiState.active ? uiState.preview : staticPreview;
   const targetWindowId = selectedSpec?.kind === 'window' ? selectedSpec.value : null;
@@ -450,6 +464,11 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     });
   };
 
+  const setNotice = (kind: 'ok' | 'err', text: string) => {
+    setFeedback({ kind, text });
+    onStatus(text);
+  };
+
   const applySquareCorrection = async (square: string, pieceCode: string | null) => {
     setBusy(true);
     setFeedback(null);
@@ -511,11 +530,6 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     } finally {
       setBusy(false);
     }
-  };
-
-  const setNotice = (kind: 'ok' | 'err', text: string) => {
-    setFeedback({ kind, text });
-    onStatus(text);
   };
 
   const handleChangeOrientMode = async (next: OrientationMode) => {
@@ -658,101 +672,107 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const topCampLabel = liveOrientation === 'black_bottom' ? '红方（上）' : '黑方（上）';
   const botCampLabel = liveOrientation === 'black_bottom' ? '黑方（下）' : '红方（下）';
 
+  const stage: RecognitionStage =
+    diagnosis?.stage ??
+    (activePiecesReady ? 'ready' : gridLocked ? 'learning_skin' : activePreview ? 'grid_not_found' : 'capture_error');
+  const step1Ok = Boolean(activePreview) && stage !== 'capture_error';
+  const step2Ok = gridLocked && stage !== 'grid_not_found';
+  const step3Ok = step2Ok && (stage === 'ready' || stage === 'rule_invalid');
+  const step4Ok = stage === 'ready';
+
+  const diagSteps = [
+    { key: 'capture', label: '画面', ok: step1Ok, warn: false, err: !step1Ok && Boolean(activePreview) },
+    { key: 'grid', label: '网格', ok: step2Ok, warn: false, err: step1Ok && !step2Ok },
+    { key: 'pieces', label: '棋子', ok: step3Ok, warn: step2Ok && !step3Ok, err: false },
+    { key: 'verify', label: '校验', ok: step4Ok, warn: false, err: stage === 'rule_invalid' },
+  ];
+
   return (
-    <div className="space-y-3">
-      {uiState.resyncPrompt && (
-        <div className="rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 px-2.5 py-1.5 text-xs text-[var(--xq-accent-gold)]">
-          画面或朝向可能变化，点击下方「重新识别」即可一键对齐
-        </div>
-      )}
-
-      <div className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-2.5 flex flex-col items-center justify-center min-h-44 relative overflow-hidden gap-1.5">
-        {activePreview ? (
-          <>
-            <div className="w-full flex items-center justify-between gap-2 text-[0.68rem]">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] ${
-                    liveOrientation === 'black_bottom'
-                      ? 'text-[var(--xq-accent-crimson)]'
-                      : 'xq-text-secondary'
-                  }`}
-                >
-                  {topCampLabel}
-                </span>
-                {uiState.diagnostics?.recognizer && (
-                  <span
-                    className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-muted"
-                    title="当前生效的识别引擎"
-                  >
-                    {uiState.diagnostics.recognizer === 'fused'
-                      ? '模板+AI'
-                      : uiState.diagnostics.recognizer === 'detector'
-                        ? 'AI'
-                        : '模板'}
-                  </span>
-                )}
-              </div>
-              {!uiState.active && selectedLabel && (
-                <span className="truncate xq-text-muted max-w-[14rem]" title={selectedLabel}>
-                  预览：{selectedLabel}
-                </span>
-              )}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleAdjustGrid}
-                  disabled={!activePreview || busy}
-                  title="当网格四角未精确对齐交点时，可手动拖动四角校准"
-                  className={`px-2 py-0.5 rounded border text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                    adjustingGrid ? 'xq-btn-option-active' : 'xq-btn-secondary'
-                  }`}
-                >
-                  <Crosshair className="w-3 h-3" />
-                  <span>{adjustingGrid ? '取消微调' : '微调网格'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPiecesOverlay((v) => !v);
-                    setEditingSquare(null);
-                  }}
-                  disabled={!displayFen || !gridLocked}
-                  title="显示识别出的棋子并支持点击单个交点直接纠错"
-                  className={`px-2 py-0.5 rounded border text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                    showPiecesOverlay ? 'xq-btn-option-active' : 'xq-btn-secondary'
-                  }`}
-                >
-                  {showPiecesOverlay ? (
-                    <EyeOff className="w-3 h-3" />
-                  ) : (
-                    <Eye className="w-3 h-3" />
-                  )}
-                  <span>核对棋子</span>
-                </button>
-              </div>
-            </div>
-
-            {adjustingGrid && (
-              <div className="w-full flex items-center justify-between gap-2 text-[0.68rem] px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)]">
-                <span className="xq-text-secondary">拖动四角圆点分别对齐棋盘四个角交点</span>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void applyManualGrid()}
-                  className="px-2 py-0.5 rounded xq-btn-primary text-[0.68rem] flex items-center gap-1 cursor-pointer"
-                >
-                  <Check className="w-3 h-3" />
-                  <span>应用网格</span>
-                </button>
-              </div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+      {/* 左栏：大画布预览与直接操作 */}
+      <div className="lg:col-span-7 flex flex-col min-h-0 rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-3 gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[0.7rem] shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] shrink-0 ${
+                liveOrientation === 'black_bottom'
+                  ? 'text-[var(--xq-accent-crimson)]'
+                  : 'xq-text-secondary'
+              }`}
+            >
+              {topCampLabel}
+            </span>
+            {uiState.diagnostics?.recognizer && (
+              <span
+                className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-muted shrink-0"
+                title="当前生效的识别引擎"
+              >
+                {uiState.diagnostics.recognizer === 'fused'
+                  ? '模板+AI'
+                  : uiState.diagnostics.recognizer === 'detector'
+                    ? 'AI'
+                    : '模板'}
+              </span>
             )}
+            {!uiState.active && selectedLabel && (
+              <span className="truncate xq-text-muted" title={selectedLabel}>
+                {selectedLabel}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleAdjustGrid}
+              disabled={!activePreview || busy}
+              title="当网格四角未精确对齐交点时，可手动拖动四角校准"
+              className={`px-2 py-1 rounded border text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                adjustingGrid ? 'xq-btn-option-active' : 'xq-btn-secondary'
+              }`}
+            >
+              <Crosshair className="w-3 h-3" />
+              <span>{adjustingGrid ? '取消微调' : '微调网格'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPiecesOverlay((v) => !v);
+                setEditingSquare(null);
+              }}
+              disabled={!displayFen || !gridLocked}
+              title="显示识别出的棋子并支持点击单个交点直接纠错"
+              className={`px-2 py-1 rounded border text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                showPiecesOverlay ? 'xq-btn-option-active' : 'xq-btn-secondary'
+              }`}
+            >
+              {showPiecesOverlay ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              <span>核对棋子</span>
+            </button>
+          </div>
+        </div>
 
-            <div className="relative inline-block max-w-full">
+        {adjustingGrid && (
+          <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 shrink-0">
+            <span className="xq-text-primary">拖动四角圆点分别对齐棋盘四个角交点</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void applyManualGrid()}
+              className="px-2.5 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Check className="w-3 h-3" />
+              <span>应用网格</span>
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+          {activePreview ? (
+            <div className="relative inline-block max-w-full max-h-full">
               <img
                 src={`data:image/jpeg;base64,${activePreview.jpegBase64}`}
                 alt="连线画面预览"
-                className="max-h-60 w-auto rounded block select-none"
+                className="max-h-[min(430px,54vh)] max-w-full w-auto rounded block select-none object-contain"
                 draggable={false}
               />
               {(gridLines.length > 0 || adjustingGrid) && (
@@ -876,7 +896,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                         cy={pt.y}
                         r={Math.max(8, activePreview.width / 48)}
                         fill="var(--xq-accent-gold)"
-                        fillOpacity={0.85}
+                        fillOpacity={0.88}
                         stroke="var(--xq-bg-canvas)"
                         strokeWidth={Math.max(2, activePreview.width / 240)}
                         className="cursor-grab active:cursor-grabbing"
@@ -889,192 +909,158 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                 </svg>
               )}
             </div>
+          ) : !uiState.active && !selectedSpec ? (
+            <div className="text-xs xq-text-muted text-center space-y-2 py-4">
+              <Camera className="w-7 h-7 mx-auto opacity-60" />
+              <div>尚未选择目标窗口，请先在「快速连线」点选棋盘窗口</div>
+              {onBackToSetup && (
+                <button
+                  type="button"
+                  onClick={onBackToSetup}
+                  className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                >
+                  去选择窗口
+                </button>
+              )}
+            </div>
+          ) : !uiState.active && previewLoading ? (
+            <div className="text-xs xq-text-muted text-center space-y-1.5 py-4">
+              <RefreshCw className="w-5 h-5 mx-auto opacity-70 animate-spin" />
+              <div>正在获取「{selectedLabel || '目标窗口'}」画面预览…</div>
+            </div>
+          ) : !uiState.active && previewError ? (
+            <div className="text-xs text-[var(--xq-accent-gold)] text-center space-y-1.5 px-3 py-4">
+              <div>{previewError}</div>
+            </div>
+          ) : (
+            <div className="text-xs xq-text-muted text-center space-y-1 py-4">
+              <Camera className="w-7 h-7 mx-auto opacity-60" />
+              <div>正在等待连线画面帧…</div>
+            </div>
+          )}
+        </div>
 
-            {editingSquare && showPiecesOverlay && !adjustingGrid && (
-              <div className="w-full rounded border xq-border bg-[var(--xq-bg-surface)] px-2 py-1.5 space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[0.68rem]">
-                  <span className="xq-text-primary font-medium">
-                    修正交点 {editingSquare.square}
-                    {editingSquare.reason ? ` · ${editingSquare.reason}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingSquare(null)}
-                    className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {PIECE_PICK_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.code ?? 'empty'}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
-                      className={`px-1.5 py-0.5 rounded border xq-border text-[0.68rem] cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
-                        opt.camp === 'red'
-                          ? 'text-[var(--xq-accent-crimson)] font-semibold'
-                          : opt.camp === 'black'
-                            ? 'xq-text-primary font-semibold'
-                            : 'xq-text-muted'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+        <div className="flex items-center justify-between gap-2 text-[0.7rem] shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] ${
+              liveOrientation === 'black_bottom'
+                ? 'xq-text-secondary'
+                : 'text-[var(--xq-accent-crimson)]'
+            }`}
+          >
+            {botCampLabel}
+          </span>
+          <span className="xq-text-muted truncate">
+            {showPiecesOverlay && !adjustingGrid
+              ? '点击画布交点可在右侧单格纠错'
+              : `状态：${statusShort}`}
+          </span>
+        </div>
+      </div>
 
-            <div className="w-full flex items-center justify-between gap-2 text-[0.68rem]">
-              <span
-                className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] ${
-                  liveOrientation === 'black_bottom'
-                    ? 'xq-text-secondary'
-                    : 'text-[var(--xq-accent-crimson)]'
+      {/* 右栏：固定诊断、控制与零抖动纠错检视器 */}
+      <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto xq-scrollbar pr-0.5">
+        {uiState.resyncPrompt && (
+          <div className="rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 px-3 py-2 text-xs text-[var(--xq-accent-gold)] shrink-0">
+            画面或朝向可能变化，点击下方「重新识别」即可一键对齐
+          </div>
+        )}
+
+        {/* 1. 四步诊断步进器 */}
+        <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold xq-text-primary">识别诊断</span>
+            <span
+              className={`text-[0.7rem] font-medium font-mono-tabular ${
+                activePiecesReady ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-gold)]'
+              }`}
+            >
+              {activePiecesReady
+                ? `就绪${confPct != null ? ` ${confPct}%` : ''}${recognizedPieceCount != null ? ` · ${recognizedPieceCount}子` : ''}`
+                : diagnosis
+                  ? `红${diagnosis.redCount} / 黑${diagnosis.blackCount}`
+                  : '未就绪'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {diagSteps.map((st, idx) => (
+              <div
+                key={st.key}
+                className={`rounded-md border px-2 py-1.5 text-center text-[0.68rem] flex flex-col items-center gap-0.5 ${
+                  st.ok
+                    ? 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-[var(--xq-accent-jade)]'
+                    : st.err
+                      ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
+                      : st.warn
+                        ? 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
+                        : 'xq-border bg-[var(--xq-bg-canvas)] xq-text-muted'
                 }`}
               >
-                {botCampLabel}
-              </span>
-              <span className="xq-text-muted">状态：{statusShort}</span>
+                <span className="inline-flex items-center gap-0.5 font-medium">
+                  {st.ok ? <CheckCircle2 className="w-3 h-3" /> : <span>{idx + 1}.</span>}
+                  <span>{st.label}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {!activePiecesReady && activePreview && (
+            <div
+              className={`rounded-lg border px-2.5 py-2 text-[0.7rem] space-y-1.5 ${
+                stage === 'grid_not_found' || stage === 'rule_invalid' || stage === 'capture_error'
+                  ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
+                  : 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
+              }`}
+            >
+              <div className="leading-snug">
+                {diagnosis?.stageMessage ??
+                  (!activeHasTemplates && !activeHasDetector
+                    ? `尚未学习该棋盘皮肤：请在开局时点「${uiState.active ? '重新识别' : '刷新预览'}」，或点击画布棋子修正`
+                    : `棋子识别置信度不足，请确认棋盘无遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`)}
+              </div>
+              {diagnosis?.captureSuspended && targetWindowId != null && (
+                <button
+                  type="button"
+                  disabled={busy || previewLoading}
+                  onClick={() => void handleActivateTargetWindow()}
+                  className="px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary hover:bg-[var(--xq-bg-canvas)] text-[0.7rem] cursor-pointer disabled:opacity-45"
+                >
+                  切到外部窗口唤醒画面
+                </button>
+              )}
             </div>
-          </>
-        ) : !uiState.active && !selectedSpec ? (
-          <div className="text-xs xq-text-muted text-center space-y-2 py-2">
-            <Camera className="w-6 h-6 mx-auto opacity-60" />
-            <div>尚未选择目标窗口，请先在「目标与设置」点选棋盘窗口</div>
-            {onBackToSetup && (
+          )}
+
+          <div className="flex items-center gap-2 pt-0.5">
+            {uiState.active ? (
               <button
                 type="button"
-                onClick={onBackToSetup}
-                className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                disabled={busy}
+                onClick={() => void reidentify(false)}
+                className="w-full px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
               >
-                去选择窗口
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                <span>重新识别并同步</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!selectedSpec || previewLoading}
+                onClick={() => void fetchStaticPreview()}
+                className="w-full px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
+                <span>刷新预览画面</span>
               </button>
             )}
           </div>
-        ) : !uiState.active && previewLoading ? (
-          <div className="text-xs xq-text-muted text-center space-y-1.5 py-2">
-            <RefreshCw className="w-5 h-5 mx-auto opacity-70 animate-spin" />
-            <div>正在获取「{selectedLabel || '目标窗口'}」画面预览…</div>
-          </div>
-        ) : !uiState.active && previewError ? (
-          <div className="text-xs text-[var(--xq-accent-gold)] text-center space-y-1.5 px-3 py-2">
-            <div>{previewError}</div>
-          </div>
-        ) : (
-          <div className="text-xs xq-text-muted text-center space-y-1">
-            <Camera className="w-6 h-6 mx-auto opacity-60" />
-            <div>正在等待连线画面帧…</div>
-          </div>
-        )}
-      </div>
+        </div>
 
-      {(() => {
-        const stage: RecognitionStage =
-          diagnosis?.stage ??
-          (activePiecesReady ? 'ready' : gridLocked ? 'learning_skin' : activePreview ? 'grid_not_found' : 'capture_error');
-        const step1Ok = Boolean(activePreview) && stage !== 'capture_error';
-        const step2Ok = gridLocked && stage !== 'grid_not_found';
-        const step3Ok = step2Ok && (stage === 'ready' || stage === 'rule_invalid');
-        const step4Ok = stage === 'ready';
-        return (
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs xq-text-muted">
-              <div className="flex items-center gap-1.5">
-                <span className={step1Ok ? 'text-[var(--xq-accent-jade)]' : 'text-[var(--xq-accent-crimson)]'}>
-                  ① 画面
-                </span>
-                <span>·</span>
-                <span className={step2Ok ? 'text-[var(--xq-accent-jade)]' : step1Ok ? 'text-[var(--xq-accent-crimson)]' : ''}>
-                  ② 网格
-                </span>
-                <span>·</span>
-                <span className={step3Ok ? 'text-[var(--xq-accent-jade)]' : step2Ok ? 'text-[var(--xq-accent-gold)]' : ''}>
-                  ③ 棋子{diagnosis && step2Ok ? `(红${diagnosis.redCount}/黑${diagnosis.blackCount})` : ''}
-                </span>
-                <span>·</span>
-                <span
-                  className={
-                    step4Ok
-                      ? 'text-[var(--xq-accent-jade)]'
-                      : stage === 'rule_invalid'
-                        ? 'text-[var(--xq-accent-crimson)]'
-                        : ''
-                  }
-                >
-                  ④ 校验{diagnosis && !step4Ok && diagnosis.problemSquares.length > 0 ? `(${diagnosis.problemSquares.length}格待确认)` : ''}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span>
-                  朝向：
-                  <span className="xq-text-primary">
-                    {liveOrientation === 'black_bottom' ? '黑方在下' : '红方在下'}
-                  </span>
-                  <span className="ml-0.5">({orientMode === 'auto' ? '自动' : '锁定'})</span>
-                </span>
-                <span>
-                  状态：
-                  <span
-                    className={
-                      activePiecesReady
-                        ? 'text-[var(--xq-accent-jade)]'
-                        : 'text-[var(--xq-accent-gold)]'
-                    }
-                  >
-                    {activePiecesReady
-                      ? `就绪${confPct != null ? ` ${confPct}%` : ''}${recognizedPieceCount != null ? ` · ${recognizedPieceCount}子` : ''}`
-                      : diagnosis
-                        ? `红${diagnosis.redCount}/黑${diagnosis.blackCount}`
-                        : '未就绪'}
-                  </span>
-                </span>
-              </div>
-            </div>
-
-            {!activePiecesReady && activePreview && (
-              <div
-                className={`rounded-md border px-2.5 py-1.5 text-[0.72rem] space-y-0.5 ${
-                  stage === 'grid_not_found' || stage === 'rule_invalid' || stage === 'capture_error'
-                    ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
-                    : 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)]'
-                }`}
-              >
-                <div>
-                  {diagnosis?.stageMessage ??
-                    (!activeHasTemplates && !activeHasDetector
-                      ? `尚未学习该棋盘皮肤：请在开局时点「${uiState.active ? '重新识别' : '刷新预览'}」，或点击预览网格中的棋子直接修正`
-                      : `棋子识别置信度不足，请确认棋盘静止且无遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`)}
-                </div>
-                {diagnosis?.captureSuspended && targetWindowId != null && (
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      disabled={busy || previewLoading}
-                      onClick={() => void handleActivateTargetWindow()}
-                      className="px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary hover:bg-[var(--xq-bg-canvas)] text-[0.72rem] cursor-pointer disabled:opacity-45"
-                    >
-                      切到外部窗口唤醒画面
-                    </button>
-                  </div>
-                )}
-                {gridLocked && displayFen && (
-                  <div className="opacity-85">
-                    提示：已在上方开启「核对棋子」，直接点击红/黄标出的交点即可修正对应棋子并记住此皮肤。
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      <div className="space-y-2.5 rounded-lg border xq-border p-3 bg-[var(--xq-bg-surface)]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[0.7rem] xq-text-muted shrink-0">朝向</span>
+        {/* 2. 朝向与执色 */}
+        <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs xq-text-secondary shrink-0">棋盘朝向</span>
             <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
               {(
                 [
@@ -1101,8 +1087,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </div>
 
           {showOurSideSelector && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[0.7rem] xq-text-muted shrink-0">我方</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs xq-text-secondary shrink-0">我方执色</span>
               <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
                 {(
                   [
@@ -1130,33 +1116,57 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          {uiState.active ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void reidentify(false)}
-              className="w-full px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-              <span>重新识别</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!selectedSpec || previewLoading}
-              onClick={() => void fetchStaticPreview()}
-              className="w-full px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
-              <span>刷新预览</span>
-            </button>
-          )}
-        </div>
+        {/* 3. 固定单格纠错槽（右侧锚定，零画布抖动） */}
+        {showPiecesOverlay && !adjustingGrid && (
+          <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold xq-text-primary">
+                {editingSquare
+                  ? `修正交点 ${editingSquare.square}${editingSquare.reason ? ` · ${editingSquare.reason}` : ''}`
+                  : '单格纠错'}
+              </span>
+              {editingSquare && (
+                <button
+                  type="button"
+                  onClick={() => setEditingSquare(null)}
+                  className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
+                  aria-label="取消单格选中"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {editingSquare ? (
+              <div className="grid grid-cols-5 gap-1">
+                {PIECE_PICK_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.code ?? 'empty'}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
+                    className={`py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
+                      opt.camp === 'red'
+                        ? 'text-[var(--xq-accent-crimson)] font-semibold'
+                        : opt.camp === 'black'
+                          ? 'xq-text-primary font-semibold'
+                          : 'xq-text-muted'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[0.7rem] xq-text-muted leading-snug">
+                在左侧画布点击任意交叉点（优先红/黄高亮格），即可在此指定正确棋子并自动记住当前皮肤。
+              </div>
+            )}
+          </div>
+        )}
 
         {feedback && (
           <div
-            className={`text-xs px-2.5 py-1.5 rounded-md border ${
+            className={`text-xs px-3 py-2 rounded-lg border shrink-0 ${
               feedback.kind === 'err'
                 ? 'border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)]'
                 : 'border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-[var(--xq-accent-jade)]'
@@ -1166,101 +1176,104 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="flex items-center gap-1 text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-secondary)] cursor-pointer"
-        >
-          <ChevronDown
-            className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
-          />
-          <span>高级纠错（手动 FEN / 方案保存）</span>
-        </button>
+        {/* 4. 高级纠错（折叠） */}
+        <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-xs font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
+          >
+            <span>高级纠错（FEN 同步 / 模板采样）</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
+            />
+          </button>
 
-        {showAdvanced && (
-          <div className="space-y-2 pt-2 border-t xq-border">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[0.7rem] xq-text-muted">局面码（FEN）</span>
-              <div className="flex items-center gap-1.5">
+          {showAdvanced && (
+            <div className="space-y-2 pt-2 border-t xq-border">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[0.7rem] xq-text-muted">局面码（FEN）</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFenInput(INITIAL_FEN)}
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
+                  >
+                    开局
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFenInput(currentBoardFen)}
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
+                  >
+                    当前盘面
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={fenInput}
+                onChange={(e) => setFenInput(e.target.value)}
+                placeholder="FEN"
+                className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs font-mono-tabular xq-text-primary focus:outline-none"
+              />
+              <label className="space-y-1 block">
+                <span className="text-[0.7rem] xq-text-muted block">保存至方案名</span>
+                <input
+                  type="text"
+                  list="xq-link-profiles"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs xq-text-primary"
+                />
+                <datalist id="xq-link-profiles">
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id} />
+                  ))}
+                </datalist>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setFenInput(INITIAL_FEN)}
-                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
+                  disabled={!uiState.active || busy}
+                  onClick={() => void syncWithFen(fenInput.trim(), '已按手动局面码同步')}
+                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
-                  开局
+                  <RefreshCw className="w-3 h-3" />
+                  <span>按 FEN 同步</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFenInput(currentBoardFen)}
-                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
+                  disabled={!uiState.active || busy}
+                  onClick={() => void sampleTemplates(fenInput)}
+                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
-                  当前盘面
+                  <Crosshair className="w-3 h-3" />
+                  <span>采样模板</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!uiState.active || busy}
+                  onClick={() => void reidentify(true)}
+                  title="更换外部棋盘皮肤或识别错乱时，清空旧棋子模板并从当前画面重新学习"
+                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>重置模板</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!uiState.active || busy}
+                  onClick={() => void doExportDataset()}
+                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
+                >
+                  <Database className="w-3 h-3" />
+                  <span>导出样本</span>
                 </button>
               </div>
             </div>
-            <input
-              type="text"
-              value={fenInput}
-              onChange={(e) => setFenInput(e.target.value)}
-              placeholder="FEN"
-              className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs font-mono-tabular xq-text-primary focus:outline-none"
-            />
-            <label className="space-y-1 block">
-              <span className="text-[0.7rem] xq-text-muted block">方案名</span>
-              <input
-                type="text"
-                list="xq-link-profiles"
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-                className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs xq-text-primary"
-              />
-              <datalist id="xq-link-profiles">
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id} />
-                ))}
-              </datalist>
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!uiState.active || busy}
-                onClick={() => void syncWithFen(fenInput.trim(), '已按手动局面码同步')}
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>按 FEN 同步</span>
-              </button>
-              <button
-                type="button"
-                disabled={!uiState.active || busy}
-                onClick={() => void sampleTemplates(fenInput)}
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-                <span>采样模板</span>
-              </button>
-              <button
-                type="button"
-                disabled={!uiState.active || busy}
-                onClick={() => void reidentify(true)}
-                title="更换外部棋盘皮肤或识别错乱时，清空旧棋子模板并从当前画面重新学习"
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>重置棋子模板（换皮肤）</span>
-              </button>
-              <button
-                type="button"
-                disabled={!uiState.active || busy}
-                onClick={() => void doExportDataset()}
-                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                <Database className="w-3.5 h-3.5" />
-                <span>导出样本</span>
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
