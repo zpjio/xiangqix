@@ -29,7 +29,49 @@ pub const DEFAULT_ASSET_MANIFEST_PRIMARY: &str =
     "https://api.xiangqix.com/v1/download/assets/manifest.json";
 pub const CLOUD_BOOK_MANIFEST_PATH: &str = "/v1/catalog/books/manifest";
 pub const BUILTIN_ASSET_SENTINEL: &str = "__builtin__";
-pub const OFFICIAL_TABLEBASE_ASSET_ID: &str = "xiangqix-tb-v7-dlc";
+pub const OFFICIAL_TABLEBASE_ASSET_ID: &str = "xiangqix-tb-v7";
+const LEGACY_OFFICIAL_TABLEBASE_ASSET_ID: &str = "xiangqix-tb-v7-dlc";
+
+fn is_official_tablebase_id(id: &str) -> bool {
+    id == OFFICIAL_TABLEBASE_ASSET_ID || id == LEGACY_OFFICIAL_TABLEBASE_ASSET_ID
+}
+
+fn is_same_sha256(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    a.len() == 64 && a.eq_ignore_ascii_case(b)
+}
+
+fn has_env_tablebase_override() -> bool {
+    std::env::var("XIANGQIX_TB_PATH")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .is_some_and(|v| {
+            let p = Path::new(&v);
+            p.is_file() || p.is_dir()
+        })
+}
+
+fn normalize_legacy_official_tb_lock(lock: &mut AssetLockFile) {
+    let has_canonical = lock
+        .installed
+        .iter()
+        .any(|r| r.id == OFFICIAL_TABLEBASE_ASSET_ID);
+    if has_canonical {
+        lock.installed
+            .retain(|r| r.id != LEGACY_OFFICIAL_TABLEBASE_ASSET_ID);
+    } else if let Some(rec) = lock
+        .installed
+        .iter_mut()
+        .find(|r| r.id == LEGACY_OFFICIAL_TABLEBASE_ASSET_ID)
+    {
+        rec.id = OFFICIAL_TABLEBASE_ASSET_ID.to_string();
+    }
+    if lock.active_tablebase_id.as_deref() == Some(LEGACY_OFFICIAL_TABLEBASE_ASSET_ID) {
+        lock.active_tablebase_id = Some(OFFICIAL_TABLEBASE_ASSET_ID.to_string());
+    }
+}
 
 const MAX_ZIP_FILES: usize = 256;
 const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
@@ -354,6 +396,7 @@ pub fn load_lock(app: &AppHandle) -> Result<AssetLockFile, String> {
         let p = Path::new(&rec.path);
         p.is_file() || p.is_dir()
     });
+    normalize_legacy_official_tb_lock(&mut lock);
     if let Some(active) = &lock.active_nnue_id {
         if !lock.installed.iter().any(|r| &r.id == active) {
             lock.active_nnue_id = None;
@@ -530,7 +573,10 @@ fn fetch_signed_catalog(
     }
 
     for entry in fallback_catalog_entries(has_bundled_tb) {
-        if seen_ids.insert(entry.id.clone()) {
+        let dup_sha = collected
+            .iter()
+            .any(|c| c.kind == entry.kind && is_same_sha256(&c.sha256, &entry.sha256));
+        if !dup_sha && seen_ids.insert(entry.id.clone()) {
             collected.push(entry);
         }
     }
@@ -1114,6 +1160,41 @@ pub fn apply_active_overrides_on_startup(app: &AppHandle, engine_state: &EngineS
     }
 }
 
+fn bundled_asset_sha256s(app: &AppHandle, has_bundled_tb: bool) -> Vec<(&'static str, String)> {
+    let Ok(m) = builtin_manifest() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if resolve_builtin_eval_file(app).is_ok() && !m.sha256.trim().is_empty() {
+        out.push(("nnue", m.sha256));
+    }
+    if resolve_builtin_book_file(app).is_ok() {
+        if let Some(sha) = m.book_sha256.filter(|s| !s.trim().is_empty()) {
+            out.push(("book", sha));
+        }
+    }
+    if has_bundled_tb {
+        if let Some(sha) = m
+            .tablebase_pack_sha256
+            .or(m.tablebase_sha256)
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push(("tablebase", sha));
+        }
+    }
+    out
+}
+
+fn matches_bundled_sha256(
+    bundled_shas: &[(&'static str, String)],
+    kind: &str,
+    sha256: &str,
+) -> bool {
+    bundled_shas
+        .iter()
+        .any(|(k, sha)| *k == kind && is_same_sha256(sha, sha256))
+}
+
 #[tauri::command]
 pub async fn asset_catalog_list(
     app: AppHandle,
@@ -1125,19 +1206,32 @@ pub async fn asset_catalog_list(
     tauri::async_runtime::spawn_blocking(move || {
         let lock = load_lock(&app)?;
         let (mut items, has_bundled_tb) = bundled_summary_items(&app, &engine_arc, &lock);
+        let bundled_shas = bundled_asset_sha256s(&app, has_bundled_tb);
         let (catalog, remote_notice) =
             fetch_signed_catalog_cached(&app, has_bundled_tb, force_refresh);
 
         for entry in catalog {
-            let installed_rec = lock.installed.iter().find(|r| r.id == entry.id);
+            let installed_rec = lock.installed.iter().find(|r| {
+                r.id == entry.id
+                    || (r.kind == entry.kind && is_same_sha256(&r.sha256, &entry.sha256))
+            });
+            // Skip remote catalog duplicates that have the exact same SHA-256 as a bundled asset.
+            if installed_rec.is_none()
+                && matches_bundled_sha256(&bundled_shas, &entry.kind, &entry.sha256)
+            {
+                continue;
+            }
+            let effective_id = installed_rec
+                .map(|r| r.id.as_str())
+                .unwrap_or(entry.id.as_str());
             let is_active = match entry.kind.as_str() {
-                "nnue" => lock.active_nnue_id.as_deref() == Some(entry.id.as_str()),
-                "book" => lock.active_book_id.as_deref() == Some(entry.id.as_str()),
-                "tablebase" => lock.active_tablebase_id.as_deref() == Some(entry.id.as_str()),
+                "nnue" => lock.active_nnue_id.as_deref() == Some(effective_id),
+                "book" => lock.active_book_id.as_deref() == Some(effective_id),
+                "tablebase" => lock.active_tablebase_id.as_deref() == Some(effective_id),
                 _ => false,
             };
             items.push(AssetCatalogItemDto {
-                id: entry.id,
+                id: effective_id.to_string(),
                 name: entry.name,
                 description: entry.description,
                 kind: entry.kind,
@@ -1161,7 +1255,10 @@ pub async fn asset_catalog_list(
 
         // Preserve installed custom records even if remote catalog omits them offline.
         for rec in &lock.installed {
-            if !items.iter().any(|i| i.id == rec.id) {
+            if !items.iter().any(|i| {
+                i.id == rec.id
+                    || (i.kind == rec.kind && i.local_path.as_deref() == Some(rec.path.as_str()))
+            }) {
                 let is_active = match rec.kind.as_str() {
                     "nnue" => lock.active_nnue_id.as_deref() == Some(rec.id.as_str()),
                     "book" => lock.active_book_id.as_deref() == Some(rec.id.as_str()),
@@ -1431,7 +1528,9 @@ fn install_catalog_entry_blocking(
 
     let mut lock = load_lock(app)?;
     lock.brand = "xiangqix.com".to_string();
-    lock.installed.retain(|r| r.id != rec.id);
+    lock.installed.retain(|r| {
+        r.id != rec.id && !(is_official_tablebase_id(&rec.id) && is_official_tablebase_id(&r.id))
+    });
     lock.installed.push(rec.clone());
     match rec.kind.as_str() {
         "nnue" => lock.active_nnue_id = Some(rec.id.clone()),
@@ -1469,9 +1568,10 @@ fn install_catalog_entry_blocking(
 }
 
 /// Ensures the official endgame tablebase is verified and available locally in the background
-/// when not bundled inside the app installer. Never blocks startup and degrades silently offline.
+/// when not bundled inside the app installer. Verifies SHA-256 against the pinned manifest so
+/// version upgrades and corrupted local copies self-heal without redundant downloads.
 pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<EngineState>) {
-    if engine_state.resolved_tablebase_path().is_some() {
+    if has_env_tablebase_override() || bundled_tablebase_info(&app).is_some() {
         return;
     }
     if TB_AUTO_ENSURE_RUNNING.swap(true, Ordering::AcqRel) {
@@ -1482,16 +1582,23 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
         .spawn(move || {
             let _guard = ResetAtomicGuard(&TB_AUTO_ENSURE_RUNNING);
             std::thread::sleep(Duration::from_secs(2));
-            if engine_state.resolved_tablebase_path().is_some() {
+            if has_env_tablebase_override() || bundled_tablebase_info(&app).is_some() {
                 return;
             }
             let Some(entry) = official_tablebase_entry_from_manifest() else {
                 return;
             };
 
-            // Respect user opt-out (explicit uninstall) and reuse any valid cached copy.
+            // Respect user opt-out (explicit uninstall) and non-official active tablebase overrides.
             if let Ok(mut lock) = load_lock(&app) {
                 if lock.tablebase_auto_disabled {
+                    return;
+                }
+                if lock
+                    .active_tablebase_id
+                    .as_deref()
+                    .is_some_and(|id| !is_official_tablebase_id(id))
+                {
                     return;
                 }
                 if let Some(rec) = lock
@@ -1499,12 +1606,18 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
                     .iter()
                     .find(|r| {
                         r.kind == "tablebase"
-                            && r.sha256.eq_ignore_ascii_case(&entry.sha256)
+                            && is_same_sha256(&r.sha256, &entry.sha256)
                             && Path::new(&r.path).is_file()
                             && verify_sha256(Path::new(&r.path), &entry.sha256).is_ok()
                     })
                     .cloned()
                 {
+                    let already_active =
+                        lock.active_tablebase_id.as_deref() == Some(rec.id.as_str());
+                    let already_mounted = engine_state.resolved_tablebase_path().is_some();
+                    if already_active && already_mounted {
+                        return;
+                    }
                     lock.active_tablebase_id = Some(rec.id.clone());
                     let _ = save_lock(&app, &lock);
                     if let Err(e) = apply_record_to_engine(&app, &engine_state, &rec) {
@@ -1892,5 +2005,54 @@ mod tests {
             .urls
             .first()
             .is_some_and(|u| u.starts_with("https://api.xiangqix.com/v1/download/")));
+    }
+
+    #[test]
+    fn legacy_official_tb_lock_migrates_without_redownload() {
+        let mut lock = AssetLockFile {
+            brand: "xiangqix.com".to_string(),
+            active_nnue_id: None,
+            active_book_id: None,
+            active_tablebase_id: Some(LEGACY_OFFICIAL_TABLEBASE_ASSET_ID.to_string()),
+            tablebase_auto_disabled: false,
+            installed: vec![InstalledAssetRecord {
+                id: LEGACY_OFFICIAL_TABLEBASE_ASSET_ID.to_string(),
+                name: "官方残局库 v7".to_string(),
+                kind: "tablebase".to_string(),
+                channel: "base".to_string(),
+                version: "7.0.0".to_string(),
+                format: "xqpack".to_string(),
+                sha256: "746accf7883c2a0bd10e02cb5cef8d14057ff7e95b7c6ebf2f582a379cf2789e"
+                    .to_string(),
+                size: 45_493_268,
+                path: "/tmp/xiangqix-tb-v7-dlc.xqpack".to_string(),
+                key_id: Some(1),
+                shard_count: Some(25),
+            }],
+        };
+
+        normalize_legacy_official_tb_lock(&mut lock);
+        assert_eq!(
+            lock.active_tablebase_id.as_deref(),
+            Some(OFFICIAL_TABLEBASE_ASSET_ID)
+        );
+        assert_eq!(lock.installed.len(), 1);
+        assert_eq!(lock.installed[0].id, OFFICIAL_TABLEBASE_ASSET_ID);
+        assert_eq!(lock.installed[0].path, "/tmp/xiangqix-tb-v7-dlc.xqpack");
+        assert!(is_official_tablebase_id(OFFICIAL_TABLEBASE_ASSET_ID));
+        assert!(is_official_tablebase_id(LEGACY_OFFICIAL_TABLEBASE_ASSET_ID));
+    }
+
+    #[test]
+    fn bundled_sha256_dedup_matches_case_insensitively() {
+        let sha = "3cd74174d4ec84f3593579bd59ef8400ae0801020747ad6ed6fbd32d2c1aa134";
+        let bundled = vec![("nnue", sha.to_string())];
+        assert!(matches_bundled_sha256(
+            &bundled,
+            "nnue",
+            &sha.to_ascii_uppercase()
+        ));
+        assert!(!matches_bundled_sha256(&bundled, "book", sha));
+        assert!(!matches_bundled_sha256(&bundled, "nnue", "short"));
     }
 }
