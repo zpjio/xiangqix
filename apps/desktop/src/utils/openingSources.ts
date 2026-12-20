@@ -746,9 +746,16 @@ export function parseExternalOpeningBookBuffer(
   };
 }
 
+const SUPPORTED_OPENING_BOOK_EXT_RE = /\.(bin|obk)$/i;
+
 export async function parseExternalOpeningBookFile(
   file: File
 ): Promise<{ dataset: ExternalOpeningBookDataset; error?: undefined } | { dataset?: undefined; error: string }> {
+  if (!SUPPORTED_OPENING_BOOK_EXT_RE.test(file.name)) {
+    return {
+      error: `不支持的开局库格式「${file.name}」，请选择 .bin 或 .obk 文件。`,
+    };
+  }
   const buf = await file.arrayBuffer();
   return parseExternalOpeningBookBuffer(buf, file.name);
 }
