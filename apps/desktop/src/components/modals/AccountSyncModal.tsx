@@ -139,11 +139,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   const [bindSuccess, setBindSuccess] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Redeem code input
+  // Redeem / referral code input
   const [showRedeem, setShowRedeem] = useState(false);
   const [redeemInput, setRedeemInput] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
+  const [copiedReferral, setCopiedReferral] = useState(false);
   // Inline QR membership upgrade / renewal view
   const [showUpgrade, setShowUpgrade] = useState(false);
   // Inline account deletion view
@@ -430,9 +431,14 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
     if (!redeemInput.trim()) return;
     setRedeeming(true);
     try {
-      const res = await cloud.redeemCode(redeemInput.trim());
+      const normalized = redeemInput.trim();
+      const res = await cloud.redeemCode(normalized);
       setRedeemInput('');
-      setRedeemSuccess(`兑换成功，当前等级：${res.planCode}`);
+      setRedeemSuccess(
+        normalized.toUpperCase().startsWith('REF')
+          ? '邀请码绑定成功，双方已各获赠 7 天 Pro 体验与 20 AI 算力积分'
+          : `兑换成功，当前等级：${res.planCode}`,
+      );
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -777,7 +783,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                     className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
                   >
                     <Ticket className="w-3.5 h-3.5 opacity-80" />
-                    <span>兑换会员码</span>
+                    <span>兑换码 / 邀请码</span>
                   </button>
                 )}
               </div>
@@ -811,7 +817,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   type="text"
                   value={redeemInput}
                   onChange={(e) => setRedeemInput(e.target.value)}
-                  placeholder="输入激活 / 早鸟兑换码"
+                  placeholder="输入激活码 / 早鸟码 / 棋友邀请码 (REF-...)"
                   className="flex-1 px-2.5 py-1.5 rounded border xq-border bg-transparent text-xs xq-text-primary outline-none"
                 />
                 <button
@@ -819,12 +825,50 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   disabled={redeeming || !redeemInput.trim()}
                   className="px-3 py-1.5 rounded xq-btn-primary text-xs cursor-pointer disabled:opacity-50"
                 >
-                  {redeeming ? '验证中…' : '兑换'}
+                  {redeeming ? '验证中…' : '确认'}
                 </button>
               </form>
             )}
             {redeemSuccess && (
               <div className="text-xs text-[var(--xq-accent-jade)]">{redeemSuccess}</div>
+            )}
+
+            {(status.entitlements?.referralCode || (status.entitlements?.aiCreditsBalance ?? 0) > 0) && (
+              <div className="p-3 rounded-lg border xq-border xq-elevated flex flex-wrap items-center justify-between gap-2 text-xs">
+                {status.entitlements?.referralCode && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="xq-text-muted">我的棋友邀请码：</span>
+                    <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[11px] xq-text-primary">
+                      {status.entitlements.referralCode}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const code = status.entitlements?.referralCode;
+                        if (!code) return;
+                        void navigator.clipboard?.writeText(code);
+                        setCopiedReferral(true);
+                        window.setTimeout(() => setCopiedReferral(false), 2000);
+                      }}
+                      className="px-2 py-0.5 rounded xq-btn-secondary text-[11px] cursor-pointer"
+                    >
+                      {copiedReferral ? '已复制' : '复制分享'}
+                    </button>
+                    <span className="text-[11px] xq-text-muted">
+                      好友绑定后双方各得 7 天 Pro 体验
+                      {(status.entitlements.referralCount ?? 0) > 0
+                        ? `（已成功邀请 ${status.entitlements.referralCount} 位，累计 +${status.entitlements.referralRewardDays ?? 0} 天）`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+                {(status.entitlements?.aiCreditsBalance ?? 0) > 0 && (
+                  <div className="text-[11px] xq-text-muted">
+                    AI 算力积分：<span className="font-semibold xq-text-primary">{status.entitlements?.aiCreditsBalance}</span>
+                    <span className="ml-1 opacity-80">（每日额度用完后自动兜底）</span>
+                  </div>
+                )}
+              </div>
             )}
           </>
           )
