@@ -1,5 +1,17 @@
-import React from 'react';
-import { ArrowRightCircle, Clock, Flag, Pause, Play, Scale, Swords } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRightCircle,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Flag,
+  Pause,
+  Play,
+  Scale,
+  Settings2,
+  Swords,
+} from 'lucide-react';
 import { CHESS_CLOCK_PRESETS } from '../constants/xiangqiConstants';
 import type {
   Camp,
@@ -23,7 +35,9 @@ export interface PlayWorkbenchProps {
   clockPaused: boolean;
   turn: Camp;
   mainMoves: MoveRecord[];
+  currentPly: number;
   isBotThinking: boolean;
+  isEvaluatingDraw: boolean;
   effectiveTerminal: GameTerminalState | null;
   playActionNotice: string | null;
   onStartPlayGame: (
@@ -39,8 +53,55 @@ export interface PlayWorkbenchProps {
   onToggleClockPaused: () => void;
   onOfferDraw: () => void;
   onResign: () => void;
+  onJumpPly: (ply: number) => void;
   onAnalyzeThisGame: () => void;
   onTransferPlayToStudy: () => void;
+}
+
+interface PendingRestartAction {
+  label: string;
+  mode: PlayOpponentMode;
+  humanCamp: Camp;
+  handicap: HandicapType;
+  tier: EngineSkillTier;
+  clearCustom?: boolean;
+}
+
+interface MoveRoundRow {
+  round: number;
+  red?: MoveRecord;
+  black?: MoveRecord;
+}
+
+const SKILL_TIER_LABELS: Record<EngineSkillTier, string> = {
+  scholar: '初级',
+  strategist: '中级',
+  grandmaster: '高级',
+  deity: '大师',
+};
+
+const HANDICAP_LABELS: Record<HandicapType, string> = {
+  even: '分先',
+  'move-first': '让先',
+  'left-horse': '让左马',
+  'two-horses': '让双马',
+};
+
+function groupMovesIntoRounds(moves: MoveRecord[]): MoveRoundRow[] {
+  const rows: MoveRoundRow[] = [];
+  for (const move of moves) {
+    if (move.piece.camp === 'red') {
+      rows.push({ round: rows.length + 1, red: move });
+    } else {
+      const last = rows[rows.length - 1];
+      if (last && !last.black) {
+        last.black = move;
+      } else {
+        rows.push({ round: rows.length + 1, black: move });
+      }
+    }
+  }
+  return rows;
 }
 
 export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
@@ -54,7 +115,9 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   clockPaused,
   turn,
   mainMoves,
+  currentPly,
   isBotThinking,
+  isEvaluatingDraw,
   effectiveTerminal,
   playActionNotice,
   onStartPlayGame,
@@ -64,277 +127,551 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   onToggleClockPaused,
   onOfferDraw,
   onResign,
+  onJumpPly,
   onAnalyzeThisGame,
   onTransferPlayToStudy,
 }) => {
+  const isGameInProgress = mainMoves.length > 0 && !effectiveTerminal;
+  const [setupExpanded, setSetupExpanded] = useState<boolean>(() => !isGameInProgress);
+  const [pendingRestart, setPendingRestart] = useState<PendingRestartAction | null>(null);
+  const prevInProgressRef = useRef<boolean>(isGameInProgress);
+  const moveListEndRef = useRef<HTMLDivElement | null>(null);
+  const prevMovesLenRef = useRef<number>(mainMoves.length);
+
+  // 对局开始时自动折叠配置区把首屏留给操作栏与着法区；终局或重开回 0 手时自动展开。
+  useEffect(() => {
+    const prev = prevInProgressRef.current;
+    if (prev !== isGameInProgress) {
+      prevInProgressRef.current = isGameInProgress;
+      setSetupExpanded(!isGameInProgress);
+      if (!isGameInProgress) {
+        setPendingRestart(null);
+      }
+    }
+  }, [isGameInProgress]);
+
+  // 新落子时自动平滑滚动到着法表底部。
+  useEffect(() => {
+    if (mainMoves.length > prevMovesLenRef.current) {
+      moveListEndRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    prevMovesLenRef.current = mainMoves.length;
+  }, [mainMoves.length]);
+
+  const activeClockShortLabel = useMemo(() => {
+    return CHESS_CLOCK_PRESETS.find((p) => p.id === clockPresetId)?.shortLabel ?? '不限时';
+  }, [clockPresetId]);
+
+  const configSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (playOpponentMode === 'ai') {
+      parts.push('人机');
+      parts.push(playHumanCamp === 'red' ? '执红' : '执黑');
+      parts.push(SKILL_TIER_LABELS[skillTier]);
+    } else {
+      parts.push('双人');
+    }
+    parts.push(playCustomPosition ? '自定义残局' : HANDICAP_LABELS[handicap]);
+    if (clockPresetId !== 'none') {
+      parts.push(activeClockShortLabel);
+    }
+    return parts.join(' · ');
+  }, [
+    playOpponentMode,
+    playHumanCamp,
+    skillTier,
+    playCustomPosition,
+    handicap,
+    clockPresetId,
+    activeClockShortLabel,
+  ]);
+
+  const moveRounds = useMemo(() => groupMovesIntoRounds(mainMoves), [mainMoves]);
+
+  const requestStartOrConfirm = (action: PendingRestartAction) => {
+    if (isGameInProgress) {
+      setPendingRestart(action);
+      return;
+    }
+    setPendingRestart(null);
+    onStartPlayGame(
+      action.mode,
+      action.humanCamp,
+      action.handicap,
+      action.tier,
+      action.clearCustom,
+    );
+  };
+
+  const handleSelectMode = (nextMode: PlayOpponentMode) => {
+    if (nextMode === playOpponentMode) return;
+    requestStartOrConfirm({
+      label: nextMode === 'ai' ? '人机对弈' : '本地双人对弈',
+      mode: nextMode,
+      humanCamp: playHumanCamp,
+      handicap,
+      tier: skillTier,
+    });
+  };
+
+  const handleSelectHumanCamp = (nextCamp: Camp) => {
+    if (playOpponentMode === 'ai' && nextCamp === playHumanCamp) return;
+    requestStartOrConfirm({
+      label: nextCamp === 'red' ? '我方执红（先手）' : '我方执黑（后手）',
+      mode: 'ai',
+      humanCamp: nextCamp,
+      handicap,
+      tier: skillTier,
+    });
+  };
+
+  const handleSelectHandicap = (nextHandicap: HandicapType) => {
+    if (playCustomPosition) return;
+    if (nextHandicap === handicap) return;
+    requestStartOrConfirm({
+      label: `开局让子 · ${HANDICAP_LABELS[nextHandicap]}`,
+      mode: playOpponentMode,
+      humanCamp: playHumanCamp,
+      handicap: nextHandicap,
+      tier: skillTier,
+      clearCustom: true,
+    });
+  };
+
+  const handleConfirmRestart = () => {
+    if (!pendingRestart) return;
+    const action = pendingRestart;
+    setPendingRestart(null);
+    onStartPlayGame(
+      action.mode,
+      action.humanCamp,
+      action.handicap,
+      action.tier,
+      action.clearCustom,
+    );
+  };
+
+  const canReviewMoves = Boolean(effectiveTerminal) && mainMoves.length > 0;
+
   return (
-    <div className="flex-1 overflow-y-auto xq-scrollbar p-4 space-y-4 text-[13px]">
-      <div className="flex items-center justify-between border-b xq-border pb-2.5">
-        <div className="flex items-center gap-2">
-          <Swords className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-          <span className="font-semibold text-sm">对弈实战设置</span>
+    <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 text-[13px] overflow-hidden">
+      {/* 顶部标题 */}
+      <div className="flex items-center justify-between border-b xq-border pb-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Swords className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+          <span className="font-semibold text-sm truncate">实战对弈</span>
         </div>
-        <span className="text-xs xq-text-muted">
+        <span className="text-xs xq-text-muted truncate">
           {playCustomPosition
-            ? '当前按编辑摆子残局开弈'
+            ? '编辑残局开弈'
             : playOpponentMode === 'local-pvp'
               ? '本地双人面对面'
-              : '支持开局随机与悔棋'}
+              : '支持开局库与悔棋'}
         </span>
       </div>
 
-      {playCustomPosition && (
-        <div className="p-2.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-xs">
-          <span className="xq-text-primary">当前使用「局面编辑」设定的自定义盘面开弈</span>
-          <button
-            type="button"
-            onClick={() =>
-              onStartPlayGame(playOpponentMode, playHumanCamp, handicap, skillTier, true)
-            }
-            className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer shrink-0"
-          >
-            恢复标准起手
-          </button>
-        </div>
-      )}
+      {/* 可折叠的对局配置卡片（对局进行中自动收起，释放首屏空间） */}
+      <div className="rounded-lg border xq-border xq-elevated overflow-hidden shrink-0">
+        <button
+          type="button"
+          onClick={() => setSetupExpanded((v) => !v)}
+          aria-expanded={setupExpanded}
+          className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Settings2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="text-xs font-semibold xq-text-primary shrink-0">对局配置</span>
+            <span className="text-xs xq-text-muted truncate">· {configSummary}</span>
+          </div>
+          {setupExpanded ? (
+            <ChevronUp className="w-3.5 h-3.5 xq-text-muted shrink-0" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 xq-text-muted shrink-0" />
+          )}
+        </button>
 
-      {/* 对战形态与执方 */}
-      <div className="space-y-1.5">
-        <label className="block xq-text-secondary font-medium">
-          1. 对战模式与执方（点击立即重开）
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => onStartPlayGame('ai', playHumanCamp, handicap, skillTier)}
-            className={`p-2.5 rounded-lg text-left cursor-pointer ${
-              playOpponentMode === 'ai' ? 'xq-btn-option-active' : 'xq-btn-option'
-            }`}
-          >
-            <div className="font-semibold">人机对弈</div>
-            <div className="text-xs xq-text-muted mt-0.5 font-normal">可选执红或执黑对战电脑</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartPlayGame('local-pvp', playHumanCamp, handicap, skillTier)}
-            className={`p-2.5 rounded-lg text-left cursor-pointer ${
-              playOpponentMode === 'local-pvp' ? 'xq-btn-option-active' : 'xq-btn-option'
-            }`}
-          >
-            <div className="font-semibold">本地双人对弈</div>
-            <div className="text-xs xq-text-muted mt-0.5 font-normal">同屏轮流走子 · 棋钟仲裁</div>
-          </button>
-        </div>
-        {playOpponentMode === 'ai' && (
-          <div className="grid grid-cols-2 gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => onStartPlayGame('ai', 'red', handicap, skillTier)}
-              className={`py-2 px-2.5 rounded-md text-center text-xs font-medium cursor-pointer ${
-                playHumanCamp === 'red' ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              我方执红（先手）
-            </button>
-            <button
-              type="button"
-              onClick={() => onStartPlayGame('ai', 'black', handicap, skillTier)}
-              className={`py-2 px-2.5 rounded-md text-center text-xs font-medium cursor-pointer ${
-                playHumanCamp === 'black' ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              我方执黑（后手）
-            </button>
+        {setupExpanded && (
+          <div className="px-3 pb-3 pt-1.5 border-t xq-border space-y-3 max-h-[54vh] overflow-y-auto xq-scrollbar">
+            {playCustomPosition && (
+              <div className="p-2 rounded-md border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-xs">
+                <span className="xq-text-primary">当前使用「局面编辑」自定义残局开弈</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    requestStartOrConfirm({
+                      label: '恢复标准起手',
+                      mode: playOpponentMode,
+                      humanCamp: playHumanCamp,
+                      handicap,
+                      tier: skillTier,
+                      clearCustom: true,
+                    })
+                  }
+                  className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer shrink-0 font-medium"
+                >
+                  恢复标准起手
+                </button>
+              </div>
+            )}
+
+            {/* 切换配置触发重开时的内联二次确认 */}
+            {pendingRestart && (
+              <div className="p-2.5 rounded-md border border-[var(--xq-accent-crimson)]/45 bg-[var(--xq-accent-crimson)]/10 space-y-2 text-xs">
+                <div className="flex items-start gap-1.5 xq-text-primary">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-crimson)] shrink-0 mt-0.5" />
+                  <span>
+                    当前已走 {mainMoves.length} 手，切换到「{pendingRestart.label}」将重新开局，是否确认？
+                  </span>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingRestart(null)}
+                    className="px-2.5 py-1 rounded border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmRestart}
+                    className="px-2.5 py-1 rounded bg-[var(--xq-accent-crimson)] text-white hover:opacity-90 cursor-pointer font-medium"
+                  >
+                    确认重开
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 1. 对战模式与执方 */}
+            <div className="space-y-1.5">
+              <label className="block text-xs xq-text-secondary font-medium">
+                1. 对战模式与执方
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('ai')}
+                  className={`p-2 rounded-lg text-left cursor-pointer ${
+                    playOpponentMode === 'ai' ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  <div className="font-semibold text-xs">人机对弈</div>
+                  <div className="text-[11px] xq-text-muted mt-0.5 font-normal">执红或执黑对战电脑</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('local-pvp')}
+                  className={`p-2 rounded-lg text-left cursor-pointer ${
+                    playOpponentMode === 'local-pvp' ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  <div className="font-semibold text-xs">本地双人对弈</div>
+                  <div className="text-[11px] xq-text-muted mt-0.5 font-normal">同屏轮流走子 · 棋钟</div>
+                </button>
+              </div>
+              {playOpponentMode === 'ai' && (
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectHumanCamp('red')}
+                    className={`py-1.5 px-2 rounded-md text-center text-xs font-medium cursor-pointer ${
+                      playHumanCamp === 'red' ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    我方执红（先手）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectHumanCamp('black')}
+                    className={`py-1.5 px-2 rounded-md text-center text-xs font-medium cursor-pointer ${
+                      playHumanCamp === 'black' ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    我方执黑（后手）
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 2. 开局让子 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs xq-text-secondary font-medium">2. 开局让子</label>
+                {playCustomPosition && (
+                  <span className="text-[11px] xq-text-muted">残局模式下不可用</span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'even', title: '分先', desc: '满子，红方先行' },
+                    { id: 'move-first', title: '让先', desc: '满子，黑方先行' },
+                    {
+                      id: 'left-horse',
+                      title: '让左马',
+                      desc:
+                        playOpponentMode === 'ai' && playHumanCamp === 'black'
+                          ? '红方撤去左马'
+                          : '黑方撤去左马',
+                    },
+                    {
+                      id: 'two-horses',
+                      title: '让双马',
+                      desc:
+                        playOpponentMode === 'ai' && playHumanCamp === 'black'
+                          ? '红方撤去双马'
+                          : '黑方撤去双马',
+                    },
+                  ] as const
+                ).map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    disabled={Boolean(playCustomPosition)}
+                    onClick={() => handleSelectHandicap(h.id)}
+                    className={`p-2 rounded-lg text-left ${
+                      playCustomPosition
+                        ? 'xq-btn-option opacity-45 cursor-not-allowed'
+                        : handicap === h.id
+                          ? 'xq-btn-option-active cursor-pointer'
+                          : 'xq-btn-option cursor-pointer'
+                    }`}
+                  >
+                    <div className="font-semibold text-xs">{h.title}</div>
+                    <div className="text-[11px] xq-text-muted mt-0.5 font-normal">{h.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. 电脑棋力（仅人机模式） */}
+            {playOpponentMode === 'ai' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs xq-text-secondary font-medium">3. 电脑棋力</label>
+                  <label className="flex items-center gap-1.5 text-xs xq-text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={playUseOpeningBook}
+                      onChange={(e) => onChangePlayUseOpeningBook(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)]"
+                    />
+                    <span>使用开局库</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: 'scholar', label: '初级' },
+                      { id: 'strategist', label: '中级' },
+                      { id: 'grandmaster', label: '高级' },
+                      { id: 'deity', label: '大师' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onChangeSkillTier(t.id)}
+                      className={`py-1.5 rounded-md text-center text-xs cursor-pointer ${
+                        skillTier === t.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 4. 棋钟赛制 */}
+            <div className="space-y-1.5">
+              <label className="text-xs xq-text-secondary font-medium flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                <span>{playOpponentMode === 'ai' ? '4.' : '3.'} 棋钟赛制（末10秒提示音）</span>
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {CHESS_CLOCK_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onChangeClockPreset(preset.id)}
+                    title={preset.label}
+                    className={`py-1.5 rounded-md text-center text-xs font-mono-tabular cursor-pointer ${
+                      clockPresetId === preset.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    {preset.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
 
-      {/* 让子设置 */}
-      <div className="space-y-1.5">
-        <label className="block xq-text-secondary font-medium">2. 开局让子（点击立即重开）</label>
-        <div className="grid grid-cols-2 gap-2">
-          {(
-            [
-              { id: 'even', title: '分先', desc: '双方满子，红方先行' },
-              { id: 'move-first', title: '让先', desc: '双方满子，黑方先行' },
-              {
-                id: 'left-horse',
-                title: '让左马',
-                desc:
-                  playOpponentMode === 'ai' && playHumanCamp === 'black'
-                    ? '红方撤去左马'
-                    : '黑方撤去左马',
-              },
-              {
-                id: 'two-horses',
-                title: '让双马',
-                desc:
-                  playOpponentMode === 'ai' && playHumanCamp === 'black'
-                    ? '红方撤去双马'
-                    : '黑方撤去双马',
-              },
-            ] as const
-          ).map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              onClick={() => onStartPlayGame(playOpponentMode, playHumanCamp, h.id, skillTier, true)}
-              className={`p-2.5 rounded-lg text-left cursor-pointer ${
-                handicap === h.id && !playCustomPosition ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              <div className="font-semibold">{h.title}</div>
-              <div className="text-xs xq-text-muted mt-0.5 font-normal">{h.desc}</div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 棋力档位选择（仅人机模式） */}
-      {playOpponentMode === 'ai' && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <label className="xq-text-secondary font-medium">3. 电脑棋力</label>
-            <label className="flex items-center gap-1.5 text-xs xq-text-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={playUseOpeningBook}
-                onChange={(e) => onChangePlayUseOpeningBook(e.target.checked)}
-                className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)]"
-              />
-              <span>使用开局库</span>
-            </label>
-          </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {(
-              [
-                { id: 'scholar', label: '初级' },
-                { id: 'strategist', label: '中级' },
-                { id: 'grandmaster', label: '高级' },
-                { id: 'deity', label: '大师' },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onChangeSkillTier(t.id)}
-                className={`py-2 rounded-md text-center cursor-pointer ${
-                  skillTier === t.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 棋钟赛制与暂停 */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <label className="xq-text-secondary font-medium flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-            <span>{playOpponentMode === 'ai' ? '4.' : '3.'} 棋钟赛制（末10秒提示音）</span>
-          </label>
-          {clockPresetId !== 'none' && (
-            <button
-              type="button"
-              onClick={onToggleClockPaused}
-              className="px-2 py-0.5 rounded border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] text-xs flex items-center gap-1 cursor-pointer"
-            >
-              {clockPaused ? (
-                <>
-                  <Play className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                  <span>继续计时</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                  <span>暂停</span>
-                </>
-              )}
-            </button>
-          )}
-        </div>
-        <div className="grid grid-cols-4 gap-1.5">
-          {CHESS_CLOCK_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => onChangeClockPreset(preset.id)}
-              title={preset.label}
-              className={`py-1.5 rounded-md text-center font-mono-tabular cursor-pointer ${
-                clockPresetId === preset.id ? 'xq-btn-option-active' : 'xq-btn-option'
-              }`}
-            >
-              {preset.shortLabel}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 认输与提和 */}
-      <div className="grid grid-cols-2 gap-2">
+      {/* 常驻对局控制栏（提和 / 认输 / 计时暂停） */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          disabled={!!effectiveTerminal || isBotThinking}
+          disabled={!!effectiveTerminal || isBotThinking || isEvaluatingDraw}
           onClick={onOfferDraw}
-          className="py-1.5 px-2.5 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+          className="flex-1 py-1.5 px-2 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
         >
-          <Scale className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-          <span>{playOpponentMode === 'local-pvp' ? '双方议和' : '向电脑提和'}</span>
+          <Scale className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+          <span className="truncate">
+            {isEvaluatingDraw
+              ? '评估中…'
+              : playOpponentMode === 'local-pvp'
+                ? '双方议和'
+                : '向电脑提和'}
+          </span>
         </button>
         <button
           type="button"
-          disabled={!!effectiveTerminal || isBotThinking}
+          disabled={!!effectiveTerminal}
           onClick={onResign}
-          className="py-1.5 px-2.5 rounded-lg border border-[var(--xq-accent-crimson)]/40 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/10 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+          title={isBotThinking ? '立即终止电脑思考并认输' : undefined}
+          className="flex-1 py-1.5 px-2 rounded-lg border border-[var(--xq-accent-crimson)]/40 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/10 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
         >
-          <Flag className="w-3.5 h-3.5" />
-          <span>
+          <Flag className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
             {playOpponentMode === 'local-pvp'
               ? `${turn === 'red' ? '红方' : '黑方'}认输`
               : '认输'}
           </span>
         </button>
+        {clockPresetId !== 'none' && !effectiveTerminal && (
+          <button
+            type="button"
+            onClick={onToggleClockPaused}
+            title={clockPaused ? '继续棋钟计时' : '暂停棋钟计时'}
+            className="py-1.5 px-2.5 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] flex items-center justify-center gap-1 text-xs cursor-pointer shrink-0"
+          >
+            {clockPaused ? (
+              <>
+                <Play className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                <span>继续</span>
+              </>
+            ) : (
+              <>
+                <Pause className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                <span>暂停</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       {playActionNotice && (
-        <div className="px-2.5 py-1.5 rounded border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-xs text-[var(--xq-accent-gold)]">
+        <div className="px-2.5 py-1.5 rounded border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-xs text-[var(--xq-accent-gold)] shrink-0">
           {playActionNotice}
         </div>
       )}
 
-      {/* 当前实战着法记录 */}
-      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-        <div className="flex items-center justify-between text-xs xq-text-secondary">
-          <span>已走手数：{mainMoves.length} 手</span>
-          {isBotThinking && (
+      {/* 弹性高度红/黑双列回合着法记录 */}
+      <div className="flex-1 min-h-[140px] rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex flex-col overflow-hidden">
+        <div className="px-3 py-2 border-b xq-border flex items-center justify-between text-xs xq-text-secondary shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="font-medium">着法记录</span>
+            <span className="font-mono-tabular xq-text-muted">{mainMoves.length} 手</span>
+          </div>
+          {isBotThinking ? (
             <span className="text-[var(--xq-accent-gold)] font-medium">电脑思考中…</span>
+          ) : canReviewMoves ? (
+            <span className="text-[11px] xq-text-muted">点击着法回看</span>
+          ) : (
+            <span className="text-[11px] xq-text-muted">
+              {effectiveTerminal ? '已终局' : `轮到${turn === 'red' ? '红' : '黑'}方`}
+            </span>
           )}
         </div>
-        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto xq-scrollbar">
+
+        <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar p-2">
           {mainMoves.length === 0 ? (
-            <span className="text-xs xq-text-muted">
+            <div className="h-full flex items-center justify-center text-center px-3 text-xs xq-text-muted">
               请在左侧棋盘点击或拖拽{turn === 'red' ? '红' : '黑'}方棋子走棋
-            </span>
+            </div>
           ) : (
-            mainMoves.map((m) => (
-              <span key={m.ply} className="px-2 py-0.5 rounded border xq-border font-serif-sc text-xs">
-                {m.ply}.{m.notation}
-              </span>
-            ))
+            <div className="space-y-0.5">
+              {moveRounds.map((row) => (
+                <div
+                  key={row.round}
+                  className="grid grid-cols-[2.25rem_1fr_1fr] items-center gap-1 text-xs"
+                >
+                  <span className="font-mono-tabular xq-text-muted text-right pr-1 select-none">
+                    {row.round}.
+                  </span>
+                  {row.red ? (
+                    canReviewMoves ? (
+                      <button
+                        type="button"
+                        onClick={() => onJumpPly(row.red!.ply)}
+                        className={`px-2 py-1 rounded text-left font-serif-sc transition-colors cursor-pointer ${
+                          currentPly === row.red.ply
+                            ? 'bg-[var(--xq-accent-crimson)]/18 text-[var(--xq-accent-crimson)] font-semibold border border-[var(--xq-accent-crimson)]/35'
+                            : 'hover:bg-[var(--xq-bg-hover)] xq-text-primary'
+                        }`}
+                      >
+                        {row.red.notation}
+                      </button>
+                    ) : (
+                      <span
+                        className={`px-2 py-1 rounded font-serif-sc ${
+                          currentPly === row.red.ply
+                            ? 'bg-[var(--xq-accent-crimson)]/14 text-[var(--xq-accent-crimson)] font-semibold'
+                            : 'xq-text-primary'
+                        }`}
+                      >
+                        {row.red.notation}
+                      </span>
+                    )
+                  ) : (
+                    <span className="px-2 py-1 xq-text-muted select-none">…</span>
+                  )}
+
+                  {row.black ? (
+                    canReviewMoves ? (
+                      <button
+                        type="button"
+                        onClick={() => onJumpPly(row.black!.ply)}
+                        className={`px-2 py-1 rounded text-left font-serif-sc transition-colors cursor-pointer ${
+                          currentPly === row.black.ply
+                            ? 'bg-[var(--xq-accent-gold)]/20 text-[var(--xq-accent-gold)] font-semibold border border-[var(--xq-accent-gold)]/40'
+                            : 'hover:bg-[var(--xq-bg-hover)] xq-text-primary'
+                        }`}
+                      >
+                        {row.black.notation}
+                      </button>
+                    ) : (
+                      <span
+                        className={`px-2 py-1 rounded font-serif-sc ${
+                          currentPly === row.black.ply
+                            ? 'bg-[var(--xq-accent-gold)]/16 text-[var(--xq-accent-gold)] font-semibold'
+                            : 'xq-text-primary'
+                        }`}
+                      >
+                        {row.black.notation}
+                      </span>
+                    )
+                  ) : (
+                    <span />
+                  )}
+                </div>
+              ))}
+              <div ref={moveListEndRef} />
+            </div>
           )}
         </div>
       </div>
 
-      <div className="flex flex-col gap-2">
+      {/* 底部复盘入口 */}
+      <div className="flex flex-col gap-1.5 shrink-0">
         <button
           type="button"
           disabled={mainMoves.length < 1}
           onClick={onAnalyzeThisGame}
-          title={mainMoves.length < 1 ? '至少需要一着棋' : '退出对弈并对当前主线做棋谱分析'}
-          className="w-full py-2 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={mainMoves.length < 1 ? '至少需要一着棋' : '携带当前对局转入拆棋并启动全盘棋谱分析'}
+          className="w-full py-2 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed font-medium"
         >
           分析本局
         </button>

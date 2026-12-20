@@ -225,14 +225,17 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
     refreshLibrary,
   ]);
 
+  const isClockPausedEffective = clockPaused || Boolean(activeModal);
+
   const handleChangeClockPreset = useCallback(
     (nextPresetId: ChessClockPresetId) => {
       setClockPresetId(nextPresetId);
-      resetClocksForPreset(nextPresetId);
-      setPlayActionNotice(null);
-      setManualTerminalOutcome((prev) => (prev?.kind === 'timeout' ? null : prev));
+      if (!effectiveTerminal) {
+        resetClocksForPreset(nextPresetId);
+        setPlayActionNotice(null);
+      }
     },
-    [setClockPresetId, resetClocksForPreset, setPlayActionNotice, setManualTerminalOutcome],
+    [effectiveTerminal, setClockPresetId, resetClocksForPreset, setPlayActionNotice],
   );
 
   const handleToggleClockPaused = useCallback(
@@ -242,6 +245,7 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
 
   return {
     isClockWorkspaceActive,
+    isClockPausedEffective,
     handleChangeClockPreset,
     handleToggleClockPaused,
   };
