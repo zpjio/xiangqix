@@ -270,9 +270,10 @@ export function useEngineController({
 
   const handleImportEngineArchive = useCallback(() => {
     if (engineStatus === 'installing') return;
+    const prevStatus = engineStatus;
     setEngineStatus('installing');
     setInstallProgress(8);
-    setInstallProgressMessage('等待选择引擎压缩包…');
+    setInstallProgressMessage('等待选择本地引擎（.7z / .zip 或可执行文件）…');
     setPrimaryError(null);
     void (async () => {
       try {
@@ -281,10 +282,10 @@ export function useEngineController({
           if (msg) setInstallProgressMessage(msg);
         }, 'primary');
         if (!imported) {
-          setEngineStatus('missing');
+          setEngineStatus(prevStatus);
           setInstallProgress(0);
           setInstallProgressMessage('');
-          setStatusMessage('未选择引擎压缩包');
+          setStatusMessage('未选择本地引擎');
           return;
         }
         setEnginePath(imported.path ?? imported.resolved ?? '');
@@ -299,7 +300,7 @@ export function useEngineController({
           setIsAnalyzing(workspaceRef.current === 'study');
           setInstallProgressMessage('');
           await refreshEngineLabel();
-          setStatusMessage('引擎压缩包导入成功并已启用');
+          setStatusMessage('本地引擎导入成功并已启用');
         } catch (startErr) {
           const msg =
             String(startErr).replace(/^Error:\s*/, '') || '引擎已导入但无法启动（格式或平台不兼容）';
@@ -310,11 +311,11 @@ export function useEngineController({
           setStatusMessage(msg);
         }
       } catch (e) {
-        setEngineStatus('missing');
+        setEngineStatus(prevStatus);
         setInstallProgress(0);
         setInstallProgressMessage('');
         setPrimaryError(null);
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入引擎压缩包失败');
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入本地引擎失败');
       }
     })();
   }, [engineStatus, refreshEngineLabel, setStatusMessage, workspaceRef]);
@@ -454,18 +455,18 @@ export function useEngineController({
         setStatusMessage('浏览器预览无法导入副引擎 · 请使用桌面客户端');
         return;
       }
-      setStatusMessage('等待选择副引擎压缩包…');
+      setStatusMessage('等待选择副引擎（.7z / .zip 或可执行文件）…');
       try {
         const imported = await runImportEngineArchive((_pct, msg) => {
           if (msg) setStatusMessage(msg);
         }, 'secondary');
         if (!imported) {
-          setStatusMessage('未选择副引擎压缩包');
+          setStatusMessage('未选择副引擎');
           return;
         }
         const path = imported.path ?? imported.resolved ?? '';
         if (!path) {
-          setStatusMessage('副引擎压缩包导入后未解析到可执行文件');
+          setStatusMessage('副引擎导入后未解析到可执行文件');
           return;
         }
         setSecondaryEvalFile(imported.evalFile ?? undefined);
@@ -479,9 +480,9 @@ export function useEngineController({
           setCompareMode(true);
           if (workspaceRef.current === 'study' && !primaryError) setIsAnalyzing(true);
         }
-        setStatusMessage('副引擎压缩包导入成功，正在启动…');
+        setStatusMessage('副引擎导入成功，正在启动…');
       } catch (e) {
-        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入副引擎压缩包失败');
+        setStatusMessage(String(e).replace(/^Error:\s*/, '') || '导入副引擎失败');
       }
     })();
   }, [engineStatus, primaryError, setStatusMessage, workspaceRef]);
