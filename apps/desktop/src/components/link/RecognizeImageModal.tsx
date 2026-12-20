@@ -1,17 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { Clipboard, Image as ImageIcon, Loader2, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Clipboard, Image as ImageIcon, Loader2, SlidersHorizontal, Upload } from 'lucide-react';
 import { isTauriRuntime } from '../../engineBridge';
 import {
   bytesToBase64,
   linkListProfiles,
-  linkPickBoardImage,
   linkRecognizeImage,
 } from '../../linkBridge';
 import type { ProfileSummaryDto, StaticRecognitionResultDto } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
 import { ThemeSelect } from '../ThemeSelect';
 
+const MAX_RECOGNIZE_IMAGE_BYTES = 12 * 1024 * 1024;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
+
 export interface RecognizeImageModalProps {
+  initialImageFile?: File | null;
+  onInitialImageConsumed?: () => void;
   onApplyFen: (fen: string) => boolean;
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
   onStatus?: (msg: string) => void;
@@ -19,6 +23,8 @@ export interface RecognizeImageModalProps {
 }
 
 export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
+  initialImageFile,
+  onInitialImageConsumed,
   onApplyFen,
   onSwitchWorkspace,
   onStatus,
@@ -27,21 +33,75 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [profileId, setProfileId] = useState('');
   const [sideToMove, setSideToMove] = useState<'red' | 'black'>('red');
-  const [imgPath, setImgPath] = useState<string | null>(null);
+  const [imgLabel, setImgLabel] = useState<string | null>(null);
   const [imgBase64, setImgBase64] = useState<string | null>(null);
   const [imgPreviewUrl, setImgPreviewUrl] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [res, setRes] = useState<StaticRecognitionResultDto | null>(null);
+  const [editableFen, setEditableFen] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  const tauriAvailable = isTauriRuntime();
+
+  const replacePreviewUrl = useCallback((nextUrl: string | null) => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = nextUrl;
+    setImgPreviewUrl(nextUrl);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void linkListProfiles()
       .then((list) => {
         setProfiles(list);
-        if (list.length > 0 && list[0]) setProfileId(list[0].id);
       })
       .catch(() => {});
   }, []);
+
+  const loadImageFile = useCallback(
+    async (file: File, fallbackLabel = '已载入图片') => {
+      const isImage = file.type.startsWith('image/') || IMAGE_EXT_RE.test(file.name);
+      if (!isImage) {
+        setErr('请上传 PNG、JPG、WebP 或 BMP 格式的棋盘截图');
+        return;
+      }
+      if (file.size > MAX_RECOGNIZE_IMAGE_BYTES) {
+        setErr('图片体积超过 12MB 上限，请先裁剪或压缩后再识别');
+        return;
+      }
+      setErr(null);
+      try {
+        const ab = await file.arrayBuffer();
+        setImgBase64(bytesToBase64(new Uint8Array(ab)));
+        setImgLabel(file.name || fallbackLabel);
+        replacePreviewUrl(URL.createObjectURL(file));
+        setRes(null);
+        setEditableFen('');
+      } catch {
+        setErr('读取图片文件失败，请重试');
+      }
+    },
+    [replacePreviewUrl],
+  );
+
+  useEffect(() => {
+    if (!initialImageFile) return;
+    void loadImageFile(initialImageFile);
+    onInitialImageConsumed?.();
+  }, [initialImageFile, loadImageFile, onInitialImageConsumed]);
 
   useEffect(() => {
     const onPaste = (ev: ClipboardEvent) => {
@@ -52,65 +112,33 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
           const blob = item.getAsFile();
           if (!blob) continue;
           ev.preventDefault();
-          void blob.arrayBuffer().then((ab) => {
-            const buf = new Uint8Array(ab);
-            setImgBase64(bytesToBase64(buf));
-            setImgPath(null);
-            setImgPreviewUrl(URL.createObjectURL(blob));
-            setRes(null);
-            setErr(null);
-          });
+          void loadImageFile(blob, '已从剪贴板读入图片');
           break;
         }
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, []);
-
-  const pickFile = async () => {
-    setErr(null);
-    try {
-      if (isTauriRuntime()) {
-        const p = await linkPickBoardImage();
-        if (!p) return;
-        setImgPath(p);
-        setImgBase64(null);
-        setImgPreviewUrl(null);
-        setRes(null);
-      } else {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = 'image/*';
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) return;
-          void file.arrayBuffer().then((ab) => {
-            setImgBase64(bytesToBase64(new Uint8Array(ab)));
-            setImgPath(file.name);
-            setImgPreviewUrl(URL.createObjectURL(file));
-            setRes(null);
-          });
-        };
-        input.click();
-      }
-    } catch (e) {
-      setErr(String(e));
-    }
-  };
+  }, [loadImageFile]);
 
   const runRecognize = async () => {
+    if (!imgBase64 || busy) return;
+    if (!tauriAvailable) {
+      setErr('图片识局仅支持桌面客户端运行，请在桌面版中使用');
+      return;
+    }
     setBusy(true);
     setErr(null);
     setRes(null);
+    setEditableFen('');
     try {
       const out = await linkRecognizeImage({
-        path: imgBase64 ? undefined : (imgPath ?? undefined),
-        base64Bytes: imgBase64 ?? undefined,
+        base64Bytes: imgBase64,
         profileId: profileId || undefined,
         sideToMove,
       });
       setRes(out);
+      setEditableFen(out.fen);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -118,23 +146,29 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     }
   };
 
-  const applyToStudy = () => {
-    if (!res) return;
-    const ok = onApplyFen(res.fen);
+  const applyRecognizedFen = (targetWorkspace: 'study' | 'setup') => {
+    const fenToApply = editableFen.trim() || res?.fen || '';
+    if (!fenToApply) return;
+    const ok = onApplyFen(fenToApply);
     if (!ok) {
-      setErr('识别出的 FEN 未能载入棋盘');
+      setErr('FEN 格式不合法，未能载入棋盘（请检查盘面编码或先修正后再试）');
       return;
     }
-    onSwitchWorkspace('study');
-    onStatus?.(`图片识局已导入（${res.pieceCount} 子）`);
+    onSwitchWorkspace(targetWorkspace);
+    onStatus?.(
+      targetWorkspace === 'setup'
+        ? `图片识局已载入「局面编辑」（${res?.pieceCount ?? 0} 子）`
+        : `图片识局已导入（${res?.pieceCount ?? 0} 子）`,
+    );
     onClose();
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <p className="text-xs xq-text-secondary">
-        支持选择本地棋盘截图或直接 <kbd className="px-1 py-0.5 rounded border xq-border">Ctrl/Cmd+V</kbd>{' '}
-        粘贴剪贴板图片。优先使用已采样模板，安装 AI 模型后自动启用混合增强。
+        支持拖入、选择本地棋盘截图，或直接{' '}
+        <kbd className="px-1 py-0.5 rounded border xq-border">Ctrl/Cmd+V</kbd>{' '}
+        粘贴剪贴板图片。默认自动匹配 AI 模型或开局自举。
       </p>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
@@ -168,31 +202,76 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         </div>
       </div>
 
-      <div className="rounded-lg border border-dashed xq-border p-4 flex flex-col items-center justify-center gap-2 bg-[var(--xq-bg-canvas)]">
+      <div
+        onDragEnter={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(true);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(true);
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDragging(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file) {
+            void loadImageFile(file);
+          }
+        }}
+        className={`rounded-lg border-2 border-dashed p-4 flex flex-col items-center justify-center gap-2.5 transition-colors ${
+          isDragging
+            ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+            : 'xq-border bg-[var(--xq-bg-canvas)]'
+        }`}
+      >
         {imgPreviewUrl ? (
-          <img src={imgPreviewUrl} alt="待识别棋盘" className="max-h-48 rounded" />
+          <img
+            src={imgPreviewUrl}
+            alt="待识别棋盘"
+            className="max-h-52 rounded border xq-border object-contain"
+          />
         ) : (
           <ImageIcon className="w-7 h-7 xq-text-muted opacity-70" />
         )}
-        <div className="text-xs xq-text-secondary text-center">
-          {imgPath
-            ? `已选择：${imgPath}`
-            : imgBase64
-              ? '已从剪贴板读入图片'
-              : '尚未选择或粘贴图片'}
+        <div className="text-xs xq-text-secondary text-center truncate max-w-full">
+          {imgLabel ? `已载入：${imgLabel}` : '拖入棋盘截图、点击选图，或直接按 Ctrl/Cmd+V 粘贴'}
         </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/bmp,image/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) {
+              void loadImageFile(file);
+            }
+          }}
+        />
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void pickFile()}
+            onClick={() => fileInputRef.current?.click()}
             className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>选择图片文件</span>
+            <span>{imgPreviewUrl ? '更换图片' : '选择图片文件'}</span>
           </button>
           <button
             type="button"
-            disabled={(!imgPath && !imgBase64) || busy}
+            disabled={!imgBase64 || busy || !tauriAvailable}
             onClick={() => void runRecognize()}
             className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
           >
@@ -200,6 +279,9 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             <span>{busy ? '识别中…' : '开始识别'}</span>
           </button>
         </div>
+        {!tauriAvailable && (
+          <div className="text-xs xq-text-muted">当前为浏览器预览模式，图片识局需在桌面端运行</div>
+        )}
       </div>
 
       {err && (
@@ -221,9 +303,16 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
               </span>
             )}
           </div>
-          <div className="font-mono-tabular text-[0.75rem] p-2 rounded bg-[var(--xq-bg-canvas)] xq-text-secondary break-all">
-            {res.fen}
-          </div>
+          <input
+            type="text"
+            value={editableFen}
+            onChange={(e) => {
+              setEditableFen(e.target.value);
+              setErr(null);
+            }}
+            aria-label="识别出的 FEN 编码"
+            className="w-full font-mono-tabular text-[0.75rem] p-2 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
+          />
           {res.warnings.length > 0 && (
             <div className="text-[var(--xq-accent-gold)] space-y-0.5">
               {res.warnings.map((w, i) => (
@@ -234,7 +323,15 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
-              onClick={applyToStudy}
+              onClick={() => applyRecognizedFen('setup')}
+              className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>摆棋微调</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => applyRecognizedFen('study')}
               className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
             >
               导入至「拆棋复盘」

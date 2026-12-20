@@ -8,6 +8,7 @@ import {
   FileCode2,
   Image as ImageIcon,
   Link2,
+  Loader2,
   X,
 } from 'lucide-react';
 import type {
@@ -38,16 +39,56 @@ import {
   buildShareUrl,
   copyBattleReportPngToClipboard,
   downloadBattleReportPng,
-  exportBattleReportPngDataUrl,
+  renderBattleReportCanvas,
 } from '../../utils/shareExport';
 import {
   downloadTextFile,
   formatGameToPgn,
   formatGameToWechatText,
   INITIAL_FEN,
+  parseFenToPieces,
   sanitizeExportFilename,
 } from '../../utils/xiangqiRules';
 import { RecognizeImageModal } from '../link/RecognizeImageModal';
+
+type CopyFeedbackState = 'idle' | 'copied' | 'failed';
+
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
+const SEVEN_STARS_FEN = '5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', 'true');
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    el.style.pointerEvents = 'none';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function isStandaloneFenText(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\n') || trimmed.includes('[')) return false;
+  return Boolean(parseFenToPieces(trimmed));
+}
 
 export interface ImportExportModalProps {
   importTab?: 'fen-pgn' | 'image';
@@ -115,15 +156,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 }) => {
   const [importMode, setImportMode] = useState<'fen-pgn' | 'image'>(importTab);
   const [ioPage, setIoPage] = useState<'import' | 'export'>(ioTab);
-  const [fenInput, setFenInput] = useState('');
-  const [pgnInput, setPgnInput] = useState('');
-  const [pgnDirty, setPgnDirty] = useState(false);
+  const [importText, setImportText] = useState('');
   const [fenError, setFenError] = useState<string | null>(null);
-  const [copiedFen, setCopiedFen] = useState(false);
-  const [copiedShareUrl, setCopiedShareUrl] = useState(false);
-  const [pngCopyStatus, setPngCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [isImporting, setIsImporting] = useState(false);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
+  const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
+  const [pngCopyStatus, setPngCopyStatus] = useState<CopyFeedbackState>('idle');
   const [exportFormat, setExportFormat] = useState<'pgn' | 'wechat'>('pgn');
-  const [copiedExportText, setCopiedExportText] = useState(false);
+  const [copiedExportText, setCopiedExportText] = useState<CopyFeedbackState>('idle');
   const [annotateExport, setAnnotateExport] = useState(false);
   const [exportIncludeVariations, setExportIncludeVariations] = useState<boolean>(true);
   const [pendingXqfSession, setPendingXqfSession] = useState<ParsedImportSession | null>(null);
@@ -133,7 +174,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     mistakeCards?: MistakeCardItem[];
     fileName: string;
   } | null>(null);
+  const [pendingDroppedImage, setPendingDroppedImage] = useState<File | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
+  const [battlePosterPreviewUrl, setBattlePosterPreviewUrl] = useState('');
 
   const timersRef = useRef<number[]>([]);
   useEffect(() => {
@@ -156,48 +199,76 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     setIoPage(ioTab);
   }, [importTab, ioTab]);
 
-  const handleFileInImportModal = useCallback(async (file: File) => {
-    setFenError(null);
-    setPendingXqfSession(null);
-    setPendingBackupFromImport(null);
-    const outcome = await parseImportedGameFile(file);
-    if (outcome.kind === 'error') {
-      setFenError(outcome.error);
-      return;
-    }
-    if (outcome.kind === 'library-backup') {
-      setPendingBackupFromImport({
-        games: outcome.games,
-        ...(outcome.folders !== undefined ? { folders: outcome.folders } : {}),
-        ...(outcome.mistakeCards !== undefined ? { mistakeCards: outcome.mistakeCards } : {}),
-        fileName: outcome.fileName,
-      });
-      return;
-    }
-    if (outcome.session.format === 'xqf') {
-      setPendingXqfSession(outcome.session);
-      return;
-    }
-    if (outcome.session.format === 'fen' && outcome.rawText) {
-      setFenInput(outcome.rawText);
-      setPgnInput('');
-      setPgnDirty(false);
-      return;
-    }
-    if (outcome.rawText) {
-      setPgnInput(outcome.rawText);
-      setPgnDirty(true);
-      const fenMatch = outcome.rawText.match(/\[FEN\s+"([^"]+)"\]/i);
-      setFenInput(fenMatch?.[1] || '');
-    }
-  }, []);
+  const handleFileInImportModal = useCallback(
+    async (file: File) => {
+      setFenError(null);
+      setPendingXqfSession(null);
+      setPendingBackupFromImport(null);
 
-  const parsedPgnPreview = useMemo(() => {
-    if (ioPage !== 'import' || importMode !== 'fen-pgn' || !pgnDirty) {
-      return null;
+      // 若用户拖入图片文件，自动切换到「图片识别局面」并载入该图
+      if (file.type.startsWith('image/') || IMAGE_FILE_EXT_RE.test(file.name)) {
+        setPendingDroppedImage(file);
+        setImportMode('image');
+        return;
+      }
+
+      const outcome = await parseImportedGameFile(file);
+      if (outcome.kind === 'error') {
+        setFenError(outcome.error);
+        return;
+      }
+      if (outcome.kind === 'library-backup') {
+        if (!onRestoreLibraryBackup) {
+          setFenError('当前入口不支持恢复棋谱库备份，请在「棋谱库」中执行备份恢复');
+          return;
+        }
+        setPendingBackupFromImport({
+          games: outcome.games,
+          ...(outcome.folders !== undefined ? { folders: outcome.folders } : {}),
+          ...(outcome.mistakeCards !== undefined ? { mistakeCards: outcome.mistakeCards } : {}),
+          fileName: outcome.fileName,
+        });
+        return;
+      }
+      if (outcome.session.format === 'xqf') {
+        setPendingXqfSession(outcome.session);
+        setImportText('');
+        return;
+      }
+      if (outcome.rawText) {
+        setImportText(outcome.rawText);
+      }
+    },
+    [onRestoreLibraryBackup],
+  );
+
+  const importPreview = useMemo(() => {
+    if (ioPage !== 'import' || importMode !== 'fen-pgn') return null;
+    const trimmed = importText.trim();
+    if (!trimmed) return null;
+
+    if (isStandaloneFenText(trimmed)) {
+      const fenParsed = parseFenToPieces(trimmed);
+      if (fenParsed) {
+        return {
+          kind: 'fen' as const,
+          pieceCount: fenParsed.pieces.length,
+          turn: fenParsed.turn,
+        };
+      }
     }
-    return parsePgnTextToMoveTreeSession(pgnInput, fenInput.trim() || undefined);
-  }, [ioPage, importMode, pgnDirty, pgnInput, fenInput]);
+
+    const pgnParsed = parsePgnTextToMoveTreeSession(trimmed);
+    if (pgnParsed && (pgnParsed.moves.length > 0 || pgnParsed.hasExplicitFen)) {
+      return {
+        kind: 'pgn' as const,
+        mainlineMoves: pgnParsed.moves.length,
+        totalNodes: Object.keys(pgnParsed.moveTree.nodes).length,
+      };
+    }
+
+    return null;
+  }, [ioPage, importMode, importText]);
 
   const activeExportMoves = exportMoves ?? moves;
   const effectiveExportBaseFen = exportBaseFen || baseFen || currentFen || INITIAL_FEN;
@@ -266,6 +337,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     metadata,
   ]);
 
+  // 仅当存在公网 http(s) 直链时展示直链分享区块，避免桌面端向终端用户暴露开发环境变量说明
+  const hasPublicShareUrl = Boolean(shareDirectUrl) && !shareDirectUrl.startsWith('#');
+
   const battlePosterOptions = useMemo(() => {
     if (ioPage !== 'export' || !exportCurrentPieces) return null;
     const lastMoveAtPly =
@@ -299,10 +373,80 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     effectiveAnnotations,
   ]);
 
-  const battlePosterPreviewUrl = useMemo(() => {
-    if (!battlePosterOptions) return '';
-    return exportBattleReportPngDataUrl(battlePosterOptions);
+  // 异步编码战报图预览，避免切换至导出页签时同步阻塞主线程
+  useEffect(() => {
+    if (!battlePosterOptions) {
+      setBattlePosterPreviewUrl('');
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const frameId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const canvas = renderBattleReportCanvas(battlePosterOptions);
+      canvas.toBlob((blob) => {
+        if (cancelled) return;
+        if (blob) {
+          objectUrl = URL.createObjectURL(blob);
+          setBattlePosterPreviewUrl(objectUrl);
+        } else {
+          setBattlePosterPreviewUrl(canvas.toDataURL('image/png'));
+        }
+      }, 'image/png');
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameId);
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
   }, [battlePosterOptions]);
+
+  const handleSubmitImport = async () => {
+    if (isImporting) return;
+    setFenError(null);
+
+    if (pendingXqfSession && onApplyParsedImportSession) {
+      onApplyParsedImportSession(pendingXqfSession);
+      onClose();
+      return;
+    }
+
+    const trimmed = importText.trim();
+    if (!trimmed) {
+      setFenError('请先粘贴有效的 FEN / PGN 文本，或拖入本地棋谱文件');
+      return;
+    }
+
+    if (isStandaloneFenText(trimmed)) {
+      const ok = onApplyFen(trimmed);
+      if (!ok) {
+        setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
+      } else {
+        onClose();
+      }
+      return;
+    }
+
+    const pgnParsed = parsePgnTextToMoveTreeSession(trimmed);
+    if (!pgnParsed || (pgnParsed.moves.length === 0 && !pgnParsed.hasExplicitFen)) {
+      setFenError('未能识别该棋谱或局面：请检查 FEN 编码或 PGN 着法记谱');
+      return;
+    }
+
+    setIsImporting(true);
+    try {
+      const ok = await onApplyPgn(trimmed);
+      if (!ok) {
+        setFenError('未能识别该棋谱或局面：请检查 FEN 编码或 PGN 着法记谱');
+        return;
+      }
+      onClose();
+    } finally {
+      setIsImporting(false);
+    }
+  };
 
   return (
     <div className="p-5 space-y-4">
@@ -345,13 +489,14 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           </div>
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
-              ? '支持粘贴 FEN、中文/ICCS PGN 棋谱或截图识盘，确认后自动载入「拆棋复盘」'
-              : `支持导出高清战报图 (.png)、生成直链还原第 ${effectiveExportPly} 手盘面，及标准 .pgn / .fen 文本`}
+              ? '支持粘贴 FEN / PGN 棋谱、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
+              : `导出高清战报图 (.png)、当前第 ${effectiveExportPly} 手盘面 FEN 及标准 .pgn / 微信文本`}
           </p>
         </div>
         <button
           type="button"
           onClick={onClose}
+          aria-label="关闭导入与导出窗口"
           className="p-1 rounded hover:bg-[var(--xq-bg-hover)] cursor-pointer self-start shrink-0"
         >
           <X className="w-4 h-4" />
@@ -433,47 +578,52 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               </div>
             </div>
 
-            <div className="md:col-span-7 space-y-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                    <span>1. 直链无损分享（打开即还原第 {effectiveExportPly} 手）</span>
-                  </span>
+            <div className="md:col-span-7 space-y-3.5">
+              {hasPublicShareUrl && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
+                    <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                      <span>直链无损分享（打开即还原第 {effectiveExportPly} 手）</span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={shareDirectUrl}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyTextToClipboard(shareDirectUrl);
+                        setCopiedShareUrl(ok ? 'copied' : 'failed');
+                        scheduleFeedbackReset(() => setCopiedShareUrl('idle'), 1600);
+                      }}
+                      className="px-3 py-1.5 rounded-md xq-btn-primary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {copiedShareUrl === 'copied' ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedShareUrl === 'copied'
+                          ? '已复制直链'
+                          : copiedShareUrl === 'failed'
+                            ? '复制失败'
+                            : '复制直链'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={shareDirectUrl}
-                    onFocus={(e) => e.currentTarget.select()}
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(shareDirectUrl).catch(() => {});
-                      setCopiedShareUrl(true);
-                      scheduleFeedbackReset(() => setCopiedShareUrl(false), 1600);
-                    }}
-                    className="px-3 py-1.5 rounded-md xq-btn-primary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    {copiedShareUrl ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-                    <span>{copiedShareUrl ? '已复制直链' : '复制直链'}</span>
-                  </button>
-                </div>
-                {shareDirectUrl.startsWith('#') && (
-                  <p className="text-xs xq-text-muted leading-snug">
-                    桌面版没有公网地址，这里给出的是可粘贴的分享片段（
-                    <span className="font-mono-tabular">#share=…</span>
-                    ）；配置 <span className="font-mono-tabular">VITE_SHARE_BASE_URL</span> 为网页版地址后，即可直接生成他人可打开的完整直链。
-                  </p>
-                )}
-              </div>
+              )}
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="font-semibold xq-text-secondary">2. 当前盘面 FEN 编码</span>
+                  <span className="font-semibold xq-text-secondary">当前盘面 FEN 编码</span>
                 </div>
                 <div className="flex items-center flex-wrap gap-2">
                   <input
@@ -485,19 +635,25 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(currentFen).catch(() => {});
-                      setCopiedFen(true);
-                      scheduleFeedbackReset(() => setCopiedFen(false), 1600);
+                    onClick={async () => {
+                      const ok = await copyTextToClipboard(currentFen);
+                      setCopiedFen(ok ? 'copied' : 'failed');
+                      scheduleFeedbackReset(() => setCopiedFen('idle'), 1600);
                     }}
                     className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    {copiedFen ? (
+                    {copiedFen === 'copied' ? (
                       <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    <span>{copiedFen ? '已复制' : '复制'}</span>
+                    <span>
+                      {copiedFen === 'copied'
+                        ? '已复制'
+                        : copiedFen === 'failed'
+                          ? '复制失败'
+                          : '复制'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -557,13 +713,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                         onChange={(e) => setAnnotateExport(e.target.checked)}
                         className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
                       />
-                      <span>附带引擎评分（手写批注/画线默认保留）</span>
+                      <span>
+                        {exportFormat === 'pgn'
+                          ? '附带引擎评分（手写批注/画线默认保留）'
+                          : '附带引擎评分与着法评语'}
+                      </span>
                     </label>
                   </div>
                 </div>
 
                 <textarea
-                  rows={5}
+                  rows={hasPublicShareUrl ? 5 : 8}
                   readOnly
                   value={exportPreviewText}
                   onFocus={(e) => e.currentTarget.select()}
@@ -571,69 +731,66 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 />
 
                 <div className="text-xs xq-text-muted font-mono-tabular">
-                  {activeExportMoves.length > 0
-                    ? `已包含起始基准 [FEN]、主线 ${activeExportMoves.length} 手${
-                        exportTreeVariationCount > 0 && exportIncludeVariations
-                          ? ` 及 ${exportTreeVariationCount} 条嵌套括号变着`
-                          : ''
-                      } · 可无损重导`
-                    : '当前尚无实走着法，导出仅含对局信息与起始 [FEN]'}
+                  {exportFormat === 'wechat'
+                    ? activeExportMoves.length > 0
+                      ? `已生成微信纯中文战报 · 共 ${activeExportMoves.length} 手，可直接粘贴至聊天群`
+                      : '当前尚无实走着法，导出仅含对局信息与当前局面 FEN'
+                    : activeExportMoves.length > 0
+                      ? `已包含起始基准 [FEN]、主线 ${activeExportMoves.length} 手${
+                          exportTreeVariationCount > 0 && exportIncludeVariations
+                            ? ` 及 ${exportTreeVariationCount} 条嵌套括号变着`
+                            : ''
+                        } · 可无损重导`
+                      : '当前尚无实走着法，导出仅含对局信息与起始 [FEN]'}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t xq-border">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t xq-border">
             <button
               type="button"
-              onClick={() => setIoPage('import')}
-              className="text-[0.8125rem] xq-text-secondary hover:text-[var(--xq-accent-gold)] cursor-pointer"
+              onClick={() => {
+                const fileName = sanitizeExportFilename(
+                  `${metadata.redPlayer}_vs_${metadata.blackPlayer}_${
+                    metadata.opening || 'xiangqi'
+                  }`,
+                );
+                if (exportFormat === 'wechat') {
+                  downloadTextFile(`${fileName}.txt`, exportPreviewText);
+                } else {
+                  downloadTextFile(`${fileName}.pgn`, exportPreviewText);
+                }
+              }}
+              className="px-3.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              ← 切换到「导入至复盘」
+              <Download className="w-3.5 h-3.5" />
+              <span>{exportFormat === 'wechat' ? '下载 .txt 文本' : '下载 .pgn'}</span>
             </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(exportPreviewText).catch(() => {});
-                  setCopiedExportText(true);
-                  scheduleFeedbackReset(() => setCopiedExportText(false), 1600);
-                }}
-                className="px-3.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                {copiedExportText ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {copiedExportText
-                    ? '已复制内容'
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(exportPreviewText);
+                setCopiedExportText(ok ? 'copied' : 'failed');
+                scheduleFeedbackReset(() => setCopiedExportText('idle'), 1600);
+              }}
+              className="px-4 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              {copiedExportText === 'copied' ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copiedExportText === 'copied'
+                  ? '已复制内容'
+                  : copiedExportText === 'failed'
+                    ? '复制失败'
                     : exportFormat === 'pgn'
                       ? '复制 PGN'
                       : '复制微信文本'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const fileName = sanitizeExportFilename(
-                    `${metadata.redPlayer}_vs_${metadata.blackPlayer}_${
-                      metadata.opening || 'xiangqi'
-                    }`,
-                  );
-                  if (exportFormat === 'wechat') {
-                    downloadTextFile(`${fileName}.txt`, exportPreviewText);
-                  } else {
-                    downloadTextFile(`${fileName}.pgn`, exportPreviewText);
-                  }
-                }}
-                className="px-4 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{exportFormat === 'wechat' ? '下载 .txt 文本' : '下载 .pgn'}</span>
-              </button>
-            </div>
+              </span>
+            </button>
           </div>
         </div>
       ) : (
@@ -650,7 +807,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               }`}
             >
               <FileCode2 className="w-3.5 h-3.5" />
-              <span>FEN / PGN 文本</span>
+              <span>FEN / PGN / 文件</span>
             </button>
             <button
               type="button"
@@ -670,13 +827,26 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           {importMode === 'fen-pgn' ? (
             <div className="space-y-3.5">
               <label
-                onDragOver={(e) => {
+                onDragEnter={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   setIsFileDragging(true);
                 }}
-                onDragLeave={() => setIsFileDragging(false)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsFileDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsFileDragging(false);
+                  }
+                }}
                 onDrop={async (e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   setIsFileDragging(false);
                   const file = e.dataTransfer.files?.[0];
                   if (file) {
@@ -693,10 +863,10 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <ArrowDownToLine className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
                   <div className="text-left min-w-0">
                     <div className="font-semibold text-[0.8125rem] xq-text-primary">
-                      拖入或点击上传 .pgn / .xqf / .fen / .json 文件
+                      拖入或点击上传 .pgn / .xqf / .fen / .json 或棋盘截图
                     </div>
                     <div className="text-xs xq-text-muted truncate">
-                      自动识别 UTF-8 与 GB18030 中文编码，支持象棋演播室 XQF 全树变着直读
+                      自动识别 UTF-8 / GB18030 编码，支持 XQF 变着树直读；拖入图片将自动切换至识局
                     </div>
                   </div>
                 </div>
@@ -705,7 +875,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".pgn,.xqf,.fen,.txt,.json,text/plain,application/json"
+                  accept=".pgn,.xqf,.fen,.txt,.json,text/plain,application/json,image/png,image/jpeg,image/webp,image/bmp"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -752,37 +922,49 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={isRestoringBackup}
                       onClick={() => {
                         void (async () => {
-                          await onRestoreLibraryBackup(
-                            pendingBackupFromImport.games,
-                            'merge',
-                            pendingBackupFromImport.folders,
-                            pendingBackupFromImport.mistakeCards,
-                          );
-                          setPendingBackupFromImport(null);
-                          onOpenModal('library');
+                          setIsRestoringBackup(true);
+                          try {
+                            await onRestoreLibraryBackup(
+                              pendingBackupFromImport.games,
+                              'merge',
+                              pendingBackupFromImport.folders,
+                              pendingBackupFromImport.mistakeCards,
+                            );
+                            setPendingBackupFromImport(null);
+                            onOpenModal('library');
+                          } finally {
+                            setIsRestoringBackup(false);
+                          }
                         })();
                       }}
-                      className="px-2.5 py-1 rounded xq-btn-primary cursor-pointer"
+                      className="px-2.5 py-1 rounded xq-btn-primary cursor-pointer disabled:opacity-45"
                     >
                       合并至棋谱库
                     </button>
                     <button
                       type="button"
+                      disabled={isRestoringBackup}
                       onClick={() => {
                         void (async () => {
-                          await onRestoreLibraryBackup(
-                            pendingBackupFromImport.games,
-                            'replace',
-                            pendingBackupFromImport.folders,
-                            pendingBackupFromImport.mistakeCards,
-                          );
-                          setPendingBackupFromImport(null);
-                          onOpenModal('library');
+                          setIsRestoringBackup(true);
+                          try {
+                            await onRestoreLibraryBackup(
+                              pendingBackupFromImport.games,
+                              'replace',
+                              pendingBackupFromImport.folders,
+                              pendingBackupFromImport.mistakeCards,
+                            );
+                            setPendingBackupFromImport(null);
+                            onOpenModal('library');
+                          } finally {
+                            setIsRestoringBackup(false);
+                          }
                         })();
                       }}
-                      className="px-2.5 py-1 rounded xq-btn-danger cursor-pointer"
+                      className="px-2.5 py-1 rounded xq-btn-danger cursor-pointer disabled:opacity-45"
                     >
                       覆盖棋谱库
                     </button>
@@ -793,15 +975,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="font-semibold xq-text-secondary">
-                    1. 粘贴 FEN 局面编码（单局面导入）
+                    粘贴 FEN 局面或完整 PGN 棋谱（自动识别）
                   </span>
-                  <div className="flex items-center gap-2 text-xs xq-text-secondary">
+                  <div className="flex items-center gap-2 text-xs xq-text-secondary flex-wrap">
                     <button
                       type="button"
                       onClick={() => {
-                        setFenInput(INITIAL_FEN);
-                        setPgnDirty(false);
+                        setImportText(INITIAL_FEN);
                         setPendingXqfSession(null);
+                        setPendingBackupFromImport(null);
                         setFenError(null);
                       }}
                       className="hover:underline cursor-pointer"
@@ -812,9 +994,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setFenInput('5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1');
-                        setPgnDirty(false);
+                        setImportText(SEVEN_STARS_FEN);
                         setPendingXqfSession(null);
+                        setPendingBackupFromImport(null);
                         setFenError(null);
                       }}
                       className="hover:underline cursor-pointer text-[var(--xq-accent-gold)] font-medium"
@@ -825,92 +1007,55 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setFenInput(currentFen);
-                        setPgnDirty(false);
-                        setPendingXqfSession(null);
-                        setFenError(null);
-                      }}
-                      className="hover:underline cursor-pointer"
-                    >
-                      填入当前盘面
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-center flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={fenInput}
-                    onChange={(e) => {
-                      setFenInput(e.target.value);
-                      setPgnDirty(false);
-                      setPendingXqfSession(null);
-                      setFenError(null);
-                    }}
-                    placeholder="粘贴 FEN 编码串（例如 rnbakabnr/9/... w - - 0 1）"
-                    className="flex-1 min-w-[14rem] px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs"
-                  />
-                  {(fenInput || pgnInput || pendingXqfSession) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFenInput('');
-                        setPgnInput('');
-                        setPgnDirty(false);
+                        setImportText(currentFen);
                         setPendingXqfSession(null);
                         setPendingBackupFromImport(null);
                         setFenError(null);
                       }}
-                      className="px-2.5 py-1.5 rounded-md xq-btn-secondary cursor-pointer whitespace-nowrap"
+                      className="hover:underline cursor-pointer"
                     >
-                      清空
+                      当前 FEN
                     </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="font-semibold xq-text-secondary">
-                    2. 或粘贴完整 PGN 文本（支持中文纵线与 ICCS 着法、嵌套括号变着 ( ... ) 与 [FEN]）
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPgnInput(currentPgn);
-                      setPgnDirty(true);
-                      setPendingXqfSession(null);
-                      setFenError(null);
-                    }}
-                    className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] cursor-pointer"
-                  >
-                    载入当前文本模板
-                  </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImportText(currentPgn);
+                        setPendingXqfSession(null);
+                        setPendingBackupFromImport(null);
+                        setFenError(null);
+                      }}
+                      className="hover:underline cursor-pointer"
+                    >
+                      当前 PGN
+                    </button>
+                  </div>
                 </div>
                 <textarea
-                  rows={4}
-                  value={pgnInput}
+                  rows={6}
+                  value={importText}
                   onChange={(e) => {
-                    const val = e.target.value;
-                    setPgnInput(val);
-                    setPgnDirty(true);
+                    setImportText(e.target.value);
                     setPendingXqfSession(null);
+                    setPendingBackupFromImport(null);
                     setFenError(null);
-                    const fenMatch = val.match(/\[FEN\s+"([^"]+)"\]/i);
-                    if (fenMatch?.[1]) {
-                      setFenInput(fenMatch[1]);
-                    }
                   }}
-                  placeholder="粘贴完整 PGN 文本（如 1. 炮二平五 马8进7 (1... 卒7进1) 2. 马二进三）"
+                  placeholder={
+                    '直接粘贴 FEN 编码（如 rnbakabnr/9/... w - - 0 1）\n或完整 PGN 文本（支持中文纵线、ICCS 坐标、嵌套变着 ( ... ) 与 [FEN]）'
+                  }
                   className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
                 />
-                {parsedPgnPreview && parsedPgnPreview.moves.length > 0 && (
+                {importPreview?.kind === 'fen' && (
                   <div className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular">
-                    已识别 PGN 棋谱：主线 {parsedPgnPreview.moves.length} 手
-                    {Object.keys(parsedPgnPreview.moveTree.nodes).length >
-                    parsedPgnPreview.moves.length
-                      ? `（含变着树共 ${
-                          Object.keys(parsedPgnPreview.moveTree.nodes).length
-                        } 个节点）`
+                    已识别单局面 FEN（{importPreview.turn === 'red' ? '红方' : '黑方'}先行 · 共{' '}
+                    {importPreview.pieceCount} 子），将载入至「拆棋复盘」
+                  </div>
+                )}
+                {importPreview?.kind === 'pgn' && (
+                  <div className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular">
+                    已识别 PGN 棋谱：主线 {importPreview.mainlineMoves} 手
+                    {importPreview.totalNodes > importPreview.mainlineMoves
+                      ? `（含变着树共 ${importPreview.totalNodes} 个节点）`
                       : ''}
                     ，将完整还原并导入至「拆棋复盘」
                   </div>
@@ -920,13 +1065,22 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               {fenError && <div className="p-2 rounded-md xq-btn-danger text-xs">{fenError}</div>}
 
               <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t xq-border">
-                <button
-                  type="button"
-                  onClick={() => setIoPage('export')}
-                  className="text-[0.8125rem] xq-text-secondary hover:text-[var(--xq-accent-gold)] cursor-pointer"
-                >
-                  需要保存或分享？前往「导出当前对局」→
-                </button>
+                <div>
+                  {(importText || pendingXqfSession || pendingBackupFromImport) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImportText('');
+                        setPendingXqfSession(null);
+                        setPendingBackupFromImport(null);
+                        setFenError(null);
+                      }}
+                      className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                    >
+                      清空内容
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -937,48 +1091,26 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      void (async () => {
-                        if (pendingXqfSession && onApplyParsedImportSession) {
-                          onApplyParsedImportSession(pendingXqfSession);
-                          onClose();
-                          return;
-                        }
-                        const pgnLooksLikeGame =
-                          pgnDirty ||
-                          /\[Game\b/i.test(pgnInput) ||
-                          /\b1\.\s/.test(pgnInput) ||
-                          /\[FEN\s+"/i.test(pgnInput);
-                        if (pgnLooksLikeGame && pgnInput.trim().length > 0) {
-                          const ok = await onApplyPgn(pgnInput, fenInput);
-                          if (!ok) {
-                            setFenError('PGN 或 FEN 格式不合法：请检查盘面编码与着法记谱');
-                            return;
-                          }
-                          onClose();
-                          return;
-                        }
-                        if (!fenInput.trim()) {
-                          setFenError('请先粘贴有效的 FEN / PGN 文本，或拖入本地棋谱文件');
-                          return;
-                        }
-                        const ok = onApplyFen(fenInput);
-                        if (!ok) {
-                          setFenError('FEN 格式不合法：必须包含 10 行有效九路盘面编码');
-                        } else {
-                          onClose();
-                        }
-                      })();
-                    }}
-                    className="px-4 py-1.5 rounded-md xq-btn-primary cursor-pointer"
+                    disabled={isImporting}
+                    onClick={() => void handleSubmitImport()}
+                    className="px-4 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                   >
-                    {pendingXqfSession ? '导入 XQF 至拆棋复盘' : '导入至拆棋复盘'}
+                    {isImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>
+                      {isImporting
+                        ? '导入中…'
+                        : pendingXqfSession
+                          ? '导入 XQF 至拆棋复盘'
+                          : '导入至拆棋复盘'}
+                    </span>
                   </button>
                 </div>
               </div>
             </div>
           ) : (
             <RecognizeImageModal
+              initialImageFile={pendingDroppedImage}
+              onInitialImageConsumed={() => setPendingDroppedImage(null)}
               onApplyFen={onApplyFen}
               onSwitchWorkspace={onSwitchWorkspace}
               onStatus={onStatus}
