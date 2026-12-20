@@ -20,7 +20,6 @@ import {
   Tag,
   Target,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -534,7 +533,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
               title="多选或拖入 .pgn / .xqf / .fen 文件批量入库并自动指纹去重"
               className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.8125rem] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Upload className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+              <Download className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
               <span>{isBatchImporting ? '解析中…' : '批量导入'}</span>
               <input
                 type="file"
