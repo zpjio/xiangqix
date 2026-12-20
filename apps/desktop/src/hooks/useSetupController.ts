@@ -1,6 +1,6 @@
 import type React from 'react';
-import { useCallback, useMemo, useState } from 'react';
-import { PIECE_QUOTA_BY_TYPE } from '../constants/xiangqiConstants';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { PIECE_LABELS, PIECE_QUOTA_BY_TYPE } from '../constants/xiangqiConstants';
 import type { WorkspaceSessionBag } from '../state/workspaceSessions';
 import { saveStudySnapshot, type StudySnapshot } from '../studySession';
 import type {
@@ -14,6 +14,7 @@ import type {
   PieceType,
   PlayOpponentMode,
   Position,
+  SetupValidationResult,
   WorkspaceMode,
 } from '../types/xiangqi';
 import type { GameReviewRuntime } from '../gameReview';
@@ -28,6 +29,54 @@ import {
   playWoodClackSound,
   validateSetupPosition,
 } from '../utils/xiangqiRules';
+
+function validateSetupPiecesStrict(
+  pieces: Piece[],
+  setupTurn: Camp,
+): SetupValidationResult {
+  const base = validateSetupPosition(pieces, setupTurn);
+  if (!base.isValid) return base;
+
+  const occupied = new Set<number>();
+  const counts: Record<string, number> = {};
+
+  for (const pc of pieces) {
+    const key = pc.row * 9 + pc.col;
+    if (occupied.has(key)) {
+      return {
+        ...base,
+        isValid: false,
+        reason: '盘面存在重叠棋子，请重新摆子或检查 FEN',
+      };
+    }
+    occupied.add(key);
+
+    const quotaKey = `${pc.camp}:${pc.type}`;
+    const nextCount = (counts[quotaKey] || 0) + 1;
+    counts[quotaKey] = nextCount;
+    const maxQuota = PIECE_QUOTA_BY_TYPE[pc.type];
+    if (nextCount > maxQuota) {
+      const campName = pc.camp === 'red' ? '红' : '黑';
+      const pieceName = PIECE_LABELS[pc.camp][pc.type].simplified;
+      return {
+        ...base,
+        isValid: false,
+        reason: `${campName}${pieceName}数量超出上限（最多 ${maxQuota} 枚）`,
+      };
+    }
+
+    const placement = isSetupPiecePlacementAllowed(pc.camp, pc.type, pc.row, pc.col);
+    if (!placement.allowed) {
+      return {
+        ...base,
+        isValid: false,
+        reason: placement.reason || '存在不符合象棋规例的棋子站位',
+      };
+    }
+  }
+
+  return base;
+}
 
 export interface UseSetupControllerArgs {
   workspace: WorkspaceMode;
@@ -129,14 +178,15 @@ export function useSetupController(a: UseSetupControllerArgs) {
   const [setupSelectedTemplate, setSetupSelectedTemplate] = useState<{
     camp: Camp;
     type: PieceType;
-  } | null>({ camp: 'red', type: 'chariot' });
+  } | null>(null);
   const [setupTurn, setSetupTurn] = useState<Camp>('red');
   const [setupPlacementError, setSetupPlacementError] = useState<string | null>(null);
+  const pieceSeqRef = useRef(0);
 
   const setupValidation = useMemo(
     () =>
       workspace === 'setup'
-        ? validateSetupPosition(pieces, setupTurn)
+        ? validateSetupPiecesStrict(pieces, setupTurn)
         : {
             isValid: true,
             reason: null,
@@ -220,10 +270,12 @@ export function useSetupController(a: UseSetupControllerArgs) {
       playWoodClackSound(false, row, col, soundEnabled);
       setSetupPlacementError(null);
       setIllegalMoveWarning(null);
+      pieceSeqRef.current += 1;
+      const nextId = `setup-${setupSelectedTemplate.camp}-${setupSelectedTemplate.type}-${pieceSeqRef.current}`;
       setPieces((prev) => [
         ...prev,
         {
-          id: `setup-${setupSelectedTemplate.camp}-${setupSelectedTemplate.type}-${Date.now()}`,
+          id: nextId,
           camp: setupSelectedTemplate.camp,
           type: setupSelectedTemplate.type,
           row,
@@ -255,12 +307,14 @@ export function useSetupController(a: UseSetupControllerArgs) {
   const handleClearSetupToKings = useCallback(() => {
     setSetupPlacementError(null);
     setIllegalMoveWarning(null);
+    setSetupSelectedTemplate(null);
     setPieces(createKingsOnlyPieces());
   }, [setIllegalMoveWarning, setPieces]);
 
   const handleResetSetupInitial = useCallback(() => {
     setSetupPlacementError(null);
     setIllegalMoveWarning(null);
+    setSetupSelectedTemplate(null);
     setPieces(createInitialPieces());
     setSetupTurn('red');
   }, [setIllegalMoveWarning, setPieces]);
@@ -293,6 +347,8 @@ export function useSetupController(a: UseSetupControllerArgs) {
       return;
     }
     setSetupPlacementError(null);
+    setSetupSelectedTemplate(null);
+    sessionsRef.current.setup = null;
     const base = pieces.map((pc) => ({ ...pc }));
     const freshTree: MoveTreeState = buildMoveTreeFromLinearMoves([], undefined, 0);
     const snap: StudySnapshot = {
@@ -333,6 +389,7 @@ export function useSetupController(a: UseSetupControllerArgs) {
   }, [
     setupValidation,
     soundEnabled,
+    sessionsRef,
     pieces,
     setupTurn,
     metadata,
@@ -362,8 +419,10 @@ export function useSetupController(a: UseSetupControllerArgs) {
     const customPieces = pieces.map((pc) => ({ ...pc }));
     const customTurn = setupTurn;
     sessionsRef.current.play = null;
+    sessionsRef.current.setup = null;
     updatePlayCustomPosition({ pieces: customPieces, turn: customTurn });
     setSetupPlacementError(null);
+    setSetupSelectedTemplate(null);
     setWorkspace('play');
     setIsReplaying(false);
     setSelectedPieceId(null);

@@ -12,10 +12,41 @@ import {
   RotateCcw,
   Swords,
   Trash2,
+  X,
 } from 'lucide-react';
 import { PIECE_LABELS, PIECE_QUOTA_LIST } from '../constants/xiangqiConstants';
 import { Camp, Piece, PieceType, SetupValidationResult } from '../types/xiangqi';
 import { piecesToFen } from '../utils/xiangqiRules';
+
+type CopyFeedbackState = 'idle' | 'copied' | 'failed';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', 'true');
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    el.style.pointerEvents = 'none';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 interface SetupWorkbenchProps {
   pieces: Piece[];
@@ -58,7 +89,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
   onFinishSetup,
   onFinishSetupToPlay,
 }) => {
-  const [copiedFen, setCopiedFen] = useState(false);
+  const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [fenDraft, setFenDraft] = useState('');
   const [showFenInput, setShowFenInput] = useState(false);
   const [fenDraftError, setFenDraftError] = useState<string | null>(null);
@@ -80,15 +111,23 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
   const isPositionValid = validation.isValid;
   const currentFen = piecesToFen(pieces, setupTurn);
 
-  const handleCopyFen = () => {
-    navigator.clipboard?.writeText(currentFen).catch(() => {});
-    setCopiedFen(true);
+  const selectedTemplateLabel = setupSelectedTemplate
+    ? `${setupSelectedTemplate.camp === 'red' ? '红' : '黑'}${
+        useTraditionalChar
+          ? PIECE_LABELS[setupSelectedTemplate.camp][setupSelectedTemplate.type].traditional
+          : PIECE_LABELS[setupSelectedTemplate.camp][setupSelectedTemplate.type].simplified
+      }`
+    : null;
+
+  const handleCopyFen = async () => {
+    const ok = await copyTextToClipboard(currentFen);
+    setCopiedFen(ok ? 'copied' : 'failed');
     if (copiedTimerRef.current !== null) {
       window.clearTimeout(copiedTimerRef.current);
     }
     copiedTimerRef.current = window.setTimeout(() => {
       copiedTimerRef.current = null;
-      setCopiedFen(false);
+      setCopiedFen('idle');
     }, 1500);
   };
 
@@ -111,7 +150,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-[0.8125rem]">
       {/* 顶栏 */}
-      <div className="px-3.5 py-2.5 border-b xq-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 py-2 border-b xq-border flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
           <Grid className="w-4 h-4 text-[var(--xq-accent-gold)]" />
           <span className="font-semibold text-[0.9375rem]">局面编辑</span>
@@ -119,8 +158,8 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
         <span className="text-xs xq-text-muted">点选子力落子 · 点盘面子移除</span>
       </div>
 
-      {/* 中间可适应内容区 */}
-      <div className="flex-1 overflow-y-auto xq-scrollbar p-3.5 space-y-3">
+      {/* 中间可滚动内容区 */}
+      <div className="flex-1 overflow-y-auto xq-scrollbar p-3 space-y-2.5">
         {/* 合法性状态条 */}
         <div
           className={`px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2 ${
@@ -135,15 +174,25 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
             ) : (
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span className="leading-snug">
+            <span className="leading-snug text-xs">
               {isPositionValid
-                ? `局面合法（盘面共 ${pieces.length} 枚棋子）`
+                ? `局面合法（共 ${pieces.length} 子）`
                 : validation.reason || '当前摆盘不符合象棋规例'}
             </span>
           </div>
-          <span className="font-mono-tabular text-xs opacity-85 shrink-0">
-            {setupTurn === 'red' ? '红先' : '黑先'}
-          </span>
+          {!isPositionValid && validation.inactiveCampInCheck ? (
+            <button
+              type="button"
+              onClick={() => onChangeSetupTurn(validation.inactiveCampInCheck!)}
+              className="px-2 py-0.5 rounded text-xs font-medium bg-[var(--xq-accent-crimson)]/18 hover:bg-[var(--xq-accent-crimson)]/28 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              切为{validation.inactiveCampInCheck === 'red' ? '红先' : '黑先'}
+            </button>
+          ) : (
+            <span className="font-mono-tabular text-xs opacity-85 shrink-0">
+              {setupTurn === 'red' ? '红先' : '黑先'}
+            </span>
+          )}
         </div>
 
         {setupPlacementError && (
@@ -153,11 +202,28 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
           </div>
         )}
 
-        {/* 双列棋子库存 */}
-        <div className="grid grid-cols-2 gap-2.5">
+        {selectedTemplateLabel && (
+          <div className="px-2.5 py-1 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-xs">
+            <span className="xq-text-primary">
+              当前选子：<strong className="text-[var(--xq-accent-gold)]">{selectedTemplateLabel}</strong>
+              <span className="xq-text-muted ml-1.5">点击棋盘空位落子</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectSetupTemplate(null)}
+              className="xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-0.5 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+              <span>取消</span>
+            </button>
+          </div>
+        )}
+
+        {/* 双列紧凑棋子库存 */}
+        <div className="grid grid-cols-2 gap-2">
           {/* 红方子力列 */}
-          <div className="space-y-1.5">
-            <div className="text-xs font-semibold xq-text-secondary text-center pb-1 border-b xq-border">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold xq-text-secondary text-center pb-0.5 border-b xq-border">
               红方子力库
             </div>
             <div className="space-y-1">
@@ -187,7 +253,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                         isSelected ? null : { camp: 'red', type }
                       )
                     }
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors ${
+                    className={`w-full flex items-center justify-between px-2 py-1 rounded-md border transition-colors ${
                       disabled
                         ? 'opacity-40 cursor-not-allowed xq-border'
                         : isSelected
@@ -195,11 +261,11 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                         : 'xq-border hover:bg-[var(--xq-bg-hover)] cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-red)] bg-[var(--xq-piece-boxwood-2)] w-6 h-6 rounded-full flex items-center justify-center border border-[var(--xq-engraved-red)]/45 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-red)] bg-[var(--xq-piece-boxwood-2)] w-5 h-5 rounded-full flex items-center justify-center border border-[var(--xq-engraved-red)]/45 text-[0.7rem]">
                         {label}
                       </span>
-                      <span className="font-medium xq-text-primary">
+                      <span className="font-medium xq-text-primary text-xs">
                         红{label}
                       </span>
                     </div>
@@ -213,8 +279,8 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
           </div>
 
           {/* 黑方子力列 */}
-          <div className="space-y-1.5">
-            <div className="text-xs font-semibold xq-text-secondary text-center pb-1 border-b xq-border">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold xq-text-secondary text-center pb-0.5 border-b xq-border">
               黑方子力库
             </div>
             <div className="space-y-1">
@@ -244,7 +310,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                         isSelected ? null : { camp: 'black', type }
                       )
                     }
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors ${
+                    className={`w-full flex items-center justify-between px-2 py-1 rounded-md border transition-colors ${
                       disabled
                         ? 'opacity-40 cursor-not-allowed xq-border'
                         : isSelected
@@ -252,11 +318,11 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                         : 'xq-border hover:bg-[var(--xq-bg-hover)] cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-gold)] bg-[var(--xq-piece-ebony-2)] w-6 h-6 rounded-full flex items-center justify-center border border-[var(--xq-engraved-gold)]/45 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-serif-sc font-bold text-[var(--xq-engraved-gold)] bg-[var(--xq-piece-ebony-2)] w-5 h-5 rounded-full flex items-center justify-center border border-[var(--xq-engraved-gold)]/45 text-[0.7rem]">
                         {label}
                       </span>
-                      <span className="font-medium xq-text-primary">
+                      <span className="font-medium xq-text-primary text-xs">
                         黑{label}
                       </span>
                     </div>
@@ -271,14 +337,14 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
         </div>
 
         {/* 先行方与快捷重置/镜像 */}
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
+        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="xq-text-secondary font-medium">设定先行方</span>
-            <div className="grid grid-cols-2 gap-1.5 w-[11.5rem]">
+            <span className="xq-text-secondary font-medium text-xs">设定先行方</span>
+            <div className="grid grid-cols-2 gap-1.5 w-[11rem]">
               <button
                 type="button"
                 onClick={() => onChangeSetupTurn('red')}
-                className={`py-1 rounded-md text-center cursor-pointer ${
+                className={`py-1 rounded-md text-xs text-center cursor-pointer ${
                   setupTurn === 'red' ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
@@ -287,7 +353,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => onChangeSetupTurn('black')}
-                className={`py-1 rounded-md text-center cursor-pointer ${
+                className={`py-1 rounded-md text-xs text-center cursor-pointer ${
                   setupTurn === 'black' ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
@@ -354,7 +420,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
         </div>
 
         {/* 实时 FEN 预览与快捷载入 */}
-        <div className="p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2">
+        <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <code className="font-mono-tabular text-xs xq-text-secondary truncate">
               {currentFen}
@@ -374,15 +440,17 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
               </button>
               <button
                 type="button"
-                onClick={handleCopyFen}
+                onClick={() => void handleCopyFen()}
                 title="复制当前摆子 FEN"
                 className="px-2 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
               >
-                {copiedFen ? (
+                {copiedFen === 'copied' ? (
                   <>
                     <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
                     <span>已复制</span>
                   </>
+                ) : copiedFen === 'failed' ? (
+                  <span>复制失败</span>
                 ) : (
                   <>
                     <Copy className="w-3 h-3 opacity-80" />
@@ -429,12 +497,12 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
       </div>
 
       {/* 底部主行动区：转入拆棋复盘 / 直接以此局实战对弈 */}
-      <div className="p-3.5 border-t xq-border shrink-0 bg-[var(--xq-bg-surface)] space-y-2">
+      <div className="p-3 border-t xq-border shrink-0 bg-[var(--xq-bg-surface)] space-y-2">
         <button
           type="button"
           disabled={!isPositionValid}
           onClick={onFinishSetup}
-          className="w-full py-2.5 px-4 rounded-lg xq-btn-primary disabled:opacity-45 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+          className="w-full py-2 px-4 rounded-lg xq-btn-primary disabled:opacity-45 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-sm"
         >
           <ArrowRightCircle className="w-4 h-4" />
           <span>完成编辑 · 转入拆棋复盘</span>
@@ -445,7 +513,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
             type="button"
             disabled={!isPositionValid}
             onClick={onFinishSetupToPlay}
-            className="w-full py-2 px-4 rounded-lg xq-btn-secondary disabled:opacity-45 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full py-1.5 px-4 rounded-lg xq-btn-secondary disabled:opacity-45 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Swords className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
             <span>以此局面开启实战对弈</span>
