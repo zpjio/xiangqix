@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Camera,
   Crosshair,
   Eye,
   Lock,
@@ -185,6 +186,9 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   if (!uiState.active) return null;
 
   const p = deriveLinkBannerPresentation(uiState);
+  const isCameraSession =
+    uiState.sourceKind === 'camera' || uiState.targetLabel.startsWith('摄像头');
+  const isObserveOnlySession = isCameraSession || uiState.sourceKind === 'monitor';
   const hotkeyLabel = formatHotkeyLabel(uiState.registeredHotkey || emergencyHotkey);
   const targetTitle = uiState.targetLabel || '外部连线';
   const telemetryParts = [
@@ -220,7 +224,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           />
         )}
 
-        {onSwitchMode ? (
+        {onSwitchMode && !isObserveOnlySession ? (
           <div
             role="group"
             aria-label="连线模式切换"
@@ -271,13 +275,29 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
               <span>{modeSwitching ? '切换中…' : '自动走棋'}</span>
             </button>
           </div>
+        ) : isObserveOnlySession ? (
+          <span
+            title={
+              isCameraSession
+                ? '摄像头俯拍仅支持观棋分析，不支持自动走棋'
+                : '显示器模式仅支持观棋分析，不支持自动走棋'
+            }
+            className="h-6 px-2 rounded-md bg-[var(--xq-bg-surface)]/90 border xq-border text-[var(--xq-accent-jade)] text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            {isCameraSession ? (
+              <Camera className="w-3 h-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
+            )}
+            <span>观棋</span>
+          </span>
         ) : null}
 
         <span
           title={telemetryTooltip || undefined}
           className={`px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)]/90 border font-semibold whitespace-nowrap shrink-0 ${TONE_BADGE_CLASS[p.tone]}`}
         >
-          {onSwitchMode ? p.stateLabel : p.badgeText}
+          {onSwitchMode || isObserveOnlySession ? p.stateLabel : p.badgeText}
         </span>
 
         {!p.needsResync && !p.isPaused && !telemetryAlert && uiState.confidencePct !== null && (

@@ -359,6 +359,7 @@ export interface LinkUiState {
   autoplaySessionConfirmed: boolean;
   registeredHotkey: string | null;
   targetLabel: string;
+  sourceKind?: SourceSpecDto['kind'];
   epoch: number;
   ply: number;
   lastFen: string | null;

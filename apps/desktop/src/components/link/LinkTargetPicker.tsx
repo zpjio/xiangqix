@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { SourceSpecDto, TargetsListDto } from '../../types/link';
+import { FieldHint } from '../FieldHint';
 
 type WindowCandidate = TargetsListDto['windows'][number];
 
@@ -249,31 +250,34 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
         </div>
       )}
 
-      {/* 摄像头（实验性 · 仅观棋）折叠分组 */}
+      {/* 摄像头（实验性）折叠分组 */}
       <div className="pt-1 border-t xq-border shrink-0 space-y-1.5">
-        <button
-          type="button"
-          onClick={() => setCamerasOpen((v) => !v)}
-          className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
-        >
-          <ChevronRight
-            className={`w-3.5 h-3.5 transition-transform ${camerasOpen ? 'rotate-90' : ''}`}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCamerasOpen((v) => !v)}
+            className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
+          >
+            <ChevronRight
+              className={`w-3.5 h-3.5 transition-transform ${camerasOpen ? 'rotate-90' : ''}`}
+            />
+            <Camera className="w-3 h-3" />
+            <span>摄像头（实验性）</span>
+            {cameras.length > 0 && (
+              <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
+            )}
+          </button>
+          <FieldHint
+            align="left"
+            text="支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头，仅用于俯拍观棋，不支持自动走棋。"
           />
-          <Camera className="w-3 h-3" />
-          <span>摄像头（实验性 · 仅观棋）</span>
-          {cameras.length > 0 && (
-            <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
-          )}
-        </button>
+        </div>
         {camerasOpen && (
           <div className="space-y-1.5">
-            <div className="text-[0.68rem] xq-text-muted leading-snug">
-              支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头，仅用于俯拍观棋。
-            </div>
             {cameraPermDenied && (
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-[0.68rem]">
                 <span className="text-[var(--xq-accent-gold)]">
-                  未授予摄像头权限，请先在系统设置中开启
+                  未授予摄像头权限，开启后自动刷新设备列表
                 </span>
                 {onOpenCameraPermission && (
                   <button
@@ -288,7 +292,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
             )}
             {cameras.length === 0 ? (
               <div className="px-2.5 py-2 rounded-lg border xq-border text-[0.7rem] xq-text-muted">
-                未检测到可用摄像头设备，请连接后点上方「刷新」
+                未检测到摄像头，连接后点上方「刷新」
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -319,7 +323,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium">{cam.name}</div>
                         <div className="text-[0.6875rem] xq-text-muted">
-                          {cam.isContinuityOrVirtual ? '连续互通 / 虚拟摄像头' : `设备 #${cam.deviceIndex}`} · 仅观棋
+                          {cam.isContinuityOrVirtual ? '连续互通 / 虚拟摄像头' : '系统摄像头'}
                         </div>
                       </div>
                     </button>
