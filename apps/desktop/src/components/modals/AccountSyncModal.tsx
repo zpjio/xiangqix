@@ -338,7 +338,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               </div>
 
               {emailBindEnabled && (
-                <div className="pt-2.5 border-t xq-border/60 space-y-2">
+                <div className="pt-2.5 border-t xq-border space-y-2">
                   {hasEmail || isEmailAuth ? (
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -521,7 +521,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               </div>
 
               {showRedeem && (
-                <form onSubmit={handleRedeem} className="pt-2 border-t xq-border/60 flex gap-2">
+                <form onSubmit={handleRedeem} className="pt-2 border-t xq-border flex gap-2">
                   <input
                     type="text"
                     value={redeemInput}
@@ -544,7 +544,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               )}
 
               {status.entitlements?.referralCode && (
-                <div className="pt-2.5 border-t xq-border/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="pt-2.5 border-t xq-border flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="xq-text-muted shrink-0">我的邀请码</span>
                     <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-xs xq-text-primary">
