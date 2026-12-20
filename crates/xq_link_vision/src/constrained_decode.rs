@@ -442,12 +442,9 @@ mod tests {
 
         // Verify resulting position validates cleanly with xq_rules
         let mut pos = Position::empty();
-        for r in 0..10 {
-            for f in 0..9 {
-                pos.set(
-                    Square::new(f as u8, r as u8).unwrap(),
-                    res.classes[r][f].to_piece(),
-                );
+        for (r, row) in res.classes.iter().enumerate() {
+            for (f, cls) in row.iter().enumerate() {
+                pos.set(Square::new(f as u8, r as u8).unwrap(), cls.to_piece());
             }
         }
         assert!(pos.validate_setup().is_ok());
@@ -468,12 +465,9 @@ mod tests {
         let res = decode_constrained_board(&cells, None, Orientation::RedBottom);
         assert!(res.repaired, "facing kings must trigger repair");
         let mut out = Position::empty();
-        for r in 0..10 {
-            for f in 0..9 {
-                out.set(
-                    Square::new(f as u8, r as u8).unwrap(),
-                    res.classes[r][f].to_piece(),
-                );
+        for (r, row) in res.classes.iter().enumerate() {
+            for (f, cls) in row.iter().enumerate() {
+                out.set(Square::new(f as u8, r as u8).unwrap(), cls.to_piece());
             }
         }
         assert!(

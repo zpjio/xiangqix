@@ -1148,7 +1148,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 isMistakeSaved={props.isMistakeMoveSaved}
                 mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
                 onAddMistakeCard={props.onAddMistakeCard}
-                onAddAllMistakesToVault={props.onAddAllMistakesFromReview}
+                onAddAllMistakesToVault={props.onAddAllMistakesToVault}
                 onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
                 onLoadSampleGame={props.onLoadSampleGame}
                 onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
