@@ -25,7 +25,6 @@ import {
   installAssetPack,
   listAssetCatalog,
   onAssetInstallProgress,
-  uninstallAssetPack,
   type AssetCatalogItemDto,
   type AssetCatalogListDto,
   type AssetInstallProgress,
@@ -344,19 +343,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
     }
   };
 
-  const handleUninstallAsset = async (assetId: string, name: string) => {
-    setAssetBusyId(assetId);
-    setAssetMessage(null);
-    try {
-      await uninstallAssetPack(assetId);
-      setAssetMessage(`已卸载扩展包：${name}（已保留本地授权密钥）`);
-      await refreshAssetCatalog(false);
-    } catch (err) {
-      setAssetMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAssetBusyId(null);
-    }
-  };
 
   // 官方棋力资源：把「内置项」与「可下载清单项」按 kind 合并，避免同款资产并列重复展示。
   // 规则（每种 kind 只产出一条主条目）：
@@ -1106,31 +1092,18 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                             <Download className="w-3 h-3" />
                             <span>{primaryDownload.label}</span>
                           </button>
-                        ) : (
-                          <>
-                            {!item.active && (
-                              <button
-                                type="button"
-                                disabled={Boolean(assetBusyId)}
-                                onClick={() =>
-                                  void handleActivateAsset(item.id, item.kind, item.name)
-                                }
-                                className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
-                              >
-                                启用
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={Boolean(assetBusyId)}
-                              onClick={() => void handleUninstallAsset(item.id, item.name)}
-                              className="p-1 rounded border xq-border hover:bg-[var(--xq-accent-crimson)]/15 hover:text-[var(--xq-accent-crimson)] xq-text-muted cursor-pointer disabled:opacity-50"
-                              title="卸载本地扩展包（已下载过的授权密钥保留）"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </>
-                        )}
+                        ) : !item.active ? (
+                          <button
+                            type="button"
+                            disabled={Boolean(assetBusyId)}
+                            onClick={() =>
+                              void handleActivateAsset(item.id, item.kind, item.name)
+                            }
+                            className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
+                          >
+                            启用
+                          </button>
+                        ) : null}
                       </div>
                     )}
                   </div>

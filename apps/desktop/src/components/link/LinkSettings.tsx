@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
   Download,
   Eye,
   FileArchive,
@@ -10,7 +9,6 @@ import {
   RefreshCw,
   Sliders,
   Sparkles,
-  Trash2,
   Zap,
 } from 'lucide-react';
 import {
@@ -18,7 +16,6 @@ import {
   linkImportProfileZip,
   modelInstall,
   modelSetActive,
-  modelUninstall,
 } from '../../linkBridge';
 import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
@@ -35,17 +32,22 @@ import type {
 import { FieldHint } from '../FieldHint';
 import { ThemeSelect } from '../ThemeSelect';
 
-/** Strip training-stack jargon (YOLOv9, 416, ONNX…) from catalog display names. */
-function friendlyModelName(name: string): string {
-  const cleaned = name
-    .replace(/\s*\([^)]*(?:YOLO|yolo|ONNX|onnx|\b\d{3}\b)[^)]*\)\s*/g, ' ')
-    .replace(/\bYOLOv?\d+[-\w.]*/gi, ' ')
-    .replace(/\bONNX\b/gi, ' ')
-    .replace(/\bXiangqiX\b/g, '象棋X')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\s+v(\d+)\s*$/i, '')
-    .trim();
-  return cleaned || name;
+/** Derive a concise user-facing pack version (e.g. v2.0) from internal model entries. */
+function inferVisionPackVersion(models: ModelCatalogItemDto[]): string {
+  let maxMajor = 0;
+  let maxMinor = 0;
+  for (const m of models) {
+    const match = `${m.id} ${m.name}`.match(/\bv(\d+)(?:\.(\d+))?\b/i);
+    if (match) {
+      const major = Number(match[1]);
+      const minor = match[2] ? Number(match[2]) : 0;
+      if (major > maxMajor || (major === maxMajor && minor > maxMinor)) {
+        maxMajor = major;
+        maxMinor = minor;
+      }
+    }
+  }
+  return maxMajor > 0 ? `v${maxMajor}.${maxMinor}` : 'v1.0';
 }
 
 function formatModelSize(size: number): string {
@@ -386,9 +388,8 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   onStatus,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [showModelDetails, setShowModelDetails] = useState(false);
   const [checkingModels, setCheckingModels] = useState(false);
-  const [batchModelBusy, setBatchModelBusy] = useState<null | 'install' | 'enable' | 'uninstall'>(null);
+  const [batchModelBusy, setBatchModelBusy] = useState<null | 'install' | 'enable'>(null);
   const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
   const [bookMaxPlyDraft, setBookMaxPlyDraft] = useState(String(config.advanced.bookMaxPly));
   const [baseSecDraft, setBaseSecDraft] = useState(
@@ -458,25 +459,11 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
     }
   };
 
-  const recOptions: { id: RecognitionMode; label: string; desc: string }[] = [
-    {
-      id: 'auto',
-      label: '自动（推荐）',
-      desc: '常规棋盘极速识别；遇深色皮肤、异形棋子或中局直连时自动启用 AI 视觉。',
-    },
-    {
-      id: 'template_only',
-      label: '仅模板',
-      desc: '纯本地像素匹配、零模型开销，适合标准棋盘与低配设备。',
-    },
-    {
-      id: 'ai_enhanced',
-      label: 'AI 增强',
-      desc: '全程启用 AI 视觉识别，抗遮挡、暗色皮肤与非标棋子能力最强。',
-    },
+  const recOptions: { id: RecognitionMode; label: string }[] = [
+    { id: 'auto', label: '自动（推荐）' },
+    { id: 'template_only', label: '仅模板' },
+    { id: 'ai_enhanced', label: 'AI 增强' },
   ];
-  const activeRecDesc =
-    recOptions.find((opt) => opt.id === config.recognition)?.desc ?? recOptions[0].desc;
 
   const totalModels = models.length;
   const installedModels = models.filter((m) => m.installed);
@@ -484,6 +471,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   const missingModels = models.filter((m) => !m.installed);
   const inactiveInstalledModels = models.filter((m) => m.installed && !m.active);
   const totalModelSize = models.reduce((sum, m) => sum + (m.size || 0), 0);
+  const visionPackVersion = inferVisionPackVersion(models);
   const allModelsReady = totalModels > 0 && activeModels.length === totalModels;
   const allModelsInstalled = totalModels > 0 && installedModels.length === totalModels;
   const needsAiPackWarning = config.recognition === 'ai_enhanced' && !allModelsReady;
@@ -551,23 +539,6 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
     }
   };
 
-  const handleUninstallAllInstalled = async () => {
-    if (installedModels.length === 0) return;
-    setBatchModelBusy('uninstall');
-    try {
-      for (const m of installedModels) {
-        setBusyAction(m.id);
-        await modelUninstall(m.id);
-      }
-      onStatus('已卸载 AI 视觉识别包');
-      await onRefreshModels(false);
-    } catch (e) {
-      onStatus(`卸载失败：${String(e)}`);
-    } finally {
-      setBusyAction(null);
-      setBatchModelBusy(null);
-    }
-  };
 
   return (
     <div className="space-y-4 text-xs">
@@ -590,27 +561,24 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
           </button>
         </div>
 
-        <div className="space-y-1.5 pt-2 border-t xq-border">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="xq-text-secondary">识别方式</span>
-            <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
-              {recOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => patchConfig({ recognition: opt.id })}
-                  className={`px-2.5 py-1 rounded text-[0.7rem] cursor-pointer ${
-                    config.recognition === opt.id
-                      ? 'xq-btn-option-active'
-                      : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t xq-border">
+          <span className="xq-text-secondary">识别方式</span>
+          <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
+            {recOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => patchConfig({ recognition: opt.id })}
+                className={`px-2.5 py-1 rounded text-[0.7rem] cursor-pointer ${
+                  config.recognition === opt.id
+                    ? 'xq-btn-option-active'
+                    : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
-          <p className="text-[0.68rem] xq-text-muted leading-snug">{activeRecDesc}</p>
         </div>
 
         {totalModels === 0 ? (
@@ -623,7 +591,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
               needsAiPackWarning ? 'border-[var(--xq-accent-gold)]/55' : 'xq-border'
             }`}
           >
-            {/* 聚合状态行：默认面向普通用户收口为单一「AI 视觉识别包」 */}
+            {/* 统一展示单一「AI 视觉识别模型」状态行，隐藏内部多模型拆分与删除入口 */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span
@@ -637,7 +605,10 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-medium xq-text-primary">AI 视觉识别包</span>
+                    <span className="font-medium xq-text-primary">AI 视觉识别模型</span>
+                    <span className="text-[0.65rem] px-1.5 py-0.2 rounded bg-[var(--xq-bg-surface)] xq-text-secondary font-mono-tabular">
+                      {visionPackVersion}
+                    </span>
                     {config.recognition === 'template_only' && allModelsReady && (
                       <span className="text-[0.65rem] px-1.5 py-0.2 rounded bg-[var(--xq-bg-surface)] xq-text-muted">
                         仅模板模式未调用
@@ -657,16 +628,11 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
                       </>
                     ) : allModelsInstalled ? (
                       <>
-                        <span className="text-[var(--xq-accent-gold)] font-medium">
-                          部分组件未启用（{activeModels.length}/{totalModels}）
-                        </span>{' '}
-                        · {formatModelSize(totalModelSize)}
-                      </>
-                    ) : installedModels.length > 0 ? (
-                      <>
-                        待补全（{installedModels.length}/{totalModels}）· 共{' '}
+                        <span className="text-[var(--xq-accent-gold)] font-medium">未启用</span> ·{' '}
                         {formatModelSize(totalModelSize)}
                       </>
+                    ) : installedModels.length > 0 ? (
+                      <>待补全 · 共 {formatModelSize(totalModelSize)}</>
                     ) : (
                       <>未安装 · 约 {formatModelSize(totalModelSize)} · 支持暗色皮肤与中局直连</>
                     )}
@@ -674,54 +640,42 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {missingModels.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={anyModelBusy}
-                    onClick={() => void handleInstallAllMissing()}
-                    className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span className="font-mono-tabular">
-                      {batchModelBusy === 'install'
-                        ? activeDownloadState?.pct != null
-                          ? `${batchProgressText ?? '安装中'} ${activeDownloadState.pct}%`
-                          : (batchProgressText ?? '安装中…')
-                        : installedModels.length > 0
-                          ? '补全安装'
-                          : '一键安装'}
-                    </span>
-                  </button>
-                )}
-                {missingModels.length === 0 && inactiveInstalledModels.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={anyModelBusy}
-                    onClick={() => void handleEnableAllInstalled()}
-                    className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] cursor-pointer disabled:opacity-50"
-                  >
-                    {batchModelBusy === 'enable' ? '启用中…' : '一键启用'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-expanded={showModelDetails}
-                  onClick={() => setShowModelDetails((prev) => !prev)}
-                  className="px-2 py-1 rounded-md text-[0.68rem] xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <span>组件详情 ({totalModels})</span>
-                  <ChevronDown
-                    className={`w-3 h-3 transition-transform duration-150 ${
-                      showModelDetails ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-              </div>
+              {(missingModels.length > 0 || inactiveInstalledModels.length > 0) && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {missingModels.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={anyModelBusy}
+                      onClick={() => void handleInstallAllMissing()}
+                      className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span className="font-mono-tabular">
+                        {batchModelBusy === 'install'
+                          ? activeDownloadState?.pct != null
+                            ? `${batchProgressText ?? '安装中'} ${activeDownloadState.pct}%`
+                            : (batchProgressText ?? '安装中…')
+                          : installedModels.length > 0
+                            ? '补全安装'
+                            : '一键安装'}
+                      </span>
+                    </button>
+                  )}
+                  {missingModels.length === 0 && inactiveInstalledModels.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={anyModelBusy}
+                      onClick={() => void handleEnableAllInstalled()}
+                      className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] cursor-pointer disabled:opacity-50"
+                    >
+                      {batchModelBusy === 'enable' ? '启用中…' : '一键启用'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* 折叠态下的合并下载进度条 */}
-            {!showModelDetails && activeDownloadState?.busy && (
+            {activeDownloadState?.busy && (
               <div className="space-y-1">
                 {activeDownloadProgress?.message && (
                   <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
@@ -740,127 +694,6 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
                     }
                   />
                 </div>
-              </div>
-            )}
-
-            {/* 展开态：保留完整逐模型启停与卸载能力 */}
-            {showModelDetails && (
-              <div className="pt-2 border-t xq-border space-y-1.5">
-                {models.map((m) => {
-                  const progress = modelProgressMap[m.id];
-                  const btn = getModelDownloadBtnState(progress, busyAction === m.id);
-                  return (
-                    <div
-                      key={m.id}
-                      className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span
-                            className="font-medium xq-text-primary truncate block"
-                            title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
-                          >
-                            {friendlyModelName(m.name)}
-                          </span>
-                          <span className="text-[0.68rem] xq-text-muted">
-                            {formatModelSize(m.size)} ·{' '}
-                            <span
-                              className={m.active ? 'text-[var(--xq-accent-jade)] font-medium' : ''}
-                            >
-                              {m.installed ? (m.active ? '已启用' : '已安装') : '未安装'}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {m.installed ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={anyModelBusy}
-                                onClick={() => {
-                                  setBusyAction(m.id);
-                                  void modelSetActive(m.id, !m.active)
-                                    .then(() => onRefreshModels(false))
-                                    .catch((e) => onStatus(`切换模型失败：${String(e)}`))
-                                    .finally(() => setBusyAction(null));
-                                }}
-                                className={`px-2 py-0.5 rounded text-[0.68rem] cursor-pointer disabled:opacity-50 ${
-                                  m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
-                                }`}
-                              >
-                                {m.active ? '使用中' : '启用'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={anyModelBusy}
-                                onClick={() => {
-                                  setBusyAction(m.id);
-                                  void modelUninstall(m.id)
-                                    .then(() => onRefreshModels(false))
-                                    .catch((e) => onStatus(`卸载模型失败：${String(e)}`))
-                                    .finally(() => setBusyAction(null));
-                                }}
-                                className="p-1 rounded xq-btn-danger cursor-pointer disabled:opacity-50"
-                                title="卸载模型"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={anyModelBusy || btn.busy}
-                              onClick={() => {
-                                setBusyAction(m.id);
-                                void modelInstall(m.id)
-                                  .then(() => {
-                                    onStatus(`模型 ${friendlyModelName(m.name)} 安装完成`);
-                                    return onRefreshModels(false);
-                                  })
-                                  .catch((e) => onStatus(`安装失败：${String(e)}`))
-                                  .finally(() => setBusyAction(null));
-                              }}
-                              className="px-2 py-0.5 rounded xq-btn-primary text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span className="font-mono-tabular">{btn.label}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {btn.busy && (
-                        <div className="space-y-1">
-                          {progress?.message && (
-                            <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
-                              {progress.message}
-                            </div>
-                          )}
-                          <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-canvas)]">
-                            <div
-                              className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
-                                btn.pct === null ? 'w-1/3 animate-pulse' : ''
-                              }`}
-                              style={btn.pct !== null ? { width: `${btn.pct}%` } : undefined}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {installedModels.length > 1 && (
-                  <div className="flex justify-end pt-0.5">
-                    <button
-                      type="button"
-                      disabled={anyModelBusy}
-                      onClick={() => void handleUninstallAllInstalled()}
-                      className="text-[0.68rem] xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer disabled:opacity-50"
-                    >
-                      {batchModelBusy === 'uninstall' ? '卸载中…' : '卸载全部视觉组件'}
-                    </button>
-                  </div>
-                )}
               </div>
             )}
           </div>
