@@ -383,20 +383,30 @@ export default function App() {
   const cloudBookAccess = getCloudBookAccess(cloud.status);
   const effectiveCloudBookEnabled = cloudBookEnabled && cloudBookAccess.allowed;
 
-  // Fetch unread inbox count once signed in so the Titlebar bell shows an accurate badge.
+  // Fetch unread inbox count once signed in (and refresh on window focus with 15s throttle)
+  // so mobile-to-desktop handoff messages light up the Titlebar bell immediately.
   useEffect(() => {
     if (!cloud.isTauri || !cloud.status?.signedIn) {
       setUnreadInboxCount(0);
       return;
     }
     let alive = true;
-    cloudMessagesUnreadCount()
-      .then((res) => {
-        if (alive) setUnreadInboxCount(res.unreadCount);
-      })
-      .catch(() => {});
+    let lastFetchedAt = 0;
+    const refreshUnread = () => {
+      const now = Date.now();
+      if (now - lastFetchedAt < 15_000) return;
+      lastFetchedAt = now;
+      cloudMessagesUnreadCount()
+        .then((res) => {
+          if (alive) setUnreadInboxCount(res.unreadCount);
+        })
+        .catch(() => {});
+    };
+    refreshUnread();
+    window.addEventListener('focus', refreshUnread);
     return () => {
       alive = false;
+      window.removeEventListener('focus', refreshUnread);
     };
   }, [cloud.isTauri, cloud.status?.signedIn, cloud.status?.lastSyncAt]);
 
