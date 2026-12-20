@@ -12,6 +12,28 @@
 #include <string.h>
 #include <stdio.h>
 
+namespace {
+
+/// Scoped per-thread COM initializer. Never uninitializes COM on a different thread.
+struct ComGuard {
+    bool owned;
+    bool ok;
+
+    ComGuard() {
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        owned = SUCCEEDED(hr);
+        ok = owned || hr == RPC_E_CHANGED_MODE;
+    }
+
+    ~ComGuard() {
+        if (owned) {
+            CoUninitialize();
+        }
+    }
+};
+
+} // namespace
+
 extern "C" {
 
 typedef struct {
@@ -23,7 +45,6 @@ typedef struct {
 struct XqWinCameraHandle {
     IMFMediaSource *source;
     IMFSourceReader *reader;
-    bool com_owned;
     bool mf_started;
 };
 
@@ -60,13 +81,11 @@ static uint8_t xq_win_name_is_virtual(const char *name) {
 int32_t xq_win_camera_list(XqWinCameraEntry *out_buf, int32_t max_count) {
     if (!out_buf || max_count <= 0) return 0;
 
-    HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool com_owned = SUCCEEDED(hr_com);
-    if (FAILED(hr_com) && hr_com != RPC_E_CHANGED_MODE) {
+    ComGuard com;
+    if (!com.ok) {
         return 0;
     }
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
-        if (com_owned) CoUninitialize();
         return 0;
     }
 
@@ -114,7 +133,6 @@ int32_t xq_win_camera_list(XqWinCameraEntry *out_buf, int32_t max_count) {
     }
 
     MFShutdown();
-    if (com_owned) CoUninitialize();
     return written;
 }
 
@@ -123,14 +141,12 @@ void *xq_win_camera_open(uint32_t device_index,
                          uint32_t req_h,
                          char *err_buf,
                          size_t err_cap) {
-    HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool com_owned = SUCCEEDED(hr_com);
-    if (FAILED(hr_com) && hr_com != RPC_E_CHANGED_MODE) {
+    ComGuard com;
+    if (!com.ok) {
         xq_win_write_err(err_buf, err_cap, "COM 初始化失败，无法打开摄像头");
         return nullptr;
     }
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
-        if (com_owned) CoUninitialize();
         xq_win_write_err(err_buf, err_cap, "Media Foundation 初始化失败");
         return nullptr;
     }
@@ -160,7 +176,6 @@ void *xq_win_camera_open(uint32_t device_index,
             CoTaskMemFree(devices);
         }
         MFShutdown();
-        if (com_owned) CoUninitialize();
         xq_win_write_err(err_buf, err_cap, "未找到指定编号的摄像头设备，请刷新列表后重试");
         return nullptr;
     }
@@ -173,7 +188,6 @@ void *xq_win_camera_open(uint32_t device_index,
 
     if (FAILED(hr) || !source) {
         MFShutdown();
-        if (com_owned) CoUninitialize();
         xq_win_write_err(err_buf, err_cap, "无法激活摄像头设备（可能正被其他应用占用）");
         return nullptr;
     }
@@ -188,7 +202,6 @@ void *xq_win_camera_open(uint32_t device_index,
     if (FAILED(hr) || !reader) {
         source->Release();
         MFShutdown();
-        if (com_owned) CoUninitialize();
         xq_win_write_err(err_buf, err_cap, "无法创建摄像头读取器");
         return nullptr;
     }
@@ -216,7 +229,6 @@ void *xq_win_camera_open(uint32_t device_index,
         reader->Release();
         source->Release();
         MFShutdown();
-        if (com_owned) CoUninitialize();
         xq_win_write_err(err_buf, err_cap, "无法协商摄像头 RGB32 视频输出格式");
         return nullptr;
     }
@@ -224,7 +236,6 @@ void *xq_win_camera_open(uint32_t device_index,
     auto *handle = new XqWinCameraHandle();
     handle->source = source;
     handle->reader = reader;
-    handle->com_owned = com_owned;
     handle->mf_started = true;
     return handle;
 }
@@ -238,6 +249,9 @@ int32_t xq_win_camera_grab(void *ptr,
     *out_rgba = nullptr;
     *out_w = 0;
     *out_h = 0;
+
+    ComGuard com;
+    if (!com.ok) return -1;
 
     auto *h = static_cast<XqWinCameraHandle *>(ptr);
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
@@ -344,6 +358,7 @@ void xq_win_camera_free_buf(uint8_t *buf) {
 
 void xq_win_camera_close(void *ptr) {
     if (!ptr) return;
+    ComGuard com;
     auto *h = static_cast<XqWinCameraHandle *>(ptr);
     if (h->reader) h->reader->Release();
     if (h->source) {
@@ -351,7 +366,6 @@ void xq_win_camera_close(void *ptr) {
         h->source->Release();
     }
     if (h->mf_started) MFShutdown();
-    if (h->com_owned) CoUninitialize();
     delete h;
 }
 

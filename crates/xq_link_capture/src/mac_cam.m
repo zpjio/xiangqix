@@ -197,6 +197,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 @property (nonatomic, strong) AVCaptureVideoDataOutput *output;
 @property (nonatomic, strong) XqMacCamDelegate *delegate;
 @property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, assign) uint64_t lastGrabbedSeq;
 @end
 
 @implementation XqMacCamBox
@@ -244,13 +245,6 @@ void *xq_mac_camera_open(uint32_t device_index,
 
         AVCaptureSession *session = [[AVCaptureSession alloc] init];
         [session beginConfiguration];
-        if ((req_w >= 1920 || req_h >= 1080) && [session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
-            session.sessionPreset = AVCaptureSessionPreset1920x1080;
-        } else if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
-            session.sessionPreset = AVCaptureSessionPreset1280x720;
-        } else if ([session canSetSessionPreset:AVCaptureSessionPresetHigh]) {
-            session.sessionPreset = AVCaptureSessionPresetHigh;
-        }
 
         if (![session canAddInput:input]) {
             [session commitConfiguration];
@@ -258,6 +252,15 @@ void *xq_mac_camera_open(uint32_t device_index,
             return NULL;
         }
         [session addInput:input];
+
+        // Configure preset after adding input so device-specific preset support is checked accurately.
+        if ((req_w >= 1920 || req_h >= 1080) && [session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
+            session.sessionPreset = AVCaptureSessionPreset1920x1080;
+        } else if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+            session.sessionPreset = AVCaptureSessionPreset1280x720;
+        } else if ([session canSetSessionPreset:AVCaptureSessionPresetHigh]) {
+            session.sessionPreset = AVCaptureSessionPresetHigh;
+        }
 
         AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
         output.videoSettings = @{
@@ -283,6 +286,7 @@ void *xq_mac_camera_open(uint32_t device_index,
         box.output = output;
         box.delegate = delegate;
         box.queue = queue;
+        box.lastGrabbedSeq = 0;
 
         return (__bridge_retained void *)box;
     }
@@ -304,12 +308,12 @@ int32_t xq_mac_camera_grab(void *handle,
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
 
         [del.cond lock];
-        while (!del.closed && del.frameSeq == 0) {
+        while (!del.closed && del.frameSeq == box.lastGrabbedSeq) {
             if (![del.cond waitUntilDate:deadline]) {
                 break;
             }
         }
-        if (del.closed || del.frameSeq == 0 || !del.latestRgba || del.width == 0 || del.height == 0) {
+        if (del.closed || del.frameSeq == box.lastGrabbedSeq || !del.latestRgba || del.width == 0 || del.height == 0) {
             [del.cond unlock];
             return -2;
         }
@@ -322,6 +326,7 @@ int32_t xq_mac_camera_grab(void *handle,
             return -3;
         }
         memcpy(copy, del.latestRgba, len);
+        box.lastGrabbedSeq = del.frameSeq;
         [del.cond unlock];
 
         *out_rgba = copy;

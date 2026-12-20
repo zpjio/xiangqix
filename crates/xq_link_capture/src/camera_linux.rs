@@ -210,6 +210,17 @@ struct MmapBuf {
 
 unsafe impl Send for MmapBuf {}
 
+impl Drop for MmapBuf {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                munmap(self.ptr, self.len);
+            }
+            self.ptr = ptr::null_mut();
+        }
+    }
+}
+
 pub struct LinuxCamera {
     file: File,
     name: String,
@@ -335,11 +346,32 @@ impl LinuxCamera {
             return Err(CaptureError::Platform("等待摄像头画面超时".into()));
         }
 
+        // Dequeue the first ready buffer, then drain any newer already-queued frames
+        // so throttled 3-5 fps grabs always decode the freshest image.
         let mut buf: V4l2Buffer = unsafe { std::mem::zeroed() };
         buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buf.memory = V4L2_MEMORY_MMAP;
         if unsafe { ioctl(fd, VIDIOC_DQBUF, &mut buf) } != 0 {
             return Err(CaptureError::Platform("读取 V4L2 帧失败".into()));
+        }
+
+        for _ in 0..self.bufs.len() {
+            let mut next_pfd = PollFd {
+                fd,
+                events: POLLIN,
+                revents: 0,
+            };
+            if unsafe { poll(&mut next_pfd, 1, 0) } <= 0 {
+                break;
+            }
+            let _ = unsafe { ioctl(fd, VIDIOC_QBUF, &mut buf) };
+            let mut next_buf: V4l2Buffer = unsafe { std::mem::zeroed() };
+            next_buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            next_buf.memory = V4L2_MEMORY_MMAP;
+            if unsafe { ioctl(fd, VIDIOC_DQBUF, &mut next_buf) } != 0 {
+                return Err(CaptureError::Platform("读取 V4L2 帧失败".into()));
+            }
+            buf = next_buf;
         }
 
         let idx = buf.index as usize;
@@ -361,13 +393,7 @@ impl Drop for LinuxCamera {
         let fd = self.file.as_raw_fd();
         let mut stream_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         let _ = unsafe { ioctl(fd, VIDIOC_STREAMOFF, &mut stream_type) };
-        for b in &self.bufs {
-            if !b.ptr.is_null() {
-                unsafe {
-                    munmap(b.ptr, b.len);
-                }
-            }
-        }
+        // MmapBuf::drop handles munmap for every mapped buffer.
     }
 }
 
