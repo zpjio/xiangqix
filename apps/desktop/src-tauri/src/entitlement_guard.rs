@@ -33,6 +33,8 @@ pub struct EntitlementLeaseClaims {
     pub expires_at: Option<i64>,
     pub link_auto_play: bool,
     pub ai_coach: bool,
+    #[serde(default)]
+    pub ai_coach_daily: u32,
     pub live_broadcast: bool,
     pub iat: i64,
     pub exp: i64,
@@ -155,7 +157,7 @@ fn require_ai_coach_blocking(app: &AppHandle) -> Result<(), String> {
     if refreshed.signed_in && refreshed.ai_coach {
         Ok(())
     } else {
-        Err("AI 教练解说与本地只读 MCP 服务需要象棋X会员权益，请先开通会员".to_string())
+        Err("AI 教练深度讲棋需要象棋X Pro 权益（常规本地引擎分析与复盘可继续免费使用）".to_string())
     }
 }
 
@@ -179,7 +181,7 @@ fn require_live_broadcast_blocking(app: &AppHandle) -> Result<(), String> {
     if refreshed.signed_in && refreshed.live_broadcast {
         Ok(())
     } else {
-        Err("直播数字人推流解说仅限年卡或终身会员使用，请先升级会员方案".to_string())
+        Err("数字人直播推流为年卡/终身专属功能，本地观棋与引擎分析可继续免费使用".to_string())
     }
 }
 
@@ -225,6 +227,7 @@ mod tests {
             expires_at: Some(1_800_000_000_000),
             link_auto_play: true,
             ai_coach: true,
+            ai_coach_daily: 150,
             live_broadcast: true,
             iat: 1_700_000_000,
             exp: 1_700_086_400,
