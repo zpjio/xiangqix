@@ -19,8 +19,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use xq_book::{select_move_for_position, BookCandidate, BookCandidates, BookChain, MoveSourceId};
 use xq_link_capture::{
-    check_screen_permission, open_source, CapturePermissions, FrameSource, PermissionState,
-    SourceSpec,
+    check_camera_permission, check_screen_permission, open_source, CapturePermissions, FrameSource,
+    PermissionState, SourceSpec,
 };
 use xq_link_core::config::{LinkConfig, LinkMode, TargetProfile};
 use xq_link_core::event::{
@@ -431,6 +431,7 @@ impl LinkState {
         CapturePermissions {
             screen_recording: screen,
             accessibility,
+            camera: check_camera_permission(),
             note,
         }
     }
@@ -503,6 +504,13 @@ impl LinkState {
         if let Some(o) = initial_orientation {
             recognizer.set_orientation_override(Some(o));
         }
+        let is_camera = matches!(spec, SourceSpec::Camera(_));
+        if is_camera {
+            recognizer.set_camera_mode(true);
+            if let Some(pinned) = load_pinned_geometry(&app, &cache_key) {
+                recognizer.set_pinned_geometry(Some(pinned), None);
+            }
+        }
 
         let sessions_dir = Self::sessions_dir(&app)?;
         prune_old_sessions(&sessions_dir, 9);
@@ -516,7 +524,7 @@ impl LinkState {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let abort_act_flag = Arc::new(AtomicBool::new(false));
         let act_gen = Arc::new(AtomicU64::new(0));
-        let target_fps = Arc::new(AtomicU8::new(4));
+        let target_fps = Arc::new(AtomicU8::new(if is_camera { 3 } else { 4 }));
         let slot = Arc::new(LatestFrameSlot::default());
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded::<Input>();
@@ -652,6 +660,7 @@ impl LinkState {
             abort_act_flag: abort_act_flag.clone(),
             act_gen: act_gen.clone(),
             target_fps,
+            max_fps: if is_camera { 4 } else { 15 },
             input_rx,
             engine_tx: engine_tx.clone(),
             book_tx: book_tx.clone(),
@@ -1160,6 +1169,7 @@ fn spawn_vision_thread(
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
+                                    let geom_for_persist = geometry_override.clone();
                                     let obs_res = recognizer.apply_square_corrections(
                                         &frame,
                                         geometry_override,
@@ -1167,6 +1177,11 @@ fn spawn_vision_thread(
                                         &corrections,
                                         now_ms(),
                                     );
+                                    if let Some(ref g) = geom_for_persist {
+                                        if recognizer.pinned_geometry().is_some() {
+                                            save_pinned_geometry(&app, &cache_key, g);
+                                        }
+                                    }
                                     if let Some(bank) = recognizer.take_templates_if_dirty() {
                                         save_cached_templates(&app, &cache_key, &bank);
                                     }
@@ -1436,6 +1451,7 @@ struct ActorArgs {
     abort_act_flag: Arc<AtomicBool>,
     act_gen: Arc<AtomicU64>,
     target_fps: Arc<AtomicU8>,
+    max_fps: u8,
     input_rx: crossbeam_channel::Receiver<Input>,
     engine_tx: Sender<EngineWorkerMsg>,
     book_tx: Sender<BookWorkerMsg>,
@@ -1562,7 +1578,8 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 for eff in effects {
                     match eff {
                         Effect::SetFrameRate(r) => {
-                            args.target_fps.store(r.fps, Ordering::Relaxed);
+                            let capped = r.fps.min(args.max_fps).max(1);
+                            args.target_fps.store(capped, Ordering::Relaxed);
                         }
                         Effect::Search(req) => {
                             let _ = args.engine_tx.send(EngineWorkerMsg::Search(req));
@@ -2245,7 +2262,32 @@ pub(crate) fn resolve_source_cache_key(spec: &SourceSpec, fallback_title: &str) 
             .and_then(|wins| wins.into_iter().find(|w| w.id == *id))
             .map(|w| build_source_cache_key(&w.exe_name, &w.app_name, &w.title, fallback_title))
             .unwrap_or_else(|| build_source_cache_key("", "", "", fallback_title)),
+        SourceSpec::Camera(cam) => format!(
+            "camera_{}_{}",
+            cam.device_index,
+            build_source_cache_key("", "", "", fallback_title)
+        ),
         _ => build_source_cache_key("", "", "", fallback_title),
+    }
+}
+
+pub(crate) fn load_pinned_geometry(app: &AppHandle, cache_key: &str) -> Option<BoardGeometry> {
+    let root = LinkState::template_cache_dir(app).ok()?;
+    let path = root
+        .join(sanitize_id(cache_key))
+        .join("pinned_geometry.json");
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub(crate) fn save_pinned_geometry(app: &AppHandle, cache_key: &str, geom: &BoardGeometry) {
+    if let Ok(root) = LinkState::template_cache_dir(app) {
+        let dir = root.join(sanitize_id(cache_key));
+        if fs::create_dir_all(&dir).is_ok() {
+            if let Ok(raw) = serde_json::to_string(geom) {
+                let _ = fs::write(dir.join("pinned_geometry.json"), raw);
+            }
+        }
     }
 }
 
