@@ -353,27 +353,26 @@ impl HybridRecognizer {
         self.pinned_geometry.as_ref().map(|(g, _)| g)
     }
 
-    fn apply_camera_stability_gate(&mut self, obs: &mut Observation) {
-        let disturbed = obs.quality.is_animating
-            || obs.quality.is_exposed_bad
-            || obs.quality.motion_energy > CAMERA_MOTION_MAX
-            || obs.quality.blur_score < CAMERA_BLUR_MIN;
+    fn camera_stability_gate_blocks(&mut self, quality: &mut FrameQuality) -> bool {
+        let disturbed = quality.is_animating
+            || quality.is_exposed_bad
+            || quality.motion_energy > CAMERA_MOTION_MAX
+            || quality.blur_score < CAMERA_BLUR_MIN;
         if disturbed {
             self.camera_needs_settle = true;
             self.camera_calm_streak = 0;
-            obs.quality.is_animating = true;
-            obs.visibility = BoardVisibility::TransientEffect;
-            return;
+            quality.is_animating = true;
+            return true;
         }
         if self.camera_needs_settle {
             self.camera_calm_streak = self.camera_calm_streak.saturating_add(1);
             if self.camera_calm_streak < CAMERA_CALM_STREAK_REQUIRED {
-                obs.quality.is_animating = true;
-                obs.visibility = BoardVisibility::TransientEffect;
-            } else {
-                self.camera_needs_settle = false;
+                quality.is_animating = true;
+                return true;
             }
+            self.camera_needs_settle = false;
         }
+        false
     }
 
     pub fn set_templates(&mut self, bank: TemplateBank) {
@@ -767,18 +766,6 @@ impl HybridRecognizer {
         frame: &RgbaFrame,
         ts_ms: u64,
     ) -> Result<Observation, VisionError> {
-        let mut obs = self.process_frame_inner(frame, ts_ms)?;
-        if self.camera_mode {
-            self.apply_camera_stability_gate(&mut obs);
-        }
-        Ok(obs)
-    }
-
-    fn process_frame_inner(
-        &mut self,
-        frame: &RgbaFrame,
-        ts_ms: u64,
-    ) -> Result<Observation, VisionError> {
         if self.last_valid_geom_dims != Some((frame.width, frame.height)) {
             if self.last_valid_geom_dims.is_some() {
                 self.expected_patches = None;
@@ -845,7 +832,29 @@ impl HybridRecognizer {
         };
 
         let bounds = geom.outer_bounds(frame.width, frame.height);
-        let quality = self.quality.evaluate(frame, bounds);
+        let mut quality = self.quality.evaluate(frame, bounds);
+        if self.camera_mode && self.camera_stability_gate_blocks(&mut quality) {
+            let orientation = self.orientation_override.unwrap_or(self.active_orientation);
+            let cells = self
+                .prev_classified
+                .as_ref()
+                .map(|p| p.cells)
+                .unwrap_or_else(|| [[CellDist::uniform(); 9]; 10]);
+            return Ok(Observation {
+                frame_ts_ms: ts_ms,
+                geometry: geom,
+                cells,
+                orientation,
+                quality,
+                source: RecognizerUsed::Template,
+                mean_confidence: 0.0,
+                min_confidence: 0.0,
+                drifted_cells: 0,
+                drifted_squares: 0,
+                visibility: BoardVisibility::TransientEffect,
+                skin_fingerprint: None,
+            });
+        }
 
         // Auto-bootstrap templates if missing and frame matches a start/ply-1 board
         if self.templates.is_none() && effective_strategy != RecognitionStrategy::DetectorOnly {
@@ -4232,5 +4241,45 @@ mod tests {
         assert!(!same_grid_geom(&base, &with_dual_a));
         assert!(!same_grid_geom(&with_dual_a, &with_dual_b));
         assert!(same_grid_geom(&with_dual_a, &with_dual_a));
+    }
+
+    #[test]
+    fn camera_stability_gate_requires_three_calm_frames_after_disturbance() {
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_camera_mode(true);
+
+        let calm = || FrameQuality {
+            blur_score: 40.0,
+            mean_luma: 120.0,
+            is_exposed_bad: false,
+            motion_energy: 2.0,
+            is_animating: false,
+        };
+
+        // Initial calm frame passes immediately
+        let mut q = calm();
+        assert!(!rec.camera_stability_gate_blocks(&mut q));
+
+        // Hand sweep triggers disturbance
+        let mut hand = FrameQuality {
+            blur_score: 40.0,
+            mean_luma: 120.0,
+            is_exposed_bad: false,
+            motion_energy: 25.0,
+            is_animating: false,
+        };
+        assert!(rec.camera_stability_gate_blocks(&mut hand));
+        assert!(hand.is_animating);
+
+        // Next 2 calm frames are still held for settling
+        let mut q1 = calm();
+        assert!(rec.camera_stability_gate_blocks(&mut q1));
+        let mut q2 = calm();
+        assert!(rec.camera_stability_gate_blocks(&mut q2));
+
+        // 3rd consecutive calm frame releases the gate
+        let mut q3 = calm();
+        assert!(!rec.camera_stability_gate_blocks(&mut q3));
+        assert!(!q3.is_animating);
     }
 }
