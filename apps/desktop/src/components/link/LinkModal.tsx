@@ -176,6 +176,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const prevSessionStateRef = useRef<SessionState>(uiState.sessionState);
   const mountedRef = useRef(true);
   const refreshReqIdRef = useRef(0);
+  const modelRefreshReqIdRef = useRef(0);
 
   useEffect(() => {
     const prevSessionState = prevSessionStateRef.current;
@@ -286,8 +287,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   );
 
   const refreshModels = useCallback(async (remote: boolean) => {
-    const list = await modelListCatalog(remote).catch(() => []);
-    if (mountedRef.current) setModels(list);
+    const reqId = ++modelRefreshReqIdRef.current;
+    try {
+      const list = await modelListCatalog(remote);
+      if (mountedRef.current && reqId === modelRefreshReqIdRef.current) {
+        setModels(list);
+      }
+    } catch {
+      // Keep existing catalog list on transient fetch/read errors.
+    }
   }, []);
 
   const refreshBooks = useCallback(async () => {
@@ -309,8 +317,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       setProbeHint('已恢复上次窗口');
     }
     void refreshTargets(false);
-    void refreshModels(false);
-    void refreshModels(true);
+    void refreshModels(false).then(() => {
+      if (mountedRef.current) {
+        void refreshModels(true);
+      }
+    });
     void refreshBooks();
     void refreshProfiles();
     let cancelled = false;
