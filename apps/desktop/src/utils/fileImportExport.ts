@@ -785,9 +785,16 @@ export type ImportedFileOutcome =
   | { kind: 'error'; error: string };
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+const SUPPORTED_IMPORT_FILE_EXT_RE = /\.(pgn|xqf|fen|txt|json)$/i;
 
 export async function parseImportedGameFile(file: File): Promise<ImportedFileOutcome> {
   const nameLower = file.name.toLowerCase();
+  if (!SUPPORTED_IMPORT_FILE_EXT_RE.test(nameLower)) {
+    return {
+      kind: 'error',
+      error: `不支持的文件类型「${file.name}」，请选择 .pgn、.xqf、.fen、.txt 或 .json 文件。`,
+    };
+  }
   if (file.size > MAX_IMPORT_FILE_BYTES) {
     return {
       kind: 'error',
