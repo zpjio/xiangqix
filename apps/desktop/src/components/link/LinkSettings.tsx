@@ -540,12 +540,15 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                               <>
                                 <button
                                   type="button"
+                                  disabled={busyAction === m.id}
                                   onClick={() => {
+                                    setBusyAction(m.id);
                                     void modelSetActive(m.active ? null : m.id)
                                       .then(() => onRefreshModels(false))
-                                      .catch((e) => onStatus(`切换模型失败：${String(e)}`));
+                                      .catch((e) => onStatus(`切换模型失败：${String(e)}`))
+                                      .finally(() => setBusyAction(null));
                                   }}
-                                  className={`px-2 py-0.5 rounded text-[0.7rem] cursor-pointer ${
+                                  className={`px-2 py-0.5 rounded text-[0.7rem] cursor-pointer disabled:opacity-50 ${
                                     m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
                                   }`}
                                 >
@@ -553,12 +556,15 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={busyAction === m.id}
                                   onClick={() => {
+                                    setBusyAction(m.id);
                                     void modelUninstall(m.id)
                                       .then(() => onRefreshModels(false))
-                                      .catch((e) => onStatus(`卸载模型失败：${String(e)}`));
+                                      .catch((e) => onStatus(`卸载模型失败：${String(e)}`))
+                                      .finally(() => setBusyAction(null));
                                   }}
-                                  className="p-1 rounded xq-btn-danger cursor-pointer"
+                                  className="p-1 rounded xq-btn-danger cursor-pointer disabled:opacity-50"
                                   title="卸载模型"
                                 >
                                   <Trash2 className="w-3 h-3" />

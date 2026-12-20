@@ -351,7 +351,6 @@ pub async fn model_list_catalog(
     refresh_remote: Option<bool>,
 ) -> Result<Vec<ModelCatalogItemDto>, String> {
     let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
-    let lock = load_lock(&app)?;
     let do_remote = refresh_remote.unwrap_or(false);
 
     let (entries, source_note) = if do_remote {
@@ -374,6 +373,7 @@ pub async fn model_list_catalog(
             "按需下载 · 一般棋盘可不装".to_string(),
         )
     };
+    let lock = load_lock(&app)?;
 
     let mut seen_ids = HashSet::with_capacity(entries.len());
     let mut out = Vec::with_capacity(entries.len() + lock.installed.len());
@@ -576,6 +576,7 @@ pub async fn model_uninstall(
     let link_state = link_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         validate_model_id(&model_id)?;
+        let _guard = acquire_model_install_guard(&model_id)?;
         let root = models_root(&app)?;
         let dir = root.join(&model_id);
         if dir.parent() != Some(root.as_path()) {
@@ -614,9 +615,13 @@ pub async fn model_set_active(
                 return Err(format!("模型 {id} 尚未安装"));
             }
         }
+        let prev_active = lock.active_model_id.clone();
         lock.active_model_id = model_id;
         save_lock(&app, &lock)?;
         if let Some(warn) = link_state.reload_active_detector(&app) {
+            lock.active_model_id = prev_active;
+            let _ = save_lock(&app, &lock);
+            let _ = link_state.reload_active_detector(&app);
             return Err(warn);
         }
         Ok(())

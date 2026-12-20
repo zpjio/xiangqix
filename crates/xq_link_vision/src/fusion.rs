@@ -949,7 +949,7 @@ impl HybridRecognizer {
             let cooled = ts_ms >= self.detector_cooldown_until_ms;
             let need_detector = effective_strategy == RecognitionStrategy::Hybrid
                 && has_ai
-                && (low_tpl || (drifted && cooled));
+                && (low_tpl || ((drifted || bank_incomplete) && cooled));
 
             if !need_detector {
                 let visibility = self.compute_visibility(
@@ -1364,7 +1364,7 @@ impl HybridRecognizer {
         preferred_stm: Option<Color>,
     ) -> RecognitionReport {
         let has_templates = self.templates.as_ref().is_some_and(|b| b.is_usable());
-        let has_detector = self.detector.is_some();
+        let has_detector = self.has_ai_model();
         let obs = match obs_res {
             Ok(o) => o,
             Err(VisionError::BoardNotFound) => {
@@ -3392,6 +3392,65 @@ mod tests {
         assert!(
             conf > 0.70,
             "expected confident fused AI prediction, got {conf}"
+        );
+    }
+
+    #[test]
+    fn diagnose_observation_reports_has_detector_when_cell_classifier_is_loaded() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let mock_cells = crate::cell_classifier::cells_from_position(&midgame, 0.94);
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_cell_classifier(Some(Box::new(crate::cell_classifier::MockCellClassifier {
+            cells: mock_cells,
+        })));
+        let obs_res = rec.process_frame(&frame, 100);
+        let report = rec.diagnose_observation(&obs_res, Some(Color::Red));
+        assert!(
+            report.has_detector,
+            "diagnose_observation must report has_detector=true when cell_classifier is loaded"
+        );
+    }
+
+    #[test]
+    fn incomplete_bank_in_hybrid_mode_invokes_cell_classifier_for_fusion() {
+        let kings_only =
+            Position::from_fen("4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1").expect("kings only fen");
+        let (kings_frame, kings_geom) = render_synthetic_board(&kings_only, Orientation::RedBottom);
+        let partial_bank = TemplateBank::sample_from_fen_partial(
+            &kings_frame,
+            &kings_geom,
+            Orientation::RedBottom,
+            &kings_only,
+        )
+        .expect("partial bank");
+        assert!(!partial_bank.is_complete());
+
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (mid_frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+
+        let mut rec = HybridRecognizer::new(Some(partial_bank), None, RecognitionStrategy::Hybrid);
+        rec.set_cell_classifier(Some(Box::new(crate::cell_classifier::MockCellClassifier {
+            cells: crate::cell_classifier::cells_from_position(&midgame, 0.96),
+        })));
+
+        let obs = rec.process_frame(&mid_frame, 100).expect("hybrid obs");
+        assert_eq!(
+            obs.source,
+            RecognizerUsed::Fused,
+            "incomplete template bank in Hybrid mode must invoke cell_classifier fusion"
+        );
+        let recognized = obs.argmax_position(Color::Red).expect("valid midgame");
+        assert_eq!(
+            recognized.to_fen().split_whitespace().next(),
+            midgame.to_fen().split_whitespace().next()
         );
     }
 }
