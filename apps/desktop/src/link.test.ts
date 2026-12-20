@@ -324,6 +324,20 @@ describe('link modal close and post-login return helpers', () => {
     expect(
       shouldReturnAfterAccountLogin({
         activeModal: 'account',
+        returnModal: 'link',
+        pendingAccountChoice: false,
+        wasSignedIn: true,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+        wasCanCamera: false,
+        isCanCamera: true,
+      }),
+    ).toBe('upgraded');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
         returnModal: null,
         pendingAccountChoice: false,
         wasSignedIn: false,

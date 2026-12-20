@@ -26,8 +26,7 @@ import type {
 } from '../../types/xiangqi';
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
 import { downloadTextFile, formatGameToPgn } from '../../utils/xiangqiRules';
-import { canUseAiCoach, canUseLiveBroadcast } from '../../cloudBridge';
-import { isProAccount } from '../../utils/featureGate';
+import { canUseAiCoach, canUseCameraLink, canUseLiveBroadcast } from '../../cloudBridge';
 import type { ModalHostProps } from './ModalHost';
 
 export interface BuildModalHostArgs {
@@ -96,8 +95,7 @@ export interface BuildModalHostArgs {
   onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
   onChangeShowBoardCoordinates: React.Dispatch<React.SetStateAction<boolean>>;
   onToggleCompareMode: () => void;
-  onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
-  onChangeCloudBookEnabled: (enabled: boolean) => void;
+  onChangeCloudBookEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   onChangeCloudBookEndpoint: React.Dispatch<React.SetStateAction<string>>;
   onStatus: (msg: string) => void;
   onToggleLiveAnalysis: () => void;
@@ -235,7 +233,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeFontScheme: a.onChangeFontScheme,
     onChangeUseTraditionalChar: a.onChangeUseTraditionalChar,
     onChangeShowBoardCoordinates: a.onChangeShowBoardCoordinates,
-    onChangeMultiPvCount: a.onChangeMultiPvCount,
+    onChangeMultiPvCount: a.eng.setMultiPvCount,
     onChangeDepthCeiling: a.eng.setDepthCeiling,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
     onImportSecondaryEngineArchive: a.eng.handleImportSecondaryEngineArchive,
@@ -265,13 +263,12 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeCloudBookEnabled: a.onChangeCloudBookEnabled,
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
     canLinkObserve: Boolean(a.cloud.status?.signedIn),
+    canLinkCamera: canUseCameraLink(a.cloud.status),
     canLinkAutoPlay: Boolean(
       a.cloud.status?.signedIn && a.cloud.status?.entitlements?.features?.linkAutoPlay === true,
     ),
     canUseAiCoach: canUseAiCoach(a.cloud.status),
     canUseLiveBroadcast: canUseLiveBroadcast(a.cloud.status),
-    canUseProResearch: isProAccount(a.cloud.status),
-    cloudStatus: a.cloud.status,
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
     onChangeOrientationPref: a.link.setOrientationPref,
