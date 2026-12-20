@@ -220,6 +220,10 @@ pub fn run() {
                 app.handle().clone(),
                 Arc::clone(&engine_arc),
             );
+            model_install::spawn_background_vision_models_ensure(
+                app.handle().clone(),
+                app.state::<LinkState>().inner().clone(),
+            );
             app.state::<CoachState>().maybe_autostart_mcp(app.handle());
             let engine_for_panic = Arc::clone(&engine_arc);
             let link_for_panic = app.state::<LinkState>().inner().clone();
