@@ -42,7 +42,11 @@ pub fn evaluate(signed_in: bool, can_camera_pro: bool, link_auto_play: bool) -> 
 
 pub fn from_cloud(app: &AppHandle, games: &GamesState, cloud: &CloudSyncState) -> LinkAccess {
     let snap = cloud_sync::peek_entitlement_snapshot(app, games, cloud);
-    evaluate(snap.signed_in, snap.ai_coach || snap.link_auto_play, snap.link_auto_play)
+    evaluate(
+        snap.signed_in,
+        snap.ai_coach || snap.link_auto_play,
+        snap.link_auto_play,
+    )
 }
 
 pub(crate) fn is_active_camera(link: &LinkState) -> bool {

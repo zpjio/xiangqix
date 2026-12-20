@@ -452,7 +452,8 @@ pub async fn link_preview_target(
         if matches!(spec, SourceSpec::Camera(_)) {
             let mut access = access::from_cloud(&app, &games_state, &cloud_state);
             if !access.can_camera {
-                let _ = cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
+                let _ =
+                    cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
                 access = access::from_cloud(&app, &games_state, &cloud_state);
             }
             if !access.can_camera {

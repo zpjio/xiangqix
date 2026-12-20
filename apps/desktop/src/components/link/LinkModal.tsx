@@ -547,8 +547,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       saveStickyTarget(spec, label);
       const wantAutoPlay =
         canLinkAutoPlay && linkConfig.mode === 'auto_play' && spec.kind === 'window';
-      if (wantAutoPlay && latestTargets?.canRelaunchElevated) {
-        const candidate = latestTargets.windows.find((w) => w.window.id === spec.value);
+      if (wantAutoPlay && spec.kind === 'window' && latestTargets?.canRelaunchElevated) {
+        const windowId = spec.value;
+        const candidate = latestTargets.windows.find((w) => w.window.id === windowId);
         if (candidate?.requiresElevation) {
           onStatus('所选窗口以管理员权限运行，请先点上方「以管理员身份重启」后再启用自动走棋');
           return;
