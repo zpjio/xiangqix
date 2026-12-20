@@ -157,6 +157,7 @@ export type LinkUiAction =
   | {
       type: 'session_started';
       targetLabel: string;
+      sourceKind?: SourceSpecDto['kind'];
       orientationMode?: OrientationMode;
       ourSideChoice?: OurSideChoice;
     }
@@ -176,6 +177,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         active: true,
         sessionState: 'acquiring',
         targetLabel: action.targetLabel,
+        sourceKind: action.sourceKind,
         orientationMode: action.orientationMode ?? state.orientationMode,
         ourSideChoice: action.ourSideChoice ?? state.ourSideChoice,
       };
@@ -975,6 +977,7 @@ export function useLinkController({
       dispatch({
         type: 'session_started',
         targetLabel: label,
+        sourceKind: spec.kind,
         orientationMode: orientPref,
         ourSideChoice: sidePref,
       });
@@ -1019,7 +1022,9 @@ export function useLinkController({
       } else if (autoplayOn) {
         setStatusMessage(`已开启连线并启动自动走棋：${label}`);
       } else if (startWithAutoPlay && spec.kind !== 'window') {
-        setStatusMessage(`已开启连线（全屏仅支持观棋模式）：${label}`);
+        setStatusMessage(
+          `已开启连线（${spec.kind === 'camera' ? '摄像头' : '全屏'}仅支持观棋模式）：${label}`,
+        );
       } else {
         setStatusMessage(`已开启连线（观棋）：${label}`);
       }

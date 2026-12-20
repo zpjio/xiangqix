@@ -407,7 +407,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     if (sticky) {
       userPickedRef.current = true;
       setSelection(sticky.spec, sticky.label);
-      setProbeHint('已恢复上次窗口');
+      setProbeHint(sticky.spec.kind === 'camera' ? '已恢复上次摄像头' : '已恢复上次窗口');
     }
     void refreshTargets(false);
     void refreshModels(false).then(() => {
@@ -598,6 +598,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const perms = targets?.permissions;
   const needsScreenPerm = perms?.screenRecording === 'denied';
   const needsAccessPerm = perms?.accessibility === 'denied';
+  const needsCameraPerm = perms?.camera === 'denied';
 
   const selectedWindowCandidate =
     selectedSpec?.kind === 'window'
@@ -610,10 +611,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   // Poll macOS TCC status every 1s (and immediately on window focus) while a permission
   // banner is visible so Accessibility grants unlock AutoPlay live without an app restart.
   useEffect(() => {
-    if (!needsScreenPerm && !needsAccessPerm) return;
+    if (!needsScreenPerm && !needsAccessPerm && !needsCameraPerm) return;
     let active = true;
     let announcedAccess = false;
     let announcedScreen = false;
+    let announcedCamera = false;
     const pollPermissions = () => {
       void linkPermissionsStatus()
         .then((nextPerms) => {
@@ -622,15 +624,20 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             needsAccessPerm && !announcedAccess && nextPerms.accessibility === 'granted';
           const screenJustGranted =
             needsScreenPerm && !announcedScreen && nextPerms.screenRecording === 'granted';
+          const cameraJustGranted =
+            needsCameraPerm && !announcedCamera && nextPerms.camera === 'granted';
           if (accessJustGranted) announcedAccess = true;
           if (screenJustGranted) announcedScreen = true;
+          if (cameraJustGranted) announcedCamera = true;
           setTargets((prev) => {
             if (!prev) return prev;
             const prevScreen = prev.permissions.screenRecording;
             const prevAccess = prev.permissions.accessibility;
+            const prevCamera = prev.permissions.camera;
             const changed =
               prevScreen !== nextPerms.screenRecording ||
               prevAccess !== nextPerms.accessibility ||
+              prevCamera !== nextPerms.camera ||
               prev.permissions.note !== nextPerms.note;
             if (!changed) return prev;
             return {
@@ -651,6 +658,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             setRestartHint(null);
             void refreshTargets();
           }
+          if (cameraJustGranted) {
+            onStatus('摄像头权限已开启，正在刷新设备列表');
+            void refreshTargets();
+          }
         })
         .catch(() => {});
     };
@@ -661,7 +672,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       clearInterval(timer);
       window.removeEventListener('focus', pollPermissions);
     };
-  }, [needsScreenPerm, needsAccessPerm, onStatus, refreshTargets]);
+  }, [needsScreenPerm, needsAccessPerm, needsCameraPerm, onStatus, refreshTargets]);
 
   const handleRelaunch = useCallback(
     async (elevated: boolean) => {
@@ -697,6 +708,16 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   );
   const hasActiveModel = models.some((m) => m.active);
   const hotkeyText = formatHotkeyLabel(linkConfig.advanced.emergencyHotkey);
+  const isCameraTarget = selectedSpec?.kind === 'camera';
+  const isObserveOnlyTarget = isCameraTarget || selectedSpec?.kind === 'monitor';
+  const autoPlayDisabledReason = isCameraTarget
+    ? '摄像头仅支持观棋'
+    : selectedSpec?.kind === 'monitor'
+      ? '显示器仅支持观棋'
+      : undefined;
+  const cameraNeedsCornerCalibration = Boolean(
+    isCameraTarget && activeMiniPreview && !activeMiniPreview.geometry,
+  );
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -803,19 +824,18 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             <div className="min-w-0">
               <span className="font-medium xq-text-primary">
                 {needsScreenPerm && needsAccessPerm
-                  ? '需开启「屏幕录制」与「辅助功能」权限'
+                  ? '需授权屏幕录制与辅助功能'
                   : needsScreenPerm
-                    ? '需开启「屏幕录制」权限以识别棋盘（勾选后需重启）'
-                    : '需开启「辅助功能」权限以自动走棋（勾选即刻生效）'}
+                    ? '需授权屏幕录制权限'
+                    : '自动走棋需开启辅助功能'}
               </span>
-              {perms?.note?.includes('xiangqix-desktop') && (
-                <span className="ml-1 text-[0.7rem] xq-text-muted">（开发版显示为 xiangqix-desktop）</span>
-              )}
-              {restartHint === 'screen_permission' && needsScreenPerm && (
-                <div className="text-[0.68rem] text-[var(--xq-accent-gold)] mt-0.5">
-                  重启后仍未生效？请在系统设置选中「象棋X」点「-」移除后重新添加再重启。
-                </div>
-              )}
+              <span className="xq-text-muted ml-2">
+                {restartHint === 'screen_permission' && needsScreenPerm
+                  ? '系统仍未授予屏幕录制，请勾选「象棋X」后点右侧重启'
+                  : needsScreenPerm
+                    ? '开启后点击右侧重启生效'
+                    : '开启后实时生效，无需重启'}
+              </span>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -887,6 +907,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 mode={linkConfig.mode}
                 canLinkObserve={canLinkObserve}
                 canLinkAutoPlay={canLinkAutoPlay}
+                autoPlayDisabledReason={autoPlayDisabledReason}
                 onSelectMode={handleModeSelect}
                 onRequireAccount={() =>
                   requireAccount(
@@ -956,9 +977,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setTab('calibrate')}
-                      className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] inline-flex items-center gap-1 cursor-pointer"
+                      className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-1 cursor-pointer ${
+                        cameraNeedsCornerCalibration ? 'xq-btn-primary' : 'xq-btn-secondary'
+                      }`}
                     >
-                      <span>精细校准</span>
+                      <span>{cameraNeedsCornerCalibration ? '标定四角' : '精细校准'}</span>
                       <ArrowRight className="w-3 h-3" />
                     </button>
                   </div>
@@ -996,7 +1019,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   ) : !selectedSpec ? (
                     <div className="text-[0.72rem] xq-text-muted text-center px-4 space-y-1">
                       <Camera className="w-5 h-5 mx-auto opacity-55" />
-                      <div>在左侧点选棋盘窗口后即时预览画面</div>
+                      <div>在左侧点选窗口或摄像头后预览画面</div>
                     </div>
                   ) : miniPreviewLoading ? (
                     <div className="text-[0.72rem] xq-text-muted text-center space-y-1">
@@ -1018,6 +1041,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
               <LinkQuickSettings
                 config={linkConfig}
+                observeOnly={isObserveOnlyTarget}
                 onChangeConfig={async (next) => {
                   await onUpdateLinkConfig(next);
                 }}
@@ -1073,17 +1097,21 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       {/* 固定底栏：左侧急停与当前目标摘要 · 右侧主操作 CTA */}
       <footer className="px-5 py-3 border-t xq-border bg-[var(--xq-bg-surface)]/80 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0 text-[0.72rem] xq-text-muted">
-          <span
-            className="inline-flex items-center gap-1 shrink-0"
-            title="自动走棋时按此快捷键或将鼠标移至屏幕左上角均可紧急暂停"
-          >
-            <span>急停</span>
-            <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem] xq-text-primary">
-              {hotkeyText}
-            </kbd>
-          </span>
-          <span className="hidden sm:inline opacity-40">·</span>
-          <span className="hidden sm:inline-flex items-center gap-1 truncate min-w-0">
+          {!isObserveOnlyTarget && linkConfig.mode === 'auto_play' && (
+            <>
+              <span
+                className="inline-flex items-center gap-1 shrink-0"
+                title="自动走棋时按此快捷键或将鼠标移至屏幕左上角均可紧急暂停"
+              >
+                <span>急停</span>
+                <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem] xq-text-primary">
+                  {hotkeyText}
+                </kbd>
+              </span>
+              <span className="hidden sm:inline opacity-40">·</span>
+            </>
+          )}
+          <span className="inline-flex items-center gap-1 truncate min-w-0">
             {selectedLabel ? (
               <>
                 {miniReady && (
@@ -1094,7 +1122,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 </span>
               </>
             ) : (
-              <span>未选择目标窗口</span>
+              <span>未选择目标</span>
             )}
           </span>
         </div>
@@ -1126,10 +1154,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   ? '启动中…'
                   : !canLinkObserve
                     ? '登录后连线'
-                    : canLinkAutoPlay &&
-                        linkConfig.mode === 'auto_play' &&
-                        selectedSpec?.kind !== 'monitor' &&
-                        selectedSpec?.kind !== 'camera'
+                    : !isObserveOnlyTarget &&
+                        canLinkAutoPlay &&
+                        linkConfig.mode === 'auto_play'
                       ? '连线并自动走棋'
                       : '开始连线'}
               </span>
