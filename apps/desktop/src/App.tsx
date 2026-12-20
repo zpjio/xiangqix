@@ -37,7 +37,13 @@ import {
   canUseCameraLink,
   canUseLiveBroadcast,
   cloudMessagesUnreadCount,
+  type CloudAccountStatus,
 } from './cloudBridge';
+import {
+  canUseCompareMode,
+  getCloudBookAccess,
+  getMaxMultiPv,
+} from './utils/featureGate';
 import { listenAppMenuAction, type AppMenuAction } from './appBridge';
 import { useAppVersionAndUpdate } from './hooks/useAppVersionAndUpdate';
 import { useStudySessionState } from './hooks/useStudySessionState';
@@ -195,6 +201,7 @@ export default function App() {
   const [isBotThinking, setIsBotThinking] = useState(false);
   const botSearchGenRef = useRef(0);
   const pendingEngineReplyRef = useRef(false);
+  const cloudStatusRef = useRef<CloudAccountStatus | null>(null);
 
   const deferredPieces = useDeferredValue(sess.pieces);
   const deferredTurn = useDeferredValue(sess.turn);
@@ -254,6 +261,8 @@ export default function App() {
     botSearchGenRef,
     setIsBotThinking,
     pendingEngineReplyRef,
+    getCloudStatus: () => cloudStatusRef.current,
+    onRequireAccountUpgrade: () => setActiveModal('account'),
   });
 
   useEffect(() => {
@@ -376,6 +385,9 @@ export default function App() {
     onDataSynced: lib.refreshLibrary,
     onStatusMessage: setStatusMessage,
   });
+  cloudStatusRef.current = cloud.status;
+  const cloudBookAccess = getCloudBookAccess(cloud.status);
+  const effectiveCloudBookEnabled = cloudBookEnabled && cloudBookAccess.allowed;
 
   // Fetch unread inbox count once signed in so the Titlebar bell shows an accurate badge.
   useEffect(() => {
@@ -413,7 +425,7 @@ export default function App() {
     metadata: sess.metadata,
     libraryGames: lib.libraryGames,
     activeLibraryGameId: sess.activeLibraryGameId,
-    cloudBookEnabled,
+    cloudBookEnabled: effectiveCloudBookEnabled,
     cloudBookEndpoint,
     reviewRuntime: review.reviewRuntime,
     soundEnabled,
@@ -760,6 +772,13 @@ export default function App() {
     if (eng.compareMode) {
       eng.setCompareMode(false);
       setStatusMessage('已关闭双擎对比，恢复单引擎视图');
+    } else if (!canUseCompareMode(cloud.status)) {
+      setStatusMessage(
+        cloudSignedIn
+          ? '双擎对比为 Pro 会员专享，升级会员后即可开启'
+          : '双擎对比为 Pro 会员专享，请先登录并升级会员',
+      );
+      handleOpenModal('account');
     } else if (eng.engineStatus === 'ready') {
       eng.setCompareMode(true);
       if (eng.secondaryEnginePath && !eng.secondaryStarted && !eng.secondaryStarting) {
@@ -776,7 +795,50 @@ export default function App() {
     } else {
       setStatusMessage(eng.compareReason || '主引擎未就绪，请先安装或配置主引擎');
     }
-  }, [eng, workspace, review.reviewRuntime?.status]);
+  }, [eng, workspace, review.reviewRuntime?.status, cloud.status, cloudSignedIn, handleOpenModal]);
+
+  const handleChangeMultiPvCount = useCallback(
+    (count: 1 | 2 | 3) => {
+      if (count > getMaxMultiPv(cloud.status)) {
+        setStatusMessage(
+          cloudSignedIn
+            ? '3 变多变例分析为 Pro 会员专享（免费支持 1–2 变）'
+            : '3 变多变例分析为 Pro 会员专享，请先登录并升级会员',
+        );
+        handleOpenModal('account');
+        return;
+      }
+      eng.setMultiPvCount(count);
+    },
+    [cloud.status, cloudSignedIn, eng, handleOpenModal],
+  );
+
+  const handleChangeCloudBookEnabled = useCallback(
+    (enabled: boolean) => {
+      if (enabled && !cloudBookAccess.allowed) {
+        setStatusMessage(cloudBookAccess.reason || '请先登录账号以启用云开局库');
+        handleOpenModal('account');
+        return;
+      }
+      setCloudBookEnabled(enabled);
+    },
+    [cloudBookAccess, handleOpenModal],
+  );
+
+  const handleEnableCloudBook = useCallback(() => {
+    handleChangeCloudBookEnabled(true);
+  }, [handleChangeCloudBookEnabled]);
+
+  useEffect(() => {
+    if (!cloud.status) return;
+    if (!canUseCompareMode(cloud.status) && eng.compareMode) {
+      eng.setCompareMode(false);
+    }
+    const maxPv = getMaxMultiPv(cloud.status);
+    if (eng.multiPvCount > maxPv) {
+      eng.setMultiPvCount(maxPv);
+    }
+  }, [cloud.status, eng.compareMode, eng.multiPvCount, eng.setCompareMode, eng.setMultiPvCount]);
 
   const handleToggleLiveAnalysis = useCallback(() => {
     if (workspace !== 'study') return setStatusMessage('请在「拆棋复盘」中使用实时分析');
@@ -1069,7 +1131,7 @@ export default function App() {
     exportMetadata,
     initialLibrarySearch,
     libraryPositionSearchActive,
-    cloudBookEnabled,
+    cloudBookEnabled: effectiveCloudBookEnabled,
     cloudBookEndpoint,
     eng,
     lib,
@@ -1098,7 +1160,8 @@ export default function App() {
     onChangeUseTraditionalChar: setUseTraditionalChar,
     onChangeShowBoardCoordinates: setShowBoardCoordinates,
     onToggleCompareMode: handleToggleCompareMode,
-    onChangeCloudBookEnabled: setCloudBookEnabled,
+    onChangeMultiPvCount: handleChangeMultiPvCount,
+    onChangeCloudBookEnabled: handleChangeCloudBookEnabled,
     onChangeCloudBookEndpoint: setCloudBookEndpoint,
     onStatus: setStatusMessage,
     onToggleLiveAnalysis: handleToggleLiveAnalysis,
@@ -1127,7 +1190,8 @@ export default function App() {
     cloudSignedIn,
     canUseAiCoach: cloudCanUseAiCoach,
     canUseLiveBroadcast: cloudCanUseLiveBroadcast,
-    cloudBookEnabled,
+    cloudBookEnabled: effectiveCloudBookEnabled,
+    cloudBookChannel: cloudBookAccess.channel,
     playUseOpeningBook,
     onChangePlayUseOpeningBook: setPlayUseOpeningBook,
     selectedPieceId,
@@ -1164,7 +1228,7 @@ export default function App() {
     setClearAnnotationsNonce,
     setIsReplaying,
     setHoveredArrow,
-    setCloudBookEnabled,
+    onEnableCloudBook: handleEnableCloudBook,
     setInitialLibrarySearch,
     setLibraryPositionSearchActive,
     handleOpenModal,
@@ -1357,7 +1421,9 @@ export default function App() {
                 onMountExternalBookFiles={rightSidebarProps.onMountExternalBookFiles}
                 onRemoveExternalBook={rightSidebarProps.onRemoveExternalBook}
                 cloudBookEnabled={rightSidebarProps.cloudBookEnabled}
+                cloudBookChannel={rightSidebarProps.cloudBookChannel}
                 onEnableCloudBook={rightSidebarProps.onEnableCloudBook}
+                onOpenAccount={() => handleOpenModal('account')}
                 cloudBookStatus={rightSidebarProps.cloudBookStatus}
                 cloudBookMoves={rightSidebarProps.cloudBookMoves}
                 cloudBookMessage={rightSidebarProps.cloudBookMessage}

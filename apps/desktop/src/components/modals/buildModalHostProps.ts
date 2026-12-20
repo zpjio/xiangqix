@@ -27,6 +27,7 @@ import type {
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
 import { downloadTextFile, formatGameToPgn } from '../../utils/xiangqiRules';
 import { canUseAiCoach, canUseCameraLink, canUseLiveBroadcast } from '../../cloudBridge';
+import { isProAccount } from '../../utils/featureGate';
 import type { ModalHostProps } from './ModalHost';
 
 export interface BuildModalHostArgs {
@@ -95,7 +96,8 @@ export interface BuildModalHostArgs {
   onChangeUseTraditionalChar: React.Dispatch<React.SetStateAction<boolean>>;
   onChangeShowBoardCoordinates: React.Dispatch<React.SetStateAction<boolean>>;
   onToggleCompareMode: () => void;
-  onChangeCloudBookEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
+  onChangeCloudBookEnabled: (enabled: boolean) => void;
   onChangeCloudBookEndpoint: React.Dispatch<React.SetStateAction<string>>;
   onStatus: (msg: string) => void;
   onToggleLiveAnalysis: () => void;
@@ -233,7 +235,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeFontScheme: a.onChangeFontScheme,
     onChangeUseTraditionalChar: a.onChangeUseTraditionalChar,
     onChangeShowBoardCoordinates: a.onChangeShowBoardCoordinates,
-    onChangeMultiPvCount: a.eng.setMultiPvCount,
+    onChangeMultiPvCount: a.onChangeMultiPvCount,
     onChangeDepthCeiling: a.eng.setDepthCeiling,
     onImportEngineArchive: a.eng.handleImportEngineArchive,
     onImportSecondaryEngineArchive: a.eng.handleImportSecondaryEngineArchive,
@@ -269,6 +271,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     ),
     canUseAiCoach: canUseAiCoach(a.cloud.status),
     canUseLiveBroadcast: canUseLiveBroadcast(a.cloud.status),
+    canUseProResearch: isProAccount(a.cloud.status),
+    cloudStatus: a.cloud.status,
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
     onChangeOrientationPref: a.link.setOrientationPref,
