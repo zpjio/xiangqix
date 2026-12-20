@@ -786,9 +786,19 @@ export default function App() {
     pendingEngineReplyRef.current = false;
     eng.setIsAnalyzing(false);
     void stopLiveAnalysis();
-    setStatusMessage('已退出人机，开始棋谱分析');
+    if (workspace === 'play') {
+      const snap = gameplay.handleTransferPlayToStudy({ targetTab: 'review' });
+      setStatusMessage('已转入拆棋复盘并开始棋谱分析');
+      review.openGameReviewAndStart({
+        mainMoves: snap.mainMoves,
+        startPieces: snap.basePieces,
+        startTurn: snap.baseTurn,
+      });
+      return;
+    }
+    setStatusMessage('开始棋谱分析');
     review.openGameReviewAndStart();
-  }, [sess.mainMoves.length, eng, review]);
+  }, [sess.mainMoves.length, workspace, gameplay, eng, review]);
 
   const handleLoadSample = useCallback(() => {
     review.cancelActiveGameReview();
@@ -938,8 +948,63 @@ export default function App() {
     const res: GameMetadata['result'] = gameplay.effectiveTerminal
       ? gameplay.effectiveTerminal.winner === 'red' ? '红胜' : gameplay.effectiveTerminal.winner === 'black' ? '黑胜' : '和棋'
       : '进行中';
-    return { ...sess.metadata, result: res, event: '实战对弈' };
-  }, [workspace, sess.metadata, gameplay.effectiveTerminal]);
+    const handicapLabel =
+      gameplay.handicap === 'even'
+        ? '分先'
+        : gameplay.handicap === 'move-first'
+          ? '让先'
+          : gameplay.handicap === 'left-horse'
+            ? '让左马'
+            : '让双马';
+    const tierLabel =
+      gameplay.skillTier === 'scholar'
+        ? '初级'
+        : gameplay.skillTier === 'strategist'
+          ? '中级'
+          : gameplay.skillTier === 'grandmaster'
+            ? '高级'
+            : '大师';
+    const isLocalPvp = gameplay.playOpponentMode === 'local-pvp';
+    const redPlayer = isLocalPvp
+      ? '红方棋手'
+      : gameplay.playHumanCamp === 'red'
+        ? '玩家（红方）'
+        : `电脑引擎（${tierLabel}）`;
+    const blackPlayer = isLocalPvp
+      ? '黑方棋手'
+      : gameplay.playHumanCamp === 'black'
+        ? '玩家（黑方）'
+        : `电脑引擎（${tierLabel}）`;
+    return {
+      redPlayer,
+      blackPlayer,
+      event: gameplay.playCustomPosition
+        ? isLocalPvp
+          ? '实战对弈 · 本地双人 (自定义残局)'
+          : '实战对弈 · 人机 (自定义残局)'
+        : isLocalPvp
+          ? `实战对弈 · 本地双人 (${handicapLabel})`
+          : `实战对弈 · 人机 (${handicapLabel})`,
+      date: new Date().toISOString().slice(0, 10),
+      result: res,
+      site: '象棋X 实战对弈',
+      opening: gameplay.playCustomPosition
+        ? '自定义残局实战'
+        : isLocalPvp
+          ? `本地双人实战 (${handicapLabel})`
+          : `人机实战 (${handicapLabel})`,
+      isFavorite: false,
+    };
+  }, [
+    workspace,
+    sess.metadata,
+    gameplay.effectiveTerminal,
+    gameplay.handicap,
+    gameplay.skillTier,
+    gameplay.playOpponentMode,
+    gameplay.playHumanCamp,
+    gameplay.playCustomPosition,
+  ]);
 
   const activeQuota = useMemo(
     () =>
