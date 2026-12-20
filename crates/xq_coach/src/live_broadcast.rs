@@ -143,17 +143,19 @@ pub fn infer_broadcast_emotion(
 
 const LIVE_BROADCAST_SYSTEM_SPECTATOR_ZH: &str = r#"你是「象棋X」直播间的专业中国象棋 AI 解说员，正在通过数字人进行实时语音口播。
 你必须严格遵守以下直播口播铁律：
-1. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号、编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出任何英文格子坐标（如 b7、g3、f4、h2e2），棋子位置一律用中文路数表述（如「三路红兵」「6路黑马」）。
+1. 纯中文象棋口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号、编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出英文格子坐标（如 b7、g3、h2e2）或国际象棋术语（如骑士、主教、城堡、皇后、王车易位），棋子位置一律用中文路数表述（如「三路红兵」「6路黑马」）。
 2. 严禁念出引擎数字评分与子力分值：绝对不要说出「+100分」「评分高达+9.93」「+1.20」「cp」等机械数值，一律改用自然象棋口语（如「多一兵」「多一大子」「略占先手」「明显占优」「胜势已定」）。
-3. 短句快节奏：总字数严格控制在 35–85 字之间，分成 2–3 句自然短句，每句 12–25 字，方便数字人流畅断句与口型同步。
-4. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子，不要重复最近刚说过的套话。"#;
+3. 短句快节奏：总字数严格控制在 35–80 字之间，只说 2 句完整自然的短句，每句用句号或感叹号收尾，不要长篇大论。
+4. 严格忠于已验证证据：只能引用下方提供的着法、中文纵线记谱、局势与威胁，严禁编造证据之外的变化或吃子，不要重复最近刚说过的套话。
+示范风格：红方炮二平五架起中炮，直接瞄准中路要道。黑方接下来可考虑跳马稳守，双方开局争夺紧凑。"#;
 
 const LIVE_BROADCAST_SYSTEM_SELF_PLAY_SAFE_ZH: &str = r#"你是「象棋X」直播间的中国象棋氛围解说员，正在为主播本人的实战对局进行数字人实时伴随口播。
 你必须严格遵守以下合规与口播铁律：
 1. 绝对禁止泄密与支招：严禁推荐下一步具体着法、严禁提示对手漏着或隐藏杀招，只点评已经走出的着法、盘面子力格局与整体攻防氛围。
-2. 纯中文口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号或编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出英文格子坐标（如 b7、g3、h2e2）或任何数字评分/子力分值（如 +100分、+9.93），一律用自然中文象棋口语表述。
-3. 短句快节奏：总字数严格控制在 30–75 字之间，分成 2 句左右自然短句，便于数字人即时口播。
-4. 严格忠于已验证盘面：只能描述下方给出的已走着法、子力与即时局面，严禁脑补未发生的招法。"#;
+2. 纯中文象棋口语输出：严禁使用任何 Markdown 符号（不要出现 **、#、*、-、•、>、反引号或编号列表）、破折号（——）、省略号（……）或括号注释；严禁念出英文格子坐标（如 b7、g3、h2e2）、国际象棋术语（如骑士、主教、城堡、皇后）或任何数字评分/子力分值（如 +100分、+9.93），一律用自然中文象棋口语表述。
+3. 短句快节奏：总字数严格控制在 30–70 字之间，只说 2 句完整自然的短句，用句号或感叹号收尾，便于数字人即时口播。
+4. 严格忠于已验证盘面：只能描述下方给出的已走着法、子力与即时局面，严禁脑补未发生的招法。
+示范风格：红方果断走出一手炮二平五，中路攻势迅速展开。目前双方大子相当，看黑方如何稳健应对。"#;
 
 /// Convert engine evaluation into natural spoken Chinese Xiangqi commentary (zero raw decimal/cp numbers).
 pub fn format_oral_eval_zh(red_cp: Option<i32>, mate: Option<i32>) -> String {
@@ -375,7 +377,7 @@ pub fn build_live_broadcast_messages(
         let tail_start = evidence.recent_moves_wxf.len().saturating_sub(4);
         lines.push(format!(
             "- 最近落子：{}",
-            evidence.recent_moves_wxf[tail_start..].join(" ")
+            evidence.recent_moves_wxf[tail_start..].join(" → ")
         ));
     }
 
@@ -673,7 +675,7 @@ pub fn sanitize_for_speech(raw: &str) -> String {
     // Collapse duplicate or awkward adjacent Chinese punctuation (e.g. "。。" -> "。", "，！" -> "！")
     let mut compact = String::with_capacity(trimmed.len());
     for ch in trimmed.chars() {
-        let is_punct = matches!(ch, '。' | '！' | '？' | '，' | '；');
+        let is_punct = matches!(ch, '。' | '！' | '？' | '；' | '，');
         if is_punct {
             if compact.is_empty() {
                 continue;
@@ -699,7 +701,79 @@ fn is_strong_boundary(ch: char) -> bool {
 }
 
 fn is_soft_boundary(ch: char) -> bool {
-    matches!(ch, '，' | '、' | ',' | '：' | ':')
+    // Never split on Chinese enumeration comma `、` so parallel terms like `车、马、炮` stay intact.
+    matches!(ch, '，' | ',' | '：' | ':')
+}
+
+/// Detect raw 4-char UCI square pairs such as `h2e2` or `b9c7`.
+fn contains_raw_uci_move(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 4 {
+        let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let right_ok = i + 4 == bytes.len() || !bytes[i + 4].is_ascii_alphanumeric();
+        if left_ok
+            && right_ok
+            && (b'a'..=b'i').contains(&bytes[i].to_ascii_lowercase())
+            && bytes[i + 1].is_ascii_digit()
+            && (b'a'..=b'i').contains(&bytes[i + 2].to_ascii_lowercase())
+            && bytes[i + 3].is_ascii_digit()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Quality gate for live digital-human spoken segments.
+///
+/// Rejects weak-model refusals, English-only drift, raw UCI coordinates, or
+/// international-chess terminology leakage so the caller can fall back to the
+/// deterministic Xiangqi template narrator instead of speaking broken output.
+pub fn is_valid_broadcast_segment(seg: &str) -> bool {
+    let trimmed = seg.trim();
+    if trimmed.is_empty() || !has_speakable_chars(trimmed) {
+        return false;
+    }
+    if contains_raw_uci_move(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for bad in [
+        "作为ai",
+        "作为人工智能",
+        "语言模型",
+        "无法判断",
+        "抱歉，我无法",
+        "抱歉,我无法",
+        "王车易位",
+        "国际象棋",
+        "<think",
+        "</think",
+        "```",
+    ] {
+        if lower.contains(bad) {
+            return false;
+        }
+    }
+    let mut cjk_count = 0usize;
+    let mut ascii_alpha = 0usize;
+    for ch in trimmed.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            cjk_count += 1;
+        } else if ch.is_ascii_alphabetic() {
+            ascii_alpha += 1;
+        }
+    }
+    if cjk_count < 3 {
+        return false;
+    }
+    if ascii_alpha > 12 && ascii_alpha > cjk_count {
+        return false;
+    }
+    true
 }
 
 fn has_speakable_chars(s: &str) -> bool {
@@ -733,6 +807,7 @@ fn has_speakable_chars(s: &str) -> bool {
 #[derive(Debug)]
 pub struct SentenceChunker {
     buf: String,
+    strong_min_chars: usize,
     soft_min_chars: usize,
     max_chars: usize,
     in_think: bool,
@@ -741,7 +816,7 @@ pub struct SentenceChunker {
 
 impl Default for SentenceChunker {
     fn default() -> Self {
-        Self::new(14, 48)
+        Self::new(28, 56)
     }
 }
 
@@ -749,8 +824,9 @@ impl SentenceChunker {
     pub fn new(soft_min_chars: usize, max_chars: usize) -> Self {
         Self {
             buf: String::new(),
-            soft_min_chars: soft_min_chars.max(4),
-            max_chars: max_chars.max(16),
+            strong_min_chars: 8,
+            soft_min_chars: soft_min_chars.max(8),
+            max_chars: max_chars.max(20),
             in_think: false,
             tag_buf: String::new(),
         }
@@ -762,19 +838,57 @@ impl SentenceChunker {
         }
         self.buf.push(ch);
         let char_count = self.buf.chars().count();
-        let should_emit = if is_strong_boundary(ch) {
-            char_count >= 2
-        } else if is_soft_boundary(ch) {
-            char_count >= self.soft_min_chars
-        } else {
-            char_count >= self.max_chars
-        };
 
-        if should_emit {
+        if is_strong_boundary(ch) {
+            let min_strong = if ch == '\n' { 4 } else { self.strong_min_chars };
+            if char_count >= min_strong {
+                let cleaned = sanitize_for_speech(&self.buf);
+                self.buf.clear();
+                if has_speakable_chars(&cleaned) {
+                    emitted.push(cleaned);
+                }
+            }
+            return;
+        }
+
+        if is_soft_boundary(ch) && char_count >= self.soft_min_chars {
             let cleaned = sanitize_for_speech(&self.buf);
             self.buf.clear();
             if has_speakable_chars(&cleaned) {
                 emitted.push(cleaned);
+            }
+            return;
+        }
+
+        if char_count >= self.max_chars {
+            // Prefer backtracking to the last soft boundary in the second half to avoid mid-word cuts.
+            let half_byte = self
+                .buf
+                .char_indices()
+                .nth(char_count / 2)
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            if let Some(rel_idx) = self.buf[half_byte..].rfind(is_soft_boundary) {
+                let split_at = half_byte
+                    + rel_idx
+                    + self.buf[half_byte + rel_idx..]
+                        .chars()
+                        .next()
+                        .map(char::len_utf8)
+                        .unwrap_or(0);
+                let head = self.buf[..split_at].to_string();
+                let tail = self.buf[split_at..].to_string();
+                let cleaned = sanitize_for_speech(&head);
+                self.buf = tail;
+                if has_speakable_chars(&cleaned) {
+                    emitted.push(cleaned);
+                }
+            } else {
+                let cleaned = sanitize_for_speech(&self.buf);
+                self.buf.clear();
+                if has_speakable_chars(&cleaned) {
+                    emitted.push(cleaned);
+                }
             }
         }
     }
@@ -1162,5 +1276,38 @@ mod tests {
         );
         assert!(!tpl.contains("子力差"), "raw cp diff in template: {tpl}");
         assert!(tpl.contains("红方胜势已定"));
+    }
+
+    #[test]
+    fn default_chunker_keeps_short_exclamations_and_enumeration_commas_intact() {
+        let mut chunker = SentenceChunker::default();
+        let mut out = Vec::new();
+        out.extend(chunker.push("好棋！红方车、马、炮三子归边，攻势非常紧凑。"));
+        if let Some(tail) = chunker.flush() {
+            out.push(tail);
+        }
+        assert_eq!(
+            out.len(),
+            1,
+            "should emit one coherent sentence, got {out:?}"
+        );
+        assert_eq!(out[0], "好棋！红方车、马、炮三子归边，攻势非常紧凑。");
+    }
+
+    #[test]
+    fn broadcast_quality_gate_rejects_uci_refusals_and_english_drift() {
+        assert!(is_valid_broadcast_segment(
+            "红方炮二平五架起中炮，顺势瞄准中路要道。"
+        ));
+        assert!(!is_valid_broadcast_segment(
+            "红方走出 h2e2，接下来黑方应对。"
+        ));
+        assert!(!is_valid_broadcast_segment(
+            "抱歉，作为AI语言模型我无法判断当前局面。"
+        ));
+        assert!(!is_valid_broadcast_segment(
+            "Red plays cannon to center file with strong initiative."
+        ));
+        assert!(!is_valid_broadcast_segment("红方准备王车易位保护老帅。"));
     }
 }
