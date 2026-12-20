@@ -112,6 +112,8 @@ pub struct PositionEvidence {
     pub phase_zh: String,
     pub opening_name_zh: Option<String>,
     pub material: MaterialSummary,
+    #[serde(default)]
+    pub major_pieces_zh: String,
     pub threats: Vec<ThreatEvidence>,
     pub recent_moves_wxf: Vec<String>,
     pub candidates: Vec<PvLineEvidence>,
@@ -308,6 +310,40 @@ fn compute_material(pos: &Position) -> MaterialSummary {
         red_diff_cp,
         summary_zh,
     }
+}
+
+/// Compact Chinese road summary for major attacking pieces (车、马、炮) of both sides,
+/// preventing LLMs from hallucinating piece locations during follow-up questions.
+fn summarize_major_pieces_zh(pos: &Position) -> String {
+    fn side_summary(pos: &Position, color: Color) -> String {
+        let mut items = Vec::new();
+        for (kind, label) in [
+            (PieceKind::Rook, "车"),
+            (PieceKind::Knight, "马"),
+            (PieceKind::Cannon, "炮"),
+        ] {
+            for file in 0..FILES {
+                for rank in 0..RANKS {
+                    let sq = Square::new(file, rank).expect("valid board square");
+                    if let Some(p) = pos.get(sq) {
+                        if p.color == color && p.kind == kind {
+                            items.push(format!("{}{}", road_label_zh(color, file), label));
+                        }
+                    }
+                }
+            }
+        }
+        if items.is_empty() {
+            "无大子".to_string()
+        } else {
+            items.join("、")
+        }
+    }
+    format!(
+        "红大子：{}；黑大子：{}",
+        side_summary(pos, Color::Red),
+        side_summary(pos, Color::Black)
+    )
 }
 
 fn infer_phase_zh(material: &MaterialSummary, recent_ply_count: usize) -> &'static str {
@@ -510,6 +546,7 @@ pub fn build_position_evidence(
     let legal_move_count = pos.legal_moves().len();
     let in_check = pos.in_check(pos.side_to_move);
     let material = compute_material(&pos);
+    let major_pieces_zh = summarize_major_pieces_zh(&pos);
     let threats = collect_threats(&pos);
     let capture_pre_ply = move_comparison
         .filter(|c| c.ply >= 1)
@@ -566,6 +603,7 @@ pub fn build_position_evidence(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         material,
+        major_pieces_zh,
         threats,
         recent_moves_wxf,
         candidates: verified_candidates,
@@ -884,6 +922,10 @@ mod tests {
         assert_eq!(ev.candidates.len(), 1);
         assert_eq!(ev.candidates[0].pv_uci, vec!["h2e2", "h9g7"]);
         assert_eq!(ev.candidates[0].pv_wxf, vec!["炮二平五", "马8进7"]);
+        assert!(ev.major_pieces_zh.contains("一路车"));
+        assert!(ev.major_pieces_zh.contains("二路炮"));
+        assert!(ev.major_pieces_zh.contains("8路马"));
+        assert!(!ev.major_pieces_zh.contains("路路"));
     }
 
     #[test]
