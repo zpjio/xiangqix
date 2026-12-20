@@ -20,6 +20,7 @@ import {
   type CloudBillingChannel,
   type CloudBillingOrder,
   type CloudBillingSku,
+  type CloudCatalogPlan,
 } from '../../cloudBridge';
 
 export interface MembershipUpgradePanelProps {
@@ -52,9 +53,12 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
   const isLifetimeMember =
     currentPlanCode === 'member_yearly' && (currentExpiresAt === null || currentExpiresAt === undefined);
   const [skus, setSkus] = useState<CloudBillingSku[]>([]);
+  const [catalogPlans, setCatalogPlans] = useState<CloudCatalogPlan[]>([]);
   const [loadingSkus, setLoadingSkus] = useState(true);
   const [selectedSku, setSelectedSku] = useState<string>('pro_yearly');
   const [channel, setChannel] = useState<CloudBillingChannel>('alipay');
+  const [showCoupon, setShowCoupon] = useState(false);
+  const [couponCode, setCouponCode] = useState('');
   const [creating, setCreating] = useState(false);
   const [order, setOrder] = useState<CloudBillingOrder | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -74,6 +78,9 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
       .then((res) => {
         if (!alive) return;
         setSkus(res.skus);
+        if (Array.isArray(res.plans)) {
+          setCatalogPlans(res.plans);
+        }
         const rec = res.skus.find((s) => s.recommended) ?? res.skus[0];
         if (rec) setSelectedSku(rec.code);
       })
@@ -135,7 +142,11 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
     setNotice(null);
     setQrDataUrl(null);
     try {
-      const created = await cloudBillingCreateOrder(selectedSku, channel);
+      const created = await cloudBillingCreateOrder(
+        selectedSku,
+        channel,
+        couponCode.trim() || undefined,
+      );
       setOrder(created);
       setLoadingQr(true);
       try {
@@ -402,13 +413,29 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
             <div className="xq-text-muted">
               本地棋盘、引擎分析与棋谱库永久免费；Pro 权益按需开通，无自动续费扣款，月/季卡升级年卡时剩余天数自动折算顺延。
             </div>
-            <div>
-              • <strong>5,000 局</strong>云同步棋谱 + <strong>5 台设备</strong>同时登录 + 30 天云端快照
-            </div>
-            <div>• 桌面端 AI 教练深度讲棋与复盘报告双端同步 + Pro 专业谱库 + 每日 100 次 AI 识谱</div>
-            <div className="text-[var(--xq-accent-gold)]">
-              • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」与「数字人直播讲棋」
-            </div>
+            {(() => {
+              const proPlan = catalogPlans.find((p) => p.code === 'member')?.features;
+              const yearlyPlan = catalogPlans.find((p) => p.code === 'member_yearly')?.features;
+              const gamesCap = (proPlan?.maxSyncedGames ?? 5000).toLocaleString();
+              const devicesCap = proPlan?.maxDevices ?? 5;
+              const snapDays = proPlan?.snapshotDays ?? 30;
+              const visionCap = proPlan?.visionDaily ?? 100;
+              const aiProDaily = proPlan?.aiCoachDaily ?? 50;
+              const aiYearlyDaily = yearlyPlan?.aiCoachDaily ?? 150;
+              return (
+                <>
+                  <div>
+                    • <strong>{gamesCap} 局</strong>云同步棋谱 + <strong>{devicesCap} 台设备</strong>同时登录 + {snapDays} 天云端快照
+                  </div>
+                  <div>
+                    • 桌面端 AI 教练深度讲棋（每日 {aiProDaily}–{aiYearlyDaily} 次）+ 复盘报告双端同步 + Pro 专业谱库 + 每日 {visionCap} 次 AI 识谱
+                  </div>
+                  <div className="text-[var(--xq-accent-gold)]">
+                    • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」与「数字人直播讲棋」
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           {loadingSkus ? (
@@ -460,6 +487,37 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
               })}
             </div>
           )}
+
+          <div className="pt-0.5">
+            {!showCoupon ? (
+              <button
+                type="button"
+                onClick={() => setShowCoupon(true)}
+                className="text-[0.72rem] xq-text-muted hover:xq-text-primary underline underline-offset-2 cursor-pointer"
+              >
+                有优惠码？点击填写
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value)}
+                  placeholder="输入优惠码 / 主播口令（可选）"
+                  className="flex-1 px-2.5 py-1.5 rounded-lg border xq-border bg-transparent text-xs xq-text-primary outline-none"
+                />
+                {couponCode && (
+                  <button
+                    type="button"
+                    onClick={() => setCouponCode('')}
+                    className="text-xs xq-text-muted hover:xq-text-primary cursor-pointer"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2 text-xs">

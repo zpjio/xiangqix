@@ -1739,6 +1739,7 @@ pub async fn cloud_billing_create_order(
     cloud: State<'_, CloudSyncState>,
     sku_code: String,
     channel: BillingChannel,
+    coupon_code: Option<String>,
 ) -> Result<BillingOrderDto, String> {
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
@@ -1752,10 +1753,14 @@ pub async fn cloud_billing_create_order(
             api_base: &api_base,
             device_id: &device_id,
         };
+        let normalized_coupon = coupon_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let req = CreateOrderRequest {
             sku_code: sku_code.trim().to_string(),
             channel,
             return_url: None,
+            coupon_code: normalized_coupon,
         };
         authorized_json(ctx, Method::POST, "/v1/billing/orders", Some(&req))
     })

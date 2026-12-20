@@ -863,6 +863,17 @@ pub struct SkuDto {
     pub includes_link_auto_play: bool,
 }
 
+/// Public plan summary returned inside `BillingSkusResponse` / `GET /v1/billing/catalog`
+/// so clients render quota copy dynamically without hardcoding numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPlanDto {
+    pub code: String,
+    pub name: String,
+    pub features: PlanFeaturesDto,
+}
+
 /// Catalog response for `GET /v1/billing/skus`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -870,6 +881,30 @@ pub struct SkuDto {
 pub struct BillingSkusResponse {
     pub skus: Vec<SkuDto>,
     pub channels: Vec<BillingChannel>,
+    #[serde(default)]
+    pub plans: Vec<CatalogPlanDto>,
+}
+
+/// Request body for `POST /v1/billing/coupons/preview`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CouponPreviewRequest {
+    pub sku_code: String,
+    pub coupon_code: String,
+}
+
+/// Response body for `POST /v1/billing/coupons/preview`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CouponPreviewResponse {
+    pub coupon_code: String,
+    pub original_cents: i32,
+    pub discount_cents: i32,
+    pub final_cents: i32,
+    pub final_yuan: String,
+    pub description: String,
 }
 
 /// Request body for `POST /v1/billing/orders`.
@@ -881,6 +916,8 @@ pub struct CreateOrderRequest {
     pub channel: BillingChannel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
 }
 
 /// Order snapshot returned by `POST /v1/billing/orders` and `GET /v1/billing/orders/{order_id}`.
