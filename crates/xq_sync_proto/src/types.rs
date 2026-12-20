@@ -463,6 +463,9 @@ pub struct UpdateProfileRequest {
     pub nickname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+    /// Optional first-touch download/install acquisition channel (recorded once when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquisition_channel: Option<String>,
 }
 
 /// Active devices list (`GET /v1/me/devices`).
