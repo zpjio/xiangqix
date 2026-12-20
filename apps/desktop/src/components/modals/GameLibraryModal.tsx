@@ -3,6 +3,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  Clock,
   Cloud,
   Database,
   Download,
@@ -50,6 +51,7 @@ import { downloadLibraryBackupJson, parseImportedGameFile } from '../../utils/fi
 import {
   computeGamePreviewStages,
   DEFAULT_SYSTEM_FOLDERS,
+  RECENT_GAMES_CAP,
   formatMaterialSummaryLabel,
   MATERIAL_FILTERS,
   matchesMaterialFilter,
@@ -94,6 +96,7 @@ export interface GameLibraryModalProps {
   onStartMistakeDrill?: (cardIds?: string[]) => void;
   onDeleteMistakeCard?: (cardId: string) => void;
   onLoadLibraryGame: (game: LibraryGameItem) => void;
+  onPromoteRecentGame?: (id: string) => void;
   onToggleLibraryFavorite: (id: string) => void;
   onDeleteLibraryGame: (id: string) => void;
   onSaveCurrentGame?: () => void;
@@ -132,6 +135,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   onStartMistakeDrill,
   onDeleteMistakeCard,
   onLoadLibraryGame,
+  onPromoteRecentGame,
   onToggleLibraryFavorite,
   onDeleteLibraryGame,
   onSaveCurrentGame,
@@ -289,13 +293,15 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
     let endgame = 0;
     let opening = 0;
     let user = 0;
+    let recent = 0;
     for (const g of libraryGames) {
       if (g.isFavorite) fav++;
       if (g.category === 'master') master++;
       else if (g.category === 'ancient') ancient++;
       else if (g.category === 'endgame') endgame++;
       else if (g.category === 'opening') opening++;
-      else if (g.category === 'user' || g.category === 'recent') user++;
+      else if (g.category === 'recent') recent++;
+      else if (g.category === 'user') user++;
       if (Array.isArray(g.folderIds)) {
         for (const fid of g.folderIds) {
           if (fid in customCounts) {
@@ -312,6 +318,7 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
       endgame,
       opening,
       user,
+      recent,
       mistakesTotal: mistakeCards.length,
       mistakesUnmastered: mistakeCards.filter((c) => !c.mastered).length,
       customCounts,
@@ -321,7 +328,8 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
   const matchesLibraryFolderFilter = useCallback((g: LibraryGameItem, folderId: string): boolean => {
     if (folderId === 'all' || folderId === 'mistakes') return true;
     if (folderId === 'favorite') return Boolean(g.isFavorite);
-    if (folderId === 'user') return g.category === 'user' || g.category === 'recent';
+    if (folderId === 'recent') return g.category === 'recent';
+    if (folderId === 'user') return g.category === 'user';
     if (
       folderId === 'master' ||
       folderId === 'ancient' ||
@@ -832,7 +840,9 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                 const count =
                   sysFolder.id === 'all'
                     ? libraryStats.total
-                    : sysFolder.id === 'favorite'
+                    : sysFolder.id === 'recent'
+                      ? libraryStats.recent
+                      : sysFolder.id === 'favorite'
                       ? libraryStats.fav
                       : sysFolder.id === 'mistakes'
                         ? libraryStats.mistakesTotal
@@ -861,7 +871,9 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                     }`}
                   >
                     <span className="truncate flex items-center gap-1.5">
-                      {sysFolder.id === 'favorite' ? (
+                      {sysFolder.id === 'recent' ? (
+                        <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      ) : sysFolder.id === 'favorite' ? (
                         <Star className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
                       ) : sysFolder.id === 'mistakes' ? (
                         <Target className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-crimson)]" />
@@ -1610,6 +1622,12 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                 </div>
               </div>
 
+              {libCategory === 'recent' && (
+                <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] text-[0.72rem] xq-text-muted leading-relaxed">
+                  自动记录最近 <strong className="xq-text-primary">{RECENT_GAMES_CAP}</strong> 局本地对局（少于 3 回合的试走不入库），超出后自动清理最早记录；点击「转存」或收藏可永久保留并参与云同步。
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-2 text-xs xq-text-muted px-0.5 font-mono-tabular flex-wrap">
                 <span>
                   {positionSearchActive
@@ -1786,6 +1804,19 @@ export const GameLibraryModal: React.FC<GameLibraryModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {game.category === 'recent' && onPromoteRecentGame && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onPromoteRecentGame(game.id);
+                              }}
+                              title="转存至「自存对局」，永久保留并支持云同步"
+                              className="px-2 py-1 rounded border xq-border text-[0.7rem] xq-text-secondary hover:text-[var(--xq-accent-gold)] hover:border-[var(--xq-accent-gold)]/50 cursor-pointer whitespace-nowrap"
+                            >
+                              转存
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
