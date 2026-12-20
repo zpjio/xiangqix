@@ -1,8 +1,10 @@
 //! On-demand AI vision model catalog, Ed25519 manifest signature verification,
 //! SHA-256 download verification, and local installation management.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,67 @@ pub const DEFAULT_MANIFEST_FALLBACK: &str =
 /// Private key is kept offline on release signing infrastructure; never in repo.
 pub const XIANGQIX_MODEL_PUBKEY_HEX: &str =
     "3d49e9fb43ca32b9351af544bae5b0931f5d1bbd67eec0724344ccba76219899";
+
+/// Tracks model IDs currently being downloaded/verified so concurrent clicks on the
+/// same model cannot race on the `.download` temporary file or `manifest.lock.json`.
+static IN_FLIGHT_MODELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn in_flight_models() -> &'static Mutex<HashSet<String>> {
+    IN_FLIGHT_MODELS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct ModelInstallGuard {
+    model_id: String,
+}
+
+impl Drop for ModelInstallGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = in_flight_models().lock() {
+            set.remove(&self.model_id);
+        }
+    }
+}
+
+fn acquire_model_install_guard(model_id: &str) -> Result<ModelInstallGuard, String> {
+    let mut set = in_flight_models()
+        .lock()
+        .map_err(|_| "模型下载状态锁异常".to_string())?;
+    if !set.insert(model_id.to_string()) {
+        return Err("该模型正在下载或校验中，请稍候".to_string());
+    }
+    Ok(ModelInstallGuard {
+        model_id: model_id.to_string(),
+    })
+}
+
+fn verify_model_loadable(path: &Path, id: &str, task: &str, input: usize) -> Result<(), String> {
+    #[cfg(feature = "ai")]
+    {
+        if task == "piece_cell_cls" {
+            xq_link_vision::cell_classifier::TractCellClassifier::load_onnx(
+                path,
+                id.to_string(),
+                input,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("模型加载预检失败：{e}"))
+        } else {
+            xq_link_vision::detector::TractYoloDetector::load_onnx(
+                path,
+                id.to_string(),
+                input,
+                0.35,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("模型加载预检失败：{e}"))
+        }
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (path, id, task, input);
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -221,18 +284,18 @@ fn default_pubkey_bytes() -> Result<[u8; 32], String> {
 
 fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
     vec![ModelCatalogEntry {
-        id: "xq-det-v9t-416-v1".to_string(),
-        name: "象棋X 轻量混合识别模型".to_string(),
-        task: "piece_board_det".to_string(),
+        id: "xq-cell-cls-48-v1".to_string(),
+        name: "象棋X 轻量棋子分类模型 v1 (48x48)".to_string(),
+        task: "piece_cell_cls".to_string(),
         classes: 15,
-        input: 416,
+        input: 48,
         format: "onnx".to_string(),
         license: "XiangqiX-Asset-1.0".to_string(),
-        size: 5_242_880,
+        size: 360_000,
         sha256: String::new(),
         urls: vec![
-            "https://api.xiangqix.com/v1/download/models/xq-det-v9t-416-v1.onnx".to_string(),
-            "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-det-v9t-416-v1.onnx"
+            "https://api.xiangqix.com/v1/download/models/xq-cell-cls-48-v1.onnx".to_string(),
+            "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-cell-cls-48-v1.onnx"
                 .to_string(),
         ],
         min_app: "1.0.0".to_string(),
@@ -312,8 +375,10 @@ pub async fn model_list_catalog(
         )
     };
 
-    let mut out = Vec::with_capacity(entries.len());
+    let mut seen_ids = HashSet::with_capacity(entries.len());
+    let mut out = Vec::with_capacity(entries.len() + lock.installed.len());
     for entry in entries {
+        seen_ids.insert(entry.id.clone());
         let inst = lock.installed.iter().find(|r| r.id == entry.id);
         out.push(ModelCatalogItemDto {
             id: entry.id.clone(),
@@ -326,6 +391,24 @@ pub async fn model_list_catalog(
             active: lock.active_model_id.as_deref() == Some(entry.id.as_str()),
             local_path: inst.map(|r| r.path.clone()),
             source_note: source_note.clone(),
+        });
+    }
+    for rec in &lock.installed {
+        if seen_ids.contains(&rec.id) {
+            continue;
+        }
+        let size = fs::metadata(&rec.path).map(|m| m.len()).unwrap_or(0);
+        out.push(ModelCatalogItemDto {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            task: rec.task.clone(),
+            input: rec.input,
+            license: "XiangqiX-Asset-1.0".to_string(),
+            size,
+            installed: true,
+            active: lock.active_model_id.as_deref() == Some(rec.id.as_str()),
+            local_path: Some(rec.path.clone()),
+            source_note: "本地已安装".to_string(),
         });
     }
     Ok(out)
@@ -350,111 +433,137 @@ pub async fn model_install(
     model_id: String,
 ) -> Result<ModelCatalogItemDto, String> {
     validate_model_id(&model_id)?;
+    let guard = acquire_model_install_guard(&model_id)?;
     let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
     let app2 = app.clone();
     let id2 = model_id.clone();
     let dto_res = tauri::async_runtime::spawn_blocking(move || {
-        emit_progress(&app2, &id2, "manifest", "正在获取并验签模型清单…", 0, 1);
-        let manifest = fetch_signed_manifest(mirror.as_deref())?;
-        let entry = manifest
-            .models
-            .into_iter()
-            .find(|m| m.id == id2)
-            .ok_or_else(|| format!("清单中未找到模型 {id2}"))?;
+        let _guard = guard;
+        let run = || -> Result<ModelCatalogItemDto, String> {
+            emit_progress(&app2, &id2, "manifest", "正在获取并验签模型清单…", 0, 1);
+            let manifest = fetch_signed_manifest(mirror.as_deref())?;
+            let entry = manifest
+                .models
+                .into_iter()
+                .find(|m| m.id == id2)
+                .ok_or_else(|| format!("清单中未找到模型 {id2}"))?;
 
-        let root_dir = models_root(&app2)?;
-        validate_model_id(&entry.id)?;
-        let root = root_dir.join(&entry.id);
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let tmp_path = root.join("model.onnx.download");
-        let final_path = root.join("model.onnx");
+            let root_dir = models_root(&app2)?;
+            validate_model_id(&entry.id)?;
+            let root = root_dir.join(&entry.id);
+            fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            let tmp_path = root.join("model.onnx.download");
+            let final_path = root.join("model.onnx");
 
-        let download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
-        if download_urls.is_empty() {
-            return Err("模型清单未提供安全的下载地址".into());
-        }
-
-        let mut downloaded = false;
-        let mut last_err = String::from("无可用下载地址");
-        for url in &download_urls {
-            match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
-                emit_progress(
-                    &app2,
-                    &entry.id,
-                    "download",
-                    "正在下载识别模型…",
-                    loaded,
-                    total,
-                );
-            }) {
-                Ok(_) => {
-                    downloaded = true;
-                    break;
-                }
-                Err(e) => last_err = e,
+            let download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
+            if download_urls.is_empty() {
+                return Err("模型清单未提供安全的下载地址".into());
             }
-        }
-        if !downloaded {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(last_err);
-        }
 
-        emit_progress(
-            &app2,
-            &entry.id,
-            "verify",
-            "正在校验 SHA-256 与版权水印…",
-            0,
-            1,
-        );
-        if entry.sha256.trim().is_empty() {
-            let _ = fs::remove_file(&tmp_path);
-            return Err("模型清单缺少 SHA-256，已拒绝安装".to_string());
-        }
-        if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-        let watermark_verified = check_onnx_watermark(&tmp_path);
-        if !watermark_verified {
-            let _ = fs::remove_file(&tmp_path);
-            return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
-        }
-        fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
+            let mut downloaded = false;
+            let mut last_err = String::from("无可用下载地址");
+            for url in &download_urls {
+                match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
+                    emit_progress(
+                        &app2,
+                        &entry.id,
+                        "download",
+                        "正在下载识别模型…",
+                        loaded,
+                        total,
+                    );
+                }) {
+                    Ok(_) => {
+                        downloaded = true;
+                        break;
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            if !downloaded {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(last_err);
+            }
 
-        let mut lock = load_lock(&app2)?;
-        lock.brand = "xiangqix.com".to_string();
-        lock.installed.retain(|r| r.id != entry.id);
-        lock.installed.push(InstalledModelRecord {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            task: entry.task.clone(),
-            input: entry.input,
-            sha256: entry.sha256.clone(),
-            path: final_path.display().to_string(),
-            watermark_verified,
-        });
-        lock.active_model_id = Some(entry.id.clone());
-        save_lock(&app2, &lock)?;
-        emit_progress(&app2, &entry.id, "ready", "模型安装完成", 1, 1);
+            emit_progress(
+                &app2,
+                &entry.id,
+                "verify",
+                "正在校验 SHA-256 与版权水印…",
+                0,
+                1,
+            );
+            if entry.sha256.trim().is_empty() {
+                let _ = fs::remove_file(&tmp_path);
+                return Err("模型清单缺少 SHA-256，已拒绝安装".to_string());
+            }
+            if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+            let watermark_verified = check_onnx_watermark(&tmp_path);
+            if !watermark_verified {
+                let _ = fs::remove_file(&tmp_path);
+                return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
+            }
 
-        Ok(ModelCatalogItemDto {
-            id: entry.id,
-            name: entry.name,
-            task: entry.task,
-            input: entry.input,
-            license: entry.license,
-            size: entry.size,
-            installed: true,
-            active: true,
-            local_path: Some(final_path.display().to_string()),
-            source_note: "已安装".to_string(),
-        })
+            emit_progress(
+                &app2,
+                &entry.id,
+                "load_verify",
+                "正在验证模型可加载性…",
+                0,
+                1,
+            );
+            if let Err(e) = verify_model_loadable(&tmp_path, &entry.id, &entry.task, entry.input) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+
+            fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
+
+            let mut lock = load_lock(&app2)?;
+            lock.brand = "xiangqix.com".to_string();
+            lock.installed.retain(|r| r.id != entry.id);
+            lock.installed.push(InstalledModelRecord {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                task: entry.task.clone(),
+                input: entry.input,
+                sha256: entry.sha256.clone(),
+                path: final_path.display().to_string(),
+                watermark_verified,
+            });
+            lock.active_model_id = Some(entry.id.clone());
+            save_lock(&app2, &lock)?;
+            emit_progress(&app2, &entry.id, "ready", "模型安装完成", 1, 1);
+
+            Ok(ModelCatalogItemDto {
+                id: entry.id,
+                name: entry.name,
+                task: entry.task,
+                input: entry.input,
+                license: entry.license,
+                size: entry.size,
+                installed: true,
+                active: true,
+                local_path: Some(final_path.display().to_string()),
+                source_note: "已安装".to_string(),
+            })
+        };
+
+        let res = run();
+        if let Err(ref e) = res {
+            emit_progress(&app2, &id2, "error", e, 0, 1);
+        }
+        res
     })
     .await
     .map_err(|e| format!("模型安装任务失败：{e}"))?;
 
-    link_state.reload_active_detector(&app);
+    if dto_res.is_ok() {
+        let _ = link_state.reload_active_detector(&app);
+    }
     dto_res
 }
 
@@ -507,7 +616,9 @@ pub async fn model_set_active(
         }
         lock.active_model_id = model_id;
         save_lock(&app, &lock)?;
-        link_state.reload_active_detector(&app);
+        if let Some(warn) = link_state.reload_active_detector(&app) {
+            return Err(warn);
+        }
         Ok(())
     })
     .await
@@ -563,5 +674,28 @@ mod tests {
         let mut wrong_brand = manifest.clone();
         wrong_brand.brand = "other.example.com".to_string();
         assert!(verify_manifest_signature(&wrong_brand, &pk_bytes).is_err());
+    }
+
+    #[test]
+    fn builtin_placeholder_matches_stage2_cell_classifier() {
+        let entries = builtin_placeholder_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "xq-cell-cls-48-v1");
+        assert_eq!(entries[0].task, "piece_cell_cls");
+        assert_eq!(entries[0].classes, 15);
+        assert_eq!(entries[0].input, 48);
+    }
+
+    #[test]
+    fn in_flight_model_guard_blocks_concurrent_install_and_releases_on_drop() {
+        let id = "test-model-guard-v1";
+        let g1 = acquire_model_install_guard(id).expect("first acquire should succeed");
+        assert!(
+            acquire_model_install_guard(id).is_err(),
+            "second concurrent acquire should be rejected"
+        );
+        drop(g1);
+        let g2 = acquire_model_install_guard(id).expect("acquire after drop should succeed");
+        drop(g2);
     }
 }
