@@ -14,9 +14,10 @@ pub use evidence::{
 };
 pub use live_broadcast::{
     build_live_broadcast_messages, build_livetalking_body, infer_broadcast_emotion,
-    render_template_broadcast_narration, render_webhook_body, sanitize_for_speech,
-    strip_think_tags, BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, BroadcastTargetKind,
-    BroadcastTriggerMode, SentenceChunker, DEFAULT_LIVETALKING_URL, DEFAULT_WEBHOOK_TEMPLATE,
+    is_valid_broadcast_segment, render_template_broadcast_narration, render_webhook_body,
+    sanitize_for_speech, strip_think_tags, BroadcastEmotion, BroadcastPayload,
+    BroadcastSafetyMode, BroadcastTargetKind, BroadcastTriggerMode, SentenceChunker,
+    DEFAULT_LIVETALKING_URL, DEFAULT_WEBHOOK_TEMPLATE,
 };
 pub use mcp::{
     handle_mcp_request, CoachBackend, LinkStatusView, LiveGameContext, OfflineStorageBackend,
