@@ -607,14 +607,7 @@ fn install_model_entry_blocking(
         return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
     }
 
-    emit_progress(
-        app,
-        &entry.id,
-        "load_verify",
-        "正在验证模型可加载性…",
-        0,
-        1,
-    );
+    emit_progress(app, &entry.id, "load_verify", "正在验证模型可加载性…", 0, 1);
     if let Err(e) = verify_model_loadable(&tmp_path, &entry.id, &entry.task, entry.input) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
@@ -712,7 +705,10 @@ pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkSta
                         any_installed = true;
                     }
                     Err(e) => {
-                        eprintln!("xiangqix background vision model {} deferred: {e}", entry.id);
+                        eprintln!(
+                            "xiangqix background vision model {} deferred: {e}",
+                            entry.id
+                        );
                         emit_progress(&app, &entry.id, "error", &e, 0, 1);
                     }
                 }
