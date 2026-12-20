@@ -927,8 +927,10 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                     ? '已加入「我的收藏」（点击取消星标）'
                     : '标记为「我的收藏」星标'
                 }
-                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer ${
-                  metadata.isFavorite ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
+                  metadata.isFavorite
+                    ? 'xq-btn-option-active'
+                    : 'xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
                 <Star
@@ -955,7 +957,9 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                     : '讲棋模式 / 防剧透遮罩 (快捷键 G)：隐去后续着法、引擎分值与画线，棋盘可自由试走'
                 }
                 className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
-                  lectureSpoilerMask ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                  lectureSpoilerMask
+                    ? 'xq-btn-option-active'
+                    : 'xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
                 {lectureSpoilerMask ? (
@@ -973,8 +977,10 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                 aria-label="更多棋谱操作"
                 aria-expanded={moreMenuOpen}
                 title="更多操作（左右镜像整谱、分享与导出）"
-                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer ${
-                  moreMenuOpen ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
+                  moreMenuOpen
+                    ? 'xq-btn-option-active'
+                    : 'xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
@@ -1364,7 +1370,8 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
           )}
         </div>
 
-        {/* 底部：当前手战术批注、随手保存画线标注状态与单步棋评原地编辑器 */}
+        {/* 底部：当前手战术批注、随手保存画线标注状态与单步棋评原地编辑器（空盘引导态下省略重复提示） */}
+        {(activeMoveRecord || mainMoves.length > 0 || isFutureMasked || rootAnnotationsCount > 0) && (
         <div className="px-3.5 py-2 border-t xq-border bg-[var(--xq-bg-canvas)] text-[0.8125rem] shrink-0 max-h-[42%] overflow-y-auto xq-scrollbar">
           {activeMoveRecord ? (
             editingNote && !isFutureMasked && onUpdateMoveAnnotation ? (
@@ -1516,6 +1523,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
             </div>
           )}
         </div>
+        )}
       </div>
     );
   }

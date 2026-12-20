@@ -368,6 +368,78 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
   );
 
+  // 引擎仓与下方棋谱区可拖拽水平分割比例（22%–68%，默认 44%，双击或按 Home 恢复）
+  const asideRef = React.useRef<HTMLElement | null>(null);
+  const [engineHeightPct, setEngineHeightPct] = React.useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('xiangqix.enginePanelHeightPct'));
+      if (Number.isFinite(saved) && saved >= 22 && saved <= 68) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 44;
+  });
+  const [draggingEnginePct, setDraggingEnginePct] = React.useState<number | null>(null);
+  const effectiveEnginePct = draggingEnginePct ?? engineHeightPct;
+  const clampEnginePct = React.useCallback((raw: number) => {
+    return Math.min(68, Math.max(22, Math.round(raw)));
+  }, []);
+  const persistEnginePct = React.useCallback((pct: number) => {
+    setEngineHeightPct(pct);
+    try {
+      localStorage.setItem('xiangqix.enginePanelHeightPct', String(pct));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const handleStartEngineResize = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const containerHeight = asideRef.current?.clientHeight ?? 0;
+      if (containerHeight <= 0) return;
+      const startY = e.clientY;
+      const startPct = engineHeightPct;
+      let latestPct = startPct;
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+      const onMove = (ev: PointerEvent) => {
+        const deltaPct = ((ev.clientY - startY) / containerHeight) * 100;
+        latestPct = clampEnginePct(startPct + deltaPct);
+        setDraggingEnginePct(latestPct);
+      };
+      const finish = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        setDraggingEnginePct(null);
+        persistEnginePct(latestPct);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+    },
+    [engineHeightPct, clampEnginePct, persistEnginePct],
+  );
+  const handleEngineResizeKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        persistEnginePct(clampEnginePct(engineHeightPct + 4));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        persistEnginePct(clampEnginePct(engineHeightPct - 4));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        persistEnginePct(44);
+      }
+    },
+    [engineHeightPct, clampEnginePct, persistEnginePct],
+  );
+
   const coachCurrentFen = React.useMemo(
     () => boardFen(props.pieces, props.turn),
     [props.pieces, props.turn],
@@ -500,43 +572,50 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     coachReviewJson,
   ]);
 
+  const engineExpandedNeedsFlexHeight =
+    props.isAnalyzing || props.compareMode || props.engineStatus !== 'ready';
+
   return (
     <aside
+      ref={asideRef}
       style={{ width: `${effectiveWidth}px`, maxWidth: '52vw' }}
       className={`${sidebarCollapsed ? 'hidden' : 'flex'} h-full min-h-0 border-l xq-surface flex-col shrink-0 relative`}
     >
-      {/* 可拖拽左边缘分割热区（支持自由调宽，双击或按 Home 复原 420px） */}
-      <div
-        role="separator"
-        tabIndex={0}
-        aria-orientation="vertical"
-        aria-valuenow={effectiveWidth}
-        aria-valuemin={340}
-        aria-valuemax={640}
-        aria-label="拖拽或按左右方向键调节右侧面板宽度（双击恢复默认宽度）"
-        title="拖拽调节右侧面板宽度（双击恢复默认 420px）"
-        onPointerDown={handleStartResize}
-        onDoubleClick={() => onChangeSidebarWidth(420)}
-        onKeyDown={handleResizeKeyDown}
-        className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group flex items-center justify-center focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 ${
-          draggingWidth !== null ? 'bg-[var(--xq-accent-gold)]/25' : 'hover:bg-[var(--xq-accent-gold)]/18'
-        } transition-colors`}
-      >
-        <span className="w-0.5 h-10 rounded-full bg-[var(--xq-border-strong)] opacity-0 group-hover:opacity-100 transition-opacity" />
-        {draggingWidth !== null && (
-          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border-strong font-mono-tabular text-xs font-semibold text-[var(--xq-accent-gold)] shadow-md whitespace-nowrap">
-            {draggingWidth}px
-          </span>
-        )}
+      {/* 可拖拽左边缘分割热区（支持自由调宽，双击或按 Home 复原 420px） + 居中悬浮收起手柄 */}
+      <div className="absolute -left-1.5 top-0 bottom-0 w-3 z-20 group/edge">
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-valuenow={effectiveWidth}
+          aria-valuemin={340}
+          aria-valuemax={640}
+          aria-label="拖拽或按左右方向键调节右侧面板宽度（双击恢复默认宽度）"
+          title="拖拽调节右侧面板宽度（双击恢复默认 420px）"
+          onPointerDown={handleStartResize}
+          onDoubleClick={() => onChangeSidebarWidth(420)}
+          onKeyDown={handleResizeKeyDown}
+          className={`absolute left-0.5 top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 ${
+            draggingWidth !== null ? 'bg-[var(--xq-accent-gold)]/25' : 'hover:bg-[var(--xq-accent-gold)]/18'
+          } transition-colors`}
+        >
+          <span className="w-0.5 h-10 rounded-full bg-[var(--xq-border-strong)] opacity-0 group-hover/edge:opacity-100 transition-opacity" />
+          {draggingWidth !== null && (
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border-strong font-mono-tabular text-xs font-semibold text-[var(--xq-accent-gold)] shadow-md whitespace-nowrap">
+              {draggingWidth}px
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={props.onCollapseSidebar}
+          title="收起右侧栏（全屏专注盘面）"
+          aria-label="收起右侧栏"
+          className="flex absolute -left-1.5 top-1/2 -translate-y-1/2 w-5 h-9 rounded-full border xq-elevated hover:bg-[var(--xq-bg-hover)] items-center justify-center shadow cursor-pointer opacity-0 group-hover/edge:opacity-100 focus-visible:opacity-100 transition-opacity"
+        >
+          <ChevronRight className="w-3.5 h-3.5 xq-text-secondary" />
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={props.onCollapseSidebar}
-        title="收起右侧栏（全屏专注盘面）"
-        className="flex absolute -left-3 top-3 w-6 h-6 rounded-full border xq-elevated hover:bg-[var(--xq-bg-hover)] items-center justify-center shadow cursor-pointer z-20"
-      >
-        <ChevronRight className="w-3.5 h-3.5" />
-      </button>
 
       {workspace === 'study' && isEngineCompact && props.engineStatus === 'ready' ? (
         <EngineCompactStrip
@@ -554,7 +633,15 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onExpand={handleToggleEngineCompact}
         />
       ) : workspace === 'study' ? (
-        <div className="relative flex flex-col shrink-0 max-h-[48%] min-h-0 overflow-hidden">
+        <>
+        <div
+          style={
+            engineExpandedNeedsFlexHeight
+              ? { height: `${effectiveEnginePct}%` }
+              : { maxHeight: `${effectiveEnginePct}%` }
+          }
+          className="relative flex flex-col shrink-0 min-h-0 overflow-hidden"
+        >
         <EnginePanel
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}
@@ -616,6 +703,28 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onHoverMultiPVMove={props.onHoverArrow}
         />
         </div>
+        {/* 引擎仓与下方棋谱区之间的可拖拽水平分隔条 */}
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="horizontal"
+          aria-valuenow={effectiveEnginePct}
+          aria-valuemin={22}
+          aria-valuemax={68}
+          aria-label="拖拽或按上下方向键调节引擎仓高度（双击恢复默认比例）"
+          title="拖拽调节引擎仓高度（双击恢复默认比例）"
+          onPointerDown={handleStartEngineResize}
+          onDoubleClick={() => persistEnginePct(44)}
+          onKeyDown={handleEngineResizeKeyDown}
+          className={`h-1.5 shrink-0 border-y xq-border cursor-row-resize flex items-center justify-center group focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 transition-colors ${
+            draggingEnginePct !== null
+              ? 'bg-[var(--xq-accent-gold)]/25'
+              : 'bg-[var(--xq-bg-canvas)]/40 hover:bg-[var(--xq-accent-gold)]/18'
+          }`}
+        >
+          <span className="w-8 h-0.5 rounded-full bg-[var(--xq-border-strong)] opacity-60 group-hover:opacity-100 transition-opacity" />
+        </div>
+        </>
       ) : null}
 
       {workspace === 'play' ? (
