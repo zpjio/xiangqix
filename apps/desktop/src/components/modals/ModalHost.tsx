@@ -1,5 +1,4 @@
 import React from 'react';
-import type { ActiveModalId } from '../../types/xiangqi';
 import type { CommandPaletteModalProps } from './CommandPaletteModal';
 import type { LinkModalProps } from '../link/LinkModal';
 import type { EngineSettingsModalProps } from './EngineSettingsModal';
@@ -39,8 +38,8 @@ const HelpManualModal = React.lazy(() =>
 );
 
 export type ModalHostProps = {
-  activeModal: ActiveModalId;
-  onClose: () => void;
+  activeModal: string | null;
+  onOpenCloudAccountModal: () => void;
 } & CommandPaletteModalProps &
   GameLibraryModalProps &
   ImportExportModalProps &
@@ -81,7 +80,9 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
             ? 'h-[min(680px,86vh)] overflow-hidden flex flex-col'
             : activeModal === 'link'
               ? 'h-[min(660px,86vh)] overflow-hidden flex flex-col'
-              : 'max-h-[90vh] overflow-y-auto'
+              : activeModal === 'inbox'
+                ? 'max-h-[84vh] overflow-hidden flex flex-col'
+                : 'max-h-[90vh] overflow-y-auto'
         } rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
       >
         <React.Suspense
