@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
+  Lock,
   Monitor,
   RefreshCw,
   ShieldAlert,
@@ -24,6 +25,7 @@ export interface LinkTargetPickerProps {
   onRefresh: () => void;
   onToggleShowAllWindows: () => void;
   onOpenCameraPermission?: () => void;
+  canLinkCamera?: boolean;
   className?: string;
 }
 
@@ -37,6 +39,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   onRefresh,
   onToggleShowAllWindows,
   onOpenCameraPermission,
+  canLinkCamera = true,
   className = '',
 }) => {
   const [monitorsOpen, setMonitorsOpen] = useState(selectedSpec?.kind === 'monitor');
@@ -267,9 +270,15 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
             )}
           </button>
+          {!canLinkCamera && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[0.625rem] font-medium shrink-0">
+              <Lock className="w-2.5 h-2.5" />
+              <span>Pro</span>
+            </span>
+          )}
           <FieldHint
             align="left"
-            text="支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头，仅用于俯拍观棋，不支持自动走棋。"
+            text="Pro 会员功能：支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头俯拍观棋，不支持自动走棋。"
           />
         </div>
         {camerasOpen && (

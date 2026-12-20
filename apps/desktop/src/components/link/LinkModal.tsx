@@ -128,6 +128,7 @@ export interface LinkModalProps {
   currentBoardFen: string;
   initialTab?: 'setup' | 'calibrate';
   canLinkObserve: boolean;
+  canLinkCamera?: boolean;
   canLinkAutoPlay: boolean;
   onStartLink: (
     spec: SourceSpecDto,
@@ -159,6 +160,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   currentBoardFen,
   initialTab,
   canLinkObserve,
+  canLinkCamera = true,
   canLinkAutoPlay,
   onStartLink,
   onStopLink,
@@ -270,8 +272,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
   }, []);
 
+  const selectedCameraLocked = selectedSpec?.kind === 'camera' && !canLinkCamera;
+
   const fetchMiniPreview = useCallback(async () => {
-    if (uiState.active || !selectedSpec) return;
+    if (uiState.active || !selectedSpec || selectedCameraLocked) return;
     const reqId = ++miniPreviewReqIdRef.current;
     setMiniPreviewLoading(true);
     setMiniPreviewError(null);
@@ -292,12 +296,18 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         setMiniPreviewLoading(false);
       }
     }
-  }, [uiState.active, selectedSpec, selectedProfileId, uiState.orientationMode]);
+  }, [uiState.active, selectedSpec, selectedCameraLocked, selectedProfileId, uiState.orientationMode]);
 
   useEffect(() => {
+    if (selectedCameraLocked) {
+      setMiniPreview(null);
+      setMiniPreviewError(null);
+      setMiniPreviewLoading(false);
+      return;
+    }
     if (tab !== 'setup' || uiState.active || !selectedSpec) return;
     void fetchMiniPreview();
-  }, [tab, uiState.active, selectedSpec, fetchMiniPreview]);
+  }, [tab, uiState.active, selectedSpec, selectedCameraLocked, fetchMiniPreview]);
 
   const applyTargetList = useCallback(
     (res: TargetsListDto, probed: boolean) => {
@@ -524,6 +534,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             return;
           }
         }
+      }
+      if (spec.kind === 'camera' && !canLinkCamera) {
+        requireAccount(
+          canLinkObserve
+            ? '摄像头俯拍观棋为 Pro 会员功能，请升级会员后使用'
+            : '摄像头俯拍观棋需登录并升级 Pro 会员',
+        );
+        return;
       }
       userPickedRef.current = true;
       saveStickyTarget(spec, label);
@@ -824,18 +842,19 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             <div className="min-w-0">
               <span className="font-medium xq-text-primary">
                 {needsScreenPerm && needsAccessPerm
-                  ? '需授权屏幕录制与辅助功能'
+                  ? '需开启「屏幕录制」与「辅助功能」权限'
                   : needsScreenPerm
-                    ? '需授权屏幕录制权限'
-                    : '自动走棋需开启辅助功能'}
+                    ? '需开启「屏幕录制」权限以识别棋盘（勾选后需重启）'
+                    : '需开启「辅助功能」权限以自动走棋（勾选即刻生效）'}
               </span>
-              <span className="xq-text-muted ml-2">
-                {restartHint === 'screen_permission' && needsScreenPerm
-                  ? '系统仍未授予屏幕录制，请勾选「象棋X」后点右侧重启'
-                  : needsScreenPerm
-                    ? '开启后点击右侧重启生效'
-                    : '开启后实时生效，无需重启'}
-              </span>
+              {perms?.note?.includes('xiangqix-desktop') && (
+                <span className="ml-1 text-[0.7rem] xq-text-muted">（开发版显示为 xiangqix-desktop）</span>
+              )}
+              {restartHint === 'screen_permission' && needsScreenPerm && (
+                <div className="text-[0.68rem] text-[var(--xq-accent-gold)] mt-0.5">
+                  重启后仍未生效？请在系统设置选中「象棋X」点「-」移除后重新添加再重启。
+                </div>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -934,6 +953,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     void refreshTargets(next);
                   }}
                   onOpenCameraPermission={() => void linkOpenPermissionSettings('camera')}
+                  canLinkCamera={canLinkCamera}
                 />
               </div>
             </div>
@@ -962,33 +982,55 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!uiState.active && selectedSpec && (
+                  {!selectedCameraLocked && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!uiState.active && selectedSpec && (
+                        <button
+                          type="button"
+                          disabled={miniPreviewLoading}
+                          onClick={() => void fetchMiniPreview()}
+                          title="刷新预览画面"
+                          className="p-1 rounded xq-btn-secondary cursor-pointer disabled:opacity-45"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${miniPreviewLoading ? 'animate-spin' : ''}`} />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={miniPreviewLoading}
-                        onClick={() => void fetchMiniPreview()}
-                        title="刷新预览画面"
-                        className="p-1 rounded xq-btn-secondary cursor-pointer disabled:opacity-45"
+                        onClick={() => setTab('calibrate')}
+                        className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-1 cursor-pointer ${
+                          cameraNeedsCornerCalibration ? 'xq-btn-primary' : 'xq-btn-secondary'
+                        }`}
                       >
-                        <RefreshCw className={`w-3 h-3 ${miniPreviewLoading ? 'animate-spin' : ''}`} />
+                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '精细校准'}</span>
+                        <ArrowRight className="w-3 h-3" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setTab('calibrate')}
-                      className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-1 cursor-pointer ${
-                        cameraNeedsCornerCalibration ? 'xq-btn-primary' : 'xq-btn-secondary'
-                      }`}
-                    >
-                      <span>{cameraNeedsCornerCalibration ? '标定四角' : '精细校准'}</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="h-44 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/50 flex items-center justify-center overflow-hidden relative">
-                  {activeMiniPreview ? (
+                  {selectedCameraLocked ? (
+                    <div className="text-center px-4 space-y-2">
+                      <Lock className="w-5 h-5 mx-auto text-[var(--xq-accent-gold)]" />
+                      <div className="text-xs font-medium xq-text-primary">
+                        摄像头俯拍观棋为 Pro 会员功能
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requireAccount(
+                            canLinkObserve
+                              ? '摄像头俯拍观棋为 Pro 会员功能，请升级会员后使用'
+                              : '摄像头俯拍观棋需登录并升级 Pro 会员',
+                          )
+                        }
+                        className="px-3 py-1 rounded-md xq-btn-primary text-[0.7rem] font-medium cursor-pointer"
+                      >
+                        {canLinkObserve ? '升级 Pro 解锁' : '登录并升级'}
+                      </button>
+                    </div>
+                  ) : activeMiniPreview ? (
                     <div className="relative inline-block max-w-full max-h-full">
                       <img
                         src={`data:image/jpeg;base64,${activeMiniPreview.jpegBase64}`}
@@ -1144,7 +1186,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               onClick={() => void handleOneClickStart()}
               className="px-4 py-1.5 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {canLinkObserve ? (
+              {canLinkObserve && !selectedCameraLocked ? (
                 <Play className="w-3.5 h-3.5" />
               ) : (
                 <Lock className="w-3.5 h-3.5" />
@@ -1154,11 +1196,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   ? '启动中…'
                   : !canLinkObserve
                     ? '登录后连线'
-                    : !isObserveOnlyTarget &&
-                        canLinkAutoPlay &&
-                        linkConfig.mode === 'auto_play'
-                      ? '连线并自动走棋'
-                      : '开始连线'}
+                    : selectedCameraLocked
+                      ? '升级 Pro 解锁'
+                      : !isObserveOnlyTarget &&
+                          canLinkAutoPlay &&
+                          linkConfig.mode === 'auto_play'
+                        ? '连线并自动走棋'
+                        : '开始连线'}
               </span>
             </button>
           )}

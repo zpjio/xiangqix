@@ -101,6 +101,8 @@ export function shouldReturnAfterAccountLogin(params: {
   isSignedIn: boolean;
   wasCanAutoPlay: boolean;
   isCanAutoPlay: boolean;
+  wasCanCamera?: boolean;
+  isCanCamera?: boolean;
 }): 'signed_in' | 'upgraded' | null {
   if (params.activeModal !== 'account' || !params.returnModal || params.pendingAccountChoice) {
     return null;
@@ -108,7 +110,11 @@ export function shouldReturnAfterAccountLogin(params: {
   if (!params.wasSignedIn && params.isSignedIn) {
     return 'signed_in';
   }
-  if (params.returnModal === 'link' && !params.wasCanAutoPlay && params.isCanAutoPlay) {
+  if (
+    params.returnModal === 'link' &&
+    ((!params.wasCanAutoPlay && params.isCanAutoPlay) ||
+      (params.wasCanCamera === false && params.isCanCamera === true))
+  ) {
     return 'upgraded';
   }
   return null;
