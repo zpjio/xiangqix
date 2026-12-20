@@ -162,8 +162,9 @@ impl Default for LinkConfig {
 impl LinkConfig {
     pub fn derived_recognition_strategy(&self) -> RecognitionStrategy {
         match self.recognition {
-            RecognitionMode::Auto | RecognitionMode::AiEnhanced => RecognitionStrategy::Hybrid,
+            RecognitionMode::Auto => RecognitionStrategy::Hybrid,
             RecognitionMode::TemplateOnly => RecognitionStrategy::TemplateOnly,
+            RecognitionMode::AiEnhanced => RecognitionStrategy::DetectorOnly,
         }
     }
 
@@ -390,5 +391,27 @@ mod tests {
         custom.validate();
         assert_eq!(custom.advanced.cloud_timeout_ms, 1200);
         assert_eq!(custom.advanced.book_policy, SelectionPolicy::Best);
+    }
+
+    #[test]
+    fn recognition_mode_maps_to_expected_strategy() {
+        let mut cfg = LinkConfig {
+            recognition: RecognitionMode::Auto,
+            ..LinkConfig::default()
+        };
+        assert_eq!(
+            cfg.derived_recognition_strategy(),
+            RecognitionStrategy::Hybrid
+        );
+        cfg.recognition = RecognitionMode::TemplateOnly;
+        assert_eq!(
+            cfg.derived_recognition_strategy(),
+            RecognitionStrategy::TemplateOnly
+        );
+        cfg.recognition = RecognitionMode::AiEnhanced;
+        assert_eq!(
+            cfg.derived_recognition_strategy(),
+            RecognitionStrategy::DetectorOnly
+        );
     }
 }

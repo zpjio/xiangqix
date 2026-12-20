@@ -455,9 +455,12 @@ export async function modelUninstall(modelId: string): Promise<void> {
   await invoke('model_uninstall', { modelId });
 }
 
-export async function modelSetActive(modelId: string | null): Promise<void> {
+export async function modelSetActive(
+  modelId: string | null,
+  active?: boolean,
+): Promise<void> {
   requireTauri('切换识别模型');
-  await invoke('model_set_active', { modelId });
+  await invoke('model_set_active', { modelId, active: active ?? null });
 }
 
 export async function onModelInstallProgress(

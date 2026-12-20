@@ -536,7 +536,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
                             disabled={busyAction === m.id}
                             onClick={() => {
                               setBusyAction(m.id);
-                              void modelSetActive(m.active ? null : m.id)
+                              void modelSetActive(m.id, !m.active)
                                 .then(() => onRefreshModels(false))
                                 .catch((e) => onStatus(`切换模型失败：${String(e)}`))
                                 .finally(() => setBusyAction(null));

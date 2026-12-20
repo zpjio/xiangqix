@@ -31,18 +31,20 @@ use xq_link_core::session::Session;
 use xq_link_input::{check_input_permission, default_driver, InputError, InputPlan, ScreenPx};
 use xq_link_vision::autolabel::{export_sample, AutoLabelMeta};
 use xq_link_vision::{
-    BoardGeometry, CellClassifierBackend, DetectorBackend, HybridRecognizer, Orientation,
-    RecognitionStage, RecognitionStrategy, RecognizerUsed, RgbaFrame, ScreenMap, SkinProfile,
-    TemplateBank, TemplateOrigin,
+    BoardCornerBackend, BoardGeometry, BoardGridBackend, CellClassifierBackend, DetectorBackend,
+    HybridRecognizer, Orientation, RecognitionStage, RecognitionStrategy, RecognizerUsed,
+    RgbaFrame, ScreenMap, SkinProfile, TemplateBank, TemplateOrigin,
 };
 #[cfg(feature = "ai")]
-use xq_link_vision::{TractCellClassifier, TractYoloDetector};
+use xq_link_vision::{
+    TractBoardCornerLocator, TractBoardGridRecognizer, TractCellClassifier, TractYoloDetector,
+};
 use xq_rules::{Move, Piece, Position, Square};
 use xq_storage::GameUpsert;
 
 use crate::engine_cmd::EngineState;
 use crate::games_cmd::{save_linked_game, GamesState};
-use crate::model_install::resolve_active_model_spec;
+use crate::model_install::resolve_active_model_specs;
 
 use engine_worker::{spawn_engine_worker, EngineWorkerMsg};
 
@@ -158,6 +160,8 @@ pub struct CorrectSquaresOutput {
 pub struct ActiveAiModels {
     pub detector: Option<Box<dyn DetectorBackend>>,
     pub cell_classifier: Option<Box<dyn CellClassifierBackend>>,
+    pub board_locator: Option<Box<dyn BoardCornerBackend>>,
+    pub board_grid: Option<Box<dyn BoardGridBackend>>,
 }
 
 impl ActiveAiModels {
@@ -165,16 +169,23 @@ impl ActiveAiModels {
         Self {
             detector: None,
             cell_classifier: None,
+            board_locator: None,
+            board_grid: None,
         }
     }
 
     pub fn is_any(&self) -> bool {
-        self.detector.is_some() || self.cell_classifier.is_some()
+        self.detector.is_some()
+            || self.cell_classifier.is_some()
+            || self.board_locator.is_some()
+            || self.board_grid.is_some()
     }
 
     pub fn apply_to(self, recognizer: &mut HybridRecognizer) {
         recognizer.set_detector(self.detector);
         recognizer.set_cell_classifier(self.cell_classifier);
+        recognizer.set_board_locator(self.board_locator);
+        recognizer.set_board_grid(self.board_grid);
     }
 }
 
@@ -480,6 +491,8 @@ impl LinkState {
         let mut recognizer =
             HybridRecognizer::new(profile_templates, active_models.detector, strategy);
         recognizer.set_cell_classifier(active_models.cell_classifier);
+        recognizer.set_board_locator(active_models.board_locator);
+        recognizer.set_board_grid(active_models.board_grid);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -2021,50 +2034,84 @@ fn spawn_actuator_worker(
     Ok((tx, handle))
 }
 
-/// Returns `(models, warning)` dispatching by manifest `task`:
-/// - `piece_cell_cls` -> `TractCellClassifier` (`[90, 3, 48, 48]` -> `[90, 15]`)
-/// - `piece_board_det` (default) -> `TractYoloDetector` (`[1, 3, 416, 416]`)
+/// Load all active AI vision models (supports concurrent Vision v2 dual-model bundle):
+/// - `board_corner_loc` -> `TractBoardCornerLocator` (`[1, 3, 320, 320]`)
+/// - `board_grid_cls`   -> `TractBoardGridRecognizer` (`[90, 3, 64, 64]`)
+/// - `piece_cell_cls`   -> `TractCellClassifier` (`[90, 3, 48, 48]`)
+/// - `piece_board_det`  -> `TractYoloDetector` (`[1, 3, 416, 416]`)
 pub(crate) fn load_active_ai_models_report(app: &AppHandle) -> (ActiveAiModels, Option<String>) {
     #[cfg(feature = "ai")]
     {
-        let Some(spec) = resolve_active_model_spec(app) else {
+        let specs = resolve_active_model_specs(app);
+        if specs.is_empty() {
             return (ActiveAiModels::none(), None);
-        };
-        if spec.task == "piece_cell_cls" {
-            match TractCellClassifier::load_onnx(&spec.path, spec.id.clone(), spec.input) {
-                Ok(cls) => (
-                    ActiveAiModels {
-                        detector: None,
-                        cell_classifier: Some(Box::new(cls) as Box<dyn CellClassifierBackend>),
-                    },
-                    None,
-                ),
-                Err(e) => (
-                    ActiveAiModels::none(),
-                    Some(format!(
-                        "AI 分类模型「{}」加载失败，已降级为模板识别：{e}",
-                        spec.id
-                    )),
-                ),
-            }
-        } else {
-            match TractYoloDetector::load_onnx(&spec.path, spec.id.clone(), spec.input, 0.35) {
-                Ok(d) => (
-                    ActiveAiModels {
-                        detector: Some(Box::new(d) as Box<dyn DetectorBackend>),
-                        cell_classifier: None,
-                    },
-                    None,
-                ),
-                Err(e) => (
-                    ActiveAiModels::none(),
-                    Some(format!(
-                        "AI 检测模型「{}」加载失败，已降级为模板识别：{e}",
-                        spec.id
-                    )),
-                ),
+        }
+        let mut models = ActiveAiModels::none();
+        let mut warnings: Vec<String> = Vec::new();
+        for spec in specs {
+            match spec.task.as_str() {
+                "board_corner_loc" => {
+                    match TractBoardCornerLocator::load_onnx(
+                        &spec.path,
+                        spec.id.clone(),
+                        spec.input,
+                    ) {
+                        Ok(l) => {
+                            models.board_locator = Some(Box::new(l) as Box<dyn BoardCornerBackend>)
+                        }
+                        Err(e) => warnings.push(format!(
+                            "AI 定位模型「{}」加载失败，已降级为几何定位：{e}",
+                            spec.id
+                        )),
+                    }
+                }
+                "board_grid_cls" => {
+                    match TractBoardGridRecognizer::load_onnx(
+                        &spec.path,
+                        spec.id.clone(),
+                        spec.input,
+                    ) {
+                        Ok(g) => models.board_grid = Some(Box::new(g) as Box<dyn BoardGridBackend>),
+                        Err(e) => warnings.push(format!(
+                            "AI 全盘识别模型「{}」加载失败，已降级为模板识别：{e}",
+                            spec.id
+                        )),
+                    }
+                }
+                "piece_cell_cls" => {
+                    match TractCellClassifier::load_onnx(&spec.path, spec.id.clone(), spec.input) {
+                        Ok(cls) => {
+                            models.cell_classifier =
+                                Some(Box::new(cls) as Box<dyn CellClassifierBackend>)
+                        }
+                        Err(e) => warnings.push(format!(
+                            "AI 分类模型「{}」加载失败，已降级为模板识别：{e}",
+                            spec.id
+                        )),
+                    }
+                }
+                _ => {
+                    match TractYoloDetector::load_onnx(
+                        &spec.path,
+                        spec.id.clone(),
+                        spec.input,
+                        0.35,
+                    ) {
+                        Ok(d) => models.detector = Some(Box::new(d) as Box<dyn DetectorBackend>),
+                        Err(e) => warnings.push(format!(
+                            "AI 检测模型「{}」加载失败，已降级为模板识别：{e}",
+                            spec.id
+                        )),
+                    }
+                }
             }
         }
+        let warn = if warnings.is_empty() {
+            None
+        } else {
+            Some(warnings.join("；"))
+        };
+        (models, warn)
     }
     #[cfg(not(feature = "ai"))]
     {

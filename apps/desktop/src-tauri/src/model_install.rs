@@ -58,23 +58,36 @@ fn acquire_model_install_guard(model_id: &str) -> Result<ModelInstallGuard, Stri
 fn verify_model_loadable(path: &Path, id: &str, task: &str, input: usize) -> Result<(), String> {
     #[cfg(feature = "ai")]
     {
-        if task == "piece_cell_cls" {
-            xq_link_vision::cell_classifier::TractCellClassifier::load_onnx(
+        match task {
+            "board_corner_loc" => xq_link_vision::board_loc_ai::TractBoardCornerLocator::load_onnx(
                 path,
                 id.to_string(),
                 input,
             )
             .map(|_| ())
-            .map_err(|e| format!("模型加载预检失败：{e}"))
-        } else {
-            xq_link_vision::detector::TractYoloDetector::load_onnx(
+            .map_err(|e| format!("定位模型加载预检失败：{e}")),
+            "board_grid_cls" => xq_link_vision::board_grid_ai::TractBoardGridRecognizer::load_onnx(
+                path,
+                id.to_string(),
+                input,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("全盘识别模型加载预检失败：{e}")),
+            "piece_cell_cls" => xq_link_vision::cell_classifier::TractCellClassifier::load_onnx(
+                path,
+                id.to_string(),
+                input,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("模型加载预检失败：{e}")),
+            _ => xq_link_vision::detector::TractYoloDetector::load_onnx(
                 path,
                 id.to_string(),
                 input,
                 0.35,
             )
             .map(|_| ())
-            .map_err(|e| format!("模型加载预检失败：{e}"))
+            .map_err(|e| format!("模型加载预检失败：{e}")),
         }
     }
     #[cfg(not(feature = "ai"))]
@@ -115,7 +128,95 @@ pub struct SignedModelManifest {
 pub struct ModelLockFile {
     pub brand: String,
     pub active_model_id: Option<String>,
+    #[serde(default)]
+    pub active_loc_model_id: Option<String>,
+    #[serde(default)]
+    pub active_grid_model_id: Option<String>,
     pub installed: Vec<InstalledModelRecord>,
+}
+
+impl ModelLockFile {
+    pub fn is_model_active(&self, id: &str) -> bool {
+        self.active_model_id.as_deref() == Some(id)
+            || self.active_loc_model_id.as_deref() == Some(id)
+            || self.active_grid_model_id.as_deref() == Some(id)
+    }
+
+    pub fn activate_record(&mut self, id: String, task: &str) {
+        match task {
+            "board_corner_loc" => self.active_loc_model_id = Some(id),
+            "board_grid_cls" => self.active_grid_model_id = Some(id),
+            _ => self.active_model_id = Some(id),
+        }
+    }
+
+    pub fn deactivate_record(&mut self, id: &str) {
+        if self.active_model_id.as_deref() == Some(id) {
+            self.active_model_id = None;
+        }
+        if self.active_loc_model_id.as_deref() == Some(id) {
+            self.active_loc_model_id = None;
+        }
+        if self.active_grid_model_id.as_deref() == Some(id) {
+            self.active_grid_model_id = None;
+        }
+    }
+
+    pub fn prune_missing_active(&mut self) {
+        let exists = |id: &str| self.installed.iter().any(|r| r.id == id);
+        if let Some(ref id) = self.active_model_id {
+            if !exists(id) {
+                self.active_model_id = self
+                    .installed
+                    .iter()
+                    .find(|r| r.task != "board_corner_loc" && r.task != "board_grid_cls")
+                    .map(|r| r.id.clone());
+            }
+        }
+        if let Some(ref id) = self.active_loc_model_id {
+            if !exists(id) {
+                self.active_loc_model_id = self
+                    .installed
+                    .iter()
+                    .find(|r| r.task == "board_corner_loc")
+                    .map(|r| r.id.clone());
+            }
+        }
+        if let Some(ref id) = self.active_grid_model_id {
+            if !exists(id) {
+                self.active_grid_model_id = self
+                    .installed
+                    .iter()
+                    .find(|r| r.task == "board_grid_cls")
+                    .map(|r| r.id.clone());
+            }
+        }
+    }
+
+    pub fn resolve_active_specs(&self) -> Vec<ActiveModelSpec> {
+        let mut specs = Vec::new();
+        for active_id in [
+            self.active_loc_model_id.as_deref(),
+            self.active_grid_model_id.as_deref(),
+            self.active_model_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(rec) = self.installed.iter().find(|r| r.id == active_id) {
+                let p = PathBuf::from(&rec.path);
+                if p.is_file() && !specs.iter().any(|s: &ActiveModelSpec| s.id == rec.id) {
+                    specs.push(ActiveModelSpec {
+                        id: rec.id.clone(),
+                        task: rec.task.clone(),
+                        path: p,
+                        input: rec.input,
+                    });
+                }
+            }
+        }
+        specs
+    }
 }
 
 fn default_model_task() -> String {
@@ -199,17 +300,15 @@ pub fn load_lock(app: &AppHandle) -> Result<ModelLockFile, String> {
         return Ok(ModelLockFile {
             brand: "xiangqix.com".to_string(),
             active_model_id: None,
+            active_loc_model_id: None,
+            active_grid_model_id: None,
             installed: Vec::new(),
         });
     }
     let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut lock: ModelLockFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     lock.installed.retain(|rec| Path::new(&rec.path).is_file());
-    if let Some(active) = &lock.active_model_id {
-        if !lock.installed.iter().any(|r| &r.id == active) {
-            lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
-        }
-    }
+    lock.prune_missing_active();
     Ok(lock)
 }
 
@@ -219,21 +318,14 @@ fn save_lock(app: &AppHandle, lock: &ModelLockFile) -> Result<(), String> {
     crate::download::atomic_write_bytes(&path, json.as_bytes())
 }
 
+pub fn resolve_active_model_specs(app: &AppHandle) -> Vec<ActiveModelSpec> {
+    load_lock(app)
+        .map(|lock| lock.resolve_active_specs())
+        .unwrap_or_default()
+}
+
 pub fn resolve_active_model_spec(app: &AppHandle) -> Option<ActiveModelSpec> {
-    let lock = load_lock(app).ok()?;
-    let active_id = lock.active_model_id?;
-    let rec = lock.installed.into_iter().find(|r| r.id == active_id)?;
-    let p = PathBuf::from(&rec.path);
-    if p.is_file() {
-        Some(ActiveModelSpec {
-            id: rec.id,
-            task: rec.task,
-            path: p,
-            input: rec.input,
-        })
-    } else {
-        None
-    }
+    resolve_active_model_specs(app).into_iter().next()
 }
 
 #[allow(dead_code)]
@@ -283,23 +375,42 @@ fn default_pubkey_bytes() -> Result<[u8; 32], String> {
 }
 
 fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
-    vec![ModelCatalogEntry {
-        id: "xq-cell-cls-48-v1".to_string(),
-        name: "象棋X 轻量棋子分类模型 v1 (48x48)".to_string(),
-        task: "piece_cell_cls".to_string(),
-        classes: 15,
-        input: 48,
-        format: "onnx".to_string(),
-        license: "XiangqiX-Asset-1.0".to_string(),
-        size: 360_000,
-        sha256: String::new(),
-        urls: vec![
-            "https://api.xiangqix.com/v1/download/models/xq-cell-cls-48-v1.onnx".to_string(),
-            "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-cell-cls-48-v1.onnx"
-                .to_string(),
-        ],
-        min_app: "1.0.0".to_string(),
-    }]
+    vec![
+        ModelCatalogEntry {
+            id: "xq-board-loc-320-v2".to_string(),
+            name: "象棋X 双半盘定位模型 v2".to_string(),
+            task: "board_corner_loc".to_string(),
+            classes: 15,
+            input: 320,
+            format: "onnx".to_string(),
+            license: "XiangqiX-Asset-1.0".to_string(),
+            size: 565_433,
+            sha256: String::new(),
+            urls: vec![
+                "https://api.xiangqix.com/v1/download/models/xq-board-loc-320-v2.onnx".to_string(),
+                "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-loc-320-v2.onnx"
+                    .to_string(),
+            ],
+            min_app: "1.0.0".to_string(),
+        },
+        ModelCatalogEntry {
+            id: "xq-board-grid-64-v2".to_string(),
+            name: "象棋X 全盘上下文识别模型 v2".to_string(),
+            task: "board_grid_cls".to_string(),
+            classes: 15,
+            input: 64,
+            format: "onnx".to_string(),
+            license: "XiangqiX-Asset-1.0".to_string(),
+            size: 1_809_834,
+            sha256: String::new(),
+            urls: vec![
+                "https://api.xiangqix.com/v1/download/models/xq-board-grid-64-v2.onnx".to_string(),
+                "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-grid-64-v2.onnx"
+                    .to_string(),
+            ],
+            min_app: "1.0.0".to_string(),
+        },
+    ]
 }
 
 fn fetch_signed_manifest(mirror_url: Option<&str>) -> Result<SignedModelManifest, String> {
@@ -388,7 +499,7 @@ pub async fn model_list_catalog(
             license: entry.license,
             size: entry.size,
             installed: inst.is_some(),
-            active: lock.active_model_id.as_deref() == Some(entry.id.as_str()),
+            active: lock.is_model_active(&entry.id),
             local_path: inst.map(|r| r.path.clone()),
             source_note: source_note.clone(),
         });
@@ -406,7 +517,7 @@ pub async fn model_list_catalog(
             license: "XiangqiX-Asset-1.0".to_string(),
             size,
             installed: true,
-            active: lock.active_model_id.as_deref() == Some(rec.id.as_str()),
+            active: lock.is_model_active(&rec.id),
             local_path: Some(rec.path.clone()),
             source_note: "本地已安装".to_string(),
         });
@@ -534,7 +645,7 @@ pub async fn model_install(
                 path: final_path.display().to_string(),
                 watermark_verified,
             });
-            lock.active_model_id = Some(entry.id.clone());
+            lock.activate_record(entry.id.clone(), &entry.task);
             save_lock(&app2, &lock)?;
             emit_progress(&app2, &entry.id, "ready", "模型安装完成", 1, 1);
 
@@ -588,8 +699,15 @@ pub async fn model_uninstall(
         let mut lock = load_lock(&app)?;
         lock.installed.retain(|r| r.id != model_id);
         if lock.active_model_id.as_deref() == Some(model_id.as_str()) {
-            lock.active_model_id = lock.installed.first().map(|r| r.id.clone());
+            lock.active_model_id = None;
         }
+        if lock.active_loc_model_id.as_deref() == Some(model_id.as_str()) {
+            lock.active_loc_model_id = None;
+        }
+        if lock.active_grid_model_id.as_deref() == Some(model_id.as_str()) {
+            lock.active_grid_model_id = None;
+        }
+        lock.prune_missing_active();
         save_lock(&app, &lock)?;
         link_state.reload_active_detector(&app);
         Ok(())
@@ -603,6 +721,7 @@ pub async fn model_set_active(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     model_id: Option<String>,
+    active: Option<bool>,
 ) -> Result<(), String> {
     let link_state = link_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -610,16 +729,35 @@ pub async fn model_set_active(
             validate_model_id(id)?;
         }
         let mut lock = load_lock(&app)?;
-        if let Some(id) = &model_id {
-            if !lock.installed.iter().any(|r| &r.id == id) {
-                return Err(format!("模型 {id} 尚未安装"));
+        let prev_active = (
+            lock.active_model_id.clone(),
+            lock.active_loc_model_id.clone(),
+            lock.active_grid_model_id.clone(),
+        );
+        match (model_id.as_deref(), active) {
+            (Some(id), Some(false)) => {
+                lock.deactivate_record(id);
+            }
+            (Some(id), _) => {
+                let rec = lock
+                    .installed
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or_else(|| format!("模型 {id} 尚未安装"))?;
+                let task = rec.task.clone();
+                lock.activate_record(id.to_string(), &task);
+            }
+            (None, _) => {
+                lock.active_model_id = None;
+                lock.active_loc_model_id = None;
+                lock.active_grid_model_id = None;
             }
         }
-        let prev_active = lock.active_model_id.clone();
-        lock.active_model_id = model_id;
         save_lock(&app, &lock)?;
         if let Some(warn) = link_state.reload_active_detector(&app) {
-            lock.active_model_id = prev_active;
+            lock.active_model_id = prev_active.0;
+            lock.active_loc_model_id = prev_active.1;
+            lock.active_grid_model_id = prev_active.2;
             let _ = save_lock(&app, &lock);
             let _ = link_state.reload_active_detector(&app);
             return Err(warn);
@@ -682,13 +820,17 @@ mod tests {
     }
 
     #[test]
-    fn builtin_placeholder_matches_stage2_cell_classifier() {
+    fn builtin_placeholder_matches_vision_v2_dual_models() {
         let entries = builtin_placeholder_entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "xq-cell-cls-48-v1");
-        assert_eq!(entries[0].task, "piece_cell_cls");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "xq-board-loc-320-v2");
+        assert_eq!(entries[0].task, "board_corner_loc");
         assert_eq!(entries[0].classes, 15);
-        assert_eq!(entries[0].input, 48);
+        assert_eq!(entries[0].input, 320);
+        assert_eq!(entries[1].id, "xq-board-grid-64-v2");
+        assert_eq!(entries[1].task, "board_grid_cls");
+        assert_eq!(entries[1].classes, 15);
+        assert_eq!(entries[1].input, 64);
     }
 
     #[test]
@@ -702,5 +844,48 @@ mod tests {
         drop(g1);
         let g2 = acquire_model_install_guard(id).expect("acquire after drop should succeed");
         drop(g2);
+    }
+
+    #[test]
+    fn dual_model_lock_activates_loc_and_grid_simultaneously() {
+        let tmp = std::env::temp_dir().join("xq_model_lock_dual_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let p_loc = tmp.join("loc.onnx");
+        let p_grid = tmp.join("grid.onnx");
+        fs::write(&p_loc, b"loc").unwrap();
+        fs::write(&p_grid, b"grid").unwrap();
+
+        let mut lock = ModelLockFile::default();
+        lock.installed.push(InstalledModelRecord {
+            id: "xq-board-loc-320-v2".into(),
+            name: "loc".into(),
+            task: "board_corner_loc".into(),
+            input: 320,
+            sha256: "a".into(),
+            path: p_loc.display().to_string(),
+            watermark_verified: true,
+        });
+        lock.installed.push(InstalledModelRecord {
+            id: "xq-board-grid-64-v2".into(),
+            name: "grid".into(),
+            task: "board_grid_cls".into(),
+            input: 64,
+            sha256: "b".into(),
+            path: p_grid.display().to_string(),
+            watermark_verified: true,
+        });
+        lock.activate_record("xq-board-loc-320-v2".into(), "board_corner_loc");
+        lock.activate_record("xq-board-grid-64-v2".into(), "board_grid_cls");
+        assert!(lock.is_model_active("xq-board-loc-320-v2"));
+        assert!(lock.is_model_active("xq-board-grid-64-v2"));
+        let specs = lock.resolve_active_specs();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].task, "board_corner_loc");
+        assert_eq!(specs[1].task, "board_grid_cls");
+        lock.deactivate_record("xq-board-loc-320-v2");
+        assert!(!lock.is_model_active("xq-board-loc-320-v2"));
+        assert!(lock.is_model_active("xq-board-grid-64-v2"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

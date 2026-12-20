@@ -463,6 +463,8 @@ pub async fn link_preview_target(
         let mut recognizer =
             HybridRecognizer::new(profile_templates, active_models.detector, strategy);
         recognizer.set_cell_classifier(active_models.cell_classifier);
+        recognizer.set_board_locator(active_models.board_locator);
+        recognizer.set_board_grid(active_models.board_grid);
         if let Some(pid) = profile_id.as_deref() {
             if let Ok(prof) = load_profile(&app, pid) {
                 if let Some(o) = prof.orientation {
@@ -707,6 +709,8 @@ pub async fn link_correct_preview_squares(
         let mut recognizer =
             HybridRecognizer::new(profile_templates, active_models.detector, strategy);
         recognizer.set_cell_classifier(active_models.cell_classifier);
+        recognizer.set_board_locator(active_models.board_locator);
+        recognizer.set_board_grid(active_models.board_grid);
         if let Some(cached) = cached_templates {
             recognizer.set_cached_templates(cached);
         }
@@ -1439,14 +1443,25 @@ pub async fn link_recognize_image(
             Some("black" | "b") => Color::Black,
             _ => Color::Red,
         };
-        recognize_static_image_with_ai(
-            &frame,
-            bank.as_ref(),
-            active_models.detector.as_deref_mut(),
-            active_models.cell_classifier.as_deref_mut(),
-            side,
-        )
-        .map_err(|e| e.to_string())
+        if active_models.board_grid.is_some() || active_models.board_locator.is_some() {
+            xq_link_vision::recognize_static_image_v2(
+                &frame,
+                bank.as_ref(),
+                active_models.board_locator.as_deref_mut(),
+                active_models.board_grid.as_deref_mut(),
+                side,
+            )
+            .map_err(|e| e.to_string())
+        } else {
+            recognize_static_image_with_ai(
+                &frame,
+                bank.as_ref(),
+                active_models.detector.as_deref_mut(),
+                active_models.cell_classifier.as_deref_mut(),
+                side,
+            )
+            .map_err(|e| e.to_string())
+        }
     })
     .await
     .map_err(|e| e.to_string())?
