@@ -274,6 +274,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 
   const activePreview = uiState.active ? uiState.preview : staticPreview;
   const targetWindowId = selectedSpec?.kind === 'window' ? selectedSpec.value : null;
+  const isCameraSource = selectedSpec?.kind === 'camera';
   const gridLocked = Boolean(activePreview?.geometry);
   const activePiecesReady = uiState.active
     ? Boolean(uiState.diagnostics?.piecesReady)
@@ -524,7 +525,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       }
       setAdjustingGrid(false);
       setCornerPts(null);
-      setNotice('ok', '已按手动四角对齐棋盘网格');
+      setNotice(
+        'ok',
+        isCameraSource ? '已锁定摄像头四角透视网格' : '已按手动四角对齐棋盘网格',
+      );
     } catch (e) {
       setNotice('err', `应用手动网格失败：${String(e)}`);
     } finally {
@@ -731,7 +735,9 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               }`}
             >
               <Crosshair className="w-3 h-3" />
-              <span>{adjustingGrid ? '取消微调' : '微调网格'}</span>
+              <span>
+                {adjustingGrid ? '取消标定' : isCameraSource ? '标定四角' : '微调网格'}
+              </span>
             </button>
             <button
               type="button"
@@ -751,9 +757,31 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </div>
         </div>
 
+        {isCameraSource && !adjustingGrid && (
+          <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/8 shrink-0">
+            <span className="xq-text-secondary">
+              摄像头模式：建议固定支架俯拍、避免反光，手动标定四角后将锁定透视网格
+            </span>
+            {activePreview && !gridLocked && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={toggleAdjustGrid}
+                className="px-2 py-0.5 rounded xq-btn-primary text-[0.68rem] shrink-0 cursor-pointer"
+              >
+                标定四角
+              </button>
+            )}
+          </div>
+        )}
+
         {adjustingGrid && (
           <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 shrink-0">
-            <span className="xq-text-primary">拖动四角圆点分别对齐棋盘四个角交点</span>
+            <span className="xq-text-primary">
+              {isCameraSource
+                ? '拖动四角圆点对齐实体棋盘四个角交点，应用后将锁定固定透视矩阵'
+                : '拖动四角圆点分别对齐棋盘四个角交点'}
+            </span>
             <button
               type="button"
               disabled={busy}
