@@ -672,9 +672,16 @@ impl HybridRecognizer {
             self.last_valid_geom_dims = Some((frame.width, frame.height));
         }
 
+        let has_ai = self.detector.is_some() || self.cell_classifier.is_some();
+        let effective_strategy = if self.strategy == RecognitionStrategy::DetectorOnly && !has_ai {
+            RecognitionStrategy::Hybrid
+        } else {
+            self.strategy
+        };
+
         let located = self.tracker.update(frame);
 
-        let mut geom = match (&located, self.strategy) {
+        let mut geom = match (&located, effective_strategy) {
             (Some(loc), _) => loc.geometry.clone(),
             (None, RecognitionStrategy::Hybrid | RecognitionStrategy::DetectorOnly) => {
                 let det = self.detector.as_mut().ok_or(VisionError::BoardNotFound)?;
@@ -688,7 +695,7 @@ impl HybridRecognizer {
         let quality = self.quality.evaluate(frame, bounds);
 
         // Auto-bootstrap templates if missing and frame matches a start/ply-1 board
-        if self.templates.is_none() && self.strategy != RecognitionStrategy::DetectorOnly {
+        if self.templates.is_none() && effective_strategy != RecognitionStrategy::DetectorOnly {
             if let Ok(bank) = TemplateBank::sample_from_start_position_with_hint(
                 frame,
                 &geom,
@@ -703,7 +710,7 @@ impl HybridRecognizer {
             }
         }
 
-        let use_detector_only = self.strategy == RecognitionStrategy::DetectorOnly;
+        let use_detector_only = effective_strategy == RecognitionStrategy::DetectorOnly;
         let has_templates = self.templates.as_ref().is_some_and(|b| b.is_usable());
 
         if !use_detector_only && has_templates {
@@ -940,8 +947,7 @@ impl HybridRecognizer {
 
             let low_tpl = stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72;
             let cooled = ts_ms >= self.detector_cooldown_until_ms;
-            let has_ai = self.detector.is_some() || self.cell_classifier.is_some();
-            let need_detector = self.strategy == RecognitionStrategy::Hybrid
+            let need_detector = effective_strategy == RecognitionStrategy::Hybrid
                 && has_ai
                 && (low_tpl || (drifted && cooled));
 
@@ -996,7 +1002,10 @@ impl HybridRecognizer {
                 }
             } else if let Some(cls) = self.cell_classifier.as_mut() {
                 if let Ok(cls_cells) = cls.classify_board(frame, &geom, orientation) {
-                    let fused = fuse_cells(&tpl_cells, &cls_cells, 0.50, 0.50);
+                    let fused = match self.templates.as_ref() {
+                        Some(bank) => fuse_cells_with_bank(&tpl_cells, &cls_cells, bank),
+                        None => fuse_cells(&tpl_cells, &cls_cells, 0.50, 0.50),
+                    };
                     let (mean_c, min_c) = summarize_cell_confidence(&fused);
                     let visibility =
                         self.compute_visibility(&quality, &fused, drifted_cells, mean_c);
@@ -1036,7 +1045,7 @@ impl HybridRecognizer {
         }
 
         // Detector fallback / DetectorOnly path
-        if self.strategy != RecognitionStrategy::TemplateOnly {
+        if effective_strategy != RecognitionStrategy::TemplateOnly {
             if let Some(det) = self.detector.as_mut() {
                 let out = det.detect(frame)?;
                 let orientation = self
@@ -1075,7 +1084,7 @@ impl HybridRecognizer {
         }
 
         // Lightweight 90-cell 15-class ONNX classifier fallback when no templates exist yet.
-        if self.strategy != RecognitionStrategy::TemplateOnly {
+        if effective_strategy != RecognitionStrategy::TemplateOnly {
             if let Some(cls) = self.cell_classifier.as_mut() {
                 let skin = analyze_board_skin(frame, &geom);
                 let skin_fp = Some(skin.profile.fingerprint);
@@ -1957,6 +1966,42 @@ pub fn fuse_cells(
             for (k, ls) in log_scores.iter_mut().enumerate() {
                 *ls = w_a * a[rank][file].probs[k].max(1e-5).ln()
                     + w_b * b[rank][file].probs[k].max(1e-5).ln();
+            }
+            out[rank][file] = CellDist::from_scores(&log_scores, 1.0);
+        }
+    }
+    out
+}
+
+/// Bank-aware log-linear fusion between template bank (`tpl`) and AI classifier (`ai`).
+/// When `bank` is incomplete (e.g. mid-game partial bootstrap), classes missing from the bank
+/// must not be suppressed by template scores, so we weight AI heavily (`0.10 / 0.90`) on those
+/// cells and moderately (`0.35 / 0.65`) on covered cells. Complete banks keep symmetric `0.50 / 0.50`.
+pub fn fuse_cells_with_bank(
+    tpl: &[[CellDist; 9]; 10],
+    ai: &[[CellDist; 9]; 10],
+    bank: &TemplateBank,
+) -> [[CellDist; 9]; 10] {
+    if bank.is_complete() {
+        return fuse_cells(tpl, ai, 0.50, 0.50);
+    }
+    let mut covered = [false; 15];
+    for entry in &bank.entries {
+        covered[entry.class.index()] = true;
+    }
+    let mut out = [[CellDist::uniform(); 9]; 10];
+    for rank in 0..RANKS as usize {
+        for file in 0..FILES as usize {
+            let (ai_cls, _) = ai[rank][file].argmax();
+            let (w_tpl, w_ai) = if covered[ai_cls.index()] {
+                (0.35, 0.65)
+            } else {
+                (0.10, 0.90)
+            };
+            let mut log_scores = [0.0f32; 15];
+            for (k, ls) in log_scores.iter_mut().enumerate() {
+                *ls = w_tpl * tpl[rank][file].probs[k].max(1e-5).ln()
+                    + w_ai * ai[rank][file].probs[k].max(1e-5).ln();
             }
             out[rank][file] = CellDist::from_scores(&log_scores, 1.0);
         }
@@ -3290,6 +3335,63 @@ mod tests {
         assert_eq!(
             res.fen.split_whitespace().next(),
             midgame.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn detector_only_without_ai_model_falls_back_to_template_recognition() {
+        let start = Position::start();
+        let (frame, _) = render_synthetic_board(&start, Orientation::RedBottom);
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::DetectorOnly);
+        let obs = rec
+            .process_frame(&frame, 100)
+            .expect("DetectorOnly without AI model should fall back to template bootstrap");
+        assert_eq!(obs.source, RecognizerUsed::Template);
+        let pos = obs.argmax_position(Color::Red).expect("valid startpos");
+        assert_eq!(
+            pos.to_fen().split_whitespace().next(),
+            start.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn fuse_cells_with_bank_trusts_ai_for_uncovered_classes() {
+        let kings_only =
+            Position::from_fen("4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1").expect("kings only fen");
+        let (frame, geom) = render_synthetic_board(&kings_only, Orientation::RedBottom);
+        let bank = TemplateBank::sample_from_fen_partial(
+            &frame,
+            &geom,
+            Orientation::RedBottom,
+            &kings_only,
+        )
+        .expect("partial bank");
+        assert!(!bank.is_complete());
+
+        let mut tpl = [[CellDist::uniform(); 9]; 10];
+        let mut ai = [[CellDist::uniform(); 9]; 10];
+
+        // Template strongly predicts Empty (because RedRook is missing from bank),
+        // while AI strongly predicts RedRook.
+        let mut tpl_probs = [1e-4f32; 15];
+        tpl_probs[CellClass::Empty.index()] = 0.99;
+        tpl[0][0] = CellDist { probs: tpl_probs };
+
+        let mut ai_probs = [1e-4f32; 15];
+        ai_probs[CellClass::RedRook.index()] = 0.96;
+        ai[0][0] = CellDist { probs: ai_probs };
+
+        let fused = fuse_cells_with_bank(&tpl, &ai, &bank);
+        let (cls, conf) = fused[0][0].argmax();
+        assert_eq!(
+            cls,
+            CellClass::RedRook,
+            "uncovered class in partial bank should trust AI prediction"
+        );
+        assert!(
+            conf > 0.70,
+            "expected confident fused AI prediction, got {conf}"
         );
     }
 }
