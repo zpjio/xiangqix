@@ -51,6 +51,7 @@ export interface BuildWorkspacePropsArgs {
   canUseAiCoach: boolean;
   canUseLiveBroadcast: boolean;
   cloudBookEnabled: boolean;
+  cloudBookChannel: 'locked' | 'free' | 'pro';
   playUseOpeningBook: boolean;
   selectedPieceId: string | null;
   legalTargets: Position[];
@@ -86,7 +87,7 @@ export interface BuildWorkspacePropsArgs {
   setClearAnnotationsNonce: React.Dispatch<React.SetStateAction<number>>;
   setIsReplaying: React.Dispatch<React.SetStateAction<boolean>>;
   setHoveredArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
-  setCloudBookEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  onEnableCloudBook: () => void;
   onChangePlayUseOpeningBook: (enabled: boolean) => void;
   setInitialLibrarySearch: React.Dispatch<React.SetStateAction<string | null>>;
   setLibraryPositionSearchActive: React.Dispatch<React.SetStateAction<boolean>>;
@@ -298,6 +299,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     isExternalMirrored: a.opening.externalOpeningResult.isMirrored,
     externalMatchedBookNames: a.opening.externalOpeningResult.matchedBookNames,
     cloudBookEnabled: a.cloudBookEnabled,
+    cloudBookChannel: a.cloudBookChannel,
     cloudBookStatus: a.opening.cloudBookStatus,
     cloudBookMoves: a.opening.cloudBookMoves,
     cloudBookMessage: a.opening.cloudBookMessage,
@@ -401,7 +403,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onChangePrivateTreeFolderId: a.opening.setPrivateTreeFolderId,
     onMountExternalBookFiles: a.opening.handleMountExternalBookFiles,
     onRemoveExternalBook: a.opening.handleRemoveExternalBook,
-    onEnableCloudBook: () => a.setCloudBookEnabled(true),
+    onEnableCloudBook: a.onEnableCloudBook,
     onRefreshCloudBook: a.opening.triggerCloudRefresh,
     onApplyOpeningPreset: a.opening.handleApplyOpeningPreset,
     onOpenMatchingLibrary: (keyword) => {

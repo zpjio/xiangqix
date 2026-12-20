@@ -19,7 +19,9 @@ import {
   type GameReviewRuntime,
 } from '../gameReview';
 import { stopLiveAnalysis } from '../hostEngine';
+import type { CloudAccountStatus } from '../cloudBridge';
 import { startFenFromSession } from '../sessionLoad';
+import { getGameReviewQuota, recordDailyUsage } from '../utils/featureGate';
 import type {
   Camp,
   EngineInstallStatus,
@@ -73,6 +75,8 @@ export interface UseGameReviewParams {
   botSearchGenRef: React.MutableRefObject<number>;
   setIsBotThinking: React.Dispatch<React.SetStateAction<boolean>>;
   pendingEngineReplyRef: React.MutableRefObject<boolean>;
+  getCloudStatus?: () => CloudAccountStatus | null;
+  onRequireAccountUpgrade?: () => void;
 }
 
 const AUTO_REVIEW_COMMENT_RE =
@@ -118,6 +122,8 @@ export function useGameReviewController({
   botSearchGenRef,
   setIsBotThinking,
   pendingEngineReplyRef,
+  getCloudStatus,
+  onRequireAccountUpgrade,
 }: UseGameReviewParams) {
   const [gameReviewProfile, setGameReviewProfile] = useState<GameReviewProfile>(initialProfile);
   const [reviewRuntime, setReviewRuntime] = useState<GameReviewRuntime | null>(null);
@@ -213,6 +219,14 @@ export function useGameReviewController({
       setReviewAccuracy({ red: null, black: null });
       return;
     }
+
+    const reviewQuota = getGameReviewQuota(getCloudStatus?.() ?? null);
+    if (!reviewQuota.allowed) {
+      setStatusMessage(reviewQuota.reason || '今日整局复盘次数已用完，请登录或升级 Pro 会员');
+      onRequireAccountUpgrade?.();
+      return;
+    }
+    recordDailyUsage('gameReview');
 
     const gen = ++reviewGenRef.current;
     reviewCancelRef.current = false;
@@ -451,6 +465,8 @@ export function useGameReviewController({
     setMainMoves,
     setStudyMoveTree,
     setStatusMessage,
+    getCloudStatus,
+    onRequireAccountUpgrade,
   ]);
 
   const openGameReviewAndStart = useCallback((override?: {

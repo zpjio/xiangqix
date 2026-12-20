@@ -63,7 +63,9 @@ interface OpeningBookPanelProps {
   onMountExternalBookFiles?: (files: File[]) => Promise<{ added: number; errors: string[] }>;
   onRemoveExternalBook?: (bookId: string) => void;
   cloudBookEnabled?: boolean;
+  cloudBookChannel?: 'locked' | 'free' | 'pro';
   onEnableCloudBook?: () => void;
+  onOpenAccount?: () => void;
   cloudBookStatus?: CloudBookStatus;
   cloudBookMoves?: OpeningMoveStat[];
   cloudBookMessage?: string | null;
@@ -107,7 +109,9 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
   onMountExternalBookFiles,
   onRemoveExternalBook,
   cloudBookEnabled = false,
+  cloudBookChannel,
   onEnableCloudBook,
+  onOpenAccount,
   cloudBookStatus = 'disabled',
   cloudBookMoves = [],
   cloudBookMessage = null,
@@ -677,12 +681,22 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
           <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-sm xq-text-primary flex items-center gap-1.5">
-                {cloudBookEnabled ? (
+                {cloudBookEnabled && cloudBookChannel !== 'locked' ? (
                   <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
                 ) : (
                   <CloudOff className="w-3.5 h-3.5 xq-text-muted" />
                 )}
-                <span>公开云库只读参考</span>
+                <span>云开局库只读参考</span>
+                {cloudBookChannel === 'pro' && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
+                    Pro 通道
+                  </span>
+                )}
+                {cloudBookChannel === 'free' && cloudBookEnabled && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--xq-bg-hover)] xq-text-secondary">
+                    基础通道
+                  </span>
+                )}
               </span>
               {cloudBookEnabled && onRefreshCloudBook && (
                 <button
@@ -707,7 +721,22 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
           </div>
 
           <div className="flex-1 overflow-y-auto xq-scrollbar divide-y divide-[var(--xq-border-subtle)]">
-            {!cloudBookEnabled ? (
+            {cloudBookChannel === 'locked' ? (
+              <div className="p-5 flex flex-col items-center justify-center text-center space-y-3 text-xs">
+                <p className="xq-text-secondary leading-relaxed max-w-[18rem]">
+                  登录账号后即可开启云开局库查询，升级 Pro 会员可享 Pro 深度通道（本地内置库、私人树与外挂库免登录 100% 可用）。
+                </p>
+                {onOpenAccount && (
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    className="px-3 py-1.5 rounded-md xq-btn-primary cursor-pointer whitespace-nowrap"
+                  >
+                    登录账号开启云库
+                  </button>
+                )}
+              </div>
+            ) : !cloudBookEnabled ? (
               <div className="p-5 flex flex-col items-center justify-center text-center space-y-3 text-xs">
                 <p className="xq-text-secondary leading-relaxed max-w-[18rem]">
                   开启后仅在您停留在「云库」参考面板时发送当前局面 FEN 进行只读查询。

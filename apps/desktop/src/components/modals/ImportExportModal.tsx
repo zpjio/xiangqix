@@ -49,6 +49,7 @@ import {
   parseFenToPieces,
   sanitizeExportFilename,
 } from '../../utils/xiangqiRules';
+import type { CloudAccountStatus } from '../../cloudBridge';
 import { RecognizeImageModal } from '../link/RecognizeImageModal';
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
@@ -108,6 +109,8 @@ export interface ImportExportModalProps {
   exportCurrentPly?: number;
   exportFlipped?: boolean;
   exportAnnotations?: BoardAnnotationSnapshot;
+  cloudStatus?: CloudAccountStatus | null;
+  onOpenAccount?: () => void;
   metadata: GameMetadata;
   baseFen?: string;
   moves?: MoveRecord[];
@@ -143,6 +146,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   exportCurrentPly,
   exportFlipped = false,
   exportAnnotations,
+  cloudStatus = null,
+  onOpenAccount,
   metadata,
   baseFen,
   moves = [],
@@ -1120,6 +1125,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
             <RecognizeImageModal
               initialImageFile={pendingDroppedImage}
               onInitialImageConsumed={() => setPendingDroppedImage(null)}
+              cloudStatus={cloudStatus}
+              onOpenAccount={onOpenAccount}
               onApplyFen={onApplyFen}
               onSwitchWorkspace={onSwitchWorkspace}
               onStatus={onStatus}

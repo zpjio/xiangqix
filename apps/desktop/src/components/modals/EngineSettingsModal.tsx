@@ -61,6 +61,7 @@ export interface EngineSettingsModalProps {
   cloudSignedIn?: boolean;
   canUseAiCoach?: boolean;
   canUseLiveBroadcast?: boolean;
+  canUseProResearch?: boolean;
   onOpenAccount?: () => void;
   fontScale: FontScale;
   soundEnabled: boolean;
@@ -157,6 +158,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   cloudSignedIn = false,
   canUseAiCoach = false,
   canUseLiveBroadcast = false,
+  canUseProResearch = false,
   onOpenAccount,
   fontScale,
   soundEnabled,
@@ -515,7 +517,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   compareMode ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
-                {compareMode ? '✓ 双擎对比已开启' : '开启双擎对比'}
+                {compareMode ? '✓ 双擎对比已开启' : canUseProResearch ? '开启双擎对比' : '开启双擎对比 · Pro'}
               </button>
             )}
           </div>
@@ -1307,7 +1309,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   multiPvCount === cnt ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
-                {cnt}变
+                {cnt === 3 && !canUseProResearch ? '3变 · Pro' : `${cnt}变`}
               </button>
             ))}
           </div>

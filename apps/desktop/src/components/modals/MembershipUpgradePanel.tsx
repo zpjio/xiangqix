@@ -450,6 +450,7 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
                     `桌面端 AI 教练深度讲棋（每日 ${formatRange(aiProDaily, aiYearlyDaily)} 次）`,
                   );
                 }
+                aiSummaryParts.push('双引擎对照 · 3 变多变例 · 整局复盘不限次');
                 if (hasSyncReview) aiSummaryParts.push('复盘报告双端同步');
                 if (hasProBook) aiSummaryParts.push('Pro 专业谱库');
                 if (Math.max(visionPro, visionYearly) > 0) {

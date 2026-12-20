@@ -177,6 +177,7 @@ export interface WorkspaceRightSidebarProps {
   isExternalMirrored: boolean;
   externalMatchedBookNames: string[];
   cloudBookEnabled: boolean;
+  cloudBookChannel?: 'locked' | 'free' | 'pro';
   cloudBookStatus: CloudBookStatus;
   cloudBookMoves: OpeningMoveStat[];
   cloudBookMessage: string | null;
@@ -1038,7 +1039,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 onMountExternalBookFiles={props.onMountExternalBookFiles}
                 onRemoveExternalBook={props.onRemoveExternalBook}
                 cloudBookEnabled={props.cloudBookEnabled}
+                cloudBookChannel={props.cloudBookChannel}
                 onEnableCloudBook={props.onEnableCloudBook}
+                onOpenAccount={() => props.onOpenModal('account')}
                 cloudBookStatus={props.cloudBookStatus}
                 cloudBookMoves={props.cloudBookMoves}
                 cloudBookMessage={props.cloudBookMessage}
