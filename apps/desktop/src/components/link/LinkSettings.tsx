@@ -21,6 +21,7 @@ import type {
   LinkConfig,
   LinkMode,
   ModelCatalogItemDto,
+  ModelInstallProgressDto,
   MoveGesture,
   ProfileSummaryDto,
   RecognitionMode,
@@ -40,6 +41,41 @@ function friendlyModelName(name: string): string {
     .replace(/\s+v(\d+)\s*$/i, '')
     .trim();
   return cleaned || name;
+}
+
+function formatModelSize(size: number): string {
+  if (size >= 1024 * 1024) {
+    return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (size > 0) {
+    return `${Math.max(1, Math.round(size / 1024))} KB`;
+  }
+  return '—';
+}
+
+function getModelDownloadBtnState(
+  progress: ModelInstallProgressDto | undefined,
+  isBusy: boolean,
+): { busy: boolean; label: string; pct: number | null } {
+  const phase = progress?.phase;
+  const active = Boolean(isBusy || (phase && phase !== 'ready' && phase !== 'done' && phase !== 'error'));
+  if (!active) {
+    return { busy: false, label: '下载', pct: null };
+  }
+  if (phase === 'manifest') {
+    return { busy: true, label: '准备中…', pct: null };
+  }
+  if (phase === 'verify') {
+    return { busy: true, label: '校验中…', pct: null };
+  }
+  if (phase === 'load_verify') {
+    return { busy: true, label: '验证中…', pct: null };
+  }
+  if (phase === 'download' && progress && progress.total > 0) {
+    const pct = Math.min(100, Math.max(0, Math.round((progress.loaded / progress.total) * 100)));
+    return { busy: true, label: `下载中 ${pct}%`, pct };
+  }
+  return { busy: true, label: '下载中…', pct: null };
 }
 
 const FieldLabel: React.FC<{
@@ -131,7 +167,7 @@ export interface LinkSettingsProps {
   models: ModelCatalogItemDto[];
   books: BookSummaryDto[];
   profiles: ProfileSummaryDto[];
-  modelProgressMsg: string | null;
+  modelProgressMap: Record<string, ModelInstallProgressDto>;
   onChangeConfig: (next: LinkConfig) => Promise<void>;
   onRefreshModels: (remote: boolean) => Promise<void>;
   onRefreshBooks: () => Promise<void>;
@@ -146,7 +182,7 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
   models,
   books: _books,
   profiles,
-  modelProgressMsg,
+  modelProgressMap,
   onChangeConfig,
   onRefreshModels,
   onRefreshBooks: _onRefreshBooks,
@@ -447,7 +483,10 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
             <div className={`${showAutoPlayStyle ? 'border-t xq-border pt-2.5 ' : ''}space-y-2`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium xq-text-primary">识别方式</span>
+                  <span className="font-medium xq-text-primary flex items-center gap-1">
+                    <span>识别方式</span>
+                    <FieldHint text="「自动」默认使用模板识别；安装 AI 视觉模型后会自动启用模板+AI融合与中局免开局识别" />
+                  </span>
                   <div className="inline-flex gap-1">
                     {recOptions.map((opt) => (
                       <button
@@ -472,81 +511,101 @@ export const LinkSettings: React.FC<LinkSettingsProps> = ({
                   <span>刷新模型</span>
                 </button>
               </div>
-              {modelProgressMsg && (
-                <div className="text-[0.7rem] text-[var(--xq-accent-gold)]">{modelProgressMsg}</div>
-              )}
               {models.length === 0 ? (
                 <div className="text-[0.7rem] xq-text-muted">默认内置识别；深色或特殊棋盘可刷新下载 AI 模型</div>
               ) : (
                 <div className="space-y-1">
-                  {models.map((m) => (
-                    <div
-                      key={m.id}
-                      className="px-2 py-1.5 rounded border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <span
-                          className="font-medium xq-text-primary truncate block"
-                          title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
-                        >
-                          {friendlyModelName(m.name)}
-                        </span>
-                        <span className="text-[0.65rem] xq-text-muted">
-                          {(m.size / (1024 * 1024)).toFixed(0)} MB · {m.installed ? '已安装' : '未安装'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {m.installed ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void modelSetActive(m.active ? null : m.id)
-                                  .then(() => onRefreshModels(false))
-                                  .catch((e) => onStatus(`切换模型失败：${String(e)}`));
-                              }}
-                              className={`px-2 py-0.5 rounded text-[0.7rem] cursor-pointer ${
-                                m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
-                              }`}
+                  {models.map((m) => {
+                    const progress = modelProgressMap[m.id];
+                    const btn = getModelDownloadBtnState(progress, busyAction === m.id);
+                    return (
+                      <div
+                        key={m.id}
+                        className="px-2 py-1.5 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span
+                              className="font-medium xq-text-primary truncate block"
+                              title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
                             >
-                              {m.active ? '使用中' : '启用'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void modelUninstall(m.id)
-                                  .then(() => onRefreshModels(false))
-                                  .catch((e) => onStatus(`卸载模型失败：${String(e)}`));
-                              }}
-                              className="p-1 rounded xq-btn-danger cursor-pointer"
-                              title="卸载模型"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyAction === m.id}
-                            onClick={() => {
-                              setBusyAction(m.id);
-                              void modelInstall(m.id)
-                                .then(() => {
-                                  onStatus(`模型 ${m.id} 安装完成`);
-                                  return onRefreshModels(false);
-                                })
-                                .catch((e) => onStatus(`安装失败：${String(e)}`))
-                                .finally(() => setBusyAction(null));
-                            }}
-                            className="px-2 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{busyAction === m.id ? '安装中…' : '下载'}</span>
-                          </button>
+                              {friendlyModelName(m.name)}
+                            </span>
+                            <span className="text-[0.65rem] xq-text-muted">
+                              {formatModelSize(m.size)} · {m.installed ? (m.active ? '已启用' : '已安装') : '未安装'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {m.installed ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void modelSetActive(m.active ? null : m.id)
+                                      .then(() => onRefreshModels(false))
+                                      .catch((e) => onStatus(`切换模型失败：${String(e)}`));
+                                  }}
+                                  className={`px-2 py-0.5 rounded text-[0.7rem] cursor-pointer ${
+                                    m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
+                                  }`}
+                                >
+                                  {m.active ? '使用中' : '启用'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void modelUninstall(m.id)
+                                      .then(() => onRefreshModels(false))
+                                      .catch((e) => onStatus(`卸载模型失败：${String(e)}`));
+                                  }}
+                                  className="p-1 rounded xq-btn-danger cursor-pointer"
+                                  title="卸载模型"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={btn.busy}
+                                onClick={() => {
+                                  setBusyAction(m.id);
+                                  void modelInstall(m.id)
+                                    .then(() => {
+                                      onStatus(`模型 ${friendlyModelName(m.name)} 安装完成`);
+                                      return onRefreshModels(false);
+                                    })
+                                    .catch((e) => onStatus(`安装失败：${String(e)}`))
+                                    .finally(() => setBusyAction(null));
+                                }}
+                                className="px-2 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span className="font-mono-tabular">{btn.label}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {btn.busy && (
+                          <div className="space-y-0.5">
+                            {progress?.message && (
+                              <div className="text-[0.65rem] text-[var(--xq-accent-gold)] truncate">
+                                {progress.message}
+                              </div>
+                            )}
+                            <div className="h-1 w-full rounded-full overflow-hidden bg-[var(--xq-bg-canvas)]">
+                              <div
+                                className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
+                                  btn.pct === null ? 'w-1/3 animate-pulse' : ''
+                                }`}
+                                style={btn.pct !== null ? { width: `${btn.pct}%` } : undefined}
+                              />
+                            </div>
+                          </div>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
