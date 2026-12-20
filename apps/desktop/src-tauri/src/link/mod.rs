@@ -302,6 +302,7 @@ impl LinkState {
                 let _ = rt.vision_tx.send(VisionControlMsg::Strategy(
                     validated.derived_recognition_strategy(),
                 ));
+                rt.slot.wake();
                 let _ = rt.book_tx.send(BookWorkerMsg::UpdateConfig {
                     config: Box::new(validated.clone()),
                 });
@@ -376,9 +377,10 @@ impl LinkState {
             .map_err(|_| "应用棋子纠错超时，请稍后重试".to_string())?
     }
 
-    pub fn reload_active_detector(&self, app: &AppHandle) {
-        let (models, _) = load_active_ai_models_report(app);
+    pub fn reload_active_detector(&self, app: &AppHandle) -> Option<String> {
+        let (models, warn) = load_active_ai_models_report(app);
         self.notify_vision(VisionControlMsg::AiModels(models));
+        warn
     }
 
     pub fn permissions_status() -> CapturePermissions {
@@ -464,9 +466,17 @@ impl LinkState {
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
 
-        let (active_models, detector_warn) = load_active_ai_models_report(&app);
+        let (active_models, mut detector_warn) = load_active_ai_models_report(&app);
         let strategy = config.derived_recognition_strategy();
         let wants_ai = !matches!(strategy, RecognitionStrategy::TemplateOnly);
+        if strategy == RecognitionStrategy::DetectorOnly
+            && !active_models.is_any()
+            && detector_warn.is_none()
+        {
+            detector_warn = Some(
+                "当前识别方式为「AI」，但未启用视觉模型，已自动回退为「自动」混合识别".to_string(),
+            );
+        }
         let mut recognizer =
             HybridRecognizer::new(profile_templates, active_models.detector, strategy);
         recognizer.set_cell_classifier(active_models.cell_classifier);
