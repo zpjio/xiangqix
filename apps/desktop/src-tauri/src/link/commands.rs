@@ -439,12 +439,26 @@ fn probe_window_board_score(window_id: u64) -> Option<f32> {
 pub async fn link_preview_target(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games_state: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     spec: SourceSpec,
     profile_id: Option<String>,
     orientation_override: Option<Orientation>,
 ) -> Result<TargetPreviewDto, String> {
     let link_state = link_state.inner().clone();
+    let games_state = games_state.inner().clone();
+    let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if matches!(spec, SourceSpec::Camera(_)) {
+            let mut access = access::from_cloud(&app, &games_state, &cloud_state);
+            if !access.can_camera {
+                let _ = cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
+                access = access::from_cloud(&app, &games_state, &cloud_state);
+            }
+            if !access.can_camera {
+                return Err(access::deny_camera_msg().to_string());
+            }
+        }
         let mut src = open_source(&spec).map_err(|e| e.to_string())?;
         let source_info = src.describe();
         let cf = src.grab().map_err(|e| e.to_string())?;
@@ -615,9 +629,13 @@ fn parse_piece_opt(raw: Option<&str>) -> Result<Option<Piece>, String> {
 pub async fn link_correct_preview_squares(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games_state: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     args: CorrectPreviewSquaresArgs,
 ) -> Result<TargetPreviewDto, String> {
     let link_state = link_state.inner().clone();
+    let games_state = games_state.inner().clone();
+    let cloud_state = cloud.inner().clone();
     let mut parsed_corrections: Vec<(Square, Option<Piece>)> =
         Vec::with_capacity(args.corrections.len());
     for item in &args.corrections {
@@ -632,6 +650,11 @@ pub async fn link_correct_preview_squares(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let is_camera = matches!(args.spec, Some(SourceSpec::Camera(_)))
+            || access::is_active_camera(&link_state);
+        if is_camera && !access::from_cloud(&app, &games_state, &cloud_state).can_camera {
+            return Err(access::deny_camera_msg().to_string());
+        }
         // Active live session path: apply corrections directly into the live vision worker
         if link_state.last_snapshot().is_some() {
             if let Ok(out) = link_state.request_correct_squares(
@@ -823,6 +846,9 @@ pub async fn link_start(
         let access = access::from_cloud(&app, &games_state, &cloud_state);
         if !access.can_observe {
             return Err(access::deny_observe_msg().to_string());
+        }
+        if matches!(args.spec, SourceSpec::Camera(_)) && !access.can_camera {
+            return Err(access::deny_camera_msg().to_string());
         }
         // Persist clamped mode before start (AutoPlay without membership → Observe).
         let is_window_source = matches!(args.spec, SourceSpec::Window(_));

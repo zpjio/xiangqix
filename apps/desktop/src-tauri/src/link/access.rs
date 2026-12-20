@@ -16,33 +16,52 @@ use crate::link::LinkState;
 #[serde(rename_all = "camelCase")]
 pub struct LinkAccess {
     pub can_observe: bool,
+    pub can_camera: bool,
     pub can_autoplay: bool,
 }
 
 impl LinkAccess {
     pub const DENIED: Self = Self {
         can_observe: false,
+        can_camera: false,
         can_autoplay: false,
     };
 }
 
-/// Pure gate: signed-in → observe; yearly/lifetime entitlement (`link_auto_play`) → autoplay.
-pub fn evaluate(signed_in: bool, link_auto_play: bool) -> LinkAccess {
+/// Pure gate: signed-in → observe; Pro monthly+ → camera; yearly/lifetime (`link_auto_play`) → autoplay.
+pub fn evaluate(signed_in: bool, can_camera_pro: bool, link_auto_play: bool) -> LinkAccess {
     let can_observe = signed_in;
+    let can_camera = signed_in && (can_camera_pro || link_auto_play);
     let can_autoplay = signed_in && link_auto_play;
     LinkAccess {
         can_observe,
+        can_camera,
         can_autoplay,
     }
 }
 
 pub fn from_cloud(app: &AppHandle, games: &GamesState, cloud: &CloudSyncState) -> LinkAccess {
-    let (signed_in, link_auto_play) = cloud_sync::peek_link_credentials(app, games, cloud);
-    evaluate(signed_in, link_auto_play)
+    let snap = cloud_sync::peek_entitlement_snapshot(app, games, cloud);
+    evaluate(snap.signed_in, snap.ai_coach || snap.link_auto_play, snap.link_auto_play)
+}
+
+pub(crate) fn is_active_camera(link: &LinkState) -> bool {
+    if !link.status_snapshot().active {
+        return false;
+    }
+    link.active_cache_key
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|k| k.starts_with("camera_")))
+        .unwrap_or(false)
 }
 
 pub fn deny_observe_msg() -> &'static str {
     "请先登录后再使用连线"
+}
+
+pub fn deny_camera_msg() -> &'static str {
+    "摄像头俯拍观棋为象棋X Pro 会员功能，请登录并升级会员后使用"
 }
 
 pub fn deny_autoplay_msg() -> &'static str {
@@ -70,6 +89,11 @@ pub fn enforce_after_auth_change(app: &AppHandle, link: &LinkState, access: Link
         return;
     }
 
+    if !access.can_camera && is_active_camera(link) {
+        link.stop(app);
+        return;
+    }
+
     if !access.can_autoplay {
         let _ = link.send_command(Command::ConfirmAutoPlaySession { confirmed: false });
         let _ = link.send_command(Command::SetMode {
@@ -90,25 +114,37 @@ mod tests {
 
     #[test]
     fn unsigned_cannot_use_link() {
-        let a = evaluate(false, false);
+        let a = evaluate(false, false, false);
         assert!(!a.can_observe);
+        assert!(!a.can_camera);
         assert!(!a.can_autoplay);
-        let a = evaluate(false, true);
+        let a = evaluate(false, true, true);
         assert!(!a.can_observe);
+        assert!(!a.can_camera);
         assert!(!a.can_autoplay);
     }
 
     #[test]
-    fn free_or_monthly_can_observe_only() {
-        let a = evaluate(true, false);
+    fn free_can_observe_only() {
+        let a = evaluate(true, false, false);
         assert!(a.can_observe);
+        assert!(!a.can_camera);
         assert!(!a.can_autoplay);
     }
 
     #[test]
-    fn yearly_or_lifetime_can_autoplay() {
-        let a = evaluate(true, true);
+    fn monthly_pro_can_use_camera_not_autoplay() {
+        let a = evaluate(true, true, false);
         assert!(a.can_observe);
+        assert!(a.can_camera);
+        assert!(!a.can_autoplay);
+    }
+
+    #[test]
+    fn yearly_or_lifetime_can_camera_and_autoplay() {
+        let a = evaluate(true, true, true);
+        assert!(a.can_observe);
+        assert!(a.can_camera);
         assert!(a.can_autoplay);
     }
 
@@ -118,11 +154,11 @@ mod tests {
             mode: LinkMode::AutoPlay,
             ..LinkConfig::default()
         };
-        clamp_config_mode(&mut cfg, evaluate(true, false));
+        clamp_config_mode(&mut cfg, evaluate(true, false, false));
         assert_eq!(cfg.mode, LinkMode::Observe);
 
         cfg.mode = LinkMode::Assist;
-        clamp_config_mode(&mut cfg, evaluate(true, true));
+        clamp_config_mode(&mut cfg, evaluate(true, true, true));
         assert_eq!(cfg.mode, LinkMode::Observe);
     }
 }
