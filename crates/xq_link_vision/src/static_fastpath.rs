@@ -14,6 +14,8 @@
 
 use xq_rules::{Color, Piece, Square};
 
+use crate::board_grid_ai::BoardGridBackend;
+use crate::board_loc_ai::BoardCornerBackend;
 use crate::cell_classifier::CellClassifierBackend;
 use crate::detector::DetectorBackend;
 use crate::fusion::{
@@ -184,6 +186,16 @@ impl HybridRecognizer {
         self.inner.set_cell_classifier(classifier);
     }
 
+    pub fn set_board_locator(&mut self, locator: Option<Box<dyn BoardCornerBackend>>) {
+        self.static_cache = None;
+        self.inner.set_board_locator(locator);
+    }
+
+    pub fn set_board_grid(&mut self, grid: Option<Box<dyn BoardGridBackend>>) {
+        self.static_cache = None;
+        self.inner.set_board_grid(grid);
+    }
+
     pub fn set_initial_orientation(&mut self, orientation: Orientation) {
         self.static_cache = None;
         self.inner.set_initial_orientation(orientation);
@@ -247,6 +259,14 @@ impl HybridRecognizer {
 
     pub fn has_cell_classifier(&self) -> bool {
         self.inner.has_cell_classifier()
+    }
+
+    pub fn has_board_locator(&self) -> bool {
+        self.inner.has_board_locator()
+    }
+
+    pub fn has_board_grid(&self) -> bool {
+        self.inner.has_board_grid()
     }
 
     pub fn has_ai_model(&self) -> bool {

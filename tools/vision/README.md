@@ -1,79 +1,46 @@
-# XiangqiX Link Vision Tooling
+# XiangqiX Link Vision Tooling (Vision v2)
 
-Clean-room training, synthetic dataset generation, ONNX export, and evaluation tooling for **XiangqiX Link** (`xq_link_vision`).
+Clean-room Apache-2.0 training, domain-randomization synthesis, ONNX export, and two-stage evaluation tooling for **XiangqiX Link** (`xq_link_vision`).
+
+## Architecture (Vision v2 — Two-Stage Dual-Half + Full-Board Context)
+
+1. **Stage 1 — `BoardCornerNet` (`xq-board-loc-320-v2.onnx`, `task=board_corner_loc`)**
+   - Input: `image: [1, 3, 320, 320]` float32 RGB in `[0, 1]` (letterboxed `114/255`)
+   - Outputs: `corners_xy: [1, 8, 2]` (8 canonical keypoints covering top/bottom halves & river gap via DSNT 2D spatial soft-argmax), `corner_vis: [1, 8]`, `board_score: [1, 1]`
+2. **Stage 2 — `BoardGridFormer` (`xq-board-grid-64-v2.onnx`, `task=board_grid_cls`)**
+   - Input: `cells: [90, 3, 64, 64]` float32 RGB in `[0, 1]` (locally perspective-rectified via dual-half homography)
+   - Outputs: `cell_logits: [90, 15]` (temperature-calibrated logits baked in), `cell_occluded: [90, 1]`, `orient_logits: [2]`, `cell_embed: [90, 64]` (L2-normalized metric embeddings)
+   - Permutation-equivariant 2-layer Pre-LN Self-Attention across all 90 tokens with **zero positional encoding** (cannot memorize opening piece positions; zero-shot skin & inverted-color adaptation in one pass).
+3. **Constrained Global Decoder**: Rust `xq_link_vision::constrained_decode` & Python `vision_core.constrained_decode` enforce palace/advisor/elephant/pawn domain rules, piece caps, and non-facing kings.
 
 ## Licensing & Clean-Room Rules
 
-- Repository source code is licensed under **Apache-2.0** (see root `LICENSE-APACHE`).
-- Training and export use auditable local toolchains; any weights distributed with or hosted for XiangqiX must retain provenance metadata.
-- Proprietary UI screenshots, scraped commercial icon packs, and unlicensed external weights are not accepted.
-- **Asset & Brand Protection**: All datasets, trained weights, and exported `.onnx` artifacts carry `xiangqix.com` / `XiangqiX-Asset-1.0` metadata and are governed by [ASSET-LICENSE.md](../../ASSET-LICENSE.md).
+- Repository source code is **Apache-2.0** (zero GPL/AGPL training stacks).
+- All synthetic datasets, trained weights, and exported `.onnx` artifacts carry `xiangqix.com` / `XiangqiX-Asset-1.0` metadata and are governed by [ASSET-LICENSE.md](../../ASSET-LICENSE.md).
+
+## Quick Start
+
+```bash
+# Install dependencies (clean-room Apache-2.0 / BSD / MIT)
+pip install -r tools/vision/train/requirements.txt
+
+# Run unit tests (including permutation-equivariance & reparameterize parity)
+pytest tools/vision/tests/test_vision_v2.py -v
+
+# Smoke end-to-end training & two-stage OOD evaluation
+./tools/vision/run_train_v2.sh --mode smoke --work-dir /tmp/xq_vision_v2_smoke
+
+# Full production training (optionally mixing real desktop autolabel captures)
+./tools/vision/run_train_v2.sh --mode full --work-dir /tmp/xq_vision_v2_full \
+  --real-dir ~/Library/Application\ Support/com.xiangqix.desktop/link/autolabel
+```
 
 ## Scripts
 
-### 1. Synthetic Dataset Generator (`synth.py`)
-
-Generates zero-dependency clean-room synthetic Xiangqi boards (`images/*.png`, 15-class YOLO `labels/*.txt`, and `docs/link-dataset.md` `meta/*.json` sidecars):
-
-```bash
-python3 tools/vision/synth.py --out /tmp/xq_synth --count 20 --theme wood --mode screen --seed 42
-python3 tools/vision/synth.py --out /tmp/xq_cam --count 20 --theme dark --mode camera --seed 99
-```
-
-For deterministic multi-ply replay clips compatible with `xq_link_capture::ReplaySource`:
-
-```bash
-python3 tools/vision/synth.py --replay-dir fixtures/link/replays/opening_3ply --theme wood --seed 1
-```
-
-### 2. Model Training Config (`train/config_yolov9t.yaml`)
-
-15-class detection layout matching `crates/xq_link_vision/src/template.rs` and `autolabel.rs`:
-
-- `0`: `board`
-- `1..7`: Red `R, N, B, A, K, C, P`
-- `8..14`: Black `r, n, b, a, k, c, p`
-
-### 3. ONNX Export & Manifest Helper (`export_onnx.py`)
-
-Stamps ONNX Opset 17 `metadata_props` (`producer=xiangqix.com`, `asset_license=XiangqiX-Asset-1.0`, `model_id`, `classes=15`), computes SHA-256 + byte size, and emits the canonical `xq-manifest-v1:...` payload compatible with `apps/desktop/src-tauri/src/model_install.rs` (plus optional Ed25519 signing).
-
-```bash
-python3 tools/vision/export_onnx.py \
-  --onnx /path/to/model.onnx \
-  --out /path/to/xq-det-v9t-416-v1.onnx \
-  --manifest-out /path/to/manifest.json
-```
-
-### 4. Split-Safe Evaluation (`eval.py`)
-
-Evaluates predictions grouped strictly by `theme` and `source` (`screen | camera | synthetic`) and checks split directories for theme/source leakage before reporting corner error (px), cell accuracy, and exact FEN rate.
-
-```bash
-python3 tools/vision/eval.py --dataset fixtures/link/synthetic
-```
-
-### 5. Lightweight 15-Class Cell Classifier Pipeline (`extract_cells.py` + `train/train_cell_cls.py`)
-
-Pairs with `xq_link_vision::RoiTracker` (`BoardGeometry`) and `TractCellClassifier` (`[90, 3, 48, 48]` -> `[90, 15]` logits, ~350 KB FP32 ONNX):
-
-1. **Extract 48×48 cell crops** from synthetic boards (`synth.py`) and/or desktop `autolabel.rs` captures (strict `(theme, source)` group isolation):
-
-```bash
-python3 tools/vision/extract_cells.py \
-  --input /tmp/xq_synth_wood \
-  --input /tmp/xq_synth_dark \
-  --input ~/Library/Application\ Support/com.xiangqix.desktop/link/autolabel \
-  --out /tmp/xq_cells_48 \
-  --size 48 --max-empty-per-board 18
-```
-
-2. **Train `XiangqiCellNet` and export watermarked ONNX + `manifest.json`**:
-
-```bash
-pip install -r tools/vision/train/requirements.txt
-python3 tools/vision/train/train_cell_cls.py \
-  --data /tmp/xq_cells_48 \
-  --out-dir /tmp/xq_cell_cls_run \
-  --epochs 40 --batch-size 128
-```
+- `vision_core/`: Shared constants, dual-half homography geometry (`geometry.py`), legal Xiangqi position generator (`positions.py`), rich CJK domain-randomization renderer (`renderer.py`), constrained decoder (`constrained_decode.py`), online streaming + disk datasets (`dataset.py`).
+- `synth.py`: Dataset & replay CLI (`--renderer rich|geometric`, `--mode screen|camera|mixed`, `--workers N`, `--negatives K`).
+- `train/train_board_loc.py`: Stage 1 `BoardCornerNet` trainer + reparameterization + ONNX export.
+- `train/train_board_grid.py`: Stage 2 `BoardGridFormer` trainer + SupCon + optional distillation + OOD Temperature Scaling + ONNX export.
+- `export_onnx.py`: Opset 17 `onnx.checker` validation, brand watermarking, provenance metadata, multi-model canonical Ed25519 `manifest.json` builder.
+- `eval.py`: Split-leakage checks + direct ONNX eval (`--loc-onnx`, `--grid-onnx`, or cascaded two-stage end-to-end).
+- `run_train_v2.sh`: One-command Vision v2 pipeline runner.

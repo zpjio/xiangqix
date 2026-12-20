@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use xq_rules::{Color, Position, Square, FILES, RANKS};
 
+use crate::board_grid_ai::BoardGridBackend;
+use crate::board_loc_ai::BoardCornerBackend;
 use crate::cell_classifier::CellClassifierBackend;
+use crate::constrained_decode::decode_constrained_board;
 use crate::detector::{detections_to_cells, fit_grid_from_detections, DetectorBackend};
 use crate::geometry::{BoardGeometry, Orientation};
 use crate::glyph_prior::solve_zero_shot_cells;
@@ -230,6 +233,8 @@ pub struct HybridRecognizer {
     templates: Option<TemplateBank>,
     detector: Option<Box<dyn DetectorBackend>>,
     cell_classifier: Option<Box<dyn CellClassifierBackend>>,
+    board_locator: Option<Box<dyn BoardCornerBackend>>,
+    board_grid: Option<Box<dyn BoardGridBackend>>,
     strategy: RecognitionStrategy,
     orientation_override: Option<Orientation>,
     active_orientation: Orientation,
@@ -275,6 +280,8 @@ impl HybridRecognizer {
             templates,
             detector,
             cell_classifier: None,
+            board_locator: None,
+            board_grid: None,
             strategy,
             orientation_override: None,
             active_orientation: initial_orient,
@@ -367,8 +374,27 @@ impl HybridRecognizer {
         self.cell_classifier.is_some()
     }
 
+    pub fn set_board_locator(&mut self, locator: Option<Box<dyn BoardCornerBackend>>) {
+        self.board_locator = locator;
+    }
+
+    pub fn set_board_grid(&mut self, grid: Option<Box<dyn BoardGridBackend>>) {
+        self.board_grid = grid;
+    }
+
+    pub fn has_board_locator(&self) -> bool {
+        self.board_locator.is_some()
+    }
+
+    pub fn has_board_grid(&self) -> bool {
+        self.board_grid.is_some()
+    }
+
     pub fn has_ai_model(&self) -> bool {
-        self.detector.is_some() || self.cell_classifier.is_some()
+        self.detector.is_some()
+            || self.cell_classifier.is_some()
+            || self.board_locator.is_some()
+            || self.board_grid.is_some()
     }
 
     pub fn set_initial_orientation(&mut self, orientation: Orientation) {
@@ -672,23 +698,51 @@ impl HybridRecognizer {
             self.last_valid_geom_dims = Some((frame.width, frame.height));
         }
 
-        let has_ai = self.detector.is_some() || self.cell_classifier.is_some();
+        let has_ai =
+            self.detector.is_some() || self.cell_classifier.is_some() || self.board_grid.is_some();
         let effective_strategy = if self.strategy == RecognitionStrategy::DetectorOnly && !has_ai {
             RecognitionStrategy::Hybrid
         } else {
             self.strategy
         };
 
-        let located = self.tracker.update(frame);
-
-        let mut geom = match (&located, effective_strategy) {
-            (Some(loc), _) => loc.geometry.clone(),
-            (None, RecognitionStrategy::Hybrid | RecognitionStrategy::DetectorOnly) => {
-                let det = self.detector.as_mut().ok_or(VisionError::BoardNotFound)?;
-                let out = det.detect(frame)?;
-                fit_grid_from_detections(&out).ok_or(VisionError::BoardNotFound)?
+        let mut located = None;
+        let mut ai_geom = None;
+        if effective_strategy == RecognitionStrategy::DetectorOnly {
+            if let Some(loc_ai) = self.board_locator.as_mut() {
+                if let Ok(pred) = loc_ai.locate(frame) {
+                    if let Some(g) = pred.geometry {
+                        self.tracker.restore_geometry(g.clone());
+                        ai_geom = Some(g);
+                    }
+                }
             }
-            (None, RecognitionStrategy::TemplateOnly) => return Err(VisionError::BoardNotFound),
+        }
+        if ai_geom.is_none() {
+            located = self.tracker.update(frame);
+        }
+
+        let mut geom = if let Some(g) = ai_geom {
+            g
+        } else {
+            match (&located, effective_strategy) {
+                (Some(loc), _) => loc.geometry.clone(),
+                (None, RecognitionStrategy::Hybrid | RecognitionStrategy::DetectorOnly) => {
+                    if let Some(loc_ai) = self.board_locator.as_mut() {
+                        let pred = loc_ai.locate(frame)?;
+                        let g = pred.geometry.ok_or(VisionError::BoardNotFound)?;
+                        self.tracker.restore_geometry(g.clone());
+                        g
+                    } else {
+                        let det = self.detector.as_mut().ok_or(VisionError::BoardNotFound)?;
+                        let out = det.detect(frame)?;
+                        fit_grid_from_detections(&out).ok_or(VisionError::BoardNotFound)?
+                    }
+                }
+                (None, RecognitionStrategy::TemplateOnly) => {
+                    return Err(VisionError::BoardNotFound)
+                }
+            }
         };
 
         let bounds = geom.outer_bounds(frame.width, frame.height);
@@ -1000,6 +1054,37 @@ impl HybridRecognizer {
                         skin_fingerprint: skin_fp,
                     });
                 }
+            } else if let Some(grid) = self.board_grid.as_mut() {
+                if let Ok(gp) = grid.recognize_board(frame, &geom, orientation) {
+                    let fused = match self.templates.as_ref() {
+                        Some(bank) => fuse_cells_with_bank(&tpl_cells, &gp.cells, bank),
+                        None => fuse_cells(&tpl_cells, &gp.cells, 0.45, 0.55),
+                    };
+                    let dec = decode_constrained_board(&fused, None, orientation);
+                    let (mean_c, min_c) = summarize_cell_confidence(&dec.cells);
+                    let ai_occ = gp.occluded_count(0.60);
+                    let visibility = if ai_occ >= 3 {
+                        BoardVisibility::Occluded {
+                            unreadable_cells: ai_occ.min(90) as u8,
+                        }
+                    } else {
+                        self.compute_visibility(&quality, &dec.cells, drifted_cells, mean_c)
+                    };
+                    return Ok(Observation {
+                        frame_ts_ms: ts_ms,
+                        geometry: geom,
+                        cells: dec.cells,
+                        orientation,
+                        quality,
+                        source: RecognizerUsed::Fused,
+                        mean_confidence: mean_c,
+                        min_confidence: min_c,
+                        drifted_cells: drifted_cells.min(90) as u8,
+                        drifted_squares,
+                        visibility,
+                        skin_fingerprint: skin_fp,
+                    });
+                }
             } else if let Some(cls) = self.cell_classifier.as_mut() {
                 if let Ok(cls_cells) = cls.classify_board(frame, &geom, orientation) {
                     let fused = match self.templates.as_ref() {
@@ -1069,10 +1154,78 @@ impl HybridRecognizer {
                     skin_fingerprint: None,
                 };
                 if self.templates.is_none() && min_c >= 0.72 {
-                    if let Some(pos) = obs.argmax_position(Color::Red) {
+                    if let Some(pos) = [Color::Red, Color::Black]
+                        .into_iter()
+                        .find_map(|c| obs.argmax_position(c))
+                    {
                         if let Ok(bank) =
                             TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
                         {
+                            self.templates_from_cache = false;
+                            self.templates_dirty = true;
+                            self.templates = Some(bank);
+                        }
+                    }
+                }
+                return Ok(obs);
+            }
+        }
+
+        // Vision v2 Stage 2 full-board context recognizer fallback when no templates exist yet.
+        if effective_strategy != RecognitionStrategy::TemplateOnly {
+            if let Some(grid) = self.board_grid.as_mut() {
+                let skin = analyze_board_skin(frame, &geom);
+                let skin_fp = Some(skin.profile.fingerprint);
+                let init_orient = self
+                    .orientation_override
+                    .or(skin.inferred_orientation)
+                    .or_else(|| infer_orientation_from_chroma(frame, &geom))
+                    .unwrap_or(self.active_orientation);
+                self.last_skin = Some(skin);
+                let gp = grid.recognize_board(frame, &geom, init_orient)?;
+                let orient_hint = if self.orientation_override.is_none() {
+                    Some(gp.orient_probs)
+                } else {
+                    None
+                };
+                let dec = decode_constrained_board(&gp.cells, orient_hint, init_orient);
+                if self.orientation_override.is_none() {
+                    self.active_orientation = dec.orientation;
+                }
+                let (mean_c, min_c) = summarize_cell_confidence(&dec.cells);
+                let ai_occ = gp.occluded_count(0.60);
+                let visibility = if ai_occ >= 3 {
+                    BoardVisibility::Occluded {
+                        unreadable_cells: ai_occ.min(90) as u8,
+                    }
+                } else {
+                    self.compute_visibility(&quality, &dec.cells, 0, mean_c)
+                };
+                let obs = Observation {
+                    frame_ts_ms: ts_ms,
+                    geometry: geom.clone(),
+                    cells: dec.cells,
+                    orientation: dec.orientation,
+                    quality,
+                    source: RecognizerUsed::Detector,
+                    mean_confidence: mean_c,
+                    min_confidence: min_c,
+                    drifted_cells: 0,
+                    drifted_squares: 0,
+                    visibility,
+                    skin_fingerprint: skin_fp,
+                };
+                if self.templates.is_none() && min_c >= 0.72 && ai_occ == 0 {
+                    if let Some(pos) = [Color::Red, Color::Black]
+                        .into_iter()
+                        .find_map(|c| obs.argmax_position(c))
+                    {
+                        if let Ok(bank) = TemplateBank::sample_from_fen_partial(
+                            frame,
+                            &geom,
+                            dec.orientation,
+                            &pos,
+                        ) {
                             self.templates_from_cache = false;
                             self.templates_dirty = true;
                             self.templates = Some(bank);
@@ -1122,7 +1275,10 @@ impl HybridRecognizer {
                     skin_fingerprint: skin_fp,
                 };
                 if self.templates.is_none() && min_c >= 0.72 {
-                    if let Some(pos) = obs.argmax_position(Color::Red) {
+                    if let Some(pos) = [Color::Red, Color::Black]
+                        .into_iter()
+                        .find_map(|c| obs.argmax_position(c))
+                    {
                         if let Ok(bank) =
                             TemplateBank::sample_from_fen_partial(frame, &geom, orientation, &pos)
                         {
@@ -1669,13 +1825,13 @@ impl HybridRecognizer {
             .as_ref()
             .filter(|p| p.orientation == orientation && same_grid_geom(&p.geom, &ref_geom))
         {
-            for rank in 0..RANKS as usize {
-                for file in 0..FILES as usize {
+            for (rank, patch_row) in patches.iter().enumerate().take(RANKS as usize) {
+                for (file, exp_patch) in patch_row.iter().enumerate().take(FILES as usize) {
                     let live = &prev.patches[rank][file].luma;
                     residuals[idx] = if live.is_empty() {
                         0.0
                     } else {
-                        patch_mae(live, &patches[rank][file])
+                        patch_mae(live, exp_patch)
                     };
                     idx += 1;
                 }
@@ -2195,6 +2351,118 @@ pub fn recognize_static_image_with_ai<'d, 'c>(
         empty_count: 90 - piece_count,
         orientation,
         confidence_pct,
+        geometry: geom,
+        source_used,
+        valid_setup,
+        warnings,
+    })
+}
+
+/// Vision v2 static recognition supporting `BoardCornerBackend` + `BoardGridBackend`
+/// with constrained global decoding.
+pub fn recognize_static_image_v2<'l, 'g>(
+    frame: &RgbaFrame,
+    bank: Option<&TemplateBank>,
+    board_locator: Option<&mut (dyn BoardCornerBackend + 'l)>,
+    board_grid: Option<&mut (dyn BoardGridBackend + 'g)>,
+    side_to_move: Color,
+) -> Result<StaticRecognitionResult, VisionError> {
+    let mut warnings = Vec::new();
+    let located = BoardLocator::locate(frame);
+    let geom = if let Some(loc) = located.as_ref().filter(|l| l.score >= 0.50) {
+        loc.geometry.clone()
+    } else if let Some(loc_ai) = board_locator {
+        match loc_ai.locate(frame) {
+            Ok(pred) => pred
+                .geometry
+                .or_else(|| located.as_ref().map(|l| l.geometry.clone()))
+                .ok_or(VisionError::BoardNotFound)?,
+            Err(e) => located.as_ref().map(|l| l.geometry.clone()).ok_or(e)?,
+        }
+    } else {
+        located
+            .map(|l| l.geometry)
+            .ok_or(VisionError::BoardNotFound)?
+    };
+
+    let (cells, orientation, source_used, mean_conf, min_conf) = match (bank, board_grid) {
+        (Some(b), Some(grid)) if b.is_complete() => {
+            let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
+            let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
+            let gp = grid.recognize_board(frame, &geom, orient)?;
+            let fused = fuse_cells_with_bank(&tpl, &gp.cells, b);
+            let dec = decode_constrained_board(&fused, Some(gp.orient_probs), orient);
+            let (mean_c, mc) = summarize_cell_confidence(&dec.cells);
+            (
+                dec.cells,
+                dec.orientation,
+                RecognizerUsed::Fused,
+                mean_c,
+                mc,
+            )
+        }
+        (_, Some(grid)) => {
+            let skin = analyze_board_skin(frame, &geom);
+            let init_orient = skin
+                .inferred_orientation
+                .or_else(|| infer_orientation_from_chroma(frame, &geom))
+                .unwrap_or(Orientation::RedBottom);
+            let gp = grid.recognize_board(frame, &geom, init_orient)?;
+            let dec = decode_constrained_board(&gp.cells, Some(gp.orient_probs), init_orient);
+            if dec.repaired {
+                warnings.push("已通过象棋规则约束自动修复边界异常格".to_string());
+            }
+            let (mean_c, mc) = summarize_cell_confidence(&dec.cells);
+            (
+                dec.cells,
+                dec.orientation,
+                RecognizerUsed::Detector,
+                mean_c,
+                mc,
+            )
+        }
+        (Some(b), None) if b.is_complete() => {
+            let (tpl_raw, _) = TemplateClassifier::classify(frame, &geom, b.orientation, b);
+            let (orient, tpl, _) = choose_best_orientation(&tpl_raw, b.orientation);
+            let (mean_c, mc) = summarize_cell_confidence(&tpl);
+            (tpl, orient, RecognizerUsed::Template, mean_c, mc)
+        }
+        _ => return Err(VisionError::MissingTemplates),
+    };
+
+    let obs = Observation {
+        frame_ts_ms: 0,
+        geometry: geom.clone(),
+        cells,
+        orientation,
+        quality: FrameQuality::default(),
+        source: source_used,
+        mean_confidence: mean_conf,
+        min_confidence: min_conf,
+        drifted_cells: 0,
+        drifted_squares: 0,
+        visibility: BoardVisibility::Clear,
+        skin_fingerprint: bank.and_then(|b| b.skin_profile.as_ref().map(|p| p.fingerprint)),
+    };
+    let pos = obs.argmax_position_unchecked(side_to_move);
+    let valid_setup = pos.validate_setup().is_ok();
+    if !valid_setup {
+        warnings.push("识别盘面未通过象棋规则合法性校验，请核对或重新定位".to_string());
+    }
+    let mut piece_count = 0usize;
+    for r in 0..RANKS {
+        for f in 0..FILES {
+            if pos.get(Square::new(f, r).unwrap()).is_some() {
+                piece_count += 1;
+            }
+        }
+    }
+    Ok(StaticRecognitionResult {
+        fen: pos.to_fen(),
+        piece_count,
+        empty_count: 90 - piece_count,
+        orientation,
+        confidence_pct: Some((min_conf.clamp(0.0, 1.0) * 100.0).round() as u8),
         geometry: geom,
         source_used,
         valid_setup,
@@ -3450,6 +3718,124 @@ mod tests {
         let recognized = obs.argmax_position(Color::Red).expect("valid midgame");
         assert_eq!(
             recognized.to_fen().split_whitespace().next(),
+            midgame.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn vision_v2_board_locator_and_grid_recognize_and_propagate_occlusion() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, geom) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let c4 = geom.grid_corners();
+        let c8 = [
+            c4[0],
+            c4[1],
+            geom.board_point_to_image(8.0, 4.0).unwrap(),
+            geom.board_point_to_image(0.0, 4.0).unwrap(),
+            geom.board_point_to_image(0.0, 5.0).unwrap(),
+            geom.board_point_to_image(8.0, 5.0).unwrap(),
+            c4[2],
+            c4[3],
+        ];
+        let mut occ = [[0.0f32; 9]; 10];
+        occ[4][3] = 0.85;
+        occ[4][4] = 0.82;
+        occ[4][5] = 0.88;
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::DetectorOnly);
+        rec.set_board_locator(Some(Box::new(
+            crate::board_loc_ai::MockBoardCornerLocator {
+                prediction: crate::board_loc_ai::BoardCornerPrediction {
+                    corners_8: c8,
+                    corner_vis: [0.99; 8],
+                    board_score: 0.99,
+                    geometry: BoardGeometry::from_eight_keypoints(c8),
+                },
+            },
+        )));
+        rec.set_board_grid(Some(Box::new(
+            crate::board_grid_ai::MockBoardGridRecognizer {
+                prediction: crate::board_grid_ai::BoardGridPrediction {
+                    cells: crate::cell_classifier::cells_from_position(&midgame, 0.95),
+                    occluded: occ,
+                    orient_probs: [0.98, 0.02],
+                    embeddings: Vec::new(),
+                },
+            },
+        )));
+
+        let obs = rec.process_frame(&frame, 100).expect("v2 obs");
+        assert_eq!(obs.source, RecognizerUsed::Detector);
+        assert!(rec.has_ai_model());
+        assert!(
+            rec.diagnose_observation(&Ok(obs.clone()), Some(Color::Red))
+                .has_detector
+        );
+        assert!(matches!(
+            obs.visibility,
+            BoardVisibility::Occluded {
+                unreadable_cells: 3
+            }
+        ));
+        assert_eq!(
+            obs.argmax_position(Color::Red)
+                .unwrap()
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            midgame.to_fen().split_whitespace().next()
+        );
+    }
+
+    #[test]
+    fn recognize_static_image_v2_uses_mocks_and_returns_valid_fen() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, geom) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let c4 = geom.grid_corners();
+        let c8 = [
+            c4[0],
+            c4[1],
+            geom.board_point_to_image(8.0, 4.0).unwrap(),
+            geom.board_point_to_image(0.0, 4.0).unwrap(),
+            geom.board_point_to_image(0.0, 5.0).unwrap(),
+            geom.board_point_to_image(8.0, 5.0).unwrap(),
+            c4[2],
+            c4[3],
+        ];
+        let mut mock_loc = crate::board_loc_ai::MockBoardCornerLocator {
+            prediction: crate::board_loc_ai::BoardCornerPrediction {
+                corners_8: c8,
+                corner_vis: [0.99; 8],
+                board_score: 0.99,
+                geometry: BoardGeometry::from_eight_keypoints(c8),
+            },
+        };
+        let mut mock_grid = crate::board_grid_ai::MockBoardGridRecognizer {
+            prediction: crate::board_grid_ai::BoardGridPrediction {
+                cells: crate::cell_classifier::cells_from_position(&midgame, 0.95),
+                occluded: [[0.0f32; 9]; 10],
+                orient_probs: [0.98, 0.02],
+                embeddings: Vec::new(),
+            },
+        };
+        let res = recognize_static_image_v2(
+            &frame,
+            None,
+            Some(&mut mock_loc),
+            Some(&mut mock_grid),
+            Color::Red,
+        )
+        .expect("static v2 recognition");
+        assert!(res.valid_setup);
+        assert_eq!(res.source_used, RecognizerUsed::Detector);
+        assert_eq!(
+            res.fen.split_whitespace().next(),
             midgame.to_fen().split_whitespace().next()
         );
     }

@@ -147,6 +147,10 @@ pub struct BoardGeometry {
     /// Optional per-row y offsets (in image pixels) to absorb non-uniform river gap or 2.5D warp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_y_offsets: Option<Box<[f64; 10]>>,
+    /// Optional dual-half homographies `(h_top, h_bot)` parameterized in global `(bf, br)` coords
+    /// (`h_top` for `br <= 4.5`, `h_bot` for `br > 4.5`) from Vision v2 `BoardCornerNet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_halves: Option<Box<[Mat3; 2]>>,
 }
 
 impl BoardGeometry {
@@ -157,6 +161,7 @@ impl BoardGeometry {
             cell_pitch_y: pitch_y,
             col_x_offsets: None,
             row_y_offsets: None,
+            dual_halves: None,
         }
     }
 
@@ -174,12 +179,57 @@ impl BoardGeometry {
             cell_pitch_y: 0.5 * (left_h + right_h),
             col_x_offsets: None,
             row_y_offsets: None,
+            dual_halves: None,
+        })
+    }
+
+    /// Construct dual-half projective geometry from canonical 8 keypoints:
+    /// `[TL(0,0), TR(8,0), RR_top(8,4), RL_top(0,4), RL_bot(0,5), RR_bot(8,5), BR(8,9), BL(0,9)]`.
+    pub fn from_eight_keypoints(pts: [(f64, f64); 8]) -> Option<Self> {
+        let h_top = Mat3::from_four_corners(
+            [(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)],
+            [pts[0], pts[1], pts[2], pts[3]],
+        )?;
+        let h_bot = Mat3::from_four_corners(
+            [(0.0, 5.0), (8.0, 5.0), (8.0, 9.0), (0.0, 9.0)],
+            [pts[4], pts[5], pts[6], pts[7]],
+        )?;
+        let h_full = Mat3::from_four_corners(
+            [(0.0, 0.0), (8.0, 0.0), (8.0, 9.0), (0.0, 9.0)],
+            [pts[0], pts[1], pts[6], pts[7]],
+        )?;
+        let w_top = dist(pts[0], pts[1]) / 8.0;
+        let w_bot = dist(pts[7], pts[6]) / 8.0;
+        let h_top_px = 0.5 * (dist(pts[0], pts[3]) / 4.0 + dist(pts[1], pts[2]) / 4.0);
+        let h_bot_px = 0.5 * (dist(pts[4], pts[7]) / 4.0 + dist(pts[5], pts[6]) / 4.0);
+        Some(Self {
+            h_img_from_board: h_full,
+            cell_pitch_x: 0.5 * (w_top + w_bot),
+            cell_pitch_y: 0.5 * (h_top_px + h_bot_px),
+            col_x_offsets: None,
+            row_y_offsets: None,
+            dual_halves: Some(Box::new([h_top, h_bot])),
         })
     }
 
     #[inline]
+    pub fn homography_for_row(&self, rank_img: f64) -> &Mat3 {
+        if let Some(ref halves) = self.dual_halves {
+            if rank_img <= 4.5 {
+                &halves[0]
+            } else {
+                &halves[1]
+            }
+        } else {
+            &self.h_img_from_board
+        }
+    }
+
+    #[inline]
     pub fn board_point_to_image(&self, file_img: f64, rank_img: f64) -> Option<(f64, f64)> {
-        let (mut x, mut y) = self.h_img_from_board.transform(file_img, rank_img)?;
+        let (mut x, mut y) = self
+            .homography_for_row(rank_img)
+            .transform(file_img, rank_img)?;
         if let Some(ref cols) = self.col_x_offsets {
             x += interp_axis_offset(cols.as_slice(), file_img);
         }
@@ -287,14 +337,94 @@ impl BoardGeometry {
 
     pub fn offset_by(&self, dx: f64, dy: f64) -> Self {
         let shift = Mat3([[1.0, 0.0, dx], [0.0, 1.0, dy], [0.0, 0.0, 1.0]]);
+        let dual_halves = self
+            .dual_halves
+            .as_ref()
+            .map(|h| Box::new([shift.mul(&h[0]), shift.mul(&h[1])]));
         Self {
             h_img_from_board: shift.mul(&self.h_img_from_board),
             cell_pitch_x: self.cell_pitch_x,
             cell_pitch_y: self.cell_pitch_y,
             col_x_offsets: self.col_x_offsets.clone(),
             row_y_offsets: self.row_y_offsets.clone(),
+            dual_halves,
         }
     }
+}
+
+/// Sample all 90 board cells in row-major `(rank 0..10, file 0..9)` order using
+/// local projective rectification via `BoardGeometry::homography_for_row`.
+/// Matches `tools/vision/vision_core/geometry.py::sample_90_cells_rectified_nchw`.
+pub fn sample_board_cells_rectified_nchw(
+    frame: &crate::image::RgbaFrame,
+    geom: &BoardGeometry,
+    orientation: Orientation,
+    cell_size: usize,
+    crop_scale: f64,
+) -> Vec<f32> {
+    let dim = cell_size.max(8);
+    let plane = dim * dim;
+    let cell_stride = 3 * plane;
+    let mut tensor = vec![0.0f32; 90 * cell_stride];
+    if frame.width == 0 || frame.height == 0 {
+        return tensor;
+    }
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let max_x = (w - 1) as f64;
+    let max_y = (h - 1) as f64;
+    const INV_255: f32 = 1.0 / 255.0;
+
+    let mut offs = Vec::with_capacity(dim);
+    for i in 0..dim {
+        offs.push(((i as f64 + 0.5) / dim as f64 - 0.5) * crop_scale);
+    }
+
+    for rank in 0..RANKS {
+        for file in 0..FILES {
+            let cell_idx = (rank as usize) * (FILES as usize) + (file as usize);
+            let (bf, br) = match orientation {
+                Orientation::RedBottom => (file as f64, (RANKS - 1 - rank) as f64),
+                Orientation::BlackBottom => ((FILES - 1 - file) as f64, rank as f64),
+            };
+            let h_mat = geom.homography_for_row(br);
+            let base = cell_idx * cell_stride;
+
+            for (py, &v) in offs.iter().enumerate() {
+                for (px, &u) in offs.iter().enumerate() {
+                    let Some((raw_x, raw_y)) = h_mat.transform(bf + u, br + v) else {
+                        continue;
+                    };
+                    let sx = raw_x.clamp(0.0, max_x);
+                    let sy = raw_y.clamp(0.0, max_y);
+                    let x0 = (sx.floor() as usize).min(w - 1);
+                    let y0 = (sy.floor() as usize).min(h - 1);
+                    let x1 = (x0 + 1).min(w - 1);
+                    let y1 = (y0 + 1).min(h - 1);
+                    let fx = (sx - x0 as f64) as f32;
+                    let fy = (sy - y0 as f64) as f32;
+
+                    let o00 = (y0 * w + x0) * 4;
+                    let o10 = (y0 * w + x1) * 4;
+                    let o01 = (y1 * w + x0) * 4;
+                    let o11 = (y1 * w + x1) * 4;
+                    let w00 = (1.0 - fx) * (1.0 - fy);
+                    let w10 = fx * (1.0 - fy);
+                    let w01 = (1.0 - fx) * fy;
+                    let w11 = fx * fy;
+                    let dst = py * dim + px;
+                    for c in 0..3 {
+                        let val = frame.data[o00 + c] as f32 * w00
+                            + frame.data[o10 + c] as f32 * w10
+                            + frame.data[o01 + c] as f32 * w01
+                            + frame.data[o11 + c] as f32 * w11;
+                        tensor[base + c * plane + dst] = (val * INV_255).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+    }
+    tensor
 }
 
 #[inline]

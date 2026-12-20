@@ -124,8 +124,8 @@ fn sample_rgb_bilinear(frame: &RgbaFrame, x: f64, y: f64) -> [f32; 3] {
     let w11 = fx * fy;
 
     let mut out = [0.0f32; 3];
-    for c in 0..3 {
-        out[c] = frame.data[o00 + c] as f32 * w00
+    for (c, val) in out.iter_mut().enumerate() {
+        *val = frame.data[o00 + c] as f32 * w00
             + frame.data[o10 + c] as f32 * w10
             + frame.data[o01 + c] as f32 * w01
             + frame.data[o11 + c] as f32 * w11;

@@ -21,7 +21,7 @@
 | **进阶/旗舰权重（规划）** | 大参数旗舰网 (30–80 MB) | 会员增值 | 不进基础包；OSS 预签名按需下载 | `.xqpack` + Ed25519 清单 + 独立 `key_id` | **Tier 2**（账号下发 → OS Keyring） |
 | **官方开局库** | 内置精简库 (~200 KB)<br>云端 `base` 季度 / `pro` 月度 | 持续运营护城河 | 内置随包；云端走 `/v1/catalog/books/manifest` | `.xqpack` (`PackAssetKind::Book`) + **隐式局面水印** | 内置 Tier 1；`pro` 云库 Tier 2 |
 | **残局库（Tablebase）** | `tb_v7` 25 分片 (~45 MB) 及更高子力扩展 | 高算力生成、大体积 | 支持单分片 / `XQTBB001` 合并包；完整包可走资产扩展包按需下载 | `.xqpack` (`PackAssetKind::Tablebase`) + Ed25519 清单 + SHA-256 | 基础包 Tier 1；高子力扩展包 Tier 1 / Tier 2 |
-| **连线视觉模型** | `xq-det-v9t-416-v1.onnx` (≤ 6 MB) | 连线护城河 | 按需从官方清单下载（见 [link-models.md](link-models.md)） | 统一 Ed25519 根公钥验签 + SHA-256 + 元数据水印 | 统一归入 `XiangqiX-Asset-1.0` |
+| **连线视觉模型** | `xq-board-loc-320-v2.onnx` (≤ 1 MB)<br>`xq-board-grid-64-v2.onnx` (≤ 1.8 MB) | 连线护城河 | 按需从官方清单下载（见 [link-models.md](link-models.md)） | 统一 Ed25519 根公钥验签 + SHA-256 + 元数据水印 | 统一归入 `XiangqiX-Asset-1.0` |
 
 ---
 

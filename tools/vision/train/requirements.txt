@@ -1,4 +1,4 @@
-# XiangqiX Stage 2 Cell Classifier Training Dependencies (Clean-Room Apache-2.0 / BSD / MIT)
+# XiangqiX Vision v2 Training & Verification Dependencies (Clean-Room Apache-2.0 / BSD / MIT)
 numpy>=1.26,<3
 pillow>=10.0
 torch>=2.2
@@ -6,3 +6,5 @@ torchvision>=0.17
 onnx>=1.16
 onnxruntime>=1.18
 cryptography>=42.0
+pyyaml>=6.0
+pytest>=8.0
