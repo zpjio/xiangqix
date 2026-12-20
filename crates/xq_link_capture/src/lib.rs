@@ -1,6 +1,8 @@
-//! Cross-platform window/monitor frame capture, replay backend, and camera stub.
+//! Cross-platform window/monitor/camera frame capture and replay backend.
 
 pub mod camera;
+#[cfg(target_os = "linux")]
+mod camera_linux;
 pub mod replay;
 
 #[cfg(target_os = "linux")]
@@ -90,6 +92,15 @@ pub struct MonitorInfo {
     pub bounds: ScreenRect,
     pub dpi_scale: f64,
     pub is_primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraInfo {
+    pub device_index: u32,
+    pub name: String,
+    #[serde(default)]
+    pub is_continuity_or_virtual: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,11 +269,12 @@ pub fn resolve_virtualized_client_crop(
     (cw, ch, map)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionState {
     Granted,
     Denied,
+    #[default]
     NotRequired,
 }
 
@@ -271,6 +283,8 @@ pub enum PermissionState {
 pub struct CapturePermissions {
     pub screen_recording: PermissionState,
     pub accessibility: PermissionState,
+    #[serde(default)]
+    pub camera: PermissionState,
     pub note: String,
 }
 
@@ -395,6 +409,18 @@ pub fn open_screen_permission_settings() -> Result<(), CaptureError> {
     }
 }
 
+pub fn list_cameras() -> Vec<CameraInfo> {
+    camera::list_cameras()
+}
+
+pub fn check_camera_permission() -> PermissionState {
+    camera::check_camera_permission()
+}
+
+pub fn open_camera_permission_settings() -> Result<(), CaptureError> {
+    camera::open_camera_permission_settings()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -431,11 +457,11 @@ mod tests {
         assert_eq!(f3.frame.data[0], 180);
 
         let cam_err = open_source(&SourceSpec::Camera(CameraSpec {
-            device_index: 0,
+            device_index: 999,
             width: 1280,
             height: 720,
         }));
-        assert!(matches!(cam_err, Err(CaptureError::Unsupported(_))));
+        assert!(cam_err.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
