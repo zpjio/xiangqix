@@ -49,7 +49,7 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
   trailing,
 }) => {
   const isRed = camp === 'red';
-  const isLowClock = clockMs !== null && clockMs <= 30_000;
+  const isLowClock = clockMs !== null && clockMs <= 10_000;
 
   const advantageTitle =
     advantagePieces.length > 0

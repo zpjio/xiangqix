@@ -309,6 +309,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   const savedPlayHistoryKeyRef = useRef<string | null>(null);
   const [dismissedDrawClaimKey, setDismissedDrawClaimKey] = useState<string | null>(null);
   const [playActionNotice, setPlayActionNotice] = useState<string | null>(null);
+  const [isEvaluatingDraw, setIsEvaluatingDraw] = useState(false);
   const [checkAttackLines, setCheckAttackLines] = useState<CheckAttackLine[]>([]);
   const [checkSealEffect, setCheckSealEffect] = useState<CheckSealEffect | null>(null);
   const [illegalCheckCamp, setIllegalCheckCamp] = useState<Camp | null>(null);
@@ -319,6 +320,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     botSearchGenRef.current += 1;
     pendingEngineReplyRef.current = false;
     setIsBotThinking(false);
+    setIsEvaluatingDraw(false);
     if (wasBotActive && isTauriRuntime()) {
       void stopLiveAnalysis();
     }
@@ -452,6 +454,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     playOpponentMode,
     playHumanCamp,
     handicap,
+    playCustomPosition,
     sessionStartPieces,
     sessionStartTurn,
     activeMovesList,
@@ -919,6 +922,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
                 setManualTerminalOutcome(botAutoOutcome);
               } else if (
                 activeClockPreset.incrementMs > 0 &&
+                afterPly > 0 &&
                 workspaceRef.current === 'play' &&
                 !botTerminal
               ) {
@@ -1106,6 +1110,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setLegalTargets([]);
       setHintArrow(null);
       setPlayActionNotice(null);
+      setIsEvaluatingDraw(false);
       setIllegalMoveWarning(null);
       let playerAutoOutcome: GameTerminalState | null = null;
       const playCfgPre =
@@ -1179,7 +1184,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             setManualTerminalOutcome(playerAutoOutcome);
             return;
           }
-          if (activeClockPreset.incrementMs > 0) {
+          if (activeClockPreset.incrementMs > 0 && currentPly > 0) {
             clockStoreRef.current.addCampMs(moving.camp, activeClockPreset.incrementMs);
           }
           if (playCfg.aiCamp && nextSide === playCfg.aiCamp) {
@@ -1308,10 +1313,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   );
 
   const handleUndoMove = useCallback(() => {
-    if (workspace === 'setup' || isBotThinking) return;
+    if (workspace === 'setup') return;
+    if (workspace !== 'play' && isBotThinking) return;
     setIsReplaying(false);
     if (workspace === 'play') {
-      if (manualTerminalOutcome?.kind === 'timeout') return;
+      if (effectiveTerminal) return;
       const playCfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
       const minPlayPly = playCfg.aiCamp && playCfg.baseTurn === playCfg.aiCamp ? 1 : 0;
       if (currentPly <= minPlayPly) return;
@@ -1352,7 +1358,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     workspace,
     isBotThinking,
     setIsReplaying,
-    manualTerminalOutcome,
+    effectiveTerminal,
     getPlaySetupConfig,
     playOpponentMode,
     playHumanCamp,
@@ -1798,7 +1804,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   }, [drawClaimPrompt]);
 
   const handlePlayResign = useCallback(() => {
-    if (workspace !== 'play' || effectiveTerminal || isBotThinking) return;
+    if (workspace !== 'play' || effectiveTerminal) return;
     cancelBotThinking();
     playCheckmateGongSound(soundEnabled);
     setSelectedPieceId(null);
@@ -1831,7 +1837,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   ]);
 
   const handlePlayOfferDraw = useCallback(() => {
-    if (workspace !== 'play' || effectiveTerminal || isBotThinking) return;
+    if (workspace !== 'play' || effectiveTerminal || isBotThinking || isEvaluatingDraw) return;
     if (drawRuleStatus?.perpetualCheckCamp) {
       playInvalidWarningSound(soundEnabled);
       setPlayActionNotice('当前存在单方长将违例循环，不可按和棋提和');
@@ -1905,6 +1911,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setPlayActionNotice('引擎未就绪，暂无法评估提和');
       return;
     }
+    setIsEvaluatingDraw(true);
     setPlayActionNotice('电脑正在评估提和…');
     const offerGen = ++botSearchGenRef.current;
     void (async () => {
@@ -1937,12 +1944,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         if (offerGen !== botSearchGenRef.current) return;
         playInvalidWarningSound(soundEnabled);
         setPlayActionNotice(String(e).replace(/^Error:\s*/, '') || '提和评估失败，暂不受理');
+      } finally {
+        if (offerGen === botSearchGenRef.current) {
+          setIsEvaluatingDraw(false);
+        }
       }
     })();
   }, [
     workspace,
     effectiveTerminal,
     isBotThinking,
+    isEvaluatingDraw,
     drawRuleStatus,
     soundEnabled,
     playOpponentMode,
@@ -2103,7 +2115,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setStatusMessage,
   ]);
 
-  const handleTransferPlayToStudy = useCallback(() => {
+  const handleTransferPlayToStudy = useCallback((opts?: { targetTab?: 'moves' | 'review' }): StudySnapshot => {
     const cfg = getPlaySetupConfig(playOpponentMode, playHumanCamp, handicap);
     const handicapLabel =
       handicap === 'even'
@@ -2146,7 +2158,13 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         ...metadata,
         redPlayer: redPlayerName,
         blackPlayer: blackPlayerName,
-        event: isLocalPvp ? `实战对弈 · 本地双人 (${handicapLabel})` : `实战对弈 · 人机 (${handicapLabel})`,
+        event: cfg.isCustom
+          ? isLocalPvp
+            ? '实战对弈 · 本地双人 (自定义残局)'
+            : '实战对弈 · 人机 (自定义残局)'
+          : isLocalPvp
+            ? `实战对弈 · 本地双人 (${handicapLabel})`
+            : `实战对弈 · 人机 (${handicapLabel})`,
         opening: cfg.isCustom
           ? '自定义残局实战'
           : isLocalPvp
@@ -2170,7 +2188,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     studySnapRef.current = snap;
     saveStudySnapshot(snap);
     setWorkspace('study');
-    setRightTab('moves');
+    setRightTab(opts?.targetTab ?? 'moves');
     setTerminalOutcome(null);
     setManualTerminalOutcome(null);
     setTerminalDismissed(false);
@@ -2180,6 +2198,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setStatusMessage(
       mainMoves.length > 0 ? `已携带 ${mainMoves.length} 手实战对局转入拆棋复盘` : '已转入拆棋复盘',
     );
+    return snap;
   }, [
     getPlaySetupConfig,
     playOpponentMode,
@@ -2262,17 +2281,16 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         : null;
     const minUndoPly =
       playCfgForUndo?.aiCamp && playCfgForUndo.baseTurn === playCfgForUndo.aiCamp ? 1 : 0;
-    const clockTimeoutNow = workspace === 'play' && manualTerminalOutcome?.kind === 'timeout';
     let canUndo = true;
     let undoReason = '';
     const undoLabelTitle =
       playOpponentMode === 'ai' ? '悔棋（撤回至我方上一回合）' : '悔棋（撤回上一手）';
-    if (isBotThinking) {
+    if (workspace !== 'play' && isBotThinking) {
       canUndo = false;
       undoReason = '电脑正在思考应手，请稍候';
-    } else if (clockTimeoutNow) {
+    } else if (workspace === 'play' && effectiveTerminal) {
       canUndo = false;
-      undoReason = '棋钟已超时判负，请点击「重开」开始新局';
+      undoReason = '对局已结束，请点击「重开」开始新局或转入拆棋复盘';
     } else if (workspace === 'play' ? mainMoves.length <= minUndoPly : currentPly <= 0) {
       canUndo = false;
       undoReason = '当前处于起始步，暂无可悔着法';
@@ -2344,6 +2362,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setSkillTier,
     playCustomPosition,
     playActionNotice,
+    isEvaluatingDraw,
     checkAttackLines,
     checkSealEffect,
     illegalCheckCamp,
@@ -2355,6 +2374,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     effectiveTerminal,
     drawClaimPrompt,
     isClockWorkspaceActive: playClockArchive.isClockWorkspaceActive,
+    isClockPausedEffective: playClockArchive.isClockPausedEffective,
     navFlags,
     getPlaySetupConfig,
     handleSwitchWorkspace,

@@ -44,6 +44,7 @@ export interface WorkspaceCenterStageProps {
   playOpponentMode: PlayOpponentMode;
   playHumanCamp: Camp;
   handicap: HandicapType;
+  playCustomPosition?: { pieces: Piece[]; turn: Camp } | null;
   clockStore: MatchClockStore;
   clockPresetId: ChessClockPresetId;
   isClockWorkspaceActive: boolean;
@@ -145,6 +146,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
     playOpponentMode,
     playHumanCamp,
     handicap,
+    playCustomPosition,
     clockStore,
     clockPresetId,
     isClockWorkspaceActive,
@@ -226,7 +228,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             playerName={seatPlayerName(topCamp)}
             subtitle={
               workspace === 'play'
-                ? `${handicapText}${playOpponentMode === 'local-pvp' ? ' · 本地双人' : ''}`
+                ? `${playCustomPosition ? '自定义残局' : handicapText}${playOpponentMode === 'local-pvp' ? ' · 本地双人' : ''}`
                 : metadata.event
             }
             isTurn={turn === topCamp}
@@ -344,7 +346,9 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             playerName={seatPlayerName(bottomCamp)}
             subtitle={
               workspace === 'play' && playOpponentMode === 'ai' && bottomCamp !== playHumanCamp
-                ? handicapText
+                ? playCustomPosition
+                  ? '自定义残局'
+                  : handicapText
                 : undefined
             }
             isTurn={turn === bottomCamp}

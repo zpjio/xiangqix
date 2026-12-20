@@ -126,6 +126,7 @@ export interface WorkspaceRightSidebarProps {
   clockPresetId: ChessClockPresetId;
   clockPaused: boolean;
   isBotThinking: boolean;
+  isEvaluatingDraw: boolean;
   effectiveTerminal: GameTerminalState | null;
   playActionNotice: string | null;
   // Setup panel
@@ -630,7 +631,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             clockPaused={props.clockPaused}
             turn={props.turn}
             mainMoves={props.mainMoves}
+            currentPly={props.currentPly}
             isBotThinking={props.isBotThinking}
+            isEvaluatingDraw={props.isEvaluatingDraw}
             effectiveTerminal={props.effectiveTerminal}
             playActionNotice={props.playActionNotice}
             onStartPlayGame={props.onStartPlayGame}
@@ -640,6 +643,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             onToggleClockPaused={props.onToggleClockPaused}
             onOfferDraw={props.onOfferDraw}
             onResign={props.onResign}
+            onJumpPly={(ply) => props.onJumpPly(ply, false)}
             onAnalyzeThisGame={props.onAnalyzeThisGame}
             onTransferPlayToStudy={props.onTransferPlayToStudy}
           />
@@ -1035,7 +1039,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 isMistakeSaved={props.isMistakeMoveSaved}
                 mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
                 onAddMistakeCard={props.onAddMistakeCard}
-                onAddAllMistakesToVault={props.onAddAllMistakesToVault}
+                onAddAllMistakesToVault={props.onAddAllMistakesFromReview}
                 onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
                 onLoadSampleGame={props.onLoadSampleGame}
                 onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
