@@ -480,11 +480,11 @@ pub async fn link_preview_target(
         if let Some(o) = orientation_override {
             recognizer.set_orientation_override(Some(o));
         }
-        if matches!(spec, SourceSpec::Camera(_)) {
-            recognizer.set_camera_mode(true);
-            if let Some(pinned) = load_pinned_geometry(&app, &cache_key) {
-                recognizer.set_pinned_geometry(Some(pinned), None);
-            }
+        if let Some(pinned) = matches!(spec, SourceSpec::Camera(_))
+            .then(|| load_pinned_geometry(&app, &cache_key))
+            .flatten()
+        {
+            recognizer.set_pinned_geometry(Some(pinned), None);
         }
 
         let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
