@@ -23,6 +23,7 @@ export interface CloudPlanFeatures {
   snapshotDays: number;
   linkAutoPlay?: boolean;
   aiCoach?: boolean;
+  aiCoachDaily?: number;
   liveBroadcast?: boolean;
 }
 

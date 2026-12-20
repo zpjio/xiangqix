@@ -683,6 +683,15 @@ pub struct PlanFeaturesDto {
     /// Unlocks desktop Link automatic move execution (`auto_play`); yearly & lifetime tiers only.
     #[serde(default)]
     pub link_auto_play: bool,
+    /// Explicitly enables AI Coach narration & local read-only MCP (decoupled from plan_code).
+    #[serde(default)]
+    pub ai_coach: bool,
+    /// Daily AI Coach quota (0 = unlimited when `ai_coach` is true; >0 = daily allowance, e.g. gentle free experience).
+    #[serde(default)]
+    pub ai_coach_daily: u32,
+    /// Explicitly enables digital-human live broadcast (decoupled from `link_auto_play`).
+    #[serde(default)]
+    pub live_broadcast: bool,
 }
 
 /// Current usage counters against plan limits.

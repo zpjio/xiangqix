@@ -492,7 +492,9 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
         {signedIn && status?.user ? (
           showUpgrade ? (
             <MembershipUpgradePanel
-              currentPlanCode={status.entitlements?.planName || status.entitlements?.planCode}
+              currentPlanCode={status.entitlements?.planCode}
+              currentPlanName={status.entitlements?.planName}
+              currentExpiresAt={status.entitlements?.expiresAt ?? null}
               onBack={() => setShowUpgrade(false)}
               onPaidSuccess={async () => {
                 await cloud.refreshAccountDetails();
@@ -759,9 +761,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
                   >
                     <Crown className="w-3.5 h-3.5" />
                     <span>
-                      {status.entitlements?.planCode && status.entitlements.planCode !== 'free'
-                        ? '续费 / 升级 Pro'
-                        : '升级 Pro（限时5折）'}
+                      {status.entitlements?.planCode === 'member_yearly' &&
+                      !status.entitlements?.expiresAt
+                        ? '查看终身权益'
+                        : status.entitlements?.planCode && status.entitlements.planCode !== 'free'
+                          ? '管理 / 续费 Pro'
+                          : '了解 Pro 权益'}
                     </span>
                   </button>
                 )}

@@ -24,6 +24,8 @@ import {
 
 export interface MembershipUpgradePanelProps {
   currentPlanCode?: string;
+  currentPlanName?: string;
+  currentExpiresAt?: number | null;
   onBack: () => void;
   onPaidSuccess: () => Promise<void> | void;
 }
@@ -42,9 +44,13 @@ function formatCountdown(seconds: number): string {
 
 export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
   currentPlanCode,
+  currentPlanName,
+  currentExpiresAt,
   onBack,
   onPaidSuccess,
 }) => {
+  const isLifetimeMember =
+    currentPlanCode === 'member_yearly' && (currentExpiresAt === null || currentExpiresAt === undefined);
   const [skus, setSkus] = useState<CloudBillingSku[]>([]);
   const [loadingSkus, setLoadingSkus] = useState(true);
   const [selectedSku, setSelectedSku] = useState<string>('pro_yearly');
@@ -204,7 +210,22 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
         </div>
       )}
 
-      {order?.status === 'paid' ? (
+      {isLifetimeMember ? (
+        <div className="p-6 rounded-xl border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-center space-y-3">
+          <Crown className="w-10 h-10 text-[var(--xq-accent-gold)] mx-auto" />
+          <div className="text-base font-semibold xq-text-primary">您已是早鸟终身版会员</div>
+          <div className="text-xs xq-text-secondary leading-relaxed">
+            永久享有全部象棋X Pro 权益（云同步棋谱、多设备登录、AI 教练深度讲棋、连线自动走棋与数字人直播），无需重复购买。
+          </div>
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-4 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
+          >
+            返回账号概览
+          </button>
+        </div>
+      ) : order?.status === 'paid' ? (
         <div className="p-6 rounded-xl border border-[var(--xq-accent-jade)]/40 bg-[var(--xq-accent-jade)]/10 text-center space-y-3">
           <CheckCircle2 className="w-10 h-10 text-[var(--xq-accent-jade)] mx-auto" />
           <div className="text-base font-semibold xq-text-primary">象棋X Pro 已生效</div>
@@ -376,12 +397,15 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
           <div className="p-3 rounded-xl border xq-border xq-elevated text-xs xq-text-secondary leading-relaxed space-y-1">
             <div className="font-medium xq-text-primary flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-              <span>象棋X Pro 会员权益（当前方案：{currentPlanCode || 'free'}）</span>
+              <span>象棋X Pro 会员权益（当前：{currentPlanName || currentPlanCode || '免费账号'}）</span>
+            </div>
+            <div className="xq-text-muted">
+              本地棋盘、引擎分析与棋谱库永久免费；Pro 权益按需开通，无自动续费扣款，月/季卡升级年卡时剩余天数自动折算顺延。
             </div>
             <div>
               • <strong>5,000 局</strong>云同步棋谱 + <strong>5 台设备</strong>同时登录 + 30 天云端快照
             </div>
-            <div>• 桌面端 AI 教练讲棋与整盘复盘总结 + 复盘报告双端同步 + Pro 谱库 + 每日 100 次 AI 识谱</div>
+            <div>• 桌面端 AI 教练深度讲棋与复盘报告双端同步 + Pro 专业谱库 + 每日 100 次 AI 识谱</div>
             <div className="text-[var(--xq-accent-gold)]">
               • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」与「数字人直播讲棋」
             </div>

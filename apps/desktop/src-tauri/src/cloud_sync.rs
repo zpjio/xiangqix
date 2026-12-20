@@ -1029,6 +1029,7 @@ pub struct EntitlementSnapshot {
     pub signed_in: bool,
     pub link_auto_play: bool,
     pub ai_coach: bool,
+    pub ai_coach_daily: u32,
     pub live_broadcast: bool,
 }
 
@@ -1050,34 +1051,46 @@ pub fn peek_entitlement_snapshot(
         return EntitlementSnapshot::default();
     }
     let now_sec = crate::entitlement_guard::now_unix_sec();
-    let (link_auto_play, ai_coach, live_broadcast) = cloud_state
+    let (link_auto_play, ai_coach, ai_coach_daily, live_broadcast) = cloud_state
         .runtime
         .lock()
         .ok()
         .map(|rt| {
             if crate::entitlement_guard::has_embedded_pubkey() {
                 match rt.verified_lease.as_ref() {
-                    Some(lease) if lease.exp > now_sec => {
-                        (lease.link_auto_play, lease.ai_coach, lease.live_broadcast)
-                    }
-                    _ => (false, false, false),
+                    Some(lease) if lease.exp > now_sec => (
+                        lease.link_auto_play,
+                        lease.ai_coach,
+                        lease.ai_coach_daily,
+                        lease.live_broadcast,
+                    ),
+                    _ => (false, false, 0, false),
                 }
             } else if let Some(lease) = rt.verified_lease.as_ref().filter(|l| l.exp > now_sec) {
-                (lease.link_auto_play, lease.ai_coach, lease.live_broadcast)
+                (
+                    lease.link_auto_play,
+                    lease.ai_coach,
+                    lease.ai_coach_daily,
+                    lease.live_broadcast,
+                )
             } else if let Some(ent) = rt.entitlements.as_ref() {
                 let paid = !ent.plan_code.is_empty() && ent.plan_code != "free";
                 let lap = ent.features.link_auto_play;
-                (lap, paid, lap)
+                let ai = ent.features.ai_coach || paid;
+                let ai_daily = ent.features.ai_coach_daily;
+                let live = ent.features.live_broadcast || lap;
+                (lap, ai, ai_daily, live)
             } else {
-                (false, false, false)
+                (false, false, 0, false)
             }
         })
-        .unwrap_or((false, false, false));
+        .unwrap_or((false, false, 0, false));
 
     EntitlementSnapshot {
         signed_in,
         link_auto_play,
         ai_coach,
+        ai_coach_daily,
         live_broadcast,
     }
 }
