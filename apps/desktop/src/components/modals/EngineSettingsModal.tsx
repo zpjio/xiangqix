@@ -10,7 +10,6 @@ import {
   ExternalLink,
   HardDrive,
   Info,
-  Lock,
   PackageCheck,
   Palette,
   RefreshCw,
@@ -46,6 +45,16 @@ import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
 import { FONT_SCHEMES, XIANGQI_THEME_LIST } from '../../themes/xiangqiThemes';
 import { FieldHint } from '../FieldHint';
 import { AiCoachSettingsSection } from './AiCoachSettingsSection';
+
+/** Strip internal packaging jargon (e.g. 「象棋X 」prefix, 「（25 分片）」) from official asset names. */
+function friendlyOfficialAssetName(name: string): string {
+  const cleaned = name
+    .replace(/^象棋X\s*/i, '')
+    .replace(/\s*[（(][^）)]*分片[^）)]*[）)]\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || name;
+}
 
 export interface EngineSettingsModalProps {
   settingsTab?: SettingsTabId;
@@ -918,7 +927,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         )}
       </div>
 
-      {/* 官方棋力资源（随包内置 · 按需扩展） */}
+      {/* 官方棋力资源（随包内置 · 按需更新） */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -928,17 +937,17 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             </span>
             <FieldHint
               align="left"
-              text="已内置引擎与开局库，离线即用；官方残局库首次启动自动后台下载并跨版本复用，也可按需管理扩展包。"
+              text="内置引擎与开局库开箱即用；官方残局库首次启动静默下载并跨版本复用，后台每天最多自动检查一次更新。"
             />
           </div>
           <button
             type="button"
             disabled={assetLoading}
             onClick={() => void refreshAssetCatalog(false, true)}
-            className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="px-2 py-1 rounded-md text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${assetLoading ? 'animate-spin' : ''}`} />
-            <span>检查扩展</span>
+            <span>{assetLoading ? '检查中…' : '检查更新'}</span>
           </button>
         </div>
 
@@ -957,7 +966,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           <div className="space-y-1.5">
             {mergedAssetItems.map((merged) => {
               const item = merged.primary!;
-              // 进度优先匹配主条目；否则匹配同 kind 正在下载的「重新下载」项
               const progressHere =
                 (assetProgress && assetProgress.assetId === item.id
                   ? assetProgress
@@ -994,19 +1002,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   : item.size > 0
                     ? `${Math.max(1, Math.round(item.size / 1024))} KB`
                     : '—';
-              const channelLabel =
-                item.channel === 'pro'
-                  ? '会员'
-                  : item.channel === 'base'
-                    ? '基础'
-                    : item.channel === 'dlc'
-                      ? '扩展'
-                      : '内置';
-
-              // 主条目是否代表「内置」（bundled）还是「已安装清单项」（builtin 存在说明有内置可切回）
-              const isBuiltinPrimary = item.bundled;
-              const hasBuiltinFallback = merged.builtin !== null;
-              const extraDownloads = merged.extras;
+              const isReady = item.bundled || (item.installed && item.active);
+              const isTbExternalMuted = isReady && item.kind === 'tablebase' && !engineIsBuiltin;
 
               return (
                 <div
@@ -1014,73 +1011,46 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   className="px-2.5 py-2 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs font-medium xq-text-primary truncate">
-                          {item.name}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-secondary">
-                          {channelLabel}
-                        </span>
-                        {item.encrypted && (
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] inline-flex items-center gap-0.5"
-                            title="官方加密保护，仅在内存解密加载"
-                          >
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>已加密</span>
-                          </span>
-                        )}
-                        {item.requiresAuth && !item.installed && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
-                            需登录
-                          </span>
-                        )}
-                        {item.active &&
-                          (item.kind === 'tablebase' && !engineIsBuiltin ? (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
-                              仅内置引擎
-                            </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isTbExternalMuted
+                            ? 'bg-[var(--xq-text-muted)]/50'
+                            : isReady
+                              ? 'bg-[var(--xq-accent-jade)]'
+                              : item.installed
+                                ? 'bg-[var(--xq-accent-gold)]'
+                                : 'bg-[var(--xq-text-muted)]/50'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium xq-text-primary truncate">
+                          {friendlyOfficialAssetName(item.name)}
+                        </div>
+                        <div className="text-[11px] xq-text-muted font-mono-tabular">
+                          {isTbExternalMuted ? (
+                            <>仅内置引擎可用 · {sizeLabel}</>
+                          ) : isReady ? (
+                            <>
+                              <span className="text-[var(--xq-accent-jade)] font-medium">已就绪</span>{' '}
+                              · {sizeLabel}
+                            </>
+                          ) : item.installed ? (
+                            <>
+                              <span className="text-[var(--xq-accent-gold)] font-medium">未启用</span>{' '}
+                              · {sizeLabel}
+                            </>
                           ) : (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
-                              使用中
-                            </span>
-                          ))}
-                      </div>
-                      <div className="text-[11px] xq-text-muted mt-0.5">
-                        {item.description}
-                        <span className="ml-1.5 font-mono-tabular">
-                          · {sizeLabel}
-                          {item.shardCount ? ` · ${item.shardCount} 类残局` : ''}
-                        </span>
+                            <>
+                              未下载 · {sizeLabel}
+                              {item.requiresAuth ? ' · 需登录' : ''}
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    {isBuiltinPrimary ? (
-                      <>
-                        {/* 内置为主条目：若有同款可下载扩展，提供「重新下载/跨设备复用」入口 */}
-                        {extraDownloads.length > 0 && (
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {extraDownloads.map((dl) => {
-                              const dlState = getDownloadBtnState(dl.id, '重新下载');
-                              return (
-                                <button
-                                  key={dl.id}
-                                  type="button"
-                                  disabled={Boolean(assetBusyId) || dlState.busy}
-                                  onClick={() => void handleInstallAsset(dl.id)}
-                                  title={dl.description}
-                                  className="px-2 py-0.5 rounded text-xs xq-btn-secondary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>{dlState.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </>
-                    ) : (
+                    {!item.bundled && (!item.installed || !item.active) && (
                       <div className="flex items-center gap-1.5 shrink-0">
                         {!item.installed ? (
                           <button
@@ -1092,7 +1062,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                             <Download className="w-3 h-3" />
                             <span>{primaryDownload.label}</span>
                           </button>
-                        ) : !item.active ? (
+                        ) : (
                           <button
                             type="button"
                             disabled={Boolean(assetBusyId)}
@@ -1103,27 +1073,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                           >
                             启用
                           </button>
-                        ) : null}
+                        )}
                       </div>
                     )}
                   </div>
-
-                  {/* 清单项为主条目时，若仍存在内置，提供「切回内置」入口 */}
-                  {hasBuiltinFallback && !isBuiltinPrimary && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] xq-text-muted">
-                        已下载同款扩展包，可随时切回内置资源。
-                      </span>
-                      <button
-                        type="button"
-                        disabled={Boolean(assetBusyId)}
-                        onClick={() => void handleActivateAsset('__builtin__', merged.kind)}
-                        className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer shrink-0 disabled:opacity-50"
-                      >
-                        切回内置
-                      </button>
-                    </div>
-                  )}
 
                   {progressHere && (
                     <div className="space-y-1">

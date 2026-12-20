@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,19 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::download::{download_file_with_progress, fetch_text, verify_sha256};
 use crate::link::LinkState;
+
+const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_within_auto_check_cooldown(last_check: Option<u64>) -> bool {
+    last_check.is_some_and(|ts| now_unix_secs().saturating_sub(ts) < AUTO_CHECK_INTERVAL_SECS)
+}
 
 pub const DEFAULT_MANIFEST_PRIMARY: &str =
     "https://api.xiangqix.com/v1/download/models/manifest.json";
@@ -143,6 +156,8 @@ pub struct ModelLockFile {
     pub active_grid_model_id: Option<String>,
     #[serde(default)]
     pub auto_download_disabled: bool,
+    #[serde(default)]
+    pub last_auto_check_at: Option<u64>,
     pub installed: Vec<InstalledModelRecord>,
 }
 
@@ -314,6 +329,7 @@ pub fn load_lock(app: &AppHandle) -> Result<ModelLockFile, String> {
             active_loc_model_id: None,
             active_grid_model_id: None,
             auto_download_disabled: false,
+            last_auto_check_at: None,
             installed: Vec::new(),
         });
     }
@@ -665,6 +681,11 @@ pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkSta
                 if lock.auto_download_disabled {
                     return;
                 }
+                if lock.resolve_active_specs().len() >= 2
+                    && is_within_auto_check_cooldown(lock.last_auto_check_at)
+                {
+                    return;
+                }
             }
 
             let mirror = link_state
@@ -680,6 +701,7 @@ pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkSta
             };
 
             let mut any_installed = false;
+            let mut all_ok = true;
             for entry in &manifest.models {
                 if let Ok(lock) = load_lock(&app) {
                     if lock.auto_download_disabled {
@@ -697,6 +719,7 @@ pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkSta
                 }
 
                 let Ok(_model_guard) = acquire_model_install_guard(&entry.id) else {
+                    all_ok = false;
                     continue;
                 };
                 match install_model_entry_blocking(&app, entry) {
@@ -705,12 +728,20 @@ pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkSta
                         any_installed = true;
                     }
                     Err(e) => {
+                        all_ok = false;
                         eprintln!(
                             "xiangqix background vision model {} deferred: {e}",
                             entry.id
                         );
                         emit_progress(&app, &entry.id, "error", &e, 0, 1);
                     }
+                }
+            }
+
+            if all_ok {
+                if let Ok(mut lock) = load_lock(&app) {
+                    lock.last_auto_check_at = Some(now_unix_secs());
+                    let _ = save_lock(&app, &lock);
                 }
             }
 
