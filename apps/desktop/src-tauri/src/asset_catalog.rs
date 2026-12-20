@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,18 @@ fn normalize_legacy_official_tb_lock(lock: &mut AssetLockFile) {
 const MAX_ZIP_FILES: usize = 256;
 const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 const REMOTE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_within_auto_check_cooldown(last_check: Option<u64>) -> bool {
+    last_check.is_some_and(|ts| now_unix_secs().saturating_sub(ts) < AUTO_CHECK_INTERVAL_SECS)
+}
 
 struct CachedRemoteCatalog {
     entries: Vec<AssetCatalogEntry>,
@@ -171,6 +183,8 @@ pub struct AssetLockFile {
     pub active_tablebase_id: Option<String>,
     #[serde(default)]
     pub tablebase_auto_disabled: bool,
+    #[serde(default)]
+    pub last_auto_check_at: Option<u64>,
     pub installed: Vec<InstalledAssetRecord>,
 }
 
@@ -387,6 +401,7 @@ pub fn load_lock(app: &AppHandle) -> Result<AssetLockFile, String> {
             active_book_id: None,
             active_tablebase_id: None,
             tablebase_auto_disabled: false,
+            last_auto_check_at: None,
             installed: Vec::new(),
         });
     }
@@ -1207,8 +1222,25 @@ pub async fn asset_catalog_list(
         let lock = load_lock(&app)?;
         let (mut items, has_bundled_tb) = bundled_summary_items(&app, &engine_arc, &lock);
         let bundled_shas = bundled_asset_sha256s(&app, has_bundled_tb);
-        let (catalog, remote_notice) =
-            fetch_signed_catalog_cached(&app, has_bundled_tb, force_refresh);
+        let has_local_tb = has_bundled_tb
+            || lock
+                .installed
+                .iter()
+                .any(|r| r.kind == "tablebase" && Path::new(&r.path).is_file());
+        let (catalog, remote_notice) = if !force_refresh
+            && has_local_tb
+            && is_within_auto_check_cooldown(lock.last_auto_check_at)
+        {
+            (Vec::new(), None)
+        } else {
+            let res = fetch_signed_catalog_cached(&app, has_bundled_tb, force_refresh);
+            if force_refresh && res.1.is_none() {
+                let mut updated = lock.clone();
+                updated.last_auto_check_at = Some(now_unix_secs());
+                let _ = save_lock(&app, &updated);
+            }
+            res
+        };
 
         for entry in catalog {
             let installed_rec = lock.installed.iter().find(|r| {
@@ -1585,11 +1617,44 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
             if has_env_tablebase_override() || bundled_tablebase_info(&app).is_some() {
                 return;
             }
+            // Respect user opt-out, non-official overrides, and 24h auto-check cooldown when local tablebase exists.
+            if let Ok(mut lock) = load_lock(&app) {
+                if lock.tablebase_auto_disabled {
+                    return;
+                }
+                if lock
+                    .active_tablebase_id
+                    .as_deref()
+                    .is_some_and(|id| !is_official_tablebase_id(id))
+                {
+                    return;
+                }
+                if is_within_auto_check_cooldown(lock.last_auto_check_at) {
+                    if let Some(rec) = lock
+                        .installed
+                        .iter()
+                        .find(|r| r.kind == "tablebase" && Path::new(&r.path).is_file())
+                        .cloned()
+                    {
+                        let already_active =
+                            lock.active_tablebase_id.as_deref() == Some(rec.id.as_str());
+                        let already_mounted = engine_state.resolved_tablebase_path().is_some();
+                        if !(already_active && already_mounted) {
+                            lock.active_tablebase_id = Some(rec.id.clone());
+                            let _ = save_lock(&app, &lock);
+                            if let Err(e) = apply_record_to_engine(&app, &engine_state, &rec) {
+                                eprintln!("xiangqix background tablebase activate failed: {e}");
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+
             let Some(entry) = official_tablebase_entry_from_manifest() else {
                 return;
             };
 
-            // Respect user opt-out (explicit uninstall) and non-official active tablebase overrides.
             if let Ok(mut lock) = load_lock(&app) {
                 if lock.tablebase_auto_disabled {
                     return;
@@ -1615,7 +1680,9 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
                     let already_active =
                         lock.active_tablebase_id.as_deref() == Some(rec.id.as_str());
                     let already_mounted = engine_state.resolved_tablebase_path().is_some();
+                    lock.last_auto_check_at = Some(now_unix_secs());
                     if already_active && already_mounted {
+                        let _ = save_lock(&app, &lock);
                         return;
                     }
                     lock.active_tablebase_id = Some(rec.id.clone());
@@ -1631,6 +1698,10 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
 
             match install_catalog_entry_blocking(&app, &engine_state, &entry, 300) {
                 Ok(_) => {
+                    if let Ok(mut lock) = load_lock(&app) {
+                        lock.last_auto_check_at = Some(now_unix_secs());
+                        let _ = save_lock(&app, &lock);
+                    }
                     eprintln!("xiangqix background tablebase ready: {}", entry.id);
                 }
                 Err(e) => {
@@ -2015,6 +2086,7 @@ mod tests {
             active_book_id: None,
             active_tablebase_id: Some(LEGACY_OFFICIAL_TABLEBASE_ASSET_ID.to_string()),
             tablebase_auto_disabled: false,
+            last_auto_check_at: None,
             installed: vec![InstalledAssetRecord {
                 id: LEGACY_OFFICIAL_TABLEBASE_ASSET_ID.to_string(),
                 name: "官方残局库 v7".to_string(),
