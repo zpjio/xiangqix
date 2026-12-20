@@ -39,6 +39,11 @@ export interface CloudEntitlements {
   expiresAt?: number | null;
   features: CloudPlanFeatures;
   usage: CloudUsage;
+  referralCode?: string | null;
+  referredByBound?: boolean;
+  referralCount?: number;
+  referralRewardDays?: number;
+  aiCreditsBalance?: number;
 }
 
 export interface CloudMetaFeatures {

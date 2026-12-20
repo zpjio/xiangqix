@@ -715,6 +715,21 @@ pub struct EntitlementsResponse {
     pub expires_at: Option<i64>,
     pub features: PlanFeaturesDto,
     pub usage: UsageDto,
+    /// User's personal referral code (e.g. `REF-8X4K9M2P`), lazily generated on first query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referral_code: Option<String>,
+    /// Whether this user has already bound an inviter's referral code.
+    #[serde(default)]
+    pub referred_by_bound: bool,
+    /// Total successful referrals made by this user.
+    #[serde(default)]
+    pub referral_count: u32,
+    /// Total Pro bonus days earned from referrals.
+    #[serde(default)]
+    pub referral_reward_days: u32,
+    /// Current AI compute credit balance (soft fallback after daily free/Pro allowance).
+    #[serde(default)]
+    pub ai_credits_balance: i64,
 }
 
 /// Membership / early-bird code redemption request.
@@ -1156,4 +1171,73 @@ pub struct MarkMessagesReadRequest {
     pub all: bool,
     #[serde(default)]
     pub items: Vec<MessageRef>,
+}
+
+/// Single masked referral record returned by `GET /v1/me/referral`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralRecordDto {
+    pub invitee_nickname_masked: String,
+    pub reward_days: u32,
+    pub created_at: i64,
+}
+
+/// Summary of the user's referral program status (`GET /v1/me/referral`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralSummaryResponse {
+    pub referral_code: String,
+    pub referred_by_bound: bool,
+    pub referral_count: u32,
+    pub referral_reward_days: u32,
+    pub max_annual_referrals: u32,
+    pub reward_days_per_referral: u32,
+    #[serde(default)]
+    pub records: Vec<ReferralRecordDto>,
+}
+
+/// Request body for `POST /v1/me/referral/bind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BindReferralRequest {
+    pub code: String,
+}
+
+/// Response body for `POST /v1/me/referral/bind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BindReferralResponse {
+    pub bound: bool,
+    pub inviter_days: u32,
+    pub invitee_days: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+/// Single entry in the AI compute credit ledger (`GET /v1/me/credits`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreditLedgerEntryDto {
+    pub id: String,
+    pub delta: i64,
+    pub balance_after: i64,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    pub created_at: i64,
+}
+
+/// Response body for `GET /v1/me/credits`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreditWalletResponse {
+    pub balance: i64,
+    #[serde(default)]
+    pub entries: Vec<CreditLedgerEntryDto>,
 }
