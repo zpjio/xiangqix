@@ -44,8 +44,8 @@ const ANTI_HALLUCINATION_SYSTEM_ZH: &str = r#"你是「象棋X」内置的中国
 你必须严格遵守以下反幻觉铁律：
 1. 只能引用下方「已验证局面证据」中提供的着法、中文纵线记谱、主变（PV）、子力对比、战术威胁与引擎评分。
 2. 严禁自行脑补或编造未在证据中出现的后续着法、吃子或杀棋；如果证据里没有给出某步变化，就不要猜测。
-3. 所有着法与棋子位置必须使用中国象棋中文纵线/路数表述（如「炮二平五」「马8进7」「八路红炮」「三路红兵」「6路黑马」），严禁出现任何英文格子坐标或 UCI 记谱（如 b7、g3、e2、f4、h2e2 等），也不要把红黑行棋方搞反。
-4. 重点讲人话、讲棋理：说明为什么好、为什么错、对手威胁在哪里、推荐着法的战略或战术目的，不要机械复读 FEN 字符串。"#;
+3. 所有着法与棋子位置必须使用中国象棋中文纵线/路数表述（如「炮二平五」「马8进7」「八路红炮」「三路红兵」「6路黑马」），严禁出现任何英文格子坐标、UCI 记谱（如 b7、g3、e2、f4、h2e2）或国际象棋术语（如皇后、骑士、主教、城堡、王车易位），也不要把红黑行棋方搞反。
+4. 重点讲人话、讲棋理：直接进入分析重点，不要寒暄客套或复读题目，严格控制篇幅在字数上限以内，不要机械复读 FEN 字符串。"#;
 
 /// Build OpenAI-compatible system + user messages for single-position coaching.
 pub fn build_position_coach_messages(
@@ -70,11 +70,14 @@ pub fn build_position_coach_messages(
         lines.push(format!("- 开局定式：{opening}"));
     }
     lines.push(format!("- 子力情况：{}", evidence.material.summary_zh));
+    if !evidence.major_pieces_zh.is_empty() {
+        lines.push(format!("- 大子站位：{}", evidence.major_pieces_zh));
+    }
 
     if !evidence.recent_moves_wxf.is_empty() {
         lines.push(format!(
             "- 最近着法：{}",
-            evidence.recent_moves_wxf.join(" ")
+            evidence.recent_moves_wxf.join(" → ")
         ));
     }
 

@@ -18,10 +18,10 @@ use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
     build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
     build_position_coach_messages, build_position_evidence, handle_mcp_request,
-    infer_broadcast_emotion, render_template_broadcast_narration, sanitize_for_speech,
-    BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle,
-    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
-    PositionEvidence, SentenceChunker,
+    infer_broadcast_emotion, is_valid_broadcast_segment, render_template_broadcast_narration,
+    sanitize_for_speech, BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage,
+    CoachBackend, CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView,
+    LiveGameContext, MoveComparisonInput, PositionEvidence, SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
@@ -39,6 +39,8 @@ const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_MCP_CONNS: usize = 8;
 const COACH_STREAM_EVENT: &str = "coach://stream-chunk";
 const CANCELLED_ERR: &str = "COACH_REQUEST_CANCELLED";
+const MAX_BROADCAST_SEGMENTS: usize = 3;
+const MAX_BROADCAST_CHARS: usize = 100;
 
 /// Shared blocking HTTP client so TLS sessions & TCP connections are reused across
 /// consecutive AI coach requests instead of paying 150–400ms handshake latency each time.
@@ -1098,13 +1100,18 @@ fn call_openai_compatible_chat_stream(
     }
 
     let client = shared_http_client()?;
-    let mut req = client.post(&endpoint).json(&json!({
+    let mut payload = json!({
         "model": model,
         "messages": messages,
-        "temperature": 0.4,
         "max_tokens": max_tokens,
         "stream": true
-    }));
+    });
+    if !is_reasoning_model_id(&model.to_ascii_lowercase()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("temperature".to_string(), json!(0.4));
+        }
+    }
+    let mut req = client.post(&endpoint).json(&payload);
     if let Some(k) = key {
         req = req.bearer_auth(k);
     }
@@ -1708,13 +1715,18 @@ pub async fn coach_test_connection(
         }
         let client = shared_http_client()?;
         let t0 = Instant::now();
-        let mut http = client.post(&endpoint).json(&json!({
+        let mut test_payload = json!({
             "model": model,
             "messages": [{ "role": "user", "content": "hi" }],
             "max_tokens": 1,
-            "temperature": 0.0,
             "stream": false
-        }));
+        });
+        if !is_reasoning_model_id(&model.to_ascii_lowercase()) {
+            if let Some(obj) = test_payload.as_object_mut() {
+                obj.insert("temperature".to_string(), json!(0.0));
+            }
+        }
+        let mut http = client.post(&endpoint).json(&test_payload);
         if let Some(k) = key {
             http = http.bearer_auth(k);
         }
@@ -1891,8 +1903,9 @@ pub async fn coach_explain_position(
         )?;
         let style = req.style.unwrap_or(cfg.style);
         let max_tokens = match style {
-            CoachStyle::Concise => 450,
-            CoachStyle::Teaching | CoachStyle::Commentary => 800,
+            CoachStyle::Concise => 340,
+            CoachStyle::Teaching => 620,
+            CoachStyle::Commentary => 520,
         };
         let messages =
             build_position_coach_messages(&evidence, style, req.user_question.as_deref());
@@ -2175,65 +2188,134 @@ pub async fn coach_broadcast_narrate_move(
 
         let mut chunker = SentenceChunker::default();
         let mut segments_pushed = 0usize;
+        let mut pushed_chars = 0usize;
+        let mut pushed_texts: Vec<String> = Vec::new();
+        let mut budget_reached = false;
+        let mut quality_rejected = false;
         let mut used_template_fallback = false;
         let mut response_model = cfg.model.clone();
+        let broadcast_max_tokens = if is_reasoning_model_id(&cfg.model.trim().to_ascii_lowercase())
+        {
+            480
+        } else {
+            140
+        };
 
         let llm_text: Option<String> = if llm_ready {
-            let mut on_delta = |delta: &str| {
-                for seg in chunker.push(delta) {
-                    let is_first = segments_pushed == 0;
-                    dispatcher.push_segment(
-                        &app_clone,
-                        &broadcast_cfg,
-                        epoch,
-                        BroadcastPayload {
-                            text: seg,
-                            ply,
-                            interrupt: is_first && want_interrupt,
-                            emotion,
-                            opening: opening.clone(),
-                            eval_zh: eval_zh.clone(),
-                            is_final: false,
-                        },
-                    );
-                    segments_pushed += 1;
-                }
-            };
-            match call_openai_compatible_chat_stream(
-                &app_clone,
-                &cfg,
-                api_key.as_deref(),
-                &messages,
-                None,
-                &cancel,
-                200,
-                &mut on_delta,
-            ) {
-                Ok(raw) => {
-                    if let Some(tail) = chunker.flush() {
+            let stream_result = {
+                let mut on_delta = |delta: &str| {
+                    if budget_reached || quality_rejected {
+                        return;
+                    }
+                    for seg in chunker.push(delta) {
+                        if !is_valid_broadcast_segment(&seg) {
+                            if segments_pushed == 0 {
+                                quality_rejected = true;
+                                cancel.store(true, Ordering::SeqCst);
+                                break;
+                            }
+                            continue;
+                        }
+                        let seg_chars = seg.chars().count();
+                        if segments_pushed >= MAX_BROADCAST_SEGMENTS
+                            || (segments_pushed > 0
+                                && pushed_chars + seg_chars > MAX_BROADCAST_CHARS)
+                        {
+                            budget_reached = true;
+                            cancel.store(true, Ordering::SeqCst);
+                            break;
+                        }
                         let is_first = segments_pushed == 0;
+                        pushed_texts.push(seg.clone());
+                        pushed_chars += seg_chars;
                         dispatcher.push_segment(
                             &app_clone,
                             &broadcast_cfg,
                             epoch,
                             BroadcastPayload {
-                                text: tail,
+                                text: seg,
                                 ply,
                                 interrupt: is_first && want_interrupt,
                                 emotion,
                                 opening: opening.clone(),
                                 eval_zh: eval_zh.clone(),
-                                is_final: true,
+                                is_final: false,
                             },
                         );
                         segments_pushed += 1;
+                        if segments_pushed >= MAX_BROADCAST_SEGMENTS
+                            || pushed_chars >= MAX_BROADCAST_CHARS
+                        {
+                            budget_reached = true;
+                            cancel.store(true, Ordering::SeqCst);
+                            break;
+                        }
                     }
-                    let cleaned = sanitize_for_speech(&raw);
-                    if cleaned.is_empty() && segments_pushed == 0 {
-                        None
+                };
+                call_openai_compatible_chat_stream(
+                    &app_clone,
+                    &cfg,
+                    api_key.as_deref(),
+                    &messages,
+                    None,
+                    &cancel,
+                    broadcast_max_tokens,
+                    &mut on_delta,
+                )
+            };
+            match stream_result {
+                Ok(raw) => {
+                    if !budget_reached
+                        && !quality_rejected
+                        && segments_pushed < MAX_BROADCAST_SEGMENTS
+                    {
+                        if let Some(tail) = chunker.flush() {
+                            if is_valid_broadcast_segment(&tail)
+                                && (segments_pushed == 0
+                                    || pushed_chars + tail.chars().count() <= MAX_BROADCAST_CHARS)
+                            {
+                                let is_first = segments_pushed == 0;
+                                pushed_texts.push(tail.clone());
+                                dispatcher.push_segment(
+                                    &app_clone,
+                                    &broadcast_cfg,
+                                    epoch,
+                                    BroadcastPayload {
+                                        text: tail,
+                                        ply,
+                                        interrupt: is_first && want_interrupt,
+                                        emotion,
+                                        opening: opening.clone(),
+                                        eval_zh: eval_zh.clone(),
+                                        is_final: true,
+                                    },
+                                );
+                                segments_pushed += 1;
+                            }
+                        }
+                    }
+                    if segments_pushed > 0 {
+                        Some(pushed_texts.join(""))
                     } else {
-                        Some(cleaned)
+                        let cleaned = sanitize_for_speech(&raw);
+                        if cleaned.is_empty() || !is_valid_broadcast_segment(&cleaned) {
+                            response_model = format!("{} (模板兜底)", cfg.model);
+                            None
+                        } else {
+                            Some(cleaned)
+                        }
                     }
+                }
+                Err(err)
+                    if err.contains(CANCELLED_ERR) && budget_reached && segments_pushed > 0 =>
+                {
+                    Some(pushed_texts.join(""))
+                }
+                Err(err)
+                    if err.contains(CANCELLED_ERR) && quality_rejected && segments_pushed == 0 =>
+                {
+                    response_model = format!("{} (模板兜底)", cfg.model);
+                    None
                 }
                 Err(err) if err.contains(CANCELLED_ERR) => return Err(err),
                 Err(_) if segments_pushed == 0 => {
