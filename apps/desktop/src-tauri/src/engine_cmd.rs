@@ -1700,14 +1700,16 @@ pub async fn engine_set_resource_budget(
 
 #[tauri::command]
 pub async fn engine_pick_binary() -> Result<Option<String>, String> {
-    let picked = rfd::AsyncFileDialog::new()
-        .set_title("选择 UCI / UCCI 引擎可执行文件")
-        .pick_file()
-        .await;
-    Ok(picked.map(|p| {
-        record_picked_binary(p.path());
-        p.path().display().to_string()
-    }))
+    let dialog = rfd::AsyncFileDialog::new().set_title("选择 UCI / UCCI 引擎可执行文件");
+    #[cfg(target_os = "windows")]
+    let dialog = dialog.add_filter("引擎可执行文件 (*.exe)", &["exe"]);
+    let picked = dialog.pick_file().await;
+    let Some(handle) = picked else {
+        return Ok(None);
+    };
+    crate::engine_install::validate_engine_binary_file(handle.path())?;
+    record_picked_binary(handle.path());
+    Ok(Some(handle.path().display().to_string()))
 }
 
 #[tauri::command]
@@ -1717,10 +1719,20 @@ pub async fn engine_pick_eval_file() -> Result<Option<String>, String> {
         .add_filter("NNUE", &["nnue"])
         .pick_file()
         .await;
-    Ok(picked.map(|p| {
-        record_picked_eval_file(p.path());
-        p.path().display().to_string()
-    }))
+    let Some(handle) = picked else {
+        return Ok(None);
+    };
+    let ext = handle
+        .path()
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !handle.path().is_file() || ext != "nnue" {
+        return Err("请选择 .nnue 格式的权重文件。".to_string());
+    }
+    record_picked_eval_file(handle.path());
+    Ok(Some(handle.path().display().to_string()))
 }
 
 #[tauri::command]

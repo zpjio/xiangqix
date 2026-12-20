@@ -12,6 +12,7 @@ import { ThemeSelect } from '../ThemeSelect';
 
 const MAX_RECOGNIZE_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
+const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp']);
 
 export interface RecognizeImageModalProps {
   initialImageFile?: File | null;
@@ -73,7 +74,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
 
   const loadImageFile = useCallback(
     async (file: File, fallbackLabel = '已载入图片') => {
-      const isImage = file.type.startsWith('image/') || IMAGE_EXT_RE.test(file.name);
+      const mime = file.type.toLowerCase();
+      const isImage = mime ? SUPPORTED_IMAGE_MIMES.has(mime) : IMAGE_EXT_RE.test(file.name);
       if (!isImage) {
         setErr('请上传 PNG、JPG、WebP 或 BMP 格式的棋盘截图');
         return;
@@ -250,7 +252,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp,image/bmp,image/*"
+          accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp"
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];

@@ -552,6 +552,104 @@ fn apply_config(
     )
 }
 
+const NON_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "7z", "zip", "rar", "tar", "gz", "tgz", "xz", "bz2", "dmg", "pkg", "msi", "dll", "dylib", "so",
+    "nnue", "bin", "obk", "pgn", "xqf", "fen", "json", "txt", "md", "log", "csv", "png", "jpg",
+    "jpeg", "webp", "bmp", "gif", "svg", "pdf", "doc", "docx",
+];
+
+const UNSUPPORTED_ARCHIVE_EXTENSIONS: &[&str] =
+    &["rar", "tar", "gz", "tgz", "xz", "bz2", "dmg", "pkg", "msi"];
+
+fn read_file_magic(path: &Path) -> Result<Vec<u8>, String> {
+    let mut f = File::open(path).map_err(|e| format!("无法读取所选文件：{e}"))?;
+    let mut buf = [0u8; 8];
+    let n = f
+        .read(&mut buf)
+        .map_err(|e| format!("读取所选文件头失败：{e}"))?;
+    Ok(buf[..n].to_vec())
+}
+
+fn has_executable_magic(header: &[u8]) -> bool {
+    if header.len() < 2 {
+        return false;
+    }
+    // Windows PE (.exe)
+    if header.starts_with(b"MZ") {
+        return true;
+    }
+    // Unix script
+    if header.starts_with(b"#!") {
+        return true;
+    }
+    if header.len() < 4 {
+        return false;
+    }
+    // Linux ELF
+    if header.starts_with(b"\x7fELF") {
+        return true;
+    }
+    // macOS Mach-O (32/64 LE/BE) & Universal Fat binary
+    matches!(
+        &header[..4],
+        [0xCF, 0xFA, 0xED, 0xFE]
+            | [0xFE, 0xED, 0xFA, 0xCF]
+            | [0xCE, 0xFA, 0xED, 0xFE]
+            | [0xFE, 0xED, 0xFA, 0xCE]
+            | [0xCA, 0xFE, 0xBA, 0xBE]
+            | [0xBE, 0xBA, 0xFE, 0xCA]
+    )
+}
+
+pub(crate) fn validate_engine_binary_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("所选路径不是有效文件，请选择引擎可执行文件。".to_string());
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ext.is_empty() && NON_EXECUTABLE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!(
+            "不支持的文件类型「.{ext}」，请选择适用于当前系统的引擎可执行文件。"
+        ));
+    }
+    let header = read_file_magic(path)?;
+    if !has_executable_magic(&header) {
+        return Err(
+            "所选文件不是有效的引擎可执行文件，请选择适用于当前系统的引擎程序。".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_engine_archive_file(path: &Path, ext: &str) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("所选路径不是有效文件，请选择引擎压缩包。".to_string());
+    }
+    let header = read_file_magic(path)?;
+    match ext {
+        "7z" => {
+            if !header.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+                return Err("所选 .7z 文件格式无效，请确认选择了完整的 7z 引擎压缩包。".to_string());
+            }
+        }
+        "zip" => {
+            if !(header.starts_with(b"PK\x03\x04")
+                || header.starts_with(b"PK\x05\x06")
+                || header.starts_with(b"PK\x07\x08"))
+            {
+                return Err(
+                    "所选 .zip 文件格式无效，请确认选择了完整的 ZIP 引擎压缩包。".to_string(),
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn import_archive_sync(
     app: &AppHandle,
     state: &EngineState,
@@ -569,10 +667,17 @@ fn import_archive_sync(
         .unwrap_or_default();
 
     if ext != "7z" && ext != "zip" {
+        if UNSUPPORTED_ARCHIVE_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!(
+                "暂不支持 .{ext} 格式压缩包，请先解压后再选择引擎可执行文件，或导入 .7z / .zip 压缩包。"
+            ));
+        }
+        validate_engine_binary_file(picked_path)?;
         emit_progress(app, "ready", &format!("正在启用{slot_label}…"), 1, 1);
         return apply_config(state, slot, picked_path, None);
     }
 
+    validate_engine_archive_file(picked_path, &ext)?;
     let dir = install_dir_for_slot(app, slot)?;
     emit_progress(
         app,
@@ -610,10 +715,13 @@ pub async fn engine_import_archive(
         SlotId::Primary => "选择主引擎压缩包（.7z / .zip）或可执行文件",
         SlotId::Secondary => "选择副引擎压缩包（.7z / .zip）或可执行文件",
     };
-    let picked = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .pick_file()
-        .await;
+    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+    #[cfg(target_os = "windows")]
+    let dialog = dialog.add_filter(
+        "引擎压缩包或程序 (*.7z, *.zip, *.exe)",
+        &["7z", "zip", "exe"],
+    );
+    let picked = dialog.pick_file().await;
     let Some(handle) = picked else {
         return Ok(None);
     };
@@ -777,5 +885,66 @@ mod zip_slip_tests {
         assert!(sanitize_7z_relative_path("C:\\Windows\\System32\\evil.dll").is_err());
         assert!(sanitize_7z_relative_path(r"..\..\evil.exe").is_err());
         assert!(sanitize_7z_relative_path("pikafish/pikafish").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod file_type_validation_tests {
+    use super::{validate_engine_archive_file, validate_engine_binary_file};
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    fn write_temp_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xiangqix_ft_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join(name);
+        let mut f = File::create(&p).unwrap();
+        f.write_all(bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn archive_magic_validation() {
+        let ok_zip = write_temp_file("ok.zip", b"PK\x03\x04rest");
+        let bad_zip = write_temp_file("bad.zip", b"not a zip file");
+        let ok_7z = write_temp_file("ok.7z", &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]);
+        let bad_7z = write_temp_file("bad.7z", b"\x89PNG\r\n\x1a\n");
+
+        assert!(validate_engine_archive_file(&ok_zip, "zip").is_ok());
+        assert!(validate_engine_archive_file(&bad_zip, "zip").is_err());
+        assert!(validate_engine_archive_file(&ok_7z, "7z").is_ok());
+        assert!(validate_engine_archive_file(&bad_7z, "7z").is_err());
+
+        for p in [ok_zip, bad_zip, ok_7z, bad_7z] {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn binary_magic_and_extension_validation() {
+        let pe = write_temp_file("engine.exe", b"MZ\x90\x00\x03\x00");
+        let elf = write_temp_file("engine_linux", b"\x7fELF\x02\x01\x01\x00");
+        let macho = write_temp_file("engine_mac", &[0xCF, 0xFA, 0xED, 0xFE, 0x07, 0x00]);
+        let bad_ext = write_temp_file("fake.png", b"MZ\x90\x00");
+        let bad_dll = write_temp_file("lib.dll", b"MZ\x90\x00");
+        let bad_txt = write_temp_file("readme.txt", b"hello world");
+        let bad_magic = write_temp_file("engine_plain", b"just plain text");
+
+        assert!(validate_engine_binary_file(&pe).is_ok());
+        assert!(validate_engine_binary_file(&elf).is_ok());
+        assert!(validate_engine_binary_file(&macho).is_ok());
+        assert!(validate_engine_binary_file(&bad_ext).is_err());
+        assert!(validate_engine_binary_file(&bad_dll).is_err());
+        assert!(validate_engine_binary_file(&bad_txt).is_err());
+        assert!(validate_engine_binary_file(&bad_magic).is_err());
+
+        for p in [pe, elf, macho, bad_ext, bad_dll, bad_txt, bad_magic] {
+            let _ = fs::remove_file(p);
+        }
     }
 }

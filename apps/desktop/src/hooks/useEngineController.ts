@@ -433,7 +433,15 @@ export function useEngineController({
         setStatusMessage('浏览器预览无法选择第二引擎');
         return;
       }
-      const path = await pickEngineBinary();
+      let path: string | null = null;
+      try {
+        path = await pickEngineBinary();
+      } catch (e) {
+        const msg = String(e).replace(/^Error:\s*/, '') || '选择副引擎失败';
+        setSecondaryError(msg);
+        setStatusMessage(msg);
+        return;
+      }
       if (!path) return;
       setSecondaryEvalFile(undefined);
       setSecondaryDetectedProtocol(null);

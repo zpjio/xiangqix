@@ -54,6 +54,7 @@ import { RecognizeImageModal } from '../link/RecognizeImageModal';
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
+const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp']);
 const SEVEN_STARS_FEN = '5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -206,9 +207,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       setPendingBackupFromImport(null);
 
       // 若用户拖入图片文件，自动切换到「图片识别局面」并载入该图
-      if (file.type.startsWith('image/') || IMAGE_FILE_EXT_RE.test(file.name)) {
+      const mime = file.type.toLowerCase();
+      const isSupportedImage = mime
+        ? SUPPORTED_IMAGE_MIMES.has(mime)
+        : IMAGE_FILE_EXT_RE.test(file.name);
+      if (isSupportedImage) {
         setPendingDroppedImage(file);
         setImportMode('image');
+        return;
+      }
+      if (mime.startsWith('image/')) {
+        setFenError('暂不支持该图片格式，请上传 PNG、JPG、WebP 或 BMP 格式的棋盘截图');
         return;
       }
 

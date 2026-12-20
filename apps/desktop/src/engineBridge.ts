@@ -313,20 +313,12 @@ export async function setEngineResourceBudget(opts: {
 
 export async function pickEngineBinary(): Promise<string | null> {
   if (!inTauri()) return null;
-  try {
-    return await invoke<string | null>("engine_pick_binary");
-  } catch {
-    return null;
-  }
+  return invoke<string | null>("engine_pick_binary");
 }
 
 export async function pickEvalFile(): Promise<string | null> {
   if (!inTauri()) return null;
-  try {
-    return await invoke<string | null>("engine_pick_eval_file");
-  } catch {
-    return null;
-  }
+  return invoke<string | null>("engine_pick_eval_file");
 }
 
 export type EngineInstallStatus = {
