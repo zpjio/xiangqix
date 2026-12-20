@@ -196,8 +196,8 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   const telemetryTooltip = telemetryParts.join(' · ');
   const telemetryAlert = deriveLinkTelemetryAlert(uiState);
   const hotkeyTooltip = uiState.registeredHotkey
-    ? `外部窗口获焦时按 ${hotkeyLabel} 急停，或将鼠标快速移至屏幕左上角急停`
-    : `系统全局热键注册受限，已启用底层按键轮询；按 ${hotkeyLabel} 或将鼠标移至屏幕左上角均可急停`;
+    ? `外部窗口获焦时按 ${hotkeyLabel} 急停，或将鼠标快速移至屏幕左上角急停（请遵守平台规则，风险自担）`
+    : `系统全局热键注册受限，已启用底层按键轮询；按 ${hotkeyLabel} 或将鼠标移至屏幕左上角均可急停（请遵守平台规则，风险自担）`;
 
   return (
     <div
@@ -254,7 +254,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
               }}
               title={
                 canLinkAutoPlay
-                  ? '一键切换为自动走棋（自动校准当前局面后接管我方走子）'
+                  ? '一键切换为自动走棋（请遵守平台规则，风险自担）'
                   : '自动走棋为付费会员功能，点击升级解锁'
               }
               className={`h-5 px-2 rounded text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
@@ -280,26 +280,30 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           {onSwitchMode ? p.stateLabel : p.badgeText}
         </span>
 
+        {!p.needsResync && !p.isPaused && !telemetryAlert && uiState.confidencePct !== null && (
+          <span
+            title={telemetryTooltip || undefined}
+            className="hidden sm:inline font-mono-tabular text-[0.7rem] text-[var(--xq-accent-jade)] shrink-0"
+          >
+            {uiState.confidencePct}%
+          </span>
+        )}
+
         <span className="font-medium xq-text-primary truncate min-w-0" title={targetTitle}>
           {targetTitle}
         </span>
 
         {p.tone === 'autoplay' && (
-          <>
-            <span
-              title={hotkeyTooltip}
-              className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap"
-            >
-              <span>按</span>
-              <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-xs xq-text-primary shrink-0">
-                {hotkeyLabel}
-              </kbd>
-              <span>急停</span>
-            </span>
-            <span className="hidden xl:inline xq-text-muted shrink-0 whitespace-nowrap">
-              （请遵守平台规则，风险自担）
-            </span>
-          </>
+          <span
+            title={hotkeyTooltip}
+            className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap"
+          >
+            <span>按</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-xs xq-text-primary shrink-0">
+              {hotkeyLabel}
+            </kbd>
+            <span>急停</span>
+          </span>
         )}
 
         {p.needsResync && (
