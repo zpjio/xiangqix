@@ -95,7 +95,7 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-engine',
     question: '装好软件就能直接用 AI 吗？想换成外部强引擎怎么办？',
     answer:
-      '可以开箱即用。象棋X 已内置开源自研引擎 xiangqix-engine，装好即可完全离线拆棋、复盘和人机练棋。如需更高棋力，点击左侧工具轨左下角「设置 → 引擎与棋力」，可下载官方棋力资源，或点击「外部引擎指南」获取压缩包后用「导入压缩包」自动配置第三方 UCI / UCCI 引擎，随时可一键切回内置引擎。',
+      '可以开箱即用。象棋X 已内置开源自研引擎 xiangqix-engine，装好即可完全离线拆棋、复盘和人机练棋。如需更高棋力，点击左侧工具轨左下角「设置 → 引擎与棋力」，可下载官方棋力资源，或点击「外部引擎指南」获取后用「导入本地引擎」（支持 .7z/.zip 压缩包与可执行文件）自动配置第三方 UCI / UCCI 引擎，随时可一键切回内置引擎。',
     keywords: '引擎 内置引擎 xiangqix-engine 外部引擎 第三方引擎 官方棋力 更换 下载 导入 安装 ai 离线',
     actionType: 'settings',
     actionLabel: '前往引擎设置',
@@ -104,8 +104,8 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-engine-compat',
     question: '导入外部引擎后启动失败、提示不兼容或闪退怎么办？',
     answer: [
-      '建议优先使用设置里的「导入压缩包」，软件会自动为你挑选匹配系统的版本。若手动选择仍无法启动，按以下 4 步排查：',
-      '1. 文件选对：Windows 请选 .exe，不要选 .zip/.7z 压缩包或 .nnue 权重文件；macOS / Linux 请选对应芯片架构的可执行文件。',
+      '建议优先使用「导入本地引擎」直接选择压缩包（.7z/.zip），软件会自动为你挑选匹配系统的版本。若仍无法启动，按以下 4 步排查：',
+      '1. 文件选对：可直接选 .zip/.7z 压缩包或已解压的引擎可执行文件（Windows 为 .exe，macOS / Linux 为对应架构二进制），不要选 .nnue 权重文件。',
       '2. 兼容老电脑：若出现指令集不兼容导致闪退，请改用 AVX2 或通用版（generic / universal）引擎构建。',
       '3. macOS 系统拦截：单独下载的未签名引擎首次启动会被系统拦截，在「访达」右键该文件点「打开」放行，再回到设置点「重试启动」。',
       '4. 权重与杀软：若引擎依赖独立权重文件（如 .nnue），请确保放在引擎同一目录下；Windows 如被安全软件误拦请加入白名单。',
@@ -666,7 +666,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   </button>
                 </div>
                 <p className="text-xs xq-text-secondary">
-                  软件内置开源引擎 <strong className="xq-text-primary font-medium">xiangqix-engine</strong>；也可在设置中下载官方棋力资源，或通过「导入压缩包」接入第三方 UCI / UCCI 引擎。
+                  软件内置开源引擎 <strong className="xq-text-primary font-medium">xiangqix-engine</strong>；也可在设置中下载官方棋力资源，或通过「导入本地引擎」接入第三方 UCI / UCCI 引擎。
                 </p>
               </div>
             )}

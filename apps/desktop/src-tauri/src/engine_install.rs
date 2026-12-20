@@ -555,23 +555,25 @@ fn apply_config(
 fn import_archive_sync(
     app: &AppHandle,
     state: &EngineState,
-    archive: &Path,
+    picked_path: &Path,
     slot: SlotId,
 ) -> Result<EngineConfigDto, String> {
-    let ext = archive
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if ext != "7z" && ext != "zip" {
-        return Err("仅支持 .7z 或 .zip 引擎压缩包；若已解压请点击「选择本地引擎」".to_string());
-    }
-
-    let dir = install_dir_for_slot(app, slot)?;
     let slot_label = match slot {
         SlotId::Primary => "主引擎",
         SlotId::Secondary => "副引擎",
     };
+    let ext = picked_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if ext != "7z" && ext != "zip" {
+        emit_progress(app, "ready", &format!("正在启用{slot_label}…"), 1, 1);
+        return apply_config(state, slot, picked_path, None);
+    }
+
+    let dir = install_dir_for_slot(app, slot)?;
     emit_progress(
         app,
         "extract",
@@ -580,15 +582,15 @@ fn import_archive_sync(
         1,
     );
     if ext == "7z" {
-        extract_7z(archive, &dir)?;
+        extract_7z(picked_path, &dir)?;
     } else {
-        extract_zip(archive, &dir)?;
+        extract_zip(picked_path, &dir)?;
     }
     emit_progress(app, "extract", "解压完成", 1, 1);
 
     let (bin, nnue) = probe_install(&dir).ok_or_else(|| {
         format!(
-            "压缩包中未找到适用于当前系统的引擎可执行文件（已解压至 {}），请点击「选择…」手动指定。",
+            "压缩包中未找到适用于当前系统的引擎可执行文件（已解压至 {}），请重新点击「导入本地引擎」直接选择解压后的可执行文件。",
             dir.display()
         )
     })?;
@@ -605,12 +607,11 @@ pub async fn engine_import_archive(
 ) -> Result<Option<EngineConfigDto>, String> {
     let target_slot = parse_import_slot(slot.as_deref())?;
     let title = match target_slot {
-        SlotId::Primary => "选择主引擎压缩包（.7z / .zip）",
-        SlotId::Secondary => "选择副引擎压缩包（.7z / .zip）",
+        SlotId::Primary => "选择主引擎压缩包（.7z / .zip）或可执行文件",
+        SlotId::Secondary => "选择副引擎压缩包（.7z / .zip）或可执行文件",
     };
     let picked = rfd::AsyncFileDialog::new()
         .set_title(title)
-        .add_filter("引擎压缩包", &["7z", "zip"])
         .pick_file()
         .await;
     let Some(handle) = picked else {

@@ -13,7 +13,7 @@ import {
   Play,
   RefreshCw,
   Square,
-  Upload,
+  Download,
   Zap,
 } from 'lucide-react';
 import { useEngineTelemetry } from '../state/engineTelemetryStore';
@@ -587,10 +587,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               <button
                 type="button"
                 onClick={onImportEngineArchive}
+                title="支持 .7z / .zip 压缩包或本地可执行文件"
                 className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Upload className="w-3.5 h-3.5 opacity-85" />
-                <span>导入压缩包</span>
+                <Download className="w-3.5 h-3.5 opacity-85" />
+                <span>导入本地引擎</span>
               </button>
 
               <button
@@ -599,7 +600,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <FolderOpen className="w-3.5 h-3.5 opacity-80" />
-                <span>设置 / 手动选择</span>
+                <span>引擎设置</span>
               </button>
             </div>
           </div>
@@ -868,23 +869,14 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                         <span>使用内置引擎</span>
                       </button>
                     )}
-                    {onImportSecondaryEngineArchive && (
-                      <button
-                        type="button"
-                        onClick={onImportSecondaryEngineArchive}
-                        className="py-1 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <Upload className="w-3 h-3" />
-                        <span>导入压缩包</span>
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                      onClick={onImportSecondaryEngineArchive ?? onPickSecondaryEngine ?? onOpenEngineSettings}
+                      title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="py-1 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <FolderOpen className="w-3 h-3" />
-                      <span>选择本地引擎</span>
+                      <Download className="w-3 h-3" />
+                      <span>导入本地引擎</span>
                     </button>
                   </div>
                 </div>
@@ -918,8 +910,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                       )}
                       <button
                         type="button"
-                        onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
-                        title="更换第二引擎"
+                        onClick={onImportSecondaryEngineArchive ?? onPickSecondaryEngine ?? onOpenEngineSettings}
+                        title="更换第二引擎（支持 .7z / .zip 压缩包或可执行文件）"
                         className="px-1.5 py-0.5 rounded text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] cursor-pointer transition-colors"
                       >
                         更换
@@ -944,23 +936,14 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                             <span>重试启动</span>
                           </button>
                         )}
-                        {onImportSecondaryEngineArchive && (
-                          <button
-                            type="button"
-                            onClick={onImportSecondaryEngineArchive}
-                            className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <Upload className="w-3 h-3" />
-                            <span>导入压缩包</span>
-                          </button>
-                        )}
                         <button
                           type="button"
-                          onClick={onPickSecondaryEngine ?? onOpenEngineSettings}
+                          onClick={onImportSecondaryEngineArchive ?? onPickSecondaryEngine ?? onOpenEngineSettings}
+                          title="支持 .7z / .zip 压缩包或本地可执行文件"
                           className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <FolderOpen className="w-3 h-3" />
-                          <span>更换引擎</span>
+                          <Download className="w-3 h-3" />
+                          <span>更换本地引擎</span>
                         </button>
                         {onOpenEngineHelp && (
                           <button
