@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,15 @@ pub const XIANGQIX_MODEL_PUBKEY_HEX: &str =
 /// Tracks model IDs currently being downloaded/verified so concurrent clicks on the
 /// same model cannot race on the `.download` temporary file or `manifest.lock.json`.
 static IN_FLIGHT_MODELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static VISION_AUTO_ENSURE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct ResetAtomicGuard(&'static AtomicBool);
+
+impl Drop for ResetAtomicGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 fn in_flight_models() -> &'static Mutex<HashSet<String>> {
     IN_FLIGHT_MODELS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -130,6 +141,8 @@ pub struct ModelLockFile {
     pub active_loc_model_id: Option<String>,
     #[serde(default)]
     pub active_grid_model_id: Option<String>,
+    #[serde(default)]
+    pub auto_download_disabled: bool,
     pub installed: Vec<InstalledModelRecord>,
 }
 
@@ -300,6 +313,7 @@ pub fn load_lock(app: &AppHandle) -> Result<ModelLockFile, String> {
             active_model_id: None,
             active_loc_model_id: None,
             active_grid_model_id: None,
+            auto_download_disabled: false,
             installed: Vec::new(),
         });
     }
@@ -530,6 +544,189 @@ fn validate_model_id(model_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn install_model_entry_blocking(
+    app: &AppHandle,
+    entry: &ModelCatalogEntry,
+) -> Result<ModelCatalogItemDto, String> {
+    let root_dir = models_root(app)?;
+    validate_model_id(&entry.id)?;
+    let root = root_dir.join(&entry.id);
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let tmp_path = root.join("model.onnx.download");
+    let final_path = root.join("model.onnx");
+
+    let download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
+    if download_urls.is_empty() {
+        return Err("模型清单未提供安全的下载地址".into());
+    }
+
+    let mut downloaded = false;
+    let mut last_err = String::from("无可用下载地址");
+    for url in &download_urls {
+        match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
+            emit_progress(
+                app,
+                &entry.id,
+                "download",
+                "正在下载识别模型…",
+                loaded,
+                total,
+            );
+        }) {
+            Ok(_) => {
+                downloaded = true;
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    if !downloaded {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(last_err);
+    }
+
+    emit_progress(
+        app,
+        &entry.id,
+        "verify",
+        "正在校验 SHA-256 与版权水印…",
+        0,
+        1,
+    );
+    if entry.sha256.trim().is_empty() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err("模型清单缺少 SHA-256，已拒绝安装".to_string());
+    }
+    if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    let watermark_verified = check_onnx_watermark(&tmp_path);
+    if !watermark_verified {
+        let _ = fs::remove_file(&tmp_path);
+        return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
+    }
+
+    emit_progress(
+        app,
+        &entry.id,
+        "load_verify",
+        "正在验证模型可加载性…",
+        0,
+        1,
+    );
+    if let Err(e) = verify_model_loadable(&tmp_path, &entry.id, &entry.task, entry.input) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
+
+    let mut lock = load_lock(app)?;
+    lock.brand = "xiangqix.com".to_string();
+    lock.auto_download_disabled = false;
+    lock.installed.retain(|r| r.id != entry.id);
+    lock.installed.push(InstalledModelRecord {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        task: entry.task.clone(),
+        input: entry.input,
+        sha256: entry.sha256.clone(),
+        path: final_path.display().to_string(),
+        watermark_verified,
+    });
+    lock.activate_record(entry.id.clone(), &entry.task);
+    save_lock(app, &lock)?;
+    emit_progress(app, &entry.id, "ready", "模型安装完成", 1, 1);
+
+    Ok(ModelCatalogItemDto {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        task: entry.task.clone(),
+        input: entry.input,
+        license: entry.license.clone(),
+        size: entry.size,
+        installed: true,
+        active: true,
+        local_path: Some(final_path.display().to_string()),
+        source_note: "已安装".to_string(),
+    })
+}
+
+/// Silently ensures official AI vision models (~2.2 MB total) are downloaded and verified
+/// in the background after startup, mirroring `asset_catalog::spawn_background_tablebase_ensure`.
+/// Respects explicit user uninstall (`auto_download_disabled`) and skips intact local copies
+/// matching the signed manifest SHA-256.
+pub fn spawn_background_vision_models_ensure(app: AppHandle, link_state: LinkState) {
+    if VISION_AUTO_ENSURE_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawn_res = std::thread::Builder::new()
+        .name("xq-vision-ensure".to_string())
+        .spawn(move || {
+            let _guard = ResetAtomicGuard(&VISION_AUTO_ENSURE_RUNNING);
+            // Stagger slightly after startup & tablebase ensure (2s) to avoid startup contention.
+            std::thread::sleep(Duration::from_secs(3));
+
+            if let Ok(lock) = load_lock(&app) {
+                if lock.auto_download_disabled {
+                    return;
+                }
+            }
+
+            let mirror = link_state
+                .get_config(&app)
+                .ok()
+                .and_then(|c| c.advanced.model_mirror_url);
+            let manifest = match fetch_signed_manifest(mirror.as_deref()) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("xiangqix background vision manifest deferred: {e}");
+                    return;
+                }
+            };
+
+            let mut any_installed = false;
+            for entry in &manifest.models {
+                if let Ok(lock) = load_lock(&app) {
+                    if lock.auto_download_disabled {
+                        return;
+                    }
+                    let already_valid = lock.installed.iter().any(|r| {
+                        r.id == entry.id
+                            && r.sha256.eq_ignore_ascii_case(entry.sha256.trim())
+                            && Path::new(&r.path).is_file()
+                            && verify_sha256(Path::new(&r.path), &entry.sha256).is_ok()
+                    });
+                    if already_valid {
+                        continue;
+                    }
+                }
+
+                let Ok(_model_guard) = acquire_model_install_guard(&entry.id) else {
+                    continue;
+                };
+                match install_model_entry_blocking(&app, entry) {
+                    Ok(_) => {
+                        eprintln!("xiangqix background vision model ready: {}", entry.id);
+                        any_installed = true;
+                    }
+                    Err(e) => {
+                        eprintln!("xiangqix background vision model {} deferred: {e}", entry.id);
+                        emit_progress(&app, &entry.id, "error", &e, 0, 1);
+                    }
+                }
+            }
+
+            if any_installed {
+                let _ = link_state.reload_active_detector(&app);
+            }
+        });
+    if spawn_res.is_err() {
+        VISION_AUTO_ENSURE_RUNNING.store(false, Ordering::Release);
+    }
+}
+
 #[tauri::command]
 pub async fn model_install(
     app: AppHandle,
@@ -552,108 +749,7 @@ pub async fn model_install(
                 .find(|m| m.id == id2)
                 .ok_or_else(|| format!("清单中未找到模型 {id2}"))?;
 
-            let root_dir = models_root(&app2)?;
-            validate_model_id(&entry.id)?;
-            let root = root_dir.join(&entry.id);
-            fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-            let tmp_path = root.join("model.onnx.download");
-            let final_path = root.join("model.onnx");
-
-            let download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
-            if download_urls.is_empty() {
-                return Err("模型清单未提供安全的下载地址".into());
-            }
-
-            let mut downloaded = false;
-            let mut last_err = String::from("无可用下载地址");
-            for url in &download_urls {
-                match download_file_with_progress(url, &tmp_path, 300, |loaded, total| {
-                    emit_progress(
-                        &app2,
-                        &entry.id,
-                        "download",
-                        "正在下载识别模型…",
-                        loaded,
-                        total,
-                    );
-                }) {
-                    Ok(_) => {
-                        downloaded = true;
-                        break;
-                    }
-                    Err(e) => last_err = e,
-                }
-            }
-            if !downloaded {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(last_err);
-            }
-
-            emit_progress(
-                &app2,
-                &entry.id,
-                "verify",
-                "正在校验 SHA-256 与版权水印…",
-                0,
-                1,
-            );
-            if entry.sha256.trim().is_empty() {
-                let _ = fs::remove_file(&tmp_path);
-                return Err("模型清单缺少 SHA-256，已拒绝安装".to_string());
-            }
-            if let Err(e) = verify_sha256(&tmp_path, &entry.sha256) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(e);
-            }
-            let watermark_verified = check_onnx_watermark(&tmp_path);
-            if !watermark_verified {
-                let _ = fs::remove_file(&tmp_path);
-                return Err("模型文件缺少 xiangqix.com 官方版权水印，已拒绝安装".to_string());
-            }
-
-            emit_progress(
-                &app2,
-                &entry.id,
-                "load_verify",
-                "正在验证模型可加载性…",
-                0,
-                1,
-            );
-            if let Err(e) = verify_model_loadable(&tmp_path, &entry.id, &entry.task, entry.input) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(e);
-            }
-
-            fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
-
-            let mut lock = load_lock(&app2)?;
-            lock.brand = "xiangqix.com".to_string();
-            lock.installed.retain(|r| r.id != entry.id);
-            lock.installed.push(InstalledModelRecord {
-                id: entry.id.clone(),
-                name: entry.name.clone(),
-                task: entry.task.clone(),
-                input: entry.input,
-                sha256: entry.sha256.clone(),
-                path: final_path.display().to_string(),
-                watermark_verified,
-            });
-            lock.activate_record(entry.id.clone(), &entry.task);
-            save_lock(&app2, &lock)?;
-            emit_progress(&app2, &entry.id, "ready", "模型安装完成", 1, 1);
-
-            Ok(ModelCatalogItemDto {
-                id: entry.id,
-                name: entry.name,
-                task: entry.task,
-                input: entry.input,
-                license: entry.license,
-                size: entry.size,
-                installed: true,
-                active: true,
-                local_path: Some(final_path.display().to_string()),
-                source_note: "已安装".to_string(),
-            })
+            install_model_entry_blocking(&app2, &entry)
         };
 
         let res = run();
@@ -700,6 +796,7 @@ pub async fn model_uninstall(
         if lock.active_grid_model_id.as_deref() == Some(model_id.as_str()) {
             lock.active_grid_model_id = None;
         }
+        lock.auto_download_disabled = true;
         lock.prune_missing_active();
         save_lock(&app, &lock)?;
         link_state.reload_active_detector(&app);

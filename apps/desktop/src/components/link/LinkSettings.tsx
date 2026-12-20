@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   FileArchive,
@@ -385,6 +386,10 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   onStatus,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [showModelDetails, setShowModelDetails] = useState(false);
+  const [checkingModels, setCheckingModels] = useState(false);
+  const [batchModelBusy, setBatchModelBusy] = useState<null | 'install' | 'enable' | 'uninstall'>(null);
+  const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
   const [bookMaxPlyDraft, setBookMaxPlyDraft] = useState(String(config.advanced.bookMaxPly));
   const [baseSecDraft, setBaseSecDraft] = useState(
     String(Math.round(config.advanced.timeControl.baseMs / 1000)),
@@ -453,158 +458,411 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
     }
   };
 
-  const recOptions: { id: RecognitionMode; label: string }[] = [
-    { id: 'auto', label: '自动（推荐）' },
-    { id: 'template_only', label: '仅模板' },
-    { id: 'ai_enhanced', label: 'AI 增强' },
+  const recOptions: { id: RecognitionMode; label: string; desc: string }[] = [
+    {
+      id: 'auto',
+      label: '自动（推荐）',
+      desc: '常规棋盘极速识别；遇深色皮肤、异形棋子或中局直连时自动启用 AI 视觉。',
+    },
+    {
+      id: 'template_only',
+      label: '仅模板',
+      desc: '纯本地像素匹配、零模型开销，适合标准棋盘与低配设备。',
+    },
+    {
+      id: 'ai_enhanced',
+      label: 'AI 增强',
+      desc: '全程启用 AI 视觉识别，抗遮挡、暗色皮肤与非标棋子能力最强。',
+    },
   ];
+  const activeRecDesc =
+    recOptions.find((opt) => opt.id === config.recognition)?.desc ?? recOptions[0].desc;
+
+  const totalModels = models.length;
+  const installedModels = models.filter((m) => m.installed);
+  const activeModels = models.filter((m) => m.installed && m.active);
+  const missingModels = models.filter((m) => !m.installed);
+  const inactiveInstalledModels = models.filter((m) => m.installed && !m.active);
+  const totalModelSize = models.reduce((sum, m) => sum + (m.size || 0), 0);
+  const allModelsReady = totalModels > 0 && activeModels.length === totalModels;
+  const allModelsInstalled = totalModels > 0 && installedModels.length === totalModels;
+  const needsAiPackWarning = config.recognition === 'ai_enhanced' && !allModelsReady;
+
+  const activeDownloadingModel = models.find((m) =>
+    getModelDownloadBtnState(modelProgressMap[m.id], busyAction === m.id).busy,
+  );
+  const activeDownloadProgress = activeDownloadingModel
+    ? modelProgressMap[activeDownloadingModel.id]
+    : undefined;
+  const activeDownloadState = activeDownloadingModel
+    ? getModelDownloadBtnState(activeDownloadProgress, busyAction === activeDownloadingModel.id)
+    : null;
+  const anyModelBusy = Boolean(batchModelBusy || busyAction || activeDownloadState?.busy);
+
+  const handleCheckModelUpdates = async () => {
+    setCheckingModels(true);
+    try {
+      await onRefreshModels(true);
+    } catch (e) {
+      onStatus(`检查模型更新失败：${String(e)}`);
+    } finally {
+      setCheckingModels(false);
+    }
+  };
+
+  const handleInstallAllMissing = async () => {
+    if (missingModels.length === 0) return;
+    setBatchModelBusy('install');
+    try {
+      for (let i = 0; i < missingModels.length; i += 1) {
+        const m = missingModels[i];
+        setBusyAction(m.id);
+        setBatchProgressText(
+          missingModels.length > 1 ? `安装中 (${i + 1}/${missingModels.length})` : '安装中…',
+        );
+        await modelInstall(m.id);
+      }
+      onStatus('AI 视觉识别包安装完成');
+      await onRefreshModels(false);
+    } catch (e) {
+      onStatus(`安装失败：${String(e)}`);
+    } finally {
+      setBusyAction(null);
+      setBatchModelBusy(null);
+      setBatchProgressText(null);
+    }
+  };
+
+  const handleEnableAllInstalled = async () => {
+    if (inactiveInstalledModels.length === 0) return;
+    setBatchModelBusy('enable');
+    try {
+      for (const m of inactiveInstalledModels) {
+        setBusyAction(m.id);
+        await modelSetActive(m.id, true);
+      }
+      onStatus('已启用全部 AI 视觉组件');
+      await onRefreshModels(false);
+    } catch (e) {
+      onStatus(`启用失败：${String(e)}`);
+    } finally {
+      setBusyAction(null);
+      setBatchModelBusy(null);
+    }
+  };
+
+  const handleUninstallAllInstalled = async () => {
+    if (installedModels.length === 0) return;
+    setBatchModelBusy('uninstall');
+    try {
+      for (const m of installedModels) {
+        setBusyAction(m.id);
+        await modelUninstall(m.id);
+      }
+      onStatus('已卸载 AI 视觉识别包');
+      await onRefreshModels(false);
+    } catch (e) {
+      onStatus(`卸载失败：${String(e)}`);
+    } finally {
+      setBusyAction(null);
+      setBatchModelBusy(null);
+    }
+  };
 
   return (
     <div className="space-y-4 text-xs">
-      {/* 卡片 A：识别引擎与 AI 视觉模型 */}
+      {/* 卡片 A：棋盘视觉识别 */}
       <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-            <h3 className="text-xs font-semibold xq-text-primary">识别引擎与 AI 视觉模型</h3>
-            <FieldHint text="「自动」默认使用模板识别；安装 AI 视觉模型后自动启用模板+AI融合与中局免开局识别" />
+            <h3 className="text-xs font-semibold xq-text-primary">棋盘视觉识别</h3>
+            <FieldHint text="内置模板识别开箱即用；AI 视觉识别包（约 2.2 MB）首次启动自动后台下载并跨版本复用，支持暗色皮肤、异形棋子与中局直连。" />
           </div>
           <button
             type="button"
-            onClick={() => void onRefreshModels(true)}
-            className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
+            disabled={checkingModels}
+            onClick={() => void handleCheckModelUpdates()}
+            className="px-2 py-1 rounded-md text-[0.7rem] xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>刷新模型目录</span>
+            <RefreshCw className={`w-3 h-3 ${checkingModels ? 'animate-spin' : ''}`} />
+            <span>{checkingModels ? '检查中…' : '检查更新'}</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t xq-border">
-          <span className="xq-text-secondary">识别方式</span>
-          <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
-            {recOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => patchConfig({ recognition: opt.id })}
-                className={`px-2.5 py-1 rounded text-[0.7rem] cursor-pointer ${
-                  config.recognition === opt.id
-                    ? 'xq-btn-option-active'
-                    : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+        <div className="space-y-1.5 pt-2 border-t xq-border">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="xq-text-secondary">识别方式</span>
+            <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
+              {recOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => patchConfig({ recognition: opt.id })}
+                  className={`px-2.5 py-1 rounded text-[0.7rem] cursor-pointer ${
+                    config.recognition === opt.id
+                      ? 'xq-btn-option-active'
+                      : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
+          <p className="text-[0.68rem] xq-text-muted leading-snug">{activeRecDesc}</p>
         </div>
 
-        {models.length === 0 ? (
+        {totalModels === 0 ? (
           <div className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)] px-3 py-2.5 text-[0.7rem] xq-text-muted">
-            默认内置模板识别；深色皮肤、异形棋子或中局直接接入时，可点右上角「刷新模型目录」下载 AI 视觉模型。
+            当前使用内置模板识别；如需应对深色皮肤、异形棋子或中局直连，请点右上角「检查更新」获取 AI 视觉识别包。
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {models.map((m) => {
-              const progress = modelProgressMap[m.id];
-              const btn = getModelDownloadBtnState(progress, busyAction === m.id);
-              return (
-                <div
-                  key={m.id}
-                  className="px-3 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <span
-                        className="font-medium xq-text-primary truncate block"
-                        title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
-                      >
-                        {friendlyModelName(m.name)}
+          <div
+            className={`rounded-lg border bg-[var(--xq-bg-canvas)] px-3 py-2.5 space-y-2 ${
+              needsAiPackWarning ? 'border-[var(--xq-accent-gold)]/55' : 'xq-border'
+            }`}
+          >
+            {/* 聚合状态行：默认面向普通用户收口为单一「AI 视觉识别包」 */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    allModelsReady
+                      ? 'bg-[var(--xq-accent-jade)]'
+                      : allModelsInstalled || needsAiPackWarning
+                        ? 'bg-[var(--xq-accent-gold)]'
+                        : 'bg-[var(--xq-text-muted)]/50'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-medium xq-text-primary">AI 视觉识别包</span>
+                    {config.recognition === 'template_only' && allModelsReady && (
+                      <span className="text-[0.65rem] px-1.5 py-0.2 rounded bg-[var(--xq-bg-surface)] xq-text-muted">
+                        仅模板模式未调用
                       </span>
-                      <span className="text-[0.68rem] xq-text-muted">
-                        {formatModelSize(m.size)} ·{' '}
-                        <span className={m.active ? 'text-[var(--xq-accent-jade)] font-medium' : ''}>
-                          {m.installed ? (m.active ? '已启用' : '已安装') : '未安装'}
-                        </span>
+                    )}
+                    {needsAiPackWarning && (
+                      <span className="text-[0.65rem] text-[var(--xq-accent-gold)]">
+                        AI 增强需先就绪
                       </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {m.installed ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyAction === m.id}
-                            onClick={() => {
-                              setBusyAction(m.id);
-                              void modelSetActive(m.id, !m.active)
-                                .then(() => onRefreshModels(false))
-                                .catch((e) => onStatus(`切换模型失败：${String(e)}`))
-                                .finally(() => setBusyAction(null));
-                            }}
-                            className={`px-2.5 py-1 rounded-md text-[0.7rem] cursor-pointer disabled:opacity-50 ${
-                              m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
-                            }`}
-                          >
-                            {m.active ? '使用中' : '启用'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction === m.id}
-                            onClick={() => {
-                              setBusyAction(m.id);
-                              void modelUninstall(m.id)
-                                .then(() => onRefreshModels(false))
-                                .catch((e) => onStatus(`卸载模型失败：${String(e)}`))
-                                .finally(() => setBusyAction(null));
-                            }}
-                            className="p-1.5 rounded-md xq-btn-danger cursor-pointer disabled:opacity-50"
-                            title="卸载模型"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={btn.busy}
-                          onClick={() => {
-                            setBusyAction(m.id);
-                            void modelInstall(m.id)
-                              .then(() => {
-                                onStatus(`模型 ${friendlyModelName(m.name)} 安装完成`);
-                                return onRefreshModels(false);
-                              })
-                              .catch((e) => onStatus(`安装失败：${String(e)}`))
-                              .finally(() => setBusyAction(null));
-                          }}
-                          className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <Download className="w-3 h-3" />
-                          <span className="font-mono-tabular">{btn.label}</span>
-                        </button>
-                      )}
-                    </div>
+                    )}
                   </div>
-                  {btn.busy && (
-                    <div className="space-y-1">
-                      {progress?.message && (
-                        <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
-                          {progress.message}
+                  <div className="text-[0.68rem] xq-text-muted">
+                    {allModelsReady ? (
+                      <>
+                        <span className="text-[var(--xq-accent-jade)] font-medium">已就绪</span> ·{' '}
+                        {formatModelSize(totalModelSize)}
+                      </>
+                    ) : allModelsInstalled ? (
+                      <>
+                        <span className="text-[var(--xq-accent-gold)] font-medium">
+                          部分组件未启用（{activeModels.length}/{totalModels}）
+                        </span>{' '}
+                        · {formatModelSize(totalModelSize)}
+                      </>
+                    ) : installedModels.length > 0 ? (
+                      <>
+                        待补全（{installedModels.length}/{totalModels}）· 共{' '}
+                        {formatModelSize(totalModelSize)}
+                      </>
+                    ) : (
+                      <>未安装 · 约 {formatModelSize(totalModelSize)} · 支持暗色皮肤与中局直连</>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {missingModels.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={anyModelBusy}
+                    onClick={() => void handleInstallAllMissing()}
+                    className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span className="font-mono-tabular">
+                      {batchModelBusy === 'install'
+                        ? activeDownloadState?.pct != null
+                          ? `${batchProgressText ?? '安装中'} ${activeDownloadState.pct}%`
+                          : (batchProgressText ?? '安装中…')
+                        : installedModels.length > 0
+                          ? '补全安装'
+                          : '一键安装'}
+                    </span>
+                  </button>
+                )}
+                {missingModels.length === 0 && inactiveInstalledModels.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={anyModelBusy}
+                    onClick={() => void handleEnableAllInstalled()}
+                    className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] cursor-pointer disabled:opacity-50"
+                  >
+                    {batchModelBusy === 'enable' ? '启用中…' : '一键启用'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-expanded={showModelDetails}
+                  onClick={() => setShowModelDetails((prev) => !prev)}
+                  className="px-2 py-1 rounded-md text-[0.68rem] xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>组件详情 ({totalModels})</span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform duration-150 ${
+                      showModelDetails ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* 折叠态下的合并下载进度条 */}
+            {!showModelDetails && activeDownloadState?.busy && (
+              <div className="space-y-1">
+                {activeDownloadProgress?.message && (
+                  <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
+                    {activeDownloadProgress.message}
+                  </div>
+                )}
+                <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-surface)]">
+                  <div
+                    className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
+                      activeDownloadState.pct === null ? 'w-1/3 animate-pulse' : ''
+                    }`}
+                    style={
+                      activeDownloadState.pct !== null
+                        ? { width: `${activeDownloadState.pct}%` }
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 展开态：保留完整逐模型启停与卸载能力 */}
+            {showModelDetails && (
+              <div className="pt-2 border-t xq-border space-y-1.5">
+                {models.map((m) => {
+                  const progress = modelProgressMap[m.id];
+                  const btn = getModelDownloadBtnState(progress, busyAction === m.id);
+                  return (
+                    <div
+                      key={m.id}
+                      className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span
+                            className="font-medium xq-text-primary truncate block"
+                            title={m.name !== friendlyModelName(m.name) ? m.name : undefined}
+                          >
+                            {friendlyModelName(m.name)}
+                          </span>
+                          <span className="text-[0.68rem] xq-text-muted">
+                            {formatModelSize(m.size)} ·{' '}
+                            <span
+                              className={m.active ? 'text-[var(--xq-accent-jade)] font-medium' : ''}
+                            >
+                              {m.installed ? (m.active ? '已启用' : '已安装') : '未安装'}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {m.installed ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={anyModelBusy}
+                                onClick={() => {
+                                  setBusyAction(m.id);
+                                  void modelSetActive(m.id, !m.active)
+                                    .then(() => onRefreshModels(false))
+                                    .catch((e) => onStatus(`切换模型失败：${String(e)}`))
+                                    .finally(() => setBusyAction(null));
+                                }}
+                                className={`px-2 py-0.5 rounded text-[0.68rem] cursor-pointer disabled:opacity-50 ${
+                                  m.active ? 'xq-btn-engine-on' : 'xq-btn-secondary'
+                                }`}
+                              >
+                                {m.active ? '使用中' : '启用'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={anyModelBusy}
+                                onClick={() => {
+                                  setBusyAction(m.id);
+                                  void modelUninstall(m.id)
+                                    .then(() => onRefreshModels(false))
+                                    .catch((e) => onStatus(`卸载模型失败：${String(e)}`))
+                                    .finally(() => setBusyAction(null));
+                                }}
+                                className="p-1 rounded xq-btn-danger cursor-pointer disabled:opacity-50"
+                                title="卸载模型"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={anyModelBusy || btn.busy}
+                              onClick={() => {
+                                setBusyAction(m.id);
+                                void modelInstall(m.id)
+                                  .then(() => {
+                                    onStatus(`模型 ${friendlyModelName(m.name)} 安装完成`);
+                                    return onRefreshModels(false);
+                                  })
+                                  .catch((e) => onStatus(`安装失败：${String(e)}`))
+                                  .finally(() => setBusyAction(null));
+                              }}
+                              className="px-2 py-0.5 rounded xq-btn-primary text-[0.68rem] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span className="font-mono-tabular">{btn.label}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {btn.busy && (
+                        <div className="space-y-1">
+                          {progress?.message && (
+                            <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
+                              {progress.message}
+                            </div>
+                          )}
+                          <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-canvas)]">
+                            <div
+                              className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
+                                btn.pct === null ? 'w-1/3 animate-pulse' : ''
+                              }`}
+                              style={btn.pct !== null ? { width: `${btn.pct}%` } : undefined}
+                            />
+                          </div>
                         </div>
                       )}
-                      <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-surface)]">
-                        <div
-                          className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
-                            btn.pct === null ? 'w-1/3 animate-pulse' : ''
-                          }`}
-                          style={btn.pct !== null ? { width: `${btn.pct}%` } : undefined}
-                        />
-                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+
+                {installedModels.length > 1 && (
+                  <div className="flex justify-end pt-0.5">
+                    <button
+                      type="button"
+                      disabled={anyModelBusy}
+                      onClick={() => void handleUninstallAllInstalled()}
+                      className="text-[0.68rem] xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer disabled:opacity-50"
+                    >
+                      {batchModelBusy === 'uninstall' ? '卸载中…' : '卸载全部视觉组件'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>
