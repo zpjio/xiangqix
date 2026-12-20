@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Laptop, LogOut, Smartphone } from 'lucide-react';
-import type { CloudDeviceInfo, CloudDeviceLimitPayload } from '../../cloudBridge';
+import type { CloudDeviceLimitPayload } from '../../cloudBridge';
+import { platformLabel } from './accountHelpers';
 
 export interface DeviceLimitPanelProps {
   payload: CloudDeviceLimitPayload;
@@ -44,27 +45,6 @@ function formatEvictError(err: unknown): string {
       return '操作过于频繁，请稍后再试';
     default:
       return msg || '下线旧设备失败，请返回重试';
-  }
-}
-
-function platformLabel(platform: CloudDeviceInfo['platform']): string {
-  switch (platform) {
-    case 'weapp':
-      return '微信小程序';
-    case 'desktop-mac':
-      return 'macOS 桌面端';
-    case 'desktop-win':
-      return 'Windows 桌面端';
-    case 'desktop-linux':
-      return 'Linux 桌面端';
-    case 'ios':
-      return 'iOS 端';
-    case 'android':
-      return 'Android 端';
-    case 'h5':
-      return '移动网页端';
-    default:
-      return platform;
   }
 }
 
@@ -140,16 +120,16 @@ export const DeviceLimitPanel: React.FC<DeviceLimitPanelProps> = ({
   };
 
   return (
-    <div className="p-4 rounded-xl border xq-border xq-elevated space-y-3">
-      <div className="p-3 rounded-lg border border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10 flex items-start gap-2.5">
+    <div className="space-y-3">
+      <div className="p-3 rounded-xl border border-[var(--xq-accent-amber)]/40 bg-[var(--xq-accent-amber)]/10 flex items-start gap-2.5">
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--xq-accent-amber)]" />
         <div className="min-w-0 text-xs leading-relaxed space-y-0.5">
           <div className="font-semibold xq-text-primary">
-            当前账号已登录 {payload.currentActive} 台设备（上限 {payload.limit} 台）
+            已登录 {payload.currentActive} 台设备（上限 {payload.limit} 台）
           </div>
           <div className="xq-text-secondary">
             {canEvict
-              ? `请至少选择 ${minRequired} 台需要下线的旧设备（已默认预选最久未使用的设备），下线后即可在当前设备登录。`
+              ? `请选择至少 ${minRequired} 台旧设备下线（已默认勾选最久未使用设备），完成后即可登录。`
               : payload.detail ||
                 '请先在任意已登录设备的「云同步与账号设备」中移除一台旧设备后，再重新登录。'}
           </div>
@@ -184,7 +164,7 @@ export const DeviceLimitPanel: React.FC<DeviceLimitPanelProps> = ({
                     <div className="text-xs font-medium xq-text-primary truncate flex items-center gap-1.5">
                       <span className="truncate">{dev.deviceName || platformLabel(dev.platform)}</span>
                       {idx === 0 && (
-                        <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
                           最久未用
                         </span>
                       )}

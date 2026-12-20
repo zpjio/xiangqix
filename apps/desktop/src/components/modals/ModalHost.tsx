@@ -1,4 +1,5 @@
 import React from 'react';
+import type { ActiveModalId } from '../../types/xiangqi';
 import type { CommandPaletteModalProps } from './CommandPaletteModal';
 import type { LinkModalProps } from '../link/LinkModal';
 import type { EngineSettingsModalProps } from './EngineSettingsModal';
@@ -38,8 +39,8 @@ const HelpManualModal = React.lazy(() =>
 );
 
 export type ModalHostProps = {
-  activeModal: string | null;
-  onOpenCloudAccountModal: () => void;
+  activeModal: ActiveModalId;
+  onClose: () => void;
 } & CommandPaletteModalProps &
   GameLibraryModalProps &
   ImportExportModalProps &
@@ -53,6 +54,8 @@ export type ModalHostProps = {
 export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
   const { activeModal, onClose } = props;
   if (!activeModal) return null;
+
+  const accountExpanded = Boolean(props.cloud.status?.signedIn || props.cloud.pendingAccountChoice);
 
   return (
     <div
@@ -74,14 +77,18 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
                   activeModal === 'fen-pgn' ||
                   activeModal === 'help'
                 ? 'max-w-3xl'
-                : 'max-w-2xl'
+                : activeModal === 'account'
+                  ? accountExpanded
+                    ? 'max-w-2xl'
+                    : 'max-w-md'
+                  : 'max-w-2xl'
         } ${
           activeModal === 'settings'
             ? 'h-[min(680px,86vh)] overflow-hidden flex flex-col'
             : activeModal === 'link'
               ? 'h-[min(660px,86vh)] overflow-hidden flex flex-col'
-              : activeModal === 'inbox'
-                ? 'max-h-[84vh] overflow-hidden flex flex-col'
+              : activeModal === 'account'
+                ? 'max-h-[min(680px,86vh)] overflow-hidden flex flex-col'
                 : 'max-h-[90vh] overflow-y-auto'
         } rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
       >
