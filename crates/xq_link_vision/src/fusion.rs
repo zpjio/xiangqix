@@ -997,13 +997,16 @@ impl HybridRecognizer {
                 &mut tpl_cells,
                 &mut stats,
             );
-            let drifted = drifted_cells > 0;
-
+            let setup_valid_after = cells_have_valid_setup(&tpl_cells);
             let low_tpl = stats.min_confidence < self.low_conf_tau || stats.mean_confidence < 0.72;
+            let severe_drift = drifted_cells >= 6;
+            let incomplete_moved = bank_incomplete && drifted_cells > 0;
             let cooled = ts_ms >= self.detector_cooldown_until_ms;
             let need_detector = effective_strategy == RecognitionStrategy::Hybrid
                 && has_ai
-                && (low_tpl || ((drifted || bank_incomplete) && cooled));
+                && (low_tpl
+                    || !setup_valid_after
+                    || ((severe_drift || incomplete_moved) && cooled));
 
             if !need_detector {
                 let visibility = self.compute_visibility(
@@ -1028,8 +1031,8 @@ impl HybridRecognizer {
                 });
             }
 
-            if !low_tpl {
-                self.detector_cooldown_until_ms = ts_ms.saturating_add(120);
+            if !low_tpl && setup_valid_after {
+                self.detector_cooldown_until_ms = ts_ms.saturating_add(500);
             }
 
             if let Some(det) = self.detector.as_mut() {
@@ -1062,7 +1065,53 @@ impl HybridRecognizer {
                     };
                     let dec = decode_constrained_board(&fused, None, orientation);
                     let (mean_c, min_c) = summarize_cell_confidence(&dec.cells);
-                    let ai_occ = gp.occluded_count(0.60);
+                    let ai_occ = gp.effective_occluded_count(0.60, 0.85);
+                    if bank_incomplete && min_c >= 0.80 && ai_occ == 0 {
+                        let tmp_obs = Observation {
+                            frame_ts_ms: ts_ms,
+                            geometry: geom.clone(),
+                            cells: dec.cells,
+                            orientation,
+                            quality,
+                            source: RecognizerUsed::Fused,
+                            mean_confidence: mean_c,
+                            min_confidence: min_c,
+                            drifted_cells: drifted_cells.min(90) as u8,
+                            drifted_squares,
+                            visibility: BoardVisibility::Clear,
+                            skin_fingerprint: skin_fp,
+                        };
+                        if let Some(valid_pos) = [Color::Red, Color::Black]
+                            .into_iter()
+                            .find_map(|c| tmp_obs.argmax_position(c))
+                        {
+                            if let Some(bank) = self.templates.as_mut() {
+                                let mut added = false;
+                                for r in 0..RANKS {
+                                    for f in 0..FILES {
+                                        let sq = Square::new(f, r).expect("valid");
+                                        if let Some(pc) = valid_pos.get(sq) {
+                                            let cls = CellClass::from_piece(Some(pc));
+                                            if !bank.entries.iter().any(|e| e.class == cls) {
+                                                bank.merge_entry_from_square(
+                                                    frame,
+                                                    &geom,
+                                                    orientation,
+                                                    sq,
+                                                    cls,
+                                                );
+                                                added = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                if added {
+                                    self.templates_dirty = true;
+                                    self.prev_classified = None;
+                                }
+                            }
+                        }
+                    }
                     let visibility = if ai_occ >= 3 {
                         BoardVisibility::Occluded {
                             unreadable_cells: ai_occ.min(90) as u8,
@@ -1193,7 +1242,7 @@ impl HybridRecognizer {
                     self.active_orientation = dec.orientation;
                 }
                 let (mean_c, min_c) = summarize_cell_confidence(&dec.cells);
-                let ai_occ = gp.occluded_count(0.60);
+                let ai_occ = gp.effective_occluded_count(0.60, 0.85);
                 let visibility = if ai_occ >= 3 {
                     BoardVisibility::Occluded {
                         unreadable_cells: ai_occ.min(90) as u8,
@@ -3744,6 +3793,10 @@ mod tests {
         occ[4][3] = 0.85;
         occ[4][4] = 0.82;
         occ[4][5] = 0.88;
+        let mut cells = crate::cell_classifier::cells_from_position(&midgame, 0.95);
+        for &(r, f) in &[(4usize, 3usize), (4, 4), (4, 5)] {
+            cells[r][f] = one_hot_dist(CellClass::Empty, 0.45);
+        }
 
         let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::DetectorOnly);
         rec.set_board_locator(Some(Box::new(
@@ -3759,7 +3812,7 @@ mod tests {
         rec.set_board_grid(Some(Box::new(
             crate::board_grid_ai::MockBoardGridRecognizer {
                 prediction: crate::board_grid_ai::BoardGridPrediction {
-                    cells: crate::cell_classifier::cells_from_position(&midgame, 0.95),
+                    cells,
                     occluded: occ,
                     orient_probs: [0.98, 0.02],
                     embeddings: Vec::new(),
@@ -3838,5 +3891,82 @@ mod tests {
             res.fen.split_whitespace().next(),
             midgame.to_fen().split_whitespace().next()
         );
+    }
+
+    #[test]
+    fn board_grid_high_conf_false_occlusion_does_not_block_template_bootstrap() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let mut occ = [[0.0f32; 9]; 10];
+        for &(r, f) in &[(0usize, 0usize), (0, 8), (4, 4), (9, 0), (9, 8)] {
+            occ[r][f] = 0.90;
+        }
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_board_grid(Some(Box::new(
+            crate::board_grid_ai::MockBoardGridRecognizer {
+                prediction: crate::board_grid_ai::BoardGridPrediction {
+                    cells: crate::cell_classifier::cells_from_position(&midgame, 0.98),
+                    occluded: occ,
+                    orient_probs: [0.99, 0.01],
+                    embeddings: Vec::new(),
+                },
+            },
+        )));
+        let obs = rec.process_frame(&frame, 100).expect("v2 obs");
+        assert_eq!(obs.visibility, BoardVisibility::Clear);
+        assert!(
+            rec.templates().is_some(),
+            "high-confidence valid board with false-positive occlusion must bootstrap templates on frame 1"
+        );
+    }
+
+    #[test]
+    fn hybrid_clean_single_move_skips_ai_while_ambiguous_move_invokes_ai() {
+        let start = Position::start();
+        let (frame_start, geom) = render_synthetic_board(&start, Orientation::RedBottom);
+        let bank =
+            TemplateBank::sample_from_start_position(&frame_start, &geom).expect("start bank");
+        let mut moved = start.clone();
+        moved
+            .apply(xq_rules::Move::from_uci("h2e2").expect("move"))
+            .expect("apply h2e2");
+        let (frame_moved, _) = render_synthetic_board(&moved, Orientation::RedBottom);
+
+        let mut rec = HybridRecognizer::new(Some(bank), None, RecognitionStrategy::Hybrid);
+        rec.set_expected_board(Some(&start.to_fen()));
+        rec.set_board_grid(Some(Box::new(
+            crate::board_grid_ai::MockBoardGridRecognizer {
+                prediction: crate::board_grid_ai::BoardGridPrediction {
+                    cells: crate::cell_classifier::cells_from_position(&moved, 0.97),
+                    occluded: [[0.0f32; 9]; 10],
+                    orient_probs: [0.99, 0.01],
+                    embeddings: Vec::new(),
+                },
+            },
+        )));
+
+        // Frame 1: calm start snapshot establishes expected_patches.
+        let obs0 = rec.process_frame(&frame_start, 100).expect("start obs");
+        assert_eq!(obs0.source, RecognizerUsed::Template);
+
+        // Frame 2: clean 1-ply move (drifted_cells == 2) with high template confidence skips AI!
+        let obs1 = rec.process_frame(&frame_moved, 200).expect("moved obs");
+        assert_eq!(obs1.source, RecognizerUsed::Template);
+        assert_eq!(
+            obs1.argmax_position(Color::Black)
+                .unwrap()
+                .to_fen()
+                .split_whitespace()
+                .next(),
+            moved.to_fen().split_whitespace().next()
+        );
+
+        // Frame 3: force ambiguous low_conf_tau so Hybrid MUST invoke AI fusion!
+        rec.low_conf_tau = 0.999;
+        let obs2 = rec.process_frame(&frame_moved, 900).expect("fused obs");
+        assert_eq!(obs2.source, RecognizerUsed::Fused);
     }
 }

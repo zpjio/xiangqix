@@ -175,7 +175,6 @@ def main() -> int:
     if args.manifest_out is not None:
         urls = args.urls or [
             f"https://api.{BRAND_ID}/v1/download/models/{args.model_id}.onnx",
-            f"https://github.com/zpjio/xiangqix/releases/download/models-v1/{args.model_id}.onnx",
         ]
         new_entry = build_manifest_entry(
             args.out, args.model_id, args.model_name, args.input_size, urls, args.min_app, task=args.task

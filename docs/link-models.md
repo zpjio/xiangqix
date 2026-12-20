@@ -15,7 +15,7 @@
 
 ## 清单格式与密码学校验
 
-默认主清单：`https://api.xiangqix.com/v1/download/models/manifest.json`（xiangqix-server 内网代理；备用源为 GitHub `models-v1` tag 的 `manifest.json`；支持用户自定义镜像 URL，若填官方 OSS 直链会被 `oss_proxy.rs` 改写为代理，客户端不直连 OSS 公网）。当前 OSS 未放置 `models/manifest.json` 时代理返回 `404`，客户端自动回退 GitHub 备用源与内置占位目录。
+默认主清单：`https://api.xiangqix.com/v1/download/models/manifest.json`（xiangqix-server 内网代理读取 OSS `models/manifest.json`；视觉模型当前仅走 OSS 内网代理分发，不公开镜像至 GitHub Release；支持用户自定义镜像 URL，若填官方 OSS 直链会被 `oss_proxy.rs` 改写为代理，客户端不直连 OSS 公网）。当前 OSS 未放置 `models/manifest.json` 时代理返回 `404`，客户端自动回退内置占位目录。
 
 ```json
 {
@@ -31,11 +31,10 @@
       "input": 320,
       "format": "onnx",
       "license": "XiangqiX-Asset-1.0",
-      "size": 1048576,
+      "size": 565433,
       "sha256": "...",
       "urls": [
-        "https://api.xiangqix.com/v1/download/models/xq-board-loc-320-v2.onnx",
-        "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-loc-320-v2.onnx"
+        "https://api.xiangqix.com/v1/download/models/xq-board-loc-320-v2.onnx"
       ],
       "minApp": "1.0.0"
     },
@@ -47,11 +46,10 @@
       "input": 64,
       "format": "onnx",
       "license": "XiangqiX-Asset-1.0",
-      "size": 1887436,
+      "size": 1809834,
       "sha256": "...",
       "urls": [
-        "https://api.xiangqix.com/v1/download/models/xq-board-grid-64-v2.onnx",
-        "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-grid-64-v2.onnx"
+        "https://api.xiangqix.com/v1/download/models/xq-board-grid-64-v2.onnx"
       ],
       "minApp": "1.0.0"
     }

@@ -15,8 +15,6 @@ use crate::link::LinkState;
 
 pub const DEFAULT_MANIFEST_PRIMARY: &str =
     "https://api.xiangqix.com/v1/download/models/manifest.json";
-pub const DEFAULT_MANIFEST_FALLBACK: &str =
-    "https://github.com/zpjio/xiangqix/releases/download/models-v1/manifest.json";
 
 /// Official XiangqiX release signing public key (Ed25519, hex-encoded 32 bytes).
 /// Private key is kept offline on release signing infrastructure; never in repo.
@@ -388,8 +386,6 @@ fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
             sha256: String::new(),
             urls: vec![
                 "https://api.xiangqix.com/v1/download/models/xq-board-loc-320-v2.onnx".to_string(),
-                "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-loc-320-v2.onnx"
-                    .to_string(),
             ],
             min_app: "1.0.0".to_string(),
         },
@@ -405,8 +401,6 @@ fn builtin_placeholder_entries() -> Vec<ModelCatalogEntry> {
             sha256: String::new(),
             urls: vec![
                 "https://api.xiangqix.com/v1/download/models/xq-board-grid-64-v2.onnx".to_string(),
-                "https://github.com/zpjio/xiangqix/releases/download/models-v1/xq-board-grid-64-v2.onnx"
-                    .to_string(),
             ],
             min_app: "1.0.0".to_string(),
         },
@@ -427,7 +421,6 @@ fn fetch_signed_manifest(mirror_url: Option<&str>) -> Result<SignedModelManifest
         }
     }
     candidates.push(DEFAULT_MANIFEST_PRIMARY.to_string());
-    candidates.push(DEFAULT_MANIFEST_FALLBACK.to_string());
 
     let pubkey = default_pubkey_bytes()?;
     let mut last_err = String::from("未能获取模型清单");

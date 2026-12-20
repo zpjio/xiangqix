@@ -35,6 +35,24 @@ impl BoardGridPrediction {
             .filter(|&&p| p >= threshold)
             .count()
     }
+
+    /// Count squares that are both flagged by the occlusion head (`occ >= occ_thresh`)
+    /// and uncertain in piece classification (`top1_prob < max_conf_if_occluded`).
+    /// Prevents false-positive occlusion lockouts on real-platform glows/shadows when
+    /// the classifier already recognizes the board with high confidence.
+    pub fn effective_occluded_count(&self, occ_thresh: f32, max_conf_if_occluded: f32) -> usize {
+        let mut count = 0usize;
+        for r in 0..10 {
+            for f in 0..9 {
+                if self.occluded[r][f] >= occ_thresh
+                    && self.cells[r][f].argmax().1 < max_conf_if_occluded
+                {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
 }
 
 pub trait BoardGridBackend: Send + Sync {
