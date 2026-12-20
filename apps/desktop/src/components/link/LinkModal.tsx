@@ -65,13 +65,41 @@ const LAST_TARGET_KEY = 'xiangqix_link_last_target_v1';
 type StickyTarget = { spec: SourceSpecDto; label: string };
 type LinkModalTab = 'setup' | 'calibrate' | 'advanced';
 
+function sameSourceSpec(a: SourceSpecDto | null, b: SourceSpecDto | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'camera' && b.kind === 'camera') {
+    return (
+      a.value.deviceIndex === b.value.deviceIndex &&
+      a.value.width === b.value.width &&
+      a.value.height === b.value.height
+    );
+  }
+  return a.value === b.value;
+}
+
 function loadStickyTarget(): StickyTarget | null {
   try {
     const raw = localStorage.getItem(LAST_TARGET_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StickyTarget;
+    if (!parsed?.spec) return null;
+    if (parsed.spec.kind === 'camera') {
+      const v = parsed.spec.value;
+      if (!v || typeof v.deviceIndex !== 'number') return null;
+      return {
+        spec: {
+          kind: 'camera',
+          value: {
+            deviceIndex: v.deviceIndex,
+            width: typeof v.width === 'number' && v.width > 0 ? v.width : 1280,
+            height: typeof v.height === 'number' && v.height > 0 ? v.height : 720,
+          },
+        },
+        label: typeof parsed.label === 'string' ? parsed.label : '',
+      };
+    }
     if (
-      !parsed?.spec ||
       (parsed.spec.kind !== 'window' && parsed.spec.kind !== 'monitor') ||
       typeof parsed.spec.value !== 'number'
     ) {
@@ -231,7 +259,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
   const setSelection = useCallback((spec: SourceSpecDto | null, label: string) => {
     const prev = selectedSpecRef.current;
-    const changed = prev?.kind !== spec?.kind || prev?.value !== spec?.value;
+    const changed = !sameSourceSpec(prev, spec);
     selectedSpecRef.current = spec;
     setSelectedSpec(spec);
     setSelectedLabel(label);
@@ -282,6 +310,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           userPickedRef.current = false;
           setSelection(null, '');
           setProbeHint('上次窗口已失效，请重新点选');
+        }
+      } else if (userPickedRef.current && currentSpec?.kind === 'camera') {
+        const stillThere = (res.cameras ?? []).some(
+          (c) => c.deviceIndex === currentSpec.value.deviceIndex,
+        );
+        if (!stillThere) {
+          userPickedRef.current = false;
+          setSelection(null, '');
+          setProbeHint('上次选择的摄像头已断开，请重新点选');
         }
       }
       const scored = res.windows.filter((w) => w.boardScore != null);
@@ -875,6 +912,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     setShowAllWindows(next);
                     void refreshTargets(next);
                   }}
+                  onOpenCameraPermission={() => void linkOpenPermissionSettings('camera')}
                 />
               </div>
             </div>
@@ -1090,7 +1128,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     ? '登录后连线'
                     : canLinkAutoPlay &&
                         linkConfig.mode === 'auto_play' &&
-                        selectedSpec?.kind !== 'monitor'
+                        selectedSpec?.kind !== 'monitor' &&
+                        selectedSpec?.kind !== 'camera'
                       ? '连线并自动走棋'
                       : '开始连线'}
               </span>
