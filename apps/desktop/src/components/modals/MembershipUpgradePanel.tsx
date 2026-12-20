@@ -416,23 +416,71 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
             {(() => {
               const proPlan = catalogPlans.find((p) => p.code === 'member')?.features;
               const yearlyPlan = catalogPlans.find((p) => p.code === 'member_yearly')?.features;
-              const gamesCap = (proPlan?.maxSyncedGames ?? 5000).toLocaleString();
-              const devicesCap = proPlan?.maxDevices ?? 5;
-              const snapDays = proPlan?.snapshotDays ?? 30;
-              const visionCap = proPlan?.visionDaily ?? 100;
+              const formatRange = (a: number, b: number) => {
+                const lo = Math.min(a, b);
+                const hi = Math.max(a, b);
+                return lo === hi ? lo.toLocaleString() : `${lo.toLocaleString()}–${hi.toLocaleString()}`;
+              };
+              const gamesPro = proPlan?.maxSyncedGames ?? 5000;
+              const gamesYearly = yearlyPlan?.maxSyncedGames ?? gamesPro;
+              const devicesPro = proPlan?.maxDevices ?? 5;
+              const devicesYearly = yearlyPlan?.maxDevices ?? devicesPro;
+              const snapPro = proPlan?.snapshotDays ?? 30;
+              const snapYearly = yearlyPlan?.snapshotDays ?? snapPro;
+              const visionPro = proPlan?.visionDaily ?? 100;
+              const visionYearly = yearlyPlan?.visionDaily ?? visionPro;
               const aiProDaily = proPlan?.aiCoachDaily ?? 50;
               const aiYearlyDaily = yearlyPlan?.aiCoachDaily ?? 150;
+
+              const proAutoPlay = Boolean(proPlan?.linkAutoPlay);
+              const yearlyAutoPlay = yearlyPlan ? Boolean(yearlyPlan.linkAutoPlay) : true;
+              const proLive = Boolean(proPlan?.liveBroadcast);
+              const yearlyLive = yearlyPlan ? Boolean(yearlyPlan.liveBroadcast) : true;
+
+              const proDesktopFeatures: string[] = [];
+              const yearlyOnlyFeatures: string[] = [];
+              if (proAutoPlay) {
+                proDesktopFeatures.push('连线「自动走棋」');
+              } else if (yearlyAutoPlay) {
+                yearlyOnlyFeatures.push('连线「自动走棋」');
+              }
+              if (proLive) {
+                proDesktopFeatures.push('「数字人直播讲棋」');
+              } else if (yearlyLive) {
+                yearlyOnlyFeatures.push('「数字人直播讲棋」');
+              }
+
+              const hasSyncReview = Boolean(proPlan?.syncReview ?? true) || Boolean(yearlyPlan?.syncReview);
+              const hasProBook =
+                (proPlan?.cloudBookChannel ?? 'pro') === 'pro' || yearlyPlan?.cloudBookChannel === 'pro';
+              const aiSummaryParts: string[] = [];
+              if (Math.max(aiProDaily, aiYearlyDaily) > 0) {
+                aiSummaryParts.push(`桌面端 AI 教练深度讲棋（每日 ${formatRange(aiProDaily, aiYearlyDaily)} 次）`);
+              }
+              if (hasSyncReview) aiSummaryParts.push('复盘报告双端同步');
+              if (hasProBook) aiSummaryParts.push('Pro 专业谱库');
+              if (Math.max(visionPro, visionYearly) > 0) {
+                aiSummaryParts.push(`每日 ${formatRange(visionPro, visionYearly)} 次 AI 识谱`);
+              }
+
               return (
                 <>
                   <div>
-                    • <strong>{gamesCap} 局</strong>云同步棋谱 + <strong>{devicesCap} 台设备</strong>同时登录 + {snapDays} 天云端快照
+                    • <strong>{formatRange(gamesPro, gamesYearly)} 局</strong>云同步棋谱 +{' '}
+                    <strong>{formatRange(devicesPro, devicesYearly)} 台设备</strong>同时登录
+                    {Math.max(snapPro, snapYearly) > 0 ? ` + ${formatRange(snapPro, snapYearly)} 天云端快照` : ''}
                   </div>
-                  <div>
-                    • 桌面端 AI 教练深度讲棋（每日 {aiProDaily}–{aiYearlyDaily} 次）+ 复盘报告双端同步 + Pro 专业谱库 + 每日 {visionCap} 次 AI 识谱
-                  </div>
-                  <div className="text-[var(--xq-accent-gold)]">
-                    • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版连线「自动走棋」与「数字人直播讲棋」
-                  </div>
+                  {aiSummaryParts.length > 0 && <div>• {aiSummaryParts.join(' + ')}</div>}
+                  {proDesktopFeatures.length > 0 && (
+                    <div className="text-[var(--xq-accent-gold)]">
+                      • <strong>Pro 全档位包含</strong>：解锁桌面版{proDesktopFeatures.join('与')}
+                    </div>
+                  )}
+                  {yearlyOnlyFeatures.length > 0 && (
+                    <div className="text-[var(--xq-accent-gold)]">
+                      • <strong>年卡 / 早鸟终身版专属</strong>：解锁桌面版{yearlyOnlyFeatures.join('与')}
+                    </div>
+                  )}
                 </>
               );
             })()}
