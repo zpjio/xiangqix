@@ -69,16 +69,19 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
         className={`w-full ${
           activeModal === 'library'
             ? 'max-w-5xl'
-            : activeModal === 'settings' ||
-                activeModal === 'fen-pgn' ||
-                activeModal === 'link' ||
-                activeModal === 'help'
-              ? 'max-w-3xl'
-              : 'max-w-2xl'
+            : activeModal === 'link'
+              ? 'max-w-4xl'
+              : activeModal === 'settings' ||
+                  activeModal === 'fen-pgn' ||
+                  activeModal === 'help'
+                ? 'max-w-3xl'
+                : 'max-w-2xl'
         } ${
           activeModal === 'settings'
             ? 'h-[min(680px,86vh)] overflow-hidden flex flex-col'
-            : 'max-h-[90vh] overflow-y-auto'
+            : activeModal === 'link'
+              ? 'h-[min(660px,86vh)] overflow-hidden flex flex-col'
+              : 'max-h-[90vh] overflow-y-auto'
         } rounded-xl border xq-elevated shadow-2xl animate-in fade-in zoom-in-95 duration-150`}
       >
         <React.Suspense

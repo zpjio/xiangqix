@@ -1,6 +1,16 @@
-import React from 'react';
-import { Monitor, RefreshCw, ShieldAlert, Sparkles, AppWindow } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AppWindow,
+  CheckCircle2,
+  ChevronRight,
+  Monitor,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import type { SourceSpecDto, TargetsListDto } from '../../types/link';
+
+type WindowCandidate = TargetsListDto['windows'][number];
 
 export interface LinkTargetPickerProps {
   targets: TargetsListDto | null;
@@ -11,6 +21,7 @@ export interface LinkTargetPickerProps {
   onSelect: (spec: SourceSpecDto, label: string) => void;
   onRefresh: () => void;
   onToggleShowAllWindows: () => void;
+  className?: string;
 }
 
 export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
@@ -22,16 +33,107 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   onSelect,
   onRefresh,
   onToggleShowAllWindows,
+  className = '',
 }) => {
+  const [monitorsOpen, setMonitorsOpen] = useState(selectedSpec?.kind === 'monitor');
+
+  useEffect(() => {
+    if (selectedSpec?.kind === 'monitor') {
+      setMonitorsOpen(true);
+    }
+  }, [selectedSpec?.kind]);
+
   const isSelected = (kind: SourceSpecDto['kind'], val: number | string) =>
     selectedSpec?.kind === kind && selectedSpec.value === val;
   const hiddenCount = targets?.hiddenWindowCount ?? 0;
 
+  const { recommendedWindows, otherWindows } = useMemo(() => {
+    if (!targets) {
+      return { recommendedWindows: [] as WindowCandidate[], otherWindows: [] as WindowCandidate[] };
+    }
+    const rec: WindowCandidate[] = [];
+    const rest: WindowCandidate[] = [];
+    for (const item of targets.windows) {
+      if (item.window.id === targets.recommendedWindowId || item.boardScore != null) {
+        rec.push(item);
+      } else {
+        rest.push(item);
+      }
+    }
+    rec.sort((a, b) => {
+      if (a.window.id === targets.recommendedWindowId) return -1;
+      if (b.window.id === targets.recommendedWindowId) return 1;
+      return (b.boardScore ?? 0) - (a.boardScore ?? 0);
+    });
+    return { recommendedWindows: rec, otherWindows: rest };
+  }, [targets]);
+
+  const renderWindowRow = ({ window: w, boardScore, requiresElevation }: WindowCandidate) => {
+    const active = isSelected('window', w.id);
+    const isRec = targets?.recommendedWindowId === w.id;
+    return (
+      <button
+        key={`win-${w.id}`}
+        type="button"
+        onClick={() => onSelect({ kind: 'window', value: w.id }, w.title)}
+        className={`w-full px-2.5 py-2 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+          active ? 'xq-btn-option-active' : 'xq-btn-option'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {active ? (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+          ) : (
+            <AppWindow className="w-3.5 h-3.5 shrink-0 opacity-75" />
+          )}
+          <div className="min-w-0">
+            <div className="truncate font-medium">{w.title}</div>
+            <div className="text-[0.6875rem] xq-text-muted truncate">
+              {w.appName} · {Math.round(w.bounds.width)}×{Math.round(w.bounds.height)}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {requiresElevation && (
+            <span
+              className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[0.65rem] flex items-center gap-0.5"
+              title="该窗口以管理员权限运行，自动走棋需以管理员身份重启象棋X"
+            >
+              <ShieldAlert className="w-3 h-3" />
+              <span>需管理员</span>
+            </span>
+          )}
+          {(isRec || boardScore !== null) && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] text-[0.6875rem] flex items-center gap-1">
+              <Sparkles className="w-3 h-3" />
+              <span>
+                {isRec
+                  ? '推荐'
+                  : boardScore != null
+                    ? `疑似 ${Math.round(boardScore * 100)}%`
+                    : ''}
+              </span>
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
+
+  const hasBothGroups = recommendedWindows.length > 0 && otherWindows.length > 0;
+
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium xq-text-primary">棋盘窗口</span>
-        <div className="flex items-center gap-1.5">
+    <div className={`flex flex-col min-h-0 space-y-2 ${className}`}>
+      <div className="flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold xq-text-primary shrink-0">棋盘窗口</span>
+          {(probeHint || !selectedSpec) && (
+            <span className="text-[0.7rem] xq-text-muted truncate" title={probeHint ?? undefined}>
+              · {probeHint || '点选棋盘窗口，或点「刷新」'}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
           {(hiddenCount > 0 || showAllWindows) && (
             <button
               type="button"
@@ -39,7 +141,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               onClick={onToggleShowAllWindows}
               className="px-2 py-1 rounded-md xq-btn-secondary text-[0.7rem] cursor-pointer disabled:opacity-50"
             >
-              {showAllWindows ? '精简列表' : `显示全部 (+${hiddenCount})`}
+              {showAllWindows ? '精简列表' : `全部 (+${hiddenCount})`}
             </button>
           )}
           <button
@@ -55,107 +157,85 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
         </div>
       </div>
 
-      {(probeHint || !selectedSpec) && (
-        <div className="text-[0.7rem] xq-text-muted leading-snug">
-          {probeHint || '点选棋盘窗口，或点「刷新」'}
-        </div>
-      )}
-
-      <div className="max-h-44 overflow-y-auto xq-scrollbar space-y-1 pr-0.5">
+      <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar space-y-2 pr-0.5">
         {!targets || targets.windows.length === 0 ? (
-          <div className="p-3 rounded-lg border xq-border text-xs xq-text-muted text-center">
+          <div className="p-4 rounded-lg border xq-border text-xs xq-text-muted text-center">
             {loading
-              ? '正在枚举窗口…'
+              ? '正在枚举窗口并探测棋盘…'
               : targets && targets.monitors.length > 0
                 ? '未发现外部窗口，可打开象棋软件后刷新，或使用下方全屏采集'
                 : '未发现外部窗口，请打开象棋软件后点「刷新」'}
           </div>
         ) : (
-          targets.windows.map(({ window: w, boardScore, requiresElevation }) => {
-            const active = isSelected('window', w.id);
-            const isRec = targets.recommendedWindowId === w.id;
-            return (
-              <button
-                key={`win-${w.id}`}
-                type="button"
-                onClick={() => onSelect({ kind: 'window', value: w.id }, w.title)}
-                className={`w-full px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center justify-between gap-2 cursor-pointer ${
-                  active ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <AppWindow className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">{w.title}</div>
-                    <div className="text-[0.6875rem] xq-text-muted truncate">
-                      {w.appName} · {Math.round(w.bounds.width)}×{Math.round(w.bounds.height)}
-                    </div>
+          <>
+            {recommendedWindows.length > 0 && (
+              <div className="space-y-1">
+                {hasBothGroups && (
+                  <div className="text-[0.68rem] font-medium text-[var(--xq-accent-jade)] px-0.5">
+                    疑似棋盘（{recommendedWindows.length}）
                   </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {requiresElevation && (
-                    <span
-                      className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[0.65rem] flex items-center gap-0.5"
-                      title="该窗口以管理员权限运行，自动走棋需以管理员身份重启象棋X"
-                    >
-                      <ShieldAlert className="w-3 h-3" />
-                      <span>需管理员</span>
-                    </span>
-                  )}
-                  {active && (
-                    <span className="text-[0.65rem] text-[var(--xq-accent-jade)]">已选</span>
-                  )}
-                  {(isRec || boardScore !== null) && (
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] text-[0.6875rem] flex items-center gap-1">
-                      <Sparkles className="w-3 h-3" />
-                      <span>
-                        {isRec
-                          ? '推荐'
-                          : boardScore != null
-                            ? `可能 ${Math.round(boardScore * 100)}`
-                            : ''}
-                      </span>
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })
+                )}
+                {recommendedWindows.map(renderWindowRow)}
+              </div>
+            )}
+            {otherWindows.length > 0 && (
+              <div className="space-y-1">
+                {hasBothGroups && (
+                  <div className="text-[0.68rem] font-medium xq-text-muted px-0.5 pt-1">
+                    其他窗口（{otherWindows.length}）
+                  </div>
+                )}
+                {otherWindows.map(renderWindowRow)}
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {/* 全屏采集收进折叠项 */}
+      {/* 全屏采集收进带明确箭头的折叠项 */}
       {targets && targets.monitors.length > 0 && (
-        <details className="space-y-1.5 pt-0.5">
-          <summary className="text-[0.7rem] xq-text-muted cursor-pointer list-none flex items-center gap-1 hover:text-[var(--xq-text-secondary)]">
+        <div className="pt-1 border-t xq-border shrink-0 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setMonitorsOpen((v) => !v)}
+            className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
+          >
+            <ChevronRight
+              className={`w-3.5 h-3.5 transition-transform ${monitorsOpen ? 'rotate-90' : ''}`}
+            />
             <Monitor className="w-3 h-3" />
-            <span>使用全屏采集（找不到窗口时）</span>
-          </summary>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-            {targets.monitors.map((m) => {
-              const active = isSelected('monitor', m.id);
-              return (
-                <button
-                  key={`mon-${m.id}`}
-                  type="button"
-                  onClick={() => onSelect({ kind: 'monitor', value: m.id }, `全屏：${m.name}`)}
-                  className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
-                    active ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{m.name}</div>
-                    <div className="text-[0.6875rem] xq-text-muted">
-                      缩放 {m.dpiScale.toFixed(1)}x {m.isPrimary ? '· 主屏' : ''}
-                      {active ? ' · 已选' : ''}
+            <span>全屏采集（找不到窗口时作为后备）</span>
+          </button>
+          {monitorsOpen && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {targets.monitors.map((m) => {
+                const active = isSelected('monitor', m.id);
+                return (
+                  <button
+                    key={`mon-${m.id}`}
+                    type="button"
+                    onClick={() => onSelect({ kind: 'monitor', value: m.id }, `全屏：${m.name}`)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
+                      active ? 'xq-btn-option-active' : 'xq-btn-option'
+                    }`}
+                  >
+                    {active ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                    ) : (
+                      <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{m.name}</div>
+                      <div className="text-[0.6875rem] xq-text-muted">
+                        缩放 {m.dpiScale.toFixed(1)}x {m.isPrimary ? '· 主屏' : ''}
+                      </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </details>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
