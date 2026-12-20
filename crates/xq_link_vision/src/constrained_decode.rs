@@ -203,6 +203,101 @@ fn decode_one_orientation(logp: &[[f64; 15]; 90]) -> ([[usize; 9]; 10], f64, boo
         chosen[best_idx] = best_alt;
     }
 
+    // Repair facing kings (将帅照面) via minimum log-likelihood drop among:
+    // (a) moving Red King off the facing file, (b) moving Black King off the facing file,
+    // or (c) placing a legal non-King blocker piece strictly between them.
+    let mut tmp_board = [[0usize; 9]; 10];
+    for i in 0..90 {
+        tmp_board[i / 9][i % 9] = chosen[i];
+    }
+    if kings_facing(&tmp_board) {
+        let rk = (0..90).find(|&i| chosen[i] == 5);
+        let bk = (0..90).find(|&i| chosen[i] == 12);
+        if let (Some(rk_idx), Some(bk_idx)) = (rk, bk) {
+            let (rk_r, rk_f) = (rk_idx / 9, rk_idx % 9);
+            let (bk_r, bk_f) = (bk_idx / 9, bk_idx % 9);
+            if rk_f == bk_f {
+                let mut counts = [0usize; 15];
+                for &c in &chosen {
+                    counts[c] += 1;
+                }
+
+                // Candidate 1 & 2: move a King to another palace square off the facing file
+                let mut best_cost = f64::INFINITY;
+                let mut best_patch: Vec<(usize, usize)> = Vec::new();
+
+                for (king_cls, k_idx, is_red) in [(5usize, rk_idx, true), (12usize, bk_idx, false)]
+                {
+                    let k_file = k_idx % 9;
+                    let r_range = if is_red { 0..=2 } else { 7..=9 };
+                    for r in r_range {
+                        for f in 3..=5 {
+                            if f == k_file {
+                                continue;
+                            }
+                            let dst_idx = r * 9 + f;
+                            let prev_dst = chosen[dst_idx];
+                            // Evaluate moving king from k_idx to dst_idx and replacing k_idx
+                            let mut freed_counts = counts;
+                            freed_counts[prev_dst] = freed_counts[prev_dst].saturating_sub(1);
+                            let mut alt_c = 0usize;
+                            let mut alt_lp = f64::NEG_INFINITY;
+                            for (c, &lp) in masked[k_idx].iter().enumerate() {
+                                if c == 5 || c == 12 {
+                                    continue;
+                                }
+                                if c > 0 && freed_counts[c] >= PIECE_CAPS[c] {
+                                    continue;
+                                }
+                                if lp > alt_lp {
+                                    alt_lp = lp;
+                                    alt_c = c;
+                                }
+                            }
+                            let old_lp = masked[k_idx][king_cls] + masked[dst_idx][prev_dst];
+                            let new_lp = masked[k_idx][alt_c] + masked[dst_idx][king_cls];
+                            let cost = old_lp - new_lp;
+                            if cost < best_cost {
+                                best_cost = cost;
+                                best_patch = vec![(k_idx, alt_c), (dst_idx, king_cls)];
+                            }
+                        }
+                    }
+                }
+
+                // Candidate 3: insert a legal non-King blocker piece strictly between the Kings
+                let lo = rk_r.min(bk_r) + 1;
+                let hi = rk_r.max(bk_r);
+                for r in lo..hi {
+                    let idx = r * 9 + rk_f;
+                    let cur_c = chosen[idx];
+                    if cur_c != 0 {
+                        continue;
+                    }
+                    for c in 1..15 {
+                        if c == 5 || c == 12 || counts[c] >= PIECE_CAPS[c] {
+                            continue;
+                        }
+                        if !is_class_legal_at(c, r, rk_f) {
+                            continue;
+                        }
+                        let cost = masked[idx][0] - masked[idx][c];
+                        if cost < best_cost {
+                            best_cost = cost;
+                            best_patch = vec![(idx, c)];
+                        }
+                    }
+                }
+
+                if best_cost.is_finite() {
+                    for (idx, cls) in best_patch {
+                        chosen[idx] = cls;
+                    }
+                }
+            }
+        }
+    }
+
     let mut board = [[0usize; 9]; 10];
     let mut score = 0.0f64;
     let mut repaired = false;
@@ -356,5 +451,35 @@ mod tests {
             }
         }
         assert!(pos.validate_setup().is_ok());
+    }
+
+    #[test]
+    fn repairs_facing_kings_into_valid_setup() {
+        let mut pos = Position::empty();
+        pos.set(Square::new(4, 0).unwrap(), CellClass::RedKing.to_piece());
+        pos.set(Square::new(4, 9).unwrap(), CellClass::BlackKing.to_piece());
+        let mut cells = cells_from_position(&pos, 0.92);
+        // Make e4 (rank 4, file 4) slightly prefer Empty (0.50) over Red Pawn (0.42)
+        let mut ep = [0.08 / 13.0; 15];
+        ep[CellClass::Empty.index()] = 0.50;
+        ep[CellClass::RedPawn.index()] = 0.42;
+        cells[4][4] = CellDist { probs: ep };
+
+        let res = decode_constrained_board(&cells, None, Orientation::RedBottom);
+        assert!(res.repaired, "facing kings must trigger repair");
+        let mut out = Position::empty();
+        for r in 0..10 {
+            for f in 0..9 {
+                out.set(
+                    Square::new(f as u8, r as u8).unwrap(),
+                    res.classes[r][f].to_piece(),
+                );
+            }
+        }
+        assert!(
+            out.validate_setup().is_ok(),
+            "repaired board must be legal: {:?}",
+            out.validate_setup()
+        );
     }
 }

@@ -248,6 +248,61 @@ impl BoardGeometry {
     }
 
     pub fn image_to_square(&self, x: f64, y: f64, orientation: Orientation) -> Option<Square> {
+        if let Some(ref halves) = self.dual_halves {
+            let inv_top = halves[0].invert();
+            let inv_bot = halves[1].invert();
+            let top_pt = inv_top.as_ref().and_then(|inv| inv.transform(x, y));
+            let bot_pt = inv_bot.as_ref().and_then(|inv| inv.transform(x, y));
+
+            let top_in_half = top_pt
+                .is_some_and(|(bf, br)| (-0.5..=8.5).contains(&bf) && (-0.5..=4.5).contains(&br));
+            let bot_in_half = bot_pt
+                .is_some_and(|(bf, br)| (-0.5..=8.5).contains(&bf) && (4.5..=9.5).contains(&br));
+
+            if top_in_half && !bot_in_half {
+                if let Some(inv) = inv_top.as_ref() {
+                    return self.image_to_square_with_inv(inv, x, y, orientation);
+                }
+            } else if bot_in_half && !top_in_half {
+                if let Some(inv) = inv_bot.as_ref() {
+                    return self.image_to_square_with_inv(inv, x, y, orientation);
+                }
+            } else if top_in_half && bot_in_half {
+                let top_dist = (top_pt.unwrap().1 - 4.5).max(0.0);
+                let bot_dist = (4.5 - bot_pt.unwrap().1).max(0.0);
+                let chosen = if top_dist <= bot_dist {
+                    inv_top.as_ref()
+                } else {
+                    inv_bot.as_ref()
+                };
+                if let Some(inv) = chosen {
+                    return self.image_to_square_with_inv(inv, x, y, orientation);
+                }
+            } else {
+                let board_dist = |(bf, br): (f64, f64)| -> f64 {
+                    let df = (0.0 - bf).max(bf - 8.0).max(0.0);
+                    let dr = (0.0 - br).max(br - 9.0).max(0.0);
+                    df + dr
+                };
+                let chosen = match (top_pt, bot_pt) {
+                    (Some(t), Some(b)) => {
+                        if board_dist(t) <= board_dist(b) {
+                            inv_top.as_ref()
+                        } else {
+                            inv_bot.as_ref()
+                        }
+                    }
+                    (Some(_), None) => inv_top.as_ref(),
+                    (None, Some(_)) => inv_bot.as_ref(),
+                    (None, None) => None,
+                };
+                if let Some(inv) = chosen {
+                    if let Some(sq) = self.image_to_square_with_inv(inv, x, y, orientation) {
+                        return Some(sq);
+                    }
+                }
+            }
+        }
         let inv = self.h_img_from_board.invert()?;
         self.image_to_square_with_inv(&inv, x, y, orientation)
     }
@@ -380,6 +435,8 @@ pub fn sample_board_cells_rectified_nchw(
         offs.push(((i as f64 + 0.5) / dim as f64 - 0.5) * crop_scale);
     }
 
+    let has_axis_offsets = geom.col_x_offsets.is_some() || geom.row_y_offsets.is_some();
+
     for rank in 0..RANKS {
         for file in 0..FILES {
             let cell_idx = (rank as usize) * (FILES as usize) + (file as usize);
@@ -392,7 +449,12 @@ pub fn sample_board_cells_rectified_nchw(
 
             for (py, &v) in offs.iter().enumerate() {
                 for (px, &u) in offs.iter().enumerate() {
-                    let Some((raw_x, raw_y)) = h_mat.transform(bf + u, br + v) else {
+                    let pt = if has_axis_offsets {
+                        geom.board_point_to_image(bf + u, br + v)
+                    } else {
+                        h_mat.transform(bf + u, br + v)
+                    };
+                    let Some((raw_x, raw_y)) = pt else {
                         continue;
                     };
                     let sx = raw_x.clamp(0.0, max_x);
@@ -470,4 +532,88 @@ impl ScreenMap {
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::RgbaFrame;
+
+    #[test]
+    fn rectified_nchw_respects_row_y_offsets() {
+        let (w, h) = (400u32, 500u32);
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        // Paint unshifted intersection (file=0, rank_img=0 -> (40, 40)) dark blue
+        // and shifted intersection (y = 40 + 18 = 58) bright red.
+        let paint_disk = |buf: &mut [u8], cx: i32, cy: i32, r: i32, rgb: [u8; 3]| {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let x = cx + dx;
+                    let y = cy + dy;
+                    if x >= 0 && x < w as i32 && y >= 0 && y < h as i32 {
+                        let o = ((y as u32 * w + x as u32) * 4) as usize;
+                        buf[o] = rgb[0];
+                        buf[o + 1] = rgb[1];
+                        buf[o + 2] = rgb[2];
+                        buf[o + 3] = 255;
+                    }
+                }
+            }
+        };
+        paint_disk(&mut data, 40, 40, 6, [0, 0, 255]);
+        paint_disk(&mut data, 40, 58, 6, [255, 0, 0]);
+        let frame = RgbaFrame {
+            width: w,
+            height: h,
+            data,
+        };
+        let mut geom = BoardGeometry::from_affine(40.0, 40.0, 36.0, 36.0);
+        let mut row_off = [0.0f64; 10];
+        row_off[0] = 18.0;
+        geom.row_y_offsets = Some(Box::new(row_off));
+
+        let tensor =
+            sample_board_cells_rectified_nchw(&frame, &geom, Orientation::RedBottom, 8, 1.0);
+        // RedBottom: rank=9, file=0 maps to (bf=0, br=0)
+        let cell_idx = 9 * 9;
+        let plane = 8 * 8;
+        let base = cell_idx * 3 * plane;
+        let center = 4 * 8 + 4;
+        let r = tensor[base + center];
+        let b = tensor[base + 2 * plane + center];
+        assert!(
+            r > 0.8 && b < 0.2,
+            "expected shifted red pixel, got r={r} b={b}"
+        );
+    }
+
+    #[test]
+    fn image_to_square_uses_dual_halves() {
+        let mut pts = [(0.0f64, 0.0f64); 8];
+        // Top half: y from 50 to 210 (pitch 40), bottom half shifted right by +35px and down by +40px
+        pts[0] = (40.0, 50.0);
+        pts[1] = (360.0, 50.0);
+        pts[2] = (360.0, 210.0);
+        pts[3] = (40.0, 210.0);
+        pts[4] = (75.0, 290.0);
+        pts[5] = (395.0, 290.0);
+        pts[6] = (395.0, 450.0);
+        pts[7] = (75.0, 450.0);
+        let geom = BoardGeometry::from_eight_keypoints(pts).expect("valid dual half geom");
+
+        for rank in 0..RANKS {
+            for file in 0..FILES {
+                let sq = Square::new(file, rank).unwrap();
+                let (px, py) = geom
+                    .square_to_image(sq, Orientation::RedBottom)
+                    .expect("projected");
+                let back = geom.image_to_square(px, py, Orientation::RedBottom);
+                assert_eq!(
+                    back,
+                    Some(sq),
+                    "round-trip failed for {sq:?} at ({px},{py})"
+                );
+            }
+        }
+    }
 }

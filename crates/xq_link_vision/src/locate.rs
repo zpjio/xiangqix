@@ -583,6 +583,112 @@ fn score_2d_grid(
     (h_contrast * v_contrast).sqrt() * river_bonus
 }
 
+#[allow(clippy::too_many_arguments)]
+fn score_projected_grid(
+    w: usize,
+    h: usize,
+    rx0: u32,
+    ry0: u32,
+    stride: f64,
+    gx: &[u16],
+    gy: &[u16],
+    geom: &BoardGeometry,
+) -> f64 {
+    if w < 8 || h < 8 || stride <= 0.0 {
+        return 0.0;
+    }
+    let sample_at = |plane: &[u16], bf: f64, br: f64| -> Option<f64> {
+        let (px, py) = geom.board_point_to_image(bf, br)?;
+        let wx = ((px - rx0 as f64) / stride).round() as isize;
+        let wy = ((py - ry0 as f64) / stride).round() as isize;
+        if wx < 1 || wy < 1 || wx >= w as isize - 1 || wy >= h as isize - 1 {
+            return None;
+        }
+        Some(plane[wy as usize * w + wx as usize] as f64)
+    };
+    let sample_max3_y = |bf: f64, br: f64| -> Option<f64> {
+        let (px, py) = geom.board_point_to_image(bf, br)?;
+        let wx = ((px - rx0 as f64) / stride).round() as isize;
+        let wy = ((py - ry0 as f64) / stride).round() as isize;
+        if wx < 1 || wy < 1 || wx >= w as isize - 1 || wy >= h as isize - 1 {
+            return None;
+        }
+        let ux = wx as usize;
+        let uy = wy as usize;
+        Some(
+            gy[(uy - 1) * w + ux]
+                .max(gy[uy * w + ux])
+                .max(gy[(uy + 1) * w + ux]) as f64,
+        )
+    };
+    let sample_max3_x = |bf: f64, br: f64| -> Option<f64> {
+        let (px, py) = geom.board_point_to_image(bf, br)?;
+        let wx = ((px - rx0 as f64) / stride).round() as isize;
+        let wy = ((py - ry0 as f64) / stride).round() as isize;
+        if wx < 1 || wy < 1 || wx >= w as isize - 1 || wy >= h as isize - 1 {
+            return None;
+        }
+        let ux = wx as usize;
+        let uy = wy as usize;
+        Some(
+            gx[uy * w + (ux - 1)]
+                .max(gx[uy * w + ux])
+                .max(gx[uy * w + (ux + 1)]) as f64,
+        )
+    };
+
+    let (mut h_line, mut h_line_n) = (0.0f64, 0usize);
+    let (mut h_gap, mut h_gap_n) = (0.0f64, 0usize);
+    let steps_x = 40usize;
+    for r in 0..10 {
+        for s in 0..=steps_x {
+            let bf = 8.0 * (s as f64 / steps_x as f64);
+            if let Some(v) = sample_max3_y(bf, r as f64) {
+                h_line += v;
+                h_line_n += 1;
+            }
+            if r < 9 {
+                if let Some(v) = sample_at(gy, bf, r as f64 + 0.5) {
+                    h_gap += v;
+                    h_gap_n += 1;
+                }
+            }
+        }
+    }
+
+    let (mut v_line, mut v_line_n) = (0.0f64, 0usize);
+    let (mut v_gap, mut v_gap_n) = (0.0f64, 0usize);
+    let steps_y = 45usize;
+    for f in 0..9 {
+        for s in 0..=steps_y {
+            let br = 9.0 * (s as f64 / steps_y as f64);
+            let in_river = br > 4.1 && br < 4.9;
+            if !(in_river && f > 0 && f < 8) {
+                if let Some(v) = sample_max3_x(f as f64, br) {
+                    v_line += v;
+                    v_line_n += 1;
+                }
+            }
+            if f < 8 {
+                if let Some(v) = sample_at(gx, f as f64 + 0.5, br) {
+                    v_gap += v;
+                    v_gap_n += 1;
+                }
+            }
+        }
+    }
+
+    if h_line_n < 16 || v_line_n < 16 {
+        return 0.0;
+    }
+    let h_contrast = (h_line / h_line_n as f64 - 0.65 * (h_gap / h_gap_n.max(1) as f64)).max(0.0);
+    let v_contrast = (v_line / v_line_n as f64 - 0.65 * (v_gap / v_gap_n.max(1) as f64)).max(0.0);
+    if h_contrast < 6.0 || v_contrast < 6.0 {
+        return 0.0;
+    }
+    (h_contrast * v_contrast).sqrt()
+}
+
 /// Tracks a previously located board inside a padded ROI and falls back to full-frame search on misses.
 #[derive(Clone, Debug)]
 pub struct RoiTracker {
@@ -627,6 +733,13 @@ impl RoiTracker {
         self.consecutive_misses = 0;
     }
 
+    pub fn restore_geometry_with_dims(&mut self, geom: BoardGeometry, frame_dims: (u32, u32)) {
+        self.last_geometry = Some(geom);
+        self.last_frame_dims = Some(frame_dims);
+        self.locked_score = 0.0;
+        self.consecutive_misses = 0;
+    }
+
     pub fn update(&mut self, frame: &RgbaFrame) -> Option<LocateResult> {
         if let Some(prev) = self.last_geometry.clone() {
             let bounds = prev.outer_bounds(frame.width, frame.height);
@@ -657,9 +770,10 @@ impl RoiTracker {
 
                 let is_affine = prev.h_img_from_board.0[2][0].abs() < 1e-9
                     && prev.h_img_from_board.0[2][1].abs() < 1e-9;
-                let prev_fast_score =
-                    if self.last_frame_dims == Some((frame.width, frame.height)) && is_affine {
-                        let (gx, gy) = line_ridge_xy(&work);
+                let is_simple_affine = is_affine && prev.dual_halves.is_none();
+                let prev_fast_score = if self.last_frame_dims == Some((frame.width, frame.height)) {
+                    let (gx, gy) = line_ridge_xy(&work);
+                    if is_simple_affine {
                         Some(score_2d_grid(
                             work.width as usize,
                             work.height as usize,
@@ -671,10 +785,26 @@ impl RoiTracker {
                             prev_dy_work,
                         ))
                     } else {
-                        None
-                    };
+                        Some(score_projected_grid(
+                            work.width as usize,
+                            work.height as usize,
+                            rx0,
+                            ry0,
+                            s,
+                            &gx,
+                            &gy,
+                            &prev,
+                        ))
+                    }
+                } else {
+                    None
+                };
 
-                let min_keep = (self.locked_score * 0.65).max(22.0);
+                let min_keep = if is_simple_affine {
+                    (self.locked_score * 0.65).max(22.0)
+                } else {
+                    (self.locked_score * 0.65).max(12.0)
+                };
                 if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= min_keep) {
                     // Window dimensions are unchanged and the locked grid still scores strongly:
                     // keep `prev` anchored rather than re-fitting mid-game on sparse/occluded lines.
@@ -718,6 +848,19 @@ impl RoiTracker {
                                 score: fast_score as f32,
                                 bounds: prev.outer_bounds(frame.width, frame.height),
                             });
+                        }
+                    }
+                    if !is_simple_affine {
+                        if let Some(fast_score) = prev_fast_score.filter(|&fs| fs >= 12.0) {
+                            if big_jump || (local.score as f64) <= fast_score * 1.35 {
+                                self.locked_score = fast_score;
+                                self.consecutive_misses = 0;
+                                return Some(LocateResult {
+                                    geometry: prev.clone(),
+                                    score: fast_score as f32,
+                                    bounds: prev.outer_bounds(frame.width, frame.height),
+                                });
+                            }
                         }
                     }
                     let full_bounds = geom.outer_bounds(frame.width, frame.height);
@@ -882,5 +1025,34 @@ mod tests {
                 "static window geometry must not drift across 40 frames"
             );
         }
+    }
+
+    #[test]
+    fn roi_tracker_preserves_restored_dual_halves_geometry() {
+        let (frame, affine) = paint_uniform_board(&[]);
+        let x0 = affine.h_img_from_board.0[0][2];
+        let y0 = affine.h_img_from_board.0[1][2];
+        let dx = affine.cell_pitch_x;
+        let dy = affine.cell_pitch_y;
+        let pts = [
+            (x0, y0),
+            (x0 + 8.0 * dx, y0),
+            (x0 + 8.0 * dx, y0 + 4.0 * dy),
+            (x0, y0 + 4.0 * dy),
+            (x0, y0 + 5.0 * dy),
+            (x0 + 8.0 * dx, y0 + 5.0 * dy),
+            (x0 + 8.0 * dx, y0 + 9.0 * dy),
+            (x0, y0 + 9.0 * dy),
+        ];
+        let dual = BoardGeometry::from_eight_keypoints(pts).expect("dual half geom");
+        assert!(dual.dual_halves.is_some());
+
+        let mut tracker = RoiTracker::default();
+        tracker.restore_geometry_with_dims(dual, (frame.width, frame.height));
+        let updated = tracker.update(&frame).expect("tracker keeps dual half");
+        assert!(
+            updated.geometry.dual_halves.is_some(),
+            "restored dual_halves geometry must not be downgraded to affine on next frame"
+        );
     }
 }
