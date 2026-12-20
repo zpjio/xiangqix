@@ -670,15 +670,29 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         {activePreview ? (
           <>
             <div className="w-full flex items-center justify-between gap-2 text-[0.68rem]">
-              <span
-                className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] ${
-                  liveOrientation === 'black_bottom'
-                    ? 'text-[var(--xq-accent-crimson)]'
-                    : 'xq-text-secondary'
-                }`}
-              >
-                {topCampLabel}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] ${
+                    liveOrientation === 'black_bottom'
+                      ? 'text-[var(--xq-accent-crimson)]'
+                      : 'xq-text-secondary'
+                  }`}
+                >
+                  {topCampLabel}
+                </span>
+                {uiState.diagnostics?.recognizer && (
+                  <span
+                    className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-muted"
+                    title="当前生效的识别引擎"
+                  >
+                    {uiState.diagnostics.recognizer === 'fused'
+                      ? '模板+AI'
+                      : uiState.diagnostics.recognizer === 'detector'
+                        ? 'AI'
+                        : '模板'}
+                  </span>
+                )}
+              </div>
               {!uiState.active && selectedLabel && (
                 <span className="truncate xq-text-muted max-w-[14rem]" title={selectedLabel}>
                   预览：{selectedLabel}

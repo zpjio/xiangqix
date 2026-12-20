@@ -32,6 +32,7 @@ import type {
   LinkMode,
   LinkUiState,
   ModelCatalogItemDto,
+  ModelInstallProgressDto,
   OrientationMode,
   OurSideChoice,
   ProfileSummaryDto,
@@ -156,7 +157,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [models, setModels] = useState<ModelCatalogItemDto[]>([]);
   const [books, setBooks] = useState<BookSummaryDto[]>([]);
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
-  const [modelProgressMsg, setModelProgressMsg] = useState<string | null>(null);
+  const [modelProgressMap, setModelProgressMap] = useState<Record<string, ModelInstallProgressDto>>({});
   const [starting, setStarting] = useState(false);
   const [probeHint, setProbeHint] = useState<string | null>(null);
   const [showAllWindows, setShowAllWindows] = useState(false);
@@ -309,20 +310,43 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
     void refreshTargets(false);
     void refreshModels(false);
+    void refreshModels(true);
     void refreshBooks();
     void refreshProfiles();
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    let clearMsgTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = new Map<string, ReturnType<typeof setTimeout>>();
     void onModelInstallProgress((p) => {
       if (cancelled) return;
-      const pct = p.total > 0 ? ` (${Math.round((p.loaded / p.total) * 100)}%)` : '';
-      setModelProgressMsg(`${p.message}${pct}`);
-      if (p.phase === 'ready') {
-        if (clearMsgTimer) clearTimeout(clearMsgTimer);
-        clearMsgTimer = setTimeout(() => {
-          if (!cancelled) setModelProgressMsg(null);
+      const prevTimer = clearTimers.get(p.modelId);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        clearTimers.delete(p.modelId);
+      }
+      if (p.phase === 'error') {
+        setModelProgressMap((prev) => {
+          if (!(p.modelId in prev)) return prev;
+          const next = { ...prev };
+          delete next[p.modelId];
+          return next;
+        });
+        return;
+      }
+      setModelProgressMap((prev) => ({ ...prev, [p.modelId]: p }));
+      if (p.phase === 'ready' || p.phase === 'done') {
+        void refreshModels(false);
+        const timer = setTimeout(() => {
+          clearTimers.delete(p.modelId);
+          if (!cancelled) {
+            setModelProgressMap((prev) => {
+              if (!(p.modelId in prev)) return prev;
+              const next = { ...prev };
+              delete next[p.modelId];
+              return next;
+            });
+          }
         }, 2500);
+        clearTimers.set(p.modelId, timer);
       }
     }).then((fn) => {
       if (cancelled) {
@@ -334,7 +358,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     return () => {
       cancelled = true;
       mountedRef.current = false;
-      if (clearMsgTimer) clearTimeout(clearMsgTimer);
+      clearTimers.forEach((t) => clearTimeout(t));
+      clearTimers.clear();
       unlisten?.();
     };
     // Intentionally once on mount — avoid re-probing when selection changes.
@@ -808,7 +833,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               models={models}
               books={books}
               profiles={profiles}
-              modelProgressMsg={modelProgressMsg}
+              modelProgressMap={modelProgressMap}
               onChangeConfig={async (next) => {
                 await onUpdateLinkConfig(next);
               }}

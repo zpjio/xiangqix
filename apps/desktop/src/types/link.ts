@@ -219,6 +219,14 @@ export interface ModelCatalogItemDto {
   sourceNote: string;
 }
 
+export interface ModelInstallProgressDto {
+  modelId: string;
+  phase: string;
+  message: string;
+  loaded: number;
+  total: number;
+}
+
 export interface StaticRecognitionResultDto {
   fen: string;
   pieceCount: number;

@@ -9,6 +9,7 @@ import type {
   LinkPermissionsDto,
   LinkStatusSnapshotDto,
   ModelCatalogItemDto,
+  ModelInstallProgressDto,
   Orientation,
   OurSideChoice,
   ProfileSummaryDto,
@@ -460,25 +461,11 @@ export async function modelSetActive(modelId: string | null): Promise<void> {
 }
 
 export async function onModelInstallProgress(
-  handler: (payload: {
-    modelId: string;
-    phase: string;
-    message: string;
-    loaded: number;
-    total: number;
-  }) => void,
+  handler: (payload: ModelInstallProgressDto) => void,
 ): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen('link://model-progress', (ev) => {
-    handler(
-      ev.payload as {
-        modelId: string;
-        phase: string;
-        message: string;
-        loaded: number;
-        total: number;
-      },
-    );
+    handler(ev.payload as ModelInstallProgressDto);
   });
 }
 
