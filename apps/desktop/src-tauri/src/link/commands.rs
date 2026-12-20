@@ -9,8 +9,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use xq_book::build_from_pgn_text;
 use xq_link_capture::{
-    default_enumerator, open_screen_permission_settings, open_source, CapturePermissions,
-    MonitorInfo, SourceSpec, WindowInfo,
+    default_enumerator, list_cameras, open_camera_permission_settings,
+    open_screen_permission_settings, open_source, CameraInfo, CapturePermissions, MonitorInfo,
+    SourceSpec, WindowInfo,
 };
 use xq_link_core::config::{
     AutoPlayRiskAck, LinkConfig, LinkMode, TargetProfile, CURRENT_RISK_NOTICE_VERSION,
@@ -34,9 +35,9 @@ use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
     count_pieces_in_fen, load_active_ai_models_report, load_cached_templates_for_skin,
-    load_profile, load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id,
-    save_cached_templates, try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot,
-    VisionControlMsg,
+    load_pinned_geometry, load_profile, load_profile_templates, now_ms, resolve_source_cache_key,
+    sanitize_id, save_cached_templates, save_pinned_geometry, try_load_compatible_skin_cache,
+    LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -104,6 +105,8 @@ pub struct TargetCandidateWindowDto {
 pub struct TargetsListDto {
     pub windows: Vec<TargetCandidateWindowDto>,
     pub monitors: Vec<MonitorInfo>,
+    #[serde(default)]
+    pub cameras: Vec<CameraInfo>,
     pub permissions: CapturePermissions,
     pub input_ready: bool,
     pub input_note: String,
@@ -355,6 +358,7 @@ pub async fn link_list_targets(
         let enumerator = default_enumerator();
         let windows = enumerator.list_windows().unwrap_or_default();
         let monitors = enumerator.list_monitors().unwrap_or_default();
+        let cameras = list_cameras();
         let permissions = LinkState::permissions_status();
         let caps = xq_link_input::default_driver().capabilities();
 
@@ -411,6 +415,7 @@ pub async fn link_list_targets(
         Ok(TargetsListDto {
             windows: candidates,
             monitors,
+            cameras,
             permissions,
             input_ready: caps.foreground && caps.permission_granted,
             input_note: caps.note,
@@ -474,6 +479,12 @@ pub async fn link_preview_target(
         }
         if let Some(o) = orientation_override {
             recognizer.set_orientation_override(Some(o));
+        }
+        if matches!(spec, SourceSpec::Camera(_)) {
+            recognizer.set_camera_mode(true);
+            if let Some(pinned) = load_pinned_geometry(&app, &cache_key) {
+                recognizer.set_pinned_geometry(Some(pinned), None);
+            }
         }
 
         let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
@@ -713,6 +724,15 @@ pub async fn link_correct_preview_squares(
         recognizer.set_board_grid(active_models.board_grid);
         if let Some(cached) = cached_templates {
             recognizer.set_cached_templates(cached);
+        }
+        let is_camera = matches!(spec, SourceSpec::Camera(_));
+        if is_camera {
+            recognizer.set_camera_mode(true);
+            if let Some(ref g) = args.geometry_override {
+                save_pinned_geometry(&app, &cache_key, g);
+            } else if let Some(pinned) = load_pinned_geometry(&app, &cache_key) {
+                recognizer.set_pinned_geometry(Some(pinned), None);
+            }
         }
         let obs_res = recognizer.apply_square_corrections(
             &cf.frame,
@@ -1151,6 +1171,7 @@ pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
     match kind.as_str() {
         "screen" => open_screen_permission_settings().map_err(|e| e.to_string()),
         "accessibility" | "input" => open_input_permission_settings().map_err(|e| e.to_string()),
+        "camera" => open_camera_permission_settings().map_err(|e| e.to_string()),
         _ => Err(format!("未知权限类型：{kind}")),
     }
 }
