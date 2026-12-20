@@ -301,9 +301,16 @@ export interface CloudBillingSku {
   includesLinkAutoPlay: boolean;
 }
 
+export interface CloudCatalogPlan {
+  code: string;
+  name: string;
+  features: CloudPlanFeatures;
+}
+
 export interface CloudBillingSkusResponse {
   skus: CloudBillingSku[];
   channels: CloudBillingChannel[];
+  plans?: CloudCatalogPlan[];
 }
 
 export interface CloudBillingOrder {
@@ -338,8 +345,13 @@ export async function cloudBillingListSkus(): Promise<CloudBillingSkusResponse> 
 export async function cloudBillingCreateOrder(
   skuCode: string,
   channel: CloudBillingChannel,
+  couponCode?: string,
 ): Promise<CloudBillingOrder> {
-  return await invoke<CloudBillingOrder>('cloud_billing_create_order', { skuCode, channel });
+  return await invoke<CloudBillingOrder>('cloud_billing_create_order', {
+    skuCode,
+    channel,
+    couponCode: couponCode?.trim() ? couponCode.trim() : null,
+  });
 }
 
 export async function cloudBillingMarkPaid(orderId: string): Promise<CloudMarkPaidResult> {
