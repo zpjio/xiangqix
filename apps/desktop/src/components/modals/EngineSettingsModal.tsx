@@ -8,7 +8,6 @@ import {
   Cpu,
   Download,
   ExternalLink,
-  FolderOpen,
   HardDrive,
   Info,
   Lock,
@@ -214,7 +213,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onImportSecondaryEngineArchive,
   onUseBuiltinSecondaryEngine,
   onOpenEngineGuidePage,
-  onPickLocalEngine,
   onUseBuiltinEngine,
   onResetEngineMissing: _onResetEngineMissing,
   onToggleCompareMode,
@@ -577,18 +575,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={onImportEngineArchive}
+                      title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                     >
-                      <Upload className="w-3 h-3" />
-                      <span>导入压缩包</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onPickLocalEngine}
-                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-                    >
-                      <FolderOpen className="w-3 h-3" />
-                      <span>更换…</span>
+                      <Download className="w-3 h-3" />
+                      <span>更换本地引擎</span>
                     </button>
                     {onOpenEngineGuidePage && (
                       <button
@@ -627,23 +618,15 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       type="button"
                       disabled={engineStatus === 'installing'}
                       onClick={onImportEngineArchive}
+                      title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
                     >
-                      <Upload className="w-3 h-3" />
+                      <Download className="w-3 h-3" />
                       <span>
                         {engineStatus === 'installing'
                           ? `导入中 ${installProgress}%`
-                          : '导入压缩包 (.7z/.zip)'}
+                          : '导入本地引擎'}
                       </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={engineStatus === 'installing'}
-                      onClick={onPickLocalEngine}
-                      className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                    >
-                      <FolderOpen className="w-3 h-3" />
-                      <span>选择本地引擎</span>
                     </button>
                   </>
                 )}
@@ -735,24 +718,14 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   </button>
                 )}
 
-                {onImportSecondaryEngineArchive && (
-                  <button
-                    type="button"
-                    onClick={() => onImportSecondaryEngineArchive()}
-                    title="导入副引擎压缩包（.7z / .zip）"
-                    className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>导入压缩包</span>
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={() => onPickSecondaryEngine?.()}
+                  onClick={() => (onImportSecondaryEngineArchive ?? onPickSecondaryEngine)?.()}
+                  title="支持 .7z / .zip 压缩包或本地可执行文件"
                   className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                 >
-                  <FolderOpen className="w-3 h-3" />
-                  <span>{secondaryEnginePath ? '更换…' : '选择…'}</span>
+                  <Download className="w-3 h-3" />
+                  <span>{secondaryEnginePath ? '更换本地引擎' : '导入本地引擎'}</span>
                 </button>
                 {onUseBuiltinSecondaryEngine && !secondaryIsBuiltin && (
                   <button
