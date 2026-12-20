@@ -12,6 +12,8 @@
     <string>象棋X 需要屏幕录制权限以识别并同步外部棋盘画面。</string>
     <key>NSAccessibilityUsageDescription</key>
     <string>象棋X 仅在您手动确认启用自动走棋模式时，使用辅助功能执行前台点击走棋。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>象棋X 需要摄像头权限，用于俯拍实体棋盘进行观棋与局面分析（仅本地识别，不上传画面）。</string>
     <key>NSAppSleepDisabled</key>
     <true/>
 </dict>

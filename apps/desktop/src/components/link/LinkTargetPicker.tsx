@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppWindow,
+  Camera,
   CheckCircle2,
   ChevronRight,
   Monitor,
@@ -21,6 +22,7 @@ export interface LinkTargetPickerProps {
   onSelect: (spec: SourceSpecDto, label: string) => void;
   onRefresh: () => void;
   onToggleShowAllWindows: () => void;
+  onOpenCameraPermission?: () => void;
   className?: string;
 }
 
@@ -33,18 +35,27 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   onSelect,
   onRefresh,
   onToggleShowAllWindows,
+  onOpenCameraPermission,
   className = '',
 }) => {
   const [monitorsOpen, setMonitorsOpen] = useState(selectedSpec?.kind === 'monitor');
+  const [camerasOpen, setCamerasOpen] = useState(selectedSpec?.kind === 'camera');
 
   useEffect(() => {
     if (selectedSpec?.kind === 'monitor') {
       setMonitorsOpen(true);
     }
+    if (selectedSpec?.kind === 'camera') {
+      setCamerasOpen(true);
+    }
   }, [selectedSpec?.kind]);
 
-  const isSelected = (kind: SourceSpecDto['kind'], val: number | string) =>
+  const isSelected = (kind: 'window' | 'monitor', val: number) =>
     selectedSpec?.kind === kind && selectedSpec.value === val;
+  const isCameraSelected = (deviceIndex: number) =>
+    selectedSpec?.kind === 'camera' && selectedSpec.value.deviceIndex === deviceIndex;
+  const cameras = targets?.cameras ?? [];
+  const cameraPermDenied = targets?.permissions?.camera === 'denied';
   const hiddenCount = targets?.hiddenWindowCount ?? 0;
 
   const { recommendedWindows, otherWindows } = useMemo(() => {
@@ -237,6 +248,88 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
           )}
         </div>
       )}
+
+      {/* 摄像头（实验性 · 仅观棋）折叠分组 */}
+      <div className="pt-1 border-t xq-border shrink-0 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => setCamerasOpen((v) => !v)}
+          className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
+        >
+          <ChevronRight
+            className={`w-3.5 h-3.5 transition-transform ${camerasOpen ? 'rotate-90' : ''}`}
+          />
+          <Camera className="w-3 h-3" />
+          <span>摄像头（实验性 · 仅观棋）</span>
+          {cameras.length > 0 && (
+            <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
+          )}
+        </button>
+        {camerasOpen && (
+          <div className="space-y-1.5">
+            <div className="text-[0.68rem] xq-text-muted leading-snug">
+              支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头，仅用于俯拍观棋。
+            </div>
+            {cameraPermDenied && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-[0.68rem]">
+                <span className="text-[var(--xq-accent-gold)]">
+                  未授予摄像头权限，请先在系统设置中开启
+                </span>
+                {onOpenCameraPermission && (
+                  <button
+                    type="button"
+                    onClick={onOpenCameraPermission}
+                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] shrink-0 cursor-pointer"
+                  >
+                    摄像头设置
+                  </button>
+                )}
+              </div>
+            )}
+            {cameras.length === 0 ? (
+              <div className="px-2.5 py-2 rounded-lg border xq-border text-[0.7rem] xq-text-muted">
+                未检测到可用摄像头设备，请连接后点上方「刷新」
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {cameras.map((cam) => {
+                  const active = isCameraSelected(cam.deviceIndex);
+                  return (
+                    <button
+                      key={`cam-${cam.deviceIndex}`}
+                      type="button"
+                      onClick={() =>
+                        onSelect(
+                          {
+                            kind: 'camera',
+                            value: { deviceIndex: cam.deviceIndex, width: 1280, height: 720 },
+                          },
+                          `摄像头：${cam.name}`,
+                        )
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
+                        active ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {active ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{cam.name}</div>
+                        <div className="text-[0.6875rem] xq-text-muted">
+                          {cam.isContinuityOrVirtual ? '连续互通 / 虚拟摄像头' : `设备 #${cam.deviceIndex}`} · 仅观棋
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
