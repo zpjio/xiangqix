@@ -206,6 +206,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onDeleteMistakeCard: a.opening.handleDeleteMistakeCard,
     onSaveMetadata: a.onSaveMetadata,
     onLoadLibraryGame: a.lib.handleLoadLibraryGame,
+    onPromoteRecentGame: a.lib.handlePromoteRecentGame,
     onToggleLibraryFavorite: a.lib.handleToggleLibraryFavorite,
     onDeleteLibraryGame: a.lib.handleDeleteLibraryGame,
     onTogglePositionSearchMode: a.onTogglePositionSearchMode,

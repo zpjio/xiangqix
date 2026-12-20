@@ -13,7 +13,7 @@ use xq_rules::{Move, Position, Square, FILES, START_FEN};
 
 pub use cloud_sync::{CloudPackGameInput, CloudPackImportSummary, CloudSyncApplyStats};
 
-pub const HISTORY_CAP: usize = 200;
+pub const HISTORY_CAP: usize = 50;
 pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -106,8 +106,12 @@ CREATE TABLE IF NOT EXISTS position_index (
 );
 `.trim();
 
+export const RECENT_GAMES_CAP = 50;
+export const MIN_RECENT_ARCHIVE_PLIES = 6;
+
 export const DEFAULT_SYSTEM_FOLDERS: LibraryFolder[] = [
   { id: 'all', name: '全部对局', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  { id: 'recent', name: '最近对局', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
   { id: 'favorite', name: '我的收藏', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
   { id: 'mistakes', name: '错题局面库', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
   { id: 'master', name: '现代名局', kind: 'system', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },

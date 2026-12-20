@@ -16,7 +16,7 @@ import type {
   WorkspaceMode,
 } from '../types/xiangqi';
 import { libraryItemToUpsertPayload } from '../utils/gameRecordMapper';
-import { computeMaterialSignature } from '../utils/libraryRepository';
+import { computeMaterialSignature, MIN_RECENT_ARCHIVE_PLIES } from '../utils/libraryRepository';
 import { playCheckmateGongSound, playClockWarningTickSound } from '../utils/soundEffects';
 import { piecesToFen } from '../utils/xiangqiRules';
 
@@ -140,7 +140,7 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
   ]);
 
   useEffect(() => {
-    if (workspace !== 'play' || !effectiveTerminal || mainMoves.length < 2 || !isTauriRuntime()) {
+    if (workspace !== 'play' || !effectiveTerminal || mainMoves.length < MIN_RECENT_ARCHIVE_PLIES || !isTauriRuntime()) {
       return;
     }
     const key = `${mainMoves.length}:${effectiveTerminal.kind}:${effectiveTerminal.winner ?? 'draw'}:${mainMoves[0]?.notation ?? ''}:${mainMoves[mainMoves.length - 1]?.notation ?? ''}`;
