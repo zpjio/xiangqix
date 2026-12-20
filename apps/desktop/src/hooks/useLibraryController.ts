@@ -1486,7 +1486,9 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setStatusMessage('请先保存到棋谱库或打开库中名局再收藏');
       return;
     }
+    const cur = libraryGames.find((g) => g.id === activeLibraryGameId);
     const nextFav = !metadata.isFavorite;
+    const shouldPromote = nextFav && cur?.category === 'recent';
     if (isBuiltinGameId(activeLibraryGameId)) {
       const overrides = readBuiltinLibraryOverrides();
       overrides[activeLibraryGameId] = {
@@ -1501,7 +1503,11 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     }
     if (!isTauriRuntime()) {
       setLocalFallbackUserGames((prev) =>
-        prev.map((g) => (g.id === activeLibraryGameId ? { ...g, isFavorite: nextFav } : g)),
+        prev.map((g) =>
+          g.id === activeLibraryGameId
+            ? { ...g, isFavorite: nextFav, ...(shouldPromote ? { category: 'user' as const } : {}) }
+            : g,
+        ),
       );
       setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
       return;
@@ -1512,15 +1518,29 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     }
     void (async () => {
       try {
-        await gamesSetPinned(sessionStoreId, nextFav);
-        setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
-        await refreshLibrary();
-        setStatusMessage(nextFav ? '已收藏' : '已取消收藏');
+        if (shouldPromote && cur) {
+          const promoted: LibraryGameItem = {
+            ...cur,
+            category: 'user',
+            isFavorite: true,
+            updatedAt: new Date().toISOString(),
+          };
+          setSqliteGames((prev) => prev.map((g) => (g.id === activeLibraryGameId ? promoted : g)));
+          await gamesUpsert(libraryItemToUpsertPayload(promoted, sessionStoreId));
+          setMetadata((prev) => ({ ...prev, isFavorite: true }));
+          await refreshLibrary();
+          setStatusMessage('已收藏并转存至「自存对局」，永久保留并支持云同步');
+        } else {
+          await gamesSetPinned(sessionStoreId, nextFav);
+          setMetadata((prev) => ({ ...prev, isFavorite: nextFav }));
+          await refreshLibrary();
+          setStatusMessage(nextFav ? '已收藏' : '已取消收藏');
+        }
       } catch (e) {
         setStatusMessage(String(e).replace(/^Error:\s*/, '') || '收藏失败');
       }
     })();
-  }, [activeLibraryGameId, metadata.isFavorite, sessionStoreId, refreshLibrary, setMetadata, setStatusMessage]);
+  }, [activeLibraryGameId, libraryGames, metadata.isFavorite, sessionStoreId, refreshLibrary, setMetadata, setStatusMessage]);
 
   const handlePromoteRecentGame = useCallback(
     (id: string) => {
