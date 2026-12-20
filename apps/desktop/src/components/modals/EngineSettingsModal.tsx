@@ -267,10 +267,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       const list = await listAssetCatalog(manual);
       setAssetCatalog(list);
       if (manual) {
-        const hasRemoteExtras = list.items.some((i) => !i.bundled);
+        const hasPendingDownloads = list.items.some((i) => !i.bundled && !i.installed);
         setAssetMessage(
           list.remoteNotice ||
-            (hasRemoteExtras ? null : '当前已是最新内置资源，暂无需额外下载。'),
+            (hasPendingDownloads ? null : '当前已是最新官方资源，暂无需更新。'),
         );
       } else if (clearMessage) {
         setAssetMessage(null);
@@ -927,181 +927,275 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
         )}
       </div>
 
-      {/* 官方棋力资源（随包内置 · 按需更新） */}
-      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <PackageCheck className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-            <span className="font-semibold text-[0.8125rem] xq-text-primary">
-              官方棋力资源
-            </span>
-            <FieldHint
-              align="left"
-              text="内置引擎与开局库开箱即用；官方残局库首次启动静默下载并跨版本复用，后台每天最多自动检查一次更新。"
-            />
-          </div>
-          <button
-            type="button"
-            disabled={assetLoading}
-            onClick={() => void refreshAssetCatalog(false, true)}
-            className="px-2 py-1 rounded-md text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 ${assetLoading ? 'animate-spin' : ''}`} />
-            <span>{assetLoading ? '检查中…' : '检查更新'}</span>
-          </button>
-        </div>
+      {/* 官方棋力资源（默认就绪收成单行 · 有新资源或未就绪时自动展开） */}
+      {(() => {
+        const isSwitchableOverride = (m: (typeof mergedAssetItems)[number]) =>
+          Boolean(
+            m.builtin &&
+              m.primary &&
+              !m.primary.bundled &&
+              m.primary.active &&
+              m.primary.id !== 'xiangqix-tb-v7' &&
+              m.primary.id !== 'xiangqix-tb-v7-dlc',
+          );
 
-        {assetCatalog?.remoteNotice && (
-          <div className="text-[11px] xq-text-muted leading-snug">
-            {assetCatalog.remoteNotice}
-          </div>
-        )}
-        {assetMessage && (
-          <div className="text-[11px] text-[var(--xq-accent-gold)] leading-snug">
-            {assetMessage}
-          </div>
-        )}
+        const hasActionableAssets =
+          assetProgress !== null ||
+          mergedAssetItems.some((m) => {
+            const item = m.primary!;
+            const needsAction = !item.bundled && (!item.installed || !item.active);
+            return needsAction || m.extras.length > 0 || isSwitchableOverride(m);
+          });
 
-        {mergedAssetItems.length > 0 ? (
-          <div className="space-y-1.5">
-            {mergedAssetItems.map((merged) => {
-              const item = merged.primary!;
-              const progressHere =
-                (assetProgress && assetProgress.assetId === item.id
-                  ? assetProgress
-                  : null) ??
-                (assetProgress &&
-                merged.extras.some((e) => e.id === assetProgress.assetId)
-                  ? assetProgress
-                  : null);
-              const pct =
-                progressHere && progressHere.total > 0
-                  ? Math.min(100, Math.round((progressHere.loaded / progressHere.total) * 100))
-                  : null;
-              const getDownloadBtnState = (targetId: string, idleLabel: string) => {
-                const activeProgress =
-                  assetProgress && assetProgress.assetId === targetId ? assetProgress : null;
-                const busy = assetBusyId === targetId || activeProgress !== null;
-                if (!busy) return { busy: false, label: idleLabel };
-                if (activeProgress?.phase === 'verify') return { busy: true, label: '校验中…' };
-                if (activeProgress?.phase === 'auth') return { busy: true, label: '鉴权中…' };
-                if (activeProgress?.phase === 'manifest') return { busy: true, label: '准备中…' };
-                if (activeProgress && activeProgress.total > 0) {
-                  const p = Math.min(
-                    100,
-                    Math.round((activeProgress.loaded / activeProgress.total) * 100),
+        const readyKindLabels = mergedAssetItems
+          .map((m) =>
+            m.kind === 'nnue'
+              ? '引擎'
+              : m.kind === 'book'
+                ? '开局库'
+                : m.kind === 'tablebase'
+                  ? '残局库'
+                  : friendlyOfficialAssetName(m.primary!.name),
+          );
+        const hasTb = mergedAssetItems.some((m) => m.kind === 'tablebase');
+        const readySummary =
+          readyKindLabels.length > 0
+            ? `${readyKindLabels.join('、')}已就绪${hasTb && !engineIsBuiltin ? '（残局库仅内置引擎可用）' : ''}`
+            : assetLoading
+              ? '正在检查…'
+              : '桌面端自动管理内置资源';
+
+        const formatAssetSize = (size: number) =>
+          size >= 1024 * 1024
+            ? `${(size / (1024 * 1024)).toFixed(1)} MB`
+            : size > 0
+              ? `${Math.max(1, Math.round(size / 1024))} KB`
+              : '—';
+
+        const getDownloadBtnState = (targetId: string, idleLabel: string) => {
+          const activeProgress =
+            assetProgress && assetProgress.assetId === targetId ? assetProgress : null;
+          const busy = assetBusyId === targetId || activeProgress !== null;
+          if (!busy) return { busy: false, label: idleLabel };
+          if (activeProgress?.phase === 'verify') return { busy: true, label: '校验中…' };
+          if (activeProgress?.phase === 'auth') return { busy: true, label: '鉴权中…' };
+          if (activeProgress?.phase === 'manifest') return { busy: true, label: '准备中…' };
+          if (activeProgress && activeProgress.total > 0) {
+            const p = Math.min(
+              100,
+              Math.round((activeProgress.loaded / activeProgress.total) * 100),
+            );
+            return { busy: true, label: `下载中 ${p}%` };
+          }
+          return { busy: true, label: '下载中…' };
+        };
+
+        return (
+          <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                {!hasActionableAssets && mergedAssetItems.length > 0 ? (
+                  <span className="w-2 h-2 rounded-full bg-[var(--xq-accent-jade)] shrink-0" />
+                ) : (
+                  <PackageCheck className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                )}
+                <span className="font-semibold text-[0.8125rem] xq-text-primary">
+                  官方棋力资源
+                </span>
+                <FieldHint
+                  align="left"
+                  text="内置引擎与开局库开箱即用；官方残局库首次启动静默下载并跨版本复用，后台每天最多自动检查一次更新。"
+                />
+                {!hasActionableAssets && (
+                  <span className="text-xs xq-text-muted truncate">· {readySummary}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={assetLoading}
+                onClick={() => void refreshAssetCatalog(false, true)}
+                className="px-2 py-1 rounded-md text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3 h-3 ${assetLoading ? 'animate-spin' : ''}`} />
+                <span>{assetLoading ? '检查中…' : '检查更新'}</span>
+              </button>
+            </div>
+
+            {assetCatalog?.remoteNotice && (
+              <div className="text-[11px] xq-text-muted leading-snug">
+                {assetCatalog.remoteNotice}
+              </div>
+            )}
+            {assetMessage && (
+              <div className="text-[11px] text-[var(--xq-accent-gold)] leading-snug">
+                {assetMessage}
+              </div>
+            )}
+
+            {hasActionableAssets && mergedAssetItems.length > 0 && (
+              <div className="space-y-1.5">
+                {mergedAssetItems.map((merged) => {
+                  const item = merged.primary!;
+                  const progressHere =
+                    (assetProgress && assetProgress.assetId === item.id
+                      ? assetProgress
+                      : null) ??
+                    (assetProgress &&
+                    merged.extras.some((e) => e.id === assetProgress.assetId)
+                      ? assetProgress
+                      : null);
+                  const pct =
+                    progressHere && progressHere.total > 0
+                      ? Math.min(100, Math.round((progressHere.loaded / progressHere.total) * 100))
+                      : null;
+                  const primaryDownload = getDownloadBtnState(item.id, '下载');
+                  const sizeLabel = formatAssetSize(item.size);
+                  const isReady = item.bundled || (item.installed && item.active);
+                  const isTbExternalMuted = isReady && item.kind === 'tablebase' && !engineIsBuiltin;
+                  const canSwitchToBuiltin = isSwitchableOverride(merged);
+
+                  return (
+                    <div
+                      key={merged.kind}
+                      className="px-2.5 py-2 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isTbExternalMuted
+                                ? 'bg-[var(--xq-text-muted)]/50'
+                                : isReady
+                                  ? 'bg-[var(--xq-accent-jade)]'
+                                  : item.installed
+                                    ? 'bg-[var(--xq-accent-gold)]'
+                                    : 'bg-[var(--xq-text-muted)]/50'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium xq-text-primary truncate">
+                              {friendlyOfficialAssetName(item.name)}
+                            </div>
+                            <div className="text-[11px] xq-text-muted font-mono-tabular">
+                              {isTbExternalMuted ? (
+                                <>仅内置引擎可用 · {sizeLabel}</>
+                              ) : isReady ? (
+                                <>
+                                  <span className="text-[var(--xq-accent-jade)] font-medium">
+                                    已就绪
+                                  </span>{' '}
+                                  · {sizeLabel}
+                                </>
+                              ) : item.installed ? (
+                                <>
+                                  <span className="text-[var(--xq-accent-gold)] font-medium">
+                                    未启用
+                                  </span>{' '}
+                                  · {sizeLabel}
+                                </>
+                              ) : (
+                                <>
+                                  未下载 · {sizeLabel}
+                                  {item.requiresAuth ? ' · 需登录' : ''}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {(!item.bundled && (!item.installed || !item.active)) ||
+                        canSwitchToBuiltin ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!item.bundled && !item.installed ? (
+                              <button
+                                type="button"
+                                disabled={Boolean(assetBusyId) || primaryDownload.busy}
+                                onClick={() => void handleInstallAsset(item.id)}
+                                className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{primaryDownload.label}</span>
+                              </button>
+                            ) : !item.bundled && !item.active ? (
+                              <button
+                                type="button"
+                                disabled={Boolean(assetBusyId)}
+                                onClick={() =>
+                                  void handleActivateAsset(item.id, item.kind, item.name)
+                                }
+                                className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
+                              >
+                                启用
+                              </button>
+                            ) : canSwitchToBuiltin ? (
+                              <button
+                                type="button"
+                                disabled={Boolean(assetBusyId)}
+                                onClick={() => void handleActivateAsset('__builtin__', item.kind)}
+                                className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
+                              >
+                                切回内置
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {merged.extras.length > 0 && (
+                        <div className="pt-1.5 border-t xq-border space-y-1">
+                          {merged.extras.map((extra) => {
+                            const extraDl = getDownloadBtnState(extra.id, '下载');
+                            return (
+                              <div
+                                key={extra.id}
+                                className="flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="xq-text-primary font-medium">
+                                    {friendlyOfficialAssetName(extra.name)}
+                                  </span>
+                                  <span className="text-[11px] xq-text-muted font-mono-tabular ml-1.5">
+                                    {formatAssetSize(extra.size)}
+                                    {extra.requiresAuth ? ' · 需登录' : ''}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(assetBusyId) || extraDl.busy}
+                                  onClick={() => void handleInstallAsset(extra.id)}
+                                  className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular shrink-0"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>{extraDl.label}</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {progressHere && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] xq-text-muted font-mono-tabular">
+                            <span>{progressHere.message}</span>
+                            {pct !== null && <span>{pct}%</span>}
+                          </div>
+                          <div className="h-1 rounded bg-[var(--xq-bg-canvas)] overflow-hidden">
+                            <div
+                              className="h-full bg-[var(--xq-accent-gold)] transition-all"
+                              style={{ width: `${pct ?? 35}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   );
-                  return { busy: true, label: `下载中 ${p}%` };
-                }
-                return { busy: true, label: '下载中…' };
-              };
-              const primaryDownload = getDownloadBtnState(item.id, '下载');
-              const sizeLabel =
-                item.size >= 1024 * 1024
-                  ? `${(item.size / (1024 * 1024)).toFixed(1)} MB`
-                  : item.size > 0
-                    ? `${Math.max(1, Math.round(item.size / 1024))} KB`
-                    : '—';
-              const isReady = item.bundled || (item.installed && item.active);
-              const isTbExternalMuted = isReady && item.kind === 'tablebase' && !engineIsBuiltin;
-
-              return (
-                <div
-                  key={merged.kind}
-                  className="px-2.5 py-2 rounded border xq-border bg-[var(--xq-bg-surface)] space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          isTbExternalMuted
-                            ? 'bg-[var(--xq-text-muted)]/50'
-                            : isReady
-                              ? 'bg-[var(--xq-accent-jade)]'
-                              : item.installed
-                                ? 'bg-[var(--xq-accent-gold)]'
-                                : 'bg-[var(--xq-text-muted)]/50'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium xq-text-primary truncate">
-                          {friendlyOfficialAssetName(item.name)}
-                        </div>
-                        <div className="text-[11px] xq-text-muted font-mono-tabular">
-                          {isTbExternalMuted ? (
-                            <>仅内置引擎可用 · {sizeLabel}</>
-                          ) : isReady ? (
-                            <>
-                              <span className="text-[var(--xq-accent-jade)] font-medium">已就绪</span>{' '}
-                              · {sizeLabel}
-                            </>
-                          ) : item.installed ? (
-                            <>
-                              <span className="text-[var(--xq-accent-gold)] font-medium">未启用</span>{' '}
-                              · {sizeLabel}
-                            </>
-                          ) : (
-                            <>
-                              未下载 · {sizeLabel}
-                              {item.requiresAuth ? ' · 需登录' : ''}
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {!item.bundled && (!item.installed || !item.active) && (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {!item.installed ? (
-                          <button
-                            type="button"
-                            disabled={Boolean(assetBusyId) || primaryDownload.busy}
-                            onClick={() => void handleInstallAsset(item.id)}
-                            className="px-2 py-0.5 rounded text-xs xq-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 font-mono-tabular"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{primaryDownload.label}</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={Boolean(assetBusyId)}
-                            onClick={() =>
-                              void handleActivateAsset(item.id, item.kind, item.name)
-                            }
-                            className="px-2 py-0.5 rounded text-xs xq-btn-secondary cursor-pointer disabled:opacity-50"
-                          >
-                            启用
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {progressHere && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] xq-text-muted font-mono-tabular">
-                        <span>{progressHere.message}</span>
-                        {pct !== null && <span>{pct}%</span>}
-                      </div>
-                      <div className="h-1 rounded bg-[var(--xq-bg-canvas)] overflow-hidden">
-                        <div
-                          className="h-full bg-[var(--xq-accent-gold)] transition-all"
-                          style={{ width: `${pct ?? 35}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                })}
+              </div>
+            )}
           </div>
-        ) : (
-          <p className="text-xs xq-text-muted">
-            {assetLoading ? '正在加载官方资产目录…' : '桌面运行环境将显示已内置及可按需下载的官方资产包。'}
-          </p>
-        )}
-      </div>
+        );
+      })()}
 
         </>
       )}
