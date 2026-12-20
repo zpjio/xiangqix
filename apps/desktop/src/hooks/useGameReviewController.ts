@@ -184,8 +184,15 @@ export function useGameReviewController({
     setStatusMessage('已取消棋谱分析');
   }, [cancelActiveGameReview, gameReviewProfile, setStatusMessage]);
 
-  const handleStartGameReview = useCallback(() => {
-    if (mainMoves.length < 1) {
+  const handleStartGameReview = useCallback((override?: {
+    mainMoves?: MoveRecord[];
+    startPieces?: Piece[];
+    startTurn?: Camp;
+  }) => {
+    const targetMoves = override?.mainMoves ?? mainMoves;
+    const targetStartPieces = override?.startPieces ?? sessionStartPieces;
+    const targetStartTurn = override?.startTurn ?? sessionStartTurn;
+    if (targetMoves.length < 1) {
       setStatusMessage('至少需要一着棋才能复盘');
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -198,7 +205,7 @@ export function useGameReviewController({
         gen: reviewGenRef.current,
         profile: gameReviewProfile,
         donePlies: 0,
-        totalPlies: mainMoves.length + 1,
+        totalPlies: targetMoves.length + 1,
         evals: [],
         annotations: [],
         report: null,
@@ -214,8 +221,8 @@ export function useGameReviewController({
     setBranchOriginPly(null);
 
     const profile = gameReviewProfile;
-    const startFen = startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn);
-    const uciMoves = mainMoves.map((m) => moveToUci(m.from, m.to));
+    const startFen = startFenFromSession(targetMoves, targetStartPieces, targetStartTurn);
+    const uciMoves = targetMoves.map((m) => moveToUci(m.from, m.to));
 
     setReviewRuntime({
       status: 'running',
@@ -328,7 +335,7 @@ export function useGameReviewController({
       const redQ: MoveQuality[] = [];
       const blackQ: MoveQuality[] = [];
       for (const ann of result.annotations) {
-        const mv = mainMoves[ann.ply - 1];
+        const mv = targetMoves[ann.ply - 1];
         if (!mv || !ann.quality) continue;
         if (mv.piece.camp === 'red') redQ.push(ann.quality);
         else blackQ.push(ann.quality);
@@ -338,7 +345,7 @@ export function useGameReviewController({
         black: accuracyFromQualities(blackQ),
       });
 
-      const reviewed = mainMoves.map((mv) => {
+      const reviewed = targetMoves.map((mv) => {
         const ann = result.annotations.find((a) => a.ply === mv.ply);
         if (!ann) return mv;
         const bestParsed = parseUciMove(ann.bestmove);
@@ -350,8 +357,8 @@ export function useGameReviewController({
           bestTo = bestParsed.to;
           const beforePieces =
             ann.ply <= 1
-              ? (parseFenToPieces(startFen)?.pieces ?? sessionStartPieces)
-              : (mainMoves[ann.ply - 2]?.piecesSnapshot ?? mv.piecesSnapshot);
+              ? (parseFenToPieces(startFen)?.pieces ?? targetStartPieces)
+              : (targetMoves[ann.ply - 2]?.piecesSnapshot ?? mv.piecesSnapshot);
           const bestPiece = getPieceAt(beforePieces, bestParsed.from.row, bestParsed.from.col);
           bestAlternative = bestPiece
             ? formatChineseMoveNotation(bestPiece, bestParsed.from, bestParsed.to, beforePieces)
@@ -446,7 +453,11 @@ export function useGameReviewController({
     setStatusMessage,
   ]);
 
-  const openGameReviewAndStart = useCallback(() => {
+  const openGameReviewAndStart = useCallback((override?: {
+    mainMoves?: MoveRecord[];
+    startPieces?: Piece[];
+    startTurn?: Camp;
+  }) => {
     setIsAnalyzing(false);
     setReviewRuntime(null);
     setReviewAccuracy({ red: null, black: null });
@@ -455,7 +466,7 @@ export function useGameReviewController({
     setTerminalOutcome(null);
     setManualTerminalOutcome(null);
     setTerminalDismissed(false);
-    handleStartGameReview();
+    handleStartGameReview(override);
   }, [
     handleStartGameReview,
     setIsAnalyzing,
