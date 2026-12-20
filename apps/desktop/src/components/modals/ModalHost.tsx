@@ -106,6 +106,10 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
               cloudSignedIn={props.cloudSignedIn}
               onClose={props.onClose}
               onOpenAccount={props.onOpenCloudAccountModal}
+              onOpenHandoffPgn={async (pgn) => {
+                props.onSwitchWorkspace('study');
+                return await props.onApplyPgn(pgn);
+              }}
               onUnreadCountChange={props.onUnreadCountChange}
             />
           )}

@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Inbox,
   Loader2,
+  Monitor,
   RefreshCw,
   Trash2,
   X,
@@ -27,7 +28,28 @@ export interface InboxModalProps {
   cloudSignedIn?: boolean;
   onClose: () => void;
   onOpenAccount: () => void;
+  onOpenHandoffPgn?: (pgn: string, title?: string) => Promise<boolean> | boolean;
   onUnreadCountChange?: (count: number) => void;
+}
+
+const HANDOFF_PGN_PREFIX = 'xiangqix://handoff/pgn/';
+
+function decodeDesktopHandoffPgn(target: string): string | null {
+  if (!target.startsWith(HANDOFF_PGN_PREFIX)) return null;
+  const raw = target.slice(HANDOFF_PGN_PREFIX.length).trim();
+  if (!raw) return null;
+  try {
+    const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (raw.length % 4)) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const text = new TextDecoder('utf-8').decode(bytes).trim();
+    return text || null;
+  } catch {
+    return null;
+  }
 }
 
 const INBOX_PAGE_LIMIT = 40;
@@ -103,6 +125,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
   cloudSignedIn = false,
   onClose,
   onOpenAccount,
+  onOpenHandoffPgn,
   onUnreadCountChange,
 }) => {
   const [messages, setMessages] = useState<CloudInboxMessage[]>([]);
@@ -340,6 +363,26 @@ export const InboxModal: React.FC<InboxModalProps> = ({
     if (msg.actionType === 'open_url') {
       const target = msg.actionTarget?.trim();
       if (!target) return null;
+      const handoffPgn = decodeDesktopHandoffPgn(target);
+      if (handoffPgn && onOpenHandoffPgn) {
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleMarkOneRead(msg);
+              void Promise.resolve(onOpenHandoffPgn(handoffPgn, msg.title)).then((ok) => {
+                if (ok) onClose();
+              });
+            }}
+            className="px-3 py-1 rounded-md xq-btn-primary text-xs font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <Monitor className="w-3 h-3" />
+            <span>{msg.actionLabel || '立即打开续拆'}</span>
+          </button>
+        );
+      }
+      if (handoffPgn) return null;
       return (
         <button
           type="button"
