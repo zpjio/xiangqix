@@ -389,8 +389,9 @@ export default function App() {
   const cloudBookAccess = getCloudBookAccess(cloud.status);
   const effectiveCloudBookEnabled = cloudBookEnabled && cloudBookAccess.allowed;
 
-  // Fetch unread inbox count once signed in (and refresh on window focus with 15s throttle)
-  // so mobile-to-desktop handoff messages light up the Titlebar bell immediately.
+  // Fetch unread inbox count once signed in, on foreground focus/visibility return (15s throttle),
+  // and on a 5-minute foreground poll (paused when hidden) so mobile-to-desktop handoff messages
+  // light up the Titlebar bell promptly without wasting background requests.
   useEffect(() => {
     if (!cloud.isTauri || !cloud.status?.signedIn) {
       setUnreadInboxCount(0);
@@ -398,7 +399,10 @@ export default function App() {
     }
     let alive = true;
     let lastFetchedAt = 0;
+    const isWindowVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible';
     const refreshUnread = () => {
+      if (!isWindowVisible()) return;
       const now = Date.now();
       if (now - lastFetchedAt < 15_000) return;
       lastFetchedAt = now;
@@ -409,10 +413,14 @@ export default function App() {
         .catch(() => {});
     };
     refreshUnread();
+    const timer = window.setInterval(refreshUnread, 5 * 60 * 1000);
     window.addEventListener('focus', refreshUnread);
+    document.addEventListener('visibilitychange', refreshUnread);
     return () => {
       alive = false;
+      window.clearInterval(timer);
       window.removeEventListener('focus', refreshUnread);
+      document.removeEventListener('visibilitychange', refreshUnread);
     };
   }, [cloud.isTauri, cloud.status?.signedIn, cloud.status?.lastSyncAt]);
 
