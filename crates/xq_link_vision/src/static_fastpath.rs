@@ -152,6 +152,24 @@ impl HybridRecognizer {
         self.inner.set_strategy(strategy);
     }
 
+    pub fn set_camera_mode(&mut self, enabled: bool) {
+        self.static_cache = None;
+        self.inner.set_camera_mode(enabled);
+    }
+
+    pub fn set_pinned_geometry(
+        &mut self,
+        geom: Option<BoardGeometry>,
+        frame_dims: Option<(u32, u32)>,
+    ) {
+        self.static_cache = None;
+        self.inner.set_pinned_geometry(geom, frame_dims);
+    }
+
+    pub fn pinned_geometry(&self) -> Option<&BoardGeometry> {
+        self.inner.pinned_geometry()
+    }
+
     pub fn set_templates(&mut self, bank: TemplateBank) {
         self.static_cache = None;
         self.inner.set_templates(bank);
