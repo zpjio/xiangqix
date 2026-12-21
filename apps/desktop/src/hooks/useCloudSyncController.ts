@@ -41,7 +41,9 @@ export type PendingAccountChoice = {
 const NUDGE_DISMISS_KEY = 'xiangqix.cloudNudgeDismissedUntil';
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const BACKGROUND_SYNC_INTERVAL_MS = 30 * 60 * 1000;
 const AUTO_SYNC_MIN_GAP_MS = 30 * 1000;
+const ENTITLEMENT_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 
 function readNudgeDismissed(): boolean {
   if (typeof window === 'undefined') return true;
@@ -79,6 +81,7 @@ export function useCloudSyncController({
   );
 
   const lastAutoSyncAttemptRef = useRef<number>(0);
+  const lastEntitlementRefreshRef = useRef<number>(0);
   const syncingRef = useRef<boolean>(false);
 
   const refreshStatus = useCallback(async (): Promise<CloudAccountStatus | null> => {
@@ -165,6 +168,7 @@ export function useCloudSyncController({
     try {
       const cur = await refreshStatus();
       if (cur?.signedIn) {
+        lastEntitlementRefreshRef.current = Date.now();
         await Promise.allSettled([cloudRefreshEntitlements(), loadDevices()]);
         await refreshStatus();
       }
@@ -178,6 +182,7 @@ export function useCloudSyncController({
     void refreshStatus().then((s) => {
       void refreshMeta();
       if (s?.signedIn) {
+        lastEntitlementRefreshRef.current = Date.now();
         void cloudRefreshEntitlements().then(() => refreshStatus()).catch(() => {});
       }
     });
@@ -185,31 +190,52 @@ export function useCloudSyncController({
 
   useEffect(() => {
     if (!isTauri || !status?.signedIn) return;
+    const isWindowVisible = () =>
+      typeof document === 'undefined' || document.visibilityState === 'visible';
+    const maybeRefreshEntitlements = (now: number) => {
+      if (now - lastEntitlementRefreshRef.current < ENTITLEMENT_REFRESH_INTERVAL_MS) return;
+      lastEntitlementRefreshRef.current = now;
+      void cloudRefreshEntitlements()
+        .then(() => refreshStatus())
+        .catch(() => {});
+    };
     const maybeAutoSync = () => {
       const now = Date.now();
+      const visible = isWindowVisible();
+      const targetInterval = visible ? AUTO_SYNC_INTERVAL_MS : BACKGROUND_SYNC_INTERVAL_MS;
       if (now - lastAutoSyncAttemptRef.current < AUTO_SYNC_MIN_GAP_MS) return;
-      const stale = !status.lastSyncAt || now - status.lastSyncAt > AUTO_SYNC_INTERVAL_MS;
-      if (status.dirtyCount > 0 || stale) {
+      const stale = !status.lastSyncAt || now - status.lastSyncAt > targetInterval;
+      if ((visible && status.dirtyCount > 0) || stale) {
         lastAutoSyncAttemptRef.current = now;
         void syncNow(true);
       }
+      if (visible) {
+        maybeRefreshEntitlements(now);
+      }
     };
     const timer = window.setInterval(maybeAutoSync, AUTO_SYNC_INTERVAL_MS);
-    const onFocus = () => {
+    const onWake = () => {
+      if (!isWindowVisible()) return;
+      const now = Date.now();
+      maybeRefreshEntitlements(now);
       void refreshStatus().then((fresh) => {
-        if (fresh?.signedIn && fresh.dirtyCount > 0) {
-          const now = Date.now();
-          if (now - lastAutoSyncAttemptRef.current >= AUTO_SYNC_MIN_GAP_MS) {
-            lastAutoSyncAttemptRef.current = now;
+        if (!fresh?.signedIn) return;
+        const stale = !fresh.lastSyncAt || Date.now() - fresh.lastSyncAt > AUTO_SYNC_INTERVAL_MS;
+        if (fresh.dirtyCount > 0 || stale) {
+          const ts = Date.now();
+          if (ts - lastAutoSyncAttemptRef.current >= AUTO_SYNC_MIN_GAP_MS) {
+            lastAutoSyncAttemptRef.current = ts;
             void syncNow(true);
           }
         }
       });
     };
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
     };
   }, [isTauri, refreshStatus, status?.dirtyCount, status?.lastSyncAt, status?.signedIn, syncNow]);
 
