@@ -29,7 +29,7 @@ import {
   type AssetInstallProgress,
 } from '../../assetBridge';
 import type { UpdateCheckResult, UpdateDownloadProgress } from '../../appBridge';
-import type { EngineProfilePref, EngineProtocolPref } from '../../prefs';
+import type { EngineProfilePref, EngineProtocolPref, StartupAnalysisMode } from '../../prefs';
 import { WEBSITE_LABEL } from '../../productLinks';
 import { computeDualQuotaPreview } from '../../state/workspaceSessions';
 import type {
@@ -72,6 +72,7 @@ export interface EngineSettingsModalProps {
   showBoardCoordinates: boolean;
   multiPvCount: 1 | 2 | 3;
   depthCeiling: DepthCeiling;
+  startupAnalysisMode: StartupAnalysisMode;
   engineStatus: EngineInstallStatus;
   installProgress: number;
   engineLabel?: string;
@@ -124,6 +125,7 @@ export interface EngineSettingsModalProps {
   onChangeShowBoardCoordinates: (show: boolean) => void;
   onChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   onChangeDepthCeiling: (ceiling: DepthCeiling) => void;
+  onChangeStartupAnalysisMode: (mode: StartupAnalysisMode) => void;
   onImportEngineArchive: () => void;
   onImportSecondaryEngineArchive?: () => void;
   onUseBuiltinSecondaryEngine?: () => void;
@@ -169,6 +171,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   showBoardCoordinates,
   multiPvCount,
   depthCeiling,
+  startupAnalysisMode,
   engineStatus,
   installProgress,
   engineLabel = '象棋X 引擎',
@@ -219,6 +222,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onChangeShowBoardCoordinates,
   onChangeMultiPvCount,
   onChangeDepthCeiling,
+  onChangeStartupAnalysisMode,
   onImportEngineArchive,
   onImportSecondaryEngineArchive,
   onUseBuiltinSecondaryEngine,
@@ -1342,6 +1346,34 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                 }`}
               >
                 {d}层
+              </button>
+            ))}
+          </div>
+          <div className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5 pt-1">
+            <span>启动时引擎分析</span>
+            <FieldHint
+              align="left"
+              text="「默认待机」冷启动安静省电，按 A 或点「开始分析」随时推演；「记住上次」会沿用上次手动开关状态；「总是开启」每次启动自动推演。"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { value: 'manual', label: '默认待机', title: '启动后不自动消耗算力，按需手动开启' },
+                { value: 'remember', label: '记住上次', title: '按上次手动开启或暂停的状态恢复' },
+                { value: 'auto', label: '总是开启', title: '每次启动在拆棋区自动开始分析' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={`startup-${opt.value}`}
+                type="button"
+                onClick={() => onChangeStartupAnalysisMode(opt.value)}
+                title={opt.title}
+                className={`py-1 rounded-md text-xs cursor-pointer ${
+                  startupAnalysisMode === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                }`}
+              >
+                {opt.label}
               </button>
             ))}
           </div>
