@@ -168,7 +168,7 @@ function formatMsgTime(ms: number): string {
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfYesterday = startOfToday - 86_400_000;
 
-  if (ms >= startOfToday) return `今天 ${timePart}`;
+  if (ms >= startOfToday) return timePart;
   if (ms >= startOfYesterday) return `昨天 ${timePart}`;
   if (d.getFullYear() === now.getFullYear()) {
     return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${timePart}`;
@@ -552,7 +552,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
 
             {availableCategories.length >= 2 && (
               <>
-                <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--xq-border-default)]" />
+                <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--xq-border-strong)]" />
                 {availableCategories.map((catKey) => {
                   const meta = CATEGORY_META[catKey];
                   const active = effectiveCategoryFilter === catKey;
