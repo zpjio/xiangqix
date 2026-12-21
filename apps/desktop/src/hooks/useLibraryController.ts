@@ -1368,6 +1368,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             if (isBuiltinGameId(g.id)) return false;
             if (g.category !== 'user' && g.category !== 'recent') return false;
             if ((g.baseFen || g.fen || '').trim() !== targetBaseFenNorm) return false;
+            if ((g.pliesCount ?? g.movesData?.length ?? 0) !== compactMoves.length) return false;
             if (buildMoveCoordsKey(g.movesData) !== targetMovesKey) return false;
             if (targetMoveTreeKey && g.moveTree) {
               if (JSON.stringify(g.moveTree) !== targetMoveTreeKey) return false;
@@ -1624,6 +1625,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
           g.category === 'user' &&
           !isBuiltinGameId(g.id) &&
           (g.baseFen || g.fen || '').trim() === targetBaseNorm &&
+          (g.pliesCount ?? g.movesData?.length ?? 0) === (target.pliesCount ?? target.movesData?.length ?? 0) &&
           (g.movesData ?? [])
             .map((m) => `${m.from.row}${m.from.col}${m.to.row}${m.to.col}`)
             .join(',') === targetMovesKey,
