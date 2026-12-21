@@ -856,6 +856,9 @@ export default function App() {
     if (workspace !== 'study') return setStatusMessage('请在「拆棋复盘」中使用实时分析');
     if (eng.engineStatus !== 'ready') return setStatusMessage('引擎未就绪，无法开始分析');
     if (review.reviewRuntime?.status === 'running') return setStatusMessage('棋谱分析进行中，请先取消');
+    if (linkActiveForEngine) {
+      return setStatusMessage('自动走棋进行中，已暂停实时分析（切换观棋或断开连线后可用）');
+    }
     if (eng.isAnalyzing) {
       eng.setIsAnalyzing(false);
       eng.setLastAnalysisEnabled(false);
@@ -881,7 +884,7 @@ export default function App() {
     );
     eng.setLastAnalysisEnabled(true);
     eng.setIsAnalyzing(true);
-  }, [workspace, eng, review.reviewRuntime?.status]);
+  }, [workspace, eng, review.reviewRuntime?.status, linkActiveForEngine]);
 
   const handleAnalyzeThisGame = useCallback(() => {
     if (sess.mainMoves.length < 1) return setStatusMessage('至少需要一着棋才能分析本局');
@@ -1373,6 +1376,10 @@ export default function App() {
             gameplay.handleSwitchWorkspace('study');
           }
           if (eng.engineStatus !== 'ready' || review.reviewRuntime?.status === 'running') {
+            return;
+          }
+          if (linkActiveForEngine) {
+            setStatusMessage('自动走棋进行中，已暂停实时分析（切换观棋或断开连线后可用）');
             return;
           }
           if (eng.primaryError) {
