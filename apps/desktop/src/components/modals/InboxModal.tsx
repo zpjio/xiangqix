@@ -28,7 +28,12 @@ export interface InboxModalProps {
   cloudSignedIn?: boolean;
   onClose: () => void;
   onOpenAccount: () => void;
-  onOpenHandoffPgn?: (pgn: string, title?: string, targetPly?: number) => Promise<boolean> | boolean;
+  onOpenHandoffPgn?: (
+    pgn: string,
+    title?: string,
+    targetPly?: number,
+    flipped?: boolean,
+  ) => Promise<boolean> | boolean;
   onUnreadCountChange?: (count: number) => void;
 }
 
@@ -37,6 +42,7 @@ const HANDOFF_PGN_PREFIX = 'xiangqix://handoff/pgn/';
 interface DecodedHandoffTarget {
   pgn: string;
   ply?: number;
+  flipped?: boolean;
 }
 
 function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null {
@@ -47,6 +53,7 @@ function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null
   const raw = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).trim();
   if (!raw) return null;
   let ply: number | undefined;
+  let flipped: boolean | undefined;
   if (qIdx >= 0) {
     const params = new URLSearchParams(rest.slice(qIdx + 1));
     const rawPly = params.get('ply');
@@ -55,6 +62,12 @@ function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null
       if (Number.isInteger(parsedPly) && parsedPly >= 0) {
         ply = parsedPly;
       }
+    }
+    const rawFlipped = params.get('flipped')?.trim().toLowerCase();
+    if (rawFlipped === '1' || rawFlipped === 'true') {
+      flipped = true;
+    } else if (rawFlipped === '0' || rawFlipped === 'false') {
+      flipped = false;
     }
   }
   try {
@@ -65,7 +78,7 @@ function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null
       bytes[i] = bin.charCodeAt(i);
     }
     const text = new TextDecoder('utf-8').decode(bytes).trim();
-    return text ? { pgn: text, ply } : null;
+    return text ? { pgn: text, ply, flipped } : null;
   } catch {
     return null;
   }
@@ -436,7 +449,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
             onClick={(e) => {
               e.stopPropagation();
               void handleMarkOneRead(msg);
-              void Promise.resolve(onOpenHandoffPgn(handoff.pgn, msg.title, handoff.ply)).then(
+              void Promise.resolve(onOpenHandoffPgn(handoff.pgn, msg.title, handoff.ply, handoff.flipped)).then(
                 (ok) => {
                   if (ok) {
                     setOpenedHandoffKeys((prev) => saveOpenedHandoffKey(prev, key));

@@ -119,7 +119,12 @@ export interface ImportExportModalProps {
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' }) => void;
   onApplyFen: (fen: string, options?: { flipped?: boolean; targetWorkspace?: 'study' | 'setup' }) => boolean;
-  onApplyPgn: (text: string, fenFallback?: string, initialPly?: number) => Promise<boolean>;
+  onApplyPgn: (
+    text: string,
+    fenFallback?: string,
+    initialPly?: number,
+    options?: { flipped?: boolean },
+  ) => Promise<boolean>;
   onApplyParsedImportSession?: (session: ParsedImportSession) => void;
   onRestoreLibraryBackup?: (
     games: LibraryGameItem[],
@@ -470,7 +475,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       const sharePgn = formatGameToPgn(shareMeta, shareSession.moves, shareBaseFen, true);
       setIsImporting(true);
       try {
-        const ok = await onApplyPgn(sharePgn, shareBaseFen, shareSession.ply);
+        const ok = await onApplyPgn(sharePgn, shareBaseFen, shareSession.ply, {
+          flipped: shareSession.flipped,
+        });
         if (!ok) {
           setFenError('未能识别该续拆链接内容，请重试');
           return;

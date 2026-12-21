@@ -353,7 +353,12 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   );
 
   const handleApplyPgn = useCallback(
-    async (text: string, fenFallback?: string, initialPly?: number): Promise<boolean> => {
+    async (
+      text: string,
+      fenFallback?: string,
+      initialPly?: number,
+      options?: { flipped?: boolean },
+    ): Promise<boolean> => {
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -387,7 +392,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         setIsAnalyzing(false);
         setManualTerminalOutcome(null);
         setDismissedDrawClaimKey(null);
-        setFlipped(false);
+        setFlipped(Boolean(options?.flipped));
         setMetadata((prev) => ({
           ...prev,
           redPlayer: treeSession.metadata.redPlayer || prev.redPlayer,

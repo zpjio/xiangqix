@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDown,
   BookmarkPlus,
   CheckCircle2,
   CircleHelp,
@@ -578,7 +577,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                     >
-                      <ArrowDown className="w-3 h-3" />
+                      <Upload className="w-3 h-3" />
                       <span>更换本地引擎</span>
                     </button>
                     {onOpenEngineGuidePage && (
@@ -621,7 +620,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
                     >
-                      <ArrowDown className="w-3 h-3" />
+                      <Upload className="w-3 h-3" />
                       <span>
                         {engineStatus === 'installing'
                           ? `导入中 ${installProgress}%`
@@ -724,7 +723,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   title="支持 .7z / .zip 压缩包或本地可执行文件"
                   className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                 >
-                  <ArrowDown className="w-3 h-3" />
+                  <Upload className="w-3 h-3" />
                   <span>{secondaryEnginePath ? '更换本地引擎' : '导入本地引擎'}</span>
                 </button>
                 {onUseBuiltinSecondaryEngine && !secondaryIsBuiltin && (
