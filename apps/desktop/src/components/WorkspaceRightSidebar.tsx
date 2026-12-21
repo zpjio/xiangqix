@@ -194,6 +194,9 @@ export interface WorkspaceRightSidebarProps {
       helpTab?: HelpManualTab;
       linkTab?: 'setup' | 'calibrate';
       settingsTab?: SettingsTabId;
+      returnTo?: ActiveModalId | 'close';
+      returnImportMode?: 'fen-pgn' | 'image';
+      requirePro?: boolean;
     },
   ) => void;
   onToggleLectureSpoilerMask: () => void;
@@ -1014,7 +1017,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 onConsumePendingAction={() => setPendingCoachAction(null)}
                 cloudSignedIn={Boolean(props.cloudSignedIn)}
                 canUseAiCoach={Boolean(props.canUseAiCoach)}
-                onOpenMembership={() => props.onOpenModal('account')}
+                onOpenMembership={() => props.onOpenModal('account', { returnTo: 'close', requirePro: true })}
                 onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
                 onMcpRunningChange={setCoachMcpRunning}
                 liveBroadcast={liveBroadcast}
@@ -1049,7 +1052,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 cloudBookEnabled={props.cloudBookEnabled}
                 cloudBookChannel={props.cloudBookChannel}
                 onEnableCloudBook={props.onEnableCloudBook}
-                onOpenAccount={() => props.onOpenModal('account')}
+                onOpenAccount={() => props.onOpenModal('account', { returnTo: 'close' })}
                 cloudBookStatus={props.cloudBookStatus}
                 cloudBookMoves={props.cloudBookMoves}
                 cloudBookMessage={props.cloudBookMessage}

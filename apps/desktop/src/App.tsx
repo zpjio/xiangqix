@@ -140,17 +140,25 @@ export default function App() {
     setStatusMessage,
   });
 
+  type AccountReturnTarget = {
+    modal: Exclude<ActiveModalId, null | 'account'> | 'close';
+    requirePro?: boolean;
+    importMode?: 'fen-pgn' | 'image';
+  };
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
-  const [accountReturnModal, setAccountReturnModal] = useState<ActiveModalId>(null);
+  const [accountReturnTarget, setAccountReturnTarget] = useState<AccountReturnTarget | null>(null);
   const accountOpenedSnapshotRef = useRef<{
     signedIn: boolean;
+    isPro: boolean;
     canLinkCamera: boolean;
     canLinkAutoPlay: boolean;
   }>({
     signedIn: false,
+    isPro: false,
     canLinkCamera: false,
     canLinkAutoPlay: false,
   });
+  const openAccountGateRef = useRef<(opts?: { requirePro?: boolean }) => void>(() => {});
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
   const [importTab, setImportTab] = useState<'fen-pgn' | 'image'>('fen-pgn');
   const [exportTab, setExportTab] = useState<'import' | 'export'>('import');
@@ -262,7 +270,7 @@ export default function App() {
     setIsBotThinking,
     pendingEngineReplyRef,
     getCloudStatus: () => cloudStatusRef.current,
-    onRequireAccountUpgrade: () => setActiveModal('account'),
+    onRequireAccountUpgrade: () => openAccountGateRef.current({ requirePro: true }),
   });
 
   useEffect(() => {
@@ -696,6 +704,7 @@ export default function App() {
   const cloudCanLinkAutoPlay = Boolean(
     cloud.status?.signedIn && cloud.status?.entitlements?.features?.linkAutoPlay === true,
   );
+  const cloudIsPro = canUseAiCoach(cloud.status) || cloudCanLinkCamera || cloudCanLinkAutoPlay;
   const cloudCanUseAiCoach = canUseAiCoach(cloud.status);
   const cloudCanUseLiveBroadcast = canUseLiveBroadcast(cloud.status);
 
@@ -710,7 +719,9 @@ export default function App() {
         helpTab?: HelpManualTab;
         linkTab?: 'setup' | 'calibrate';
         settingsTab?: SettingsTabId;
-        returnTo?: ActiveModalId;
+        returnTo?: ActiveModalId | 'close';
+        returnImportMode?: 'fen-pgn' | 'image';
+        requirePro?: boolean;
       },
     ) => {
       if (id === 'library') {
@@ -727,25 +738,38 @@ export default function App() {
         setSettingsTab(opts?.settingsTab ?? 'engine');
       }
       if (id === 'account') {
-        setAccountReturnModal(opts?.returnTo ?? null);
+        const nextReturnTarget: AccountReturnTarget | null =
+          opts?.returnTo && opts.returnTo !== 'account'
+            ? {
+                modal: opts.returnTo,
+                requirePro: opts.requirePro,
+                importMode: opts.returnImportMode,
+              }
+            : null;
+        setAccountReturnTarget(nextReturnTarget);
         accountOpenedSnapshotRef.current = {
           signedIn: cloudSignedIn,
+          isPro: cloudIsPro,
           canLinkCamera: cloudCanLinkCamera,
           canLinkAutoPlay: cloudCanLinkAutoPlay,
         };
       } else {
-        setAccountReturnModal(null);
+        setAccountReturnTarget(null);
       }
       setActiveModal(id);
     },
-    [cloudSignedIn, cloudCanLinkCamera, cloudCanLinkAutoPlay],
+    [cloudSignedIn, cloudIsPro, cloudCanLinkCamera, cloudCanLinkAutoPlay],
   );
 
+  openAccountGateRef.current = (opts) => {
+    handleOpenModal('account', { returnTo: 'close', requirePro: opts?.requirePro });
+  };
+
   useEffect(() => {
-    if (activeModal !== 'account' && accountReturnModal) {
-      setAccountReturnModal(null);
+    if (activeModal !== 'account' && accountReturnTarget) {
+      setAccountReturnTarget(null);
     }
-  }, [activeModal, accountReturnModal]);
+  }, [activeModal, accountReturnTarget]);
 
   useEffect(() => {
     const reason = consumeLinkReopenModalFlag();
@@ -763,27 +787,51 @@ export default function App() {
   useEffect(() => {
     const outcome = shouldReturnAfterAccountLogin({
       activeModal,
-      returnModal: accountReturnModal,
+      returnModal: accountReturnTarget?.modal ?? null,
       pendingAccountChoice: Boolean(cloud.pendingAccountChoice),
       wasSignedIn: accountOpenedSnapshotRef.current.signedIn,
       isSignedIn: cloudSignedIn,
+      wasPro: accountOpenedSnapshotRef.current.isPro,
+      isPro: cloudIsPro,
       wasCanAutoPlay: accountOpenedSnapshotRef.current.canLinkAutoPlay,
       isCanAutoPlay: cloudCanLinkAutoPlay,
       wasCanCamera: accountOpenedSnapshotRef.current.canLinkCamera,
       isCanCamera: cloudCanLinkCamera,
+      requirePro: accountReturnTarget?.requirePro,
     });
-    if (!outcome || !accountReturnModal) return;
-    const target = accountReturnModal;
-    setAccountReturnModal(null);
-    setActiveModal(target);
+    if (!outcome || !accountReturnTarget) return;
+    const target = accountReturnTarget;
+    setAccountReturnTarget(null);
+    if (target.modal === 'close') {
+      setActiveModal(null);
+      setStatusMessage(outcome === 'upgraded' ? '会员已生效，可继续使用' : '登录成功');
+      return;
+    }
+    if (target.modal === 'fen-pgn' && target.importMode) {
+      setImportTab(target.importMode);
+      setExportTab('import');
+    }
+    setActiveModal(target.modal);
+    const labelMap: Record<Exclude<ActiveModalId, null | 'account'>, string> = {
+      link: '连线窗口',
+      'fen-pgn': target.importMode === 'image' ? '图片识局' : '导入导出窗口',
+      library: '棋谱库',
+      inbox: '消息中心',
+      settings: '设置中心',
+      help: '帮助手册',
+      'game-info': '对局信息',
+      'command-palette': '命令面板',
+    };
+    const label = labelMap[target.modal] ?? '原窗口';
     setStatusMessage(
-      outcome === 'upgraded' ? '会员已生效，已返回连线窗口' : '登录成功，已返回连线窗口',
+      outcome === 'upgraded' ? `会员已生效，已返回${label}` : `登录成功，已返回${label}`,
     );
   }, [
     activeModal,
-    accountReturnModal,
+    accountReturnTarget,
     cloud.pendingAccountChoice,
     cloudSignedIn,
+    cloudIsPro,
     cloudCanLinkCamera,
     cloudCanLinkAutoPlay,
   ]);
@@ -798,7 +846,7 @@ export default function App() {
           ? '双擎对比为 Pro 会员专享，升级会员后即可开启'
           : '双擎对比为 Pro 会员专享，请先登录并升级会员',
       );
-      handleOpenModal('account');
+      handleOpenModal('account', { returnTo: 'close', requirePro: true });
     } else if (eng.engineStatus === 'ready') {
       eng.setCompareMode(true);
       if (eng.secondaryEnginePath && !eng.secondaryStarted && !eng.secondaryStarting) {
@@ -825,7 +873,7 @@ export default function App() {
             ? '3 变多变例分析为 Pro 会员专享（免费支持 1–2 变）'
             : '3 变多变例分析为 Pro 会员专享，请先登录并升级会员',
         );
-        handleOpenModal('account');
+        handleOpenModal('account', { returnTo: 'close', requirePro: true });
         return;
       }
       eng.setMultiPvCount(count);
@@ -837,7 +885,7 @@ export default function App() {
     (enabled: boolean) => {
       if (enabled && !cloudBookAccess.allowed) {
         setStatusMessage(cloudBookAccess.reason || '请先登录账号以启用云开局库');
-        handleOpenModal('account');
+        handleOpenModal('account', { returnTo: 'close' });
         return;
       }
       setCloudBookEnabled(enabled);
@@ -1181,7 +1229,7 @@ export default function App() {
     cloud,
     appUpdate,
     onClose: () => {
-      setAccountReturnModal(null);
+      setAccountReturnTarget(null);
       setActiveModal(null);
     },
     onOpenModal: handleOpenModal,
@@ -1328,7 +1376,7 @@ export default function App() {
               ? '自动走棋为付费会员功能，请升级会员后启用'
               : '自动走棋需登录并升级付费会员',
           );
-          handleOpenModal('account');
+          handleOpenModal('account', { returnTo: 'close', requirePro: true });
         }}
         onSnapLinkToLive={() => {
           link.snapToLiveTip();
@@ -1497,7 +1545,7 @@ export default function App() {
                 cloudBookEnabled={rightSidebarProps.cloudBookEnabled}
                 cloudBookChannel={rightSidebarProps.cloudBookChannel}
                 onEnableCloudBook={rightSidebarProps.onEnableCloudBook}
-                onOpenAccount={() => handleOpenModal('account')}
+                onOpenAccount={() => handleOpenModal('account', { returnTo: 'close' })}
                 cloudBookStatus={rightSidebarProps.cloudBookStatus}
                 cloudBookMoves={rightSidebarProps.cloudBookMoves}
                 cloudBookMessage={rightSidebarProps.cloudBookMessage}

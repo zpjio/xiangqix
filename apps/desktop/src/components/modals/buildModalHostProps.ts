@@ -82,7 +82,9 @@ export interface BuildModalHostArgs {
       helpTab?: HelpManualTab;
       linkTab?: 'setup' | 'calibrate';
       settingsTab?: SettingsTabId;
-      returnTo?: ActiveModalId;
+      returnTo?: ActiveModalId | 'close';
+      returnImportMode?: 'fen-pgn' | 'image';
+      requirePro?: boolean;
     },
   ) => void;
   onSaveMetadata: React.Dispatch<React.SetStateAction<GameMetadata>>;
@@ -295,12 +297,33 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onAnalyzeThisGame: a.onAnalyzeThisGame,
     cloud: a.cloud,
     cloudSignedIn: Boolean(a.cloud.status?.signedIn),
-    onOpenAccount: () => a.onOpenModal('account'),
+    onOpenAccount: (opts?: { importMode?: 'fen-pgn' | 'image'; requirePro?: boolean }) =>
+      a.onOpenModal(
+        'account',
+        a.activeModal && a.activeModal !== 'account'
+          ? {
+              returnTo: a.activeModal,
+              returnImportMode: opts?.importMode,
+              requirePro: opts?.requirePro ?? Boolean(a.cloud.status?.signedIn),
+            }
+          : {
+              returnTo: 'close',
+              requirePro: opts?.requirePro ?? Boolean(a.cloud.status?.signedIn),
+            },
+      ),
     onUnreadCountChange: a.onUnreadInboxCountChange,
     showCloudNudge: a.cloud.shouldShowLibraryNudge,
     localLibraryGameCount: a.cloud.status?.localLibraryCount ?? a.lib.libraryGames.length,
     onOpenCloudAccountModal: () =>
-      a.onOpenModal('account', a.activeModal === 'link' ? { returnTo: 'link' } : undefined),
+      a.onOpenModal(
+        'account',
+        a.activeModal && a.activeModal !== 'account'
+          ? {
+              returnTo: a.activeModal,
+              requirePro: Boolean(a.cloud.status?.signedIn),
+            }
+          : undefined,
+      ),
     onDismissCloudNudge: a.cloud.dismissNudge,
     initialHelpTab: a.helpTab,
     appVersion: a.appUpdate.appVersion,

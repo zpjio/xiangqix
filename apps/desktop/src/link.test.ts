@@ -338,6 +338,75 @@ describe('link modal close and post-login return helpers', () => {
     expect(
       shouldReturnAfterAccountLogin({
         activeModal: 'account',
+        returnModal: 'fen-pgn',
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+      }),
+    ).toBe('signed_in');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'close',
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+      }),
+    ).toBe('signed_in');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'close',
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+        requirePro: true,
+        wasPro: false,
+        isPro: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'close',
+        pendingAccountChoice: false,
+        wasSignedIn: false,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+        requirePro: true,
+        wasPro: false,
+        isPro: true,
+      }),
+    ).toBe('signed_in');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
+        returnModal: 'fen-pgn',
+        pendingAccountChoice: false,
+        wasSignedIn: true,
+        isSignedIn: true,
+        wasCanAutoPlay: false,
+        isCanAutoPlay: false,
+        requirePro: true,
+        wasPro: false,
+        isPro: true,
+      }),
+    ).toBe('upgraded');
+
+    expect(
+      shouldReturnAfterAccountLogin({
+        activeModal: 'account',
         returnModal: null,
         pendingAccountChoice: false,
         wasSignedIn: false,

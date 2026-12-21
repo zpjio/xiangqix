@@ -103,17 +103,36 @@ export function shouldReturnAfterAccountLogin(params: {
   isCanAutoPlay: boolean;
   wasCanCamera?: boolean;
   isCanCamera?: boolean;
+  requirePro?: boolean;
+  wasPro?: boolean;
+  isPro?: boolean;
 }): 'signed_in' | 'upgraded' | null {
   if (params.activeModal !== 'account' || !params.returnModal || params.pendingAccountChoice) {
     return null;
   }
+  const wasPro = Boolean(params.wasPro ?? (params.wasCanAutoPlay || params.wasCanCamera));
+  const isPro = Boolean(params.isPro ?? (params.isCanAutoPlay || params.isCanCamera));
+  const upgraded =
+    (!wasPro && isPro) ||
+    (!params.wasCanAutoPlay && params.isCanAutoPlay) ||
+    (params.wasCanCamera === false && params.isCanCamera === true);
+
+  if (params.requirePro) {
+    if (!params.wasSignedIn && params.isSignedIn && isPro) {
+      return 'signed_in';
+    }
+    if (upgraded) {
+      return 'upgraded';
+    }
+    return null;
+  }
+
   if (!params.wasSignedIn && params.isSignedIn) {
     return 'signed_in';
   }
   if (
-    params.returnModal === 'link' &&
-    ((!params.wasCanAutoPlay && params.isCanAutoPlay) ||
-      (params.wasCanCamera === false && params.isCanCamera === true))
+    upgraded &&
+    (params.returnModal === 'link' || params.wasPro !== undefined || params.isPro !== undefined)
   ) {
     return 'upgraded';
   }

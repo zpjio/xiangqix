@@ -28,6 +28,8 @@ const MAX_RECOGNIZE_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp']);
 const LOW_CONFIDENCE_THRESHOLD = 90;
+const AUTH_RETURN_IMAGE_TTL_MS = 10 * 60 * 1000;
+let stashedAuthReturnImage: { file: File; savedAt: number } | null = null;
 
 function replaceFenTurn(fen: string, turn: 'red' | 'black'): string {
   const trimmed = fen.trim();
@@ -81,6 +83,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   void usageTick;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const currentFileRef = useRef<File | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const tauriAvailable = isTauriRuntime();
 
@@ -124,6 +127,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       setErr(null);
       try {
         const ab = await file.arrayBuffer();
+        currentFileRef.current = file;
+        stashedAuthReturnImage = null;
         setImgBase64(bytesToBase64(new Uint8Array(ab)));
         setImgLabel(file.name || fallbackLabel);
         replacePreviewUrl(URL.createObjectURL(file));
@@ -139,10 +144,29 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   );
 
   useEffect(() => {
-    if (!initialImageFile) return;
-    void loadImageFile(initialImageFile);
-    onInitialImageConsumed?.();
+    if (initialImageFile) {
+      void loadImageFile(initialImageFile);
+      onInitialImageConsumed?.();
+      return;
+    }
+    if (
+      stashedAuthReturnImage &&
+      Date.now() - stashedAuthReturnImage.savedAt <= AUTH_RETURN_IMAGE_TTL_MS
+    ) {
+      const restored = stashedAuthReturnImage.file;
+      stashedAuthReturnImage = null;
+      void loadImageFile(restored);
+    } else {
+      stashedAuthReturnImage = null;
+    }
   }, [initialImageFile, loadImageFile, onInitialImageConsumed]);
+
+  const handleOpenAccount = useCallback(() => {
+    if (currentFileRef.current) {
+      stashedAuthReturnImage = { file: currentFileRef.current, savedAt: Date.now() };
+    }
+    onOpenAccount?.();
+  }, [onOpenAccount]);
 
   useEffect(() => {
     const onPaste = (ev: ClipboardEvent) => {
@@ -365,7 +389,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             {visionQuota.tier !== 'pro' && onOpenAccount && (
               <button
                 type="button"
-                onClick={onOpenAccount}
+                onClick={handleOpenAccount}
                 className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
               >
                 {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
@@ -394,7 +418,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
               {visionQuota.tier !== 'pro' && onOpenAccount && (
                 <button
                   type="button"
-                  onClick={onOpenAccount}
+                  onClick={handleOpenAccount}
                   className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
                 >
                   {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
@@ -430,7 +454,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
           {!visionQuota.allowed && onOpenAccount && (
             <button
               type="button"
-              onClick={onOpenAccount}
+              onClick={handleOpenAccount}
               className="px-2.5 py-1 rounded xq-btn-primary text-[11px] shrink-0 cursor-pointer"
             >
               {visionQuota.tier === 'guest' ? '立即登录' : '升级 Pro'}

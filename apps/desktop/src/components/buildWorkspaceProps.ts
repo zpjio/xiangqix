@@ -100,6 +100,9 @@ export interface BuildWorkspacePropsArgs {
       helpTab?: HelpManualTab;
       linkTab?: 'setup' | 'calibrate';
       settingsTab?: SettingsTabId;
+      returnTo?: ActiveModalId | 'close';
+      returnImportMode?: 'fen-pgn' | 'image';
+      requirePro?: boolean;
     },
   ) => void;
   handleToggleLiveAnalysis: () => void;

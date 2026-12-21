@@ -111,7 +111,7 @@ export interface ImportExportModalProps {
   exportFlipped?: boolean;
   exportAnnotations?: BoardAnnotationSnapshot;
   cloudStatus?: CloudAccountStatus | null;
-  onOpenAccount?: () => void;
+  onOpenAccount?: (opts?: { importMode?: 'fen-pgn' | 'image'; requirePro?: boolean }) => void;
   metadata: GameMetadata;
   baseFen?: string;
   moves?: MoveRecord[];
@@ -1179,7 +1179,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               initialImageFile={pendingDroppedImage}
               onInitialImageConsumed={() => setPendingDroppedImage(null)}
               cloudStatus={cloudStatus}
-              onOpenAccount={onOpenAccount}
+              onOpenAccount={
+                onOpenAccount
+                  ? () =>
+                      onOpenAccount({
+                        importMode: 'image',
+                        requirePro: Boolean(cloudStatus?.signedIn),
+                      })
+                  : undefined
+              }
               onApplyFen={onApplyFen}
               onSwitchWorkspace={onSwitchWorkspace}
               onStatus={onStatus}
