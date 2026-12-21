@@ -36,9 +36,11 @@ export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(
     ? '防剧透已遮罩'
     : topLine
       ? formatCompactEval(topLine)
-      : isAnalyzing
-        ? '推演中…'
-        : '待分析';
+      : analysisBlockedReason
+        ? '已暂停'
+        : isAnalyzing
+          ? '推演中…'
+          : '待分析';
   const topMove = !masked && topLine?.pvMoves?.[0] ? topLine.pvMoves[0] : '';
   const depth = topLine?.depth || streamDepth || 0;
 

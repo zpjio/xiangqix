@@ -217,6 +217,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     scrubGlance: a.eng.scrubGlance,
     isSettled: a.eng.isSettled,
     secondarySettled: a.eng.secondarySettled,
+    linkAutoPlayActive: a.link.uiState.active && a.link.uiState.mode === 'auto_play',
     linkObserveActive: a.link.uiState.active && a.link.uiState.mode !== 'auto_play',
     syncStudyStrength: a.eng.syncStudyStrength,
     observeDeepOverride: a.eng.observeDeepOverride,

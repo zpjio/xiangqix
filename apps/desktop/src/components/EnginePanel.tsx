@@ -696,8 +696,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
         ) : !isAnalyzing && !(compareMode && !hasSecondaryEngine) ? (
           analysisBlockedReason ? (
             <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs xq-text-muted bg-[var(--xq-bg-canvas)]/35">
-              <span className="truncate">{analysisBlockedReason}</span>
-              <span className="text-[11px] font-mono-tabular shrink-0 opacity-75">待命中</span>
+              <span className="truncate" title={analysisBlockedReason}>{analysisBlockedReason}</span>
+              <span className="text-[11px] font-mono-tabular shrink-0 opacity-75">已暂停</span>
             </div>
           ) : (
             <div className="p-3 bg-[var(--xq-bg-canvas)]/45">
