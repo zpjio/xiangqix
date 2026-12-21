@@ -201,16 +201,63 @@ fn current_platform() -> Platform {
     }
 }
 
-fn default_device_name() -> String {
-    for var in ["COMPUTERNAME", "HOSTNAME", "HOST", "USER", "USERNAME"] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return format!("桌面端 ({trimmed})");
+fn os_host_display_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
             }
         }
     }
-    "XiangqiX 桌面端".to_string()
+    #[cfg(unix)]
+    {
+        if let Ok(out) = std::process::Command::new("hostname").arg("-s").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn default_device_name() -> String {
+    let os_label = if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Linux"
+    };
+    for var in ["COMPUTERNAME", "HOSTNAME", "HOST"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return format!("{os_label} ({trimmed})");
+            }
+        }
+    }
+    if let Some(host) = os_host_display_name() {
+        return format!("{os_label} ({host})");
+    }
+    for var in ["USER", "USERNAME"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return format!("{os_label} ({trimmed})");
+            }
+        }
+    }
+    format!("XiangqiX {os_label} 桌面端")
 }
 
 fn percent_encode_url_component(s: &str) -> String {
@@ -2086,18 +2133,47 @@ pub async fn cloud_logout(
         let api_base = load_api_base(&app, &games_state)
             .unwrap_or_else(|_| DEFAULT_CLOUD_API_BASE.to_string());
         if let Some(tokens) = TokenVault::load(&app) {
+            let logout_all = all_devices.unwrap_or(false);
             let body = LogoutRequest {
                 refresh_token: Some(tokens.refresh_token.clone()),
-                all_devices: all_devices.unwrap_or(false),
+                all_devices: logout_all,
             };
             let url = format!("{api_base}/v1/auth/logout");
-            let _ = send_empty_request(
+            let first = send_empty_request(
                 &cloud_state.http,
                 Method::POST,
                 &url,
                 Some(&tokens.access_token),
                 Some(&body),
             );
+            // access_token 有效期仅 15 分钟；登出时若已过期(401)，先用 refresh_token 换新再补发一次登出，
+            // 避免服务端残留活跃会话占用设备名额。
+            if let Err(err) = first {
+                if err.status == reqwest::StatusCode::UNAUTHORIZED {
+                    if let Ok(device_id) = with_db(&app, &games_state, |db| db.device_id()) {
+                        let ctx = CloudCtx {
+                            app: &app,
+                            games_state: &games_state,
+                            cloud_state: &cloud_state,
+                            api_base: &api_base,
+                            device_id: &device_id,
+                        };
+                        if let Ok(refreshed) = refresh_tokens(ctx, &tokens) {
+                            let retry_body = LogoutRequest {
+                                refresh_token: Some(refreshed.refresh_token.clone()),
+                                all_devices: logout_all,
+                            };
+                            let _ = send_empty_request(
+                                &cloud_state.http,
+                                Method::POST,
+                                &url,
+                                Some(&refreshed.access_token),
+                                Some(&retry_body),
+                            );
+                        }
+                    }
+                }
+            }
         }
         clear_local_session_only(&app, &games_state, &cloud_state);
         set_last_error(&cloud_state, None);
