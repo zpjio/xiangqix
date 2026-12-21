@@ -66,19 +66,29 @@ static void xq_write_err(char *buf, size_t cap, const char *msg) {
     buf[n] = '\0';
 }
 
+static BOOL xq_has_camera_usage_description(void) {
+    id val = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSCameraUsageDescription"];
+    return [val isKindOfClass:[NSString class]] && [(NSString *)val length] > 0;
+}
+
 // Returns: 0 = not_determined, 1 = denied/restricted, 2 = authorized
 int32_t xq_mac_camera_auth_status(void) {
     @autoreleasepool {
-        AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
-        switch (st) {
-            case AVAuthorizationStatusAuthorized:
-                return 2;
-            case AVAuthorizationStatusDenied:
-            case AVAuthorizationStatusRestricted:
-                return 1;
-            case AVAuthorizationStatusNotDetermined:
-            default:
-                return 0;
+        @try {
+            AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+            switch (st) {
+                case AVAuthorizationStatusAuthorized:
+                    return 2;
+                case AVAuthorizationStatusDenied:
+                case AVAuthorizationStatusRestricted:
+                    return 1;
+                case AVAuthorizationStatusNotDetermined:
+                default:
+                    return 0;
+            }
+        } @catch (NSException *ex) {
+            (void)ex;
+            return 0;
         }
     }
 }
@@ -86,23 +96,28 @@ int32_t xq_mac_camera_auth_status(void) {
 int32_t xq_mac_camera_list(XqMacCameraEntry *out_buf, int32_t max_count) {
     @autoreleasepool {
         if (!out_buf || max_count <= 0) return 0;
-        NSArray<AVCaptureDevice *> *devices = xq_discover_video_devices();
-        int32_t count = (int32_t)[devices count];
-        if (count > max_count) count = max_count;
-        for (int32_t i = 0; i < count; i++) {
-            AVCaptureDevice *dev = devices[(NSUInteger)i];
-            memset(&out_buf[i], 0, sizeof(XqMacCameraEntry));
-            out_buf[i].device_index = (uint32_t)i;
-            out_buf[i].is_continuity_or_virtual = xq_device_is_continuity_or_virtual(dev);
-            const char *utf8 = [dev.localizedName UTF8String];
-            if (utf8) {
-                size_t len = strlen(utf8);
-                if (len >= sizeof(out_buf[i].name)) len = sizeof(out_buf[i].name) - 1;
-                memcpy(out_buf[i].name, utf8, len);
-                out_buf[i].name[len] = '\0';
+        @try {
+            NSArray<AVCaptureDevice *> *devices = xq_discover_video_devices();
+            int32_t count = (int32_t)[devices count];
+            if (count > max_count) count = max_count;
+            for (int32_t i = 0; i < count; i++) {
+                AVCaptureDevice *dev = devices[(NSUInteger)i];
+                memset(&out_buf[i], 0, sizeof(XqMacCameraEntry));
+                out_buf[i].device_index = (uint32_t)i;
+                out_buf[i].is_continuity_or_virtual = xq_device_is_continuity_or_virtual(dev);
+                const char *utf8 = [dev.localizedName UTF8String];
+                if (utf8) {
+                    size_t len = strlen(utf8);
+                    if (len >= sizeof(out_buf[i].name)) len = sizeof(out_buf[i].name) - 1;
+                    memcpy(out_buf[i].name, utf8, len);
+                    out_buf[i].name[len] = '\0';
+                }
             }
+            return count;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return 0;
         }
-        return count;
     }
 }
 
@@ -144,50 +159,56 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
        fromConnection:(AVCaptureConnection *)connection {
     (void)output;
     (void)connection;
-    CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!imageBuffer) return;
+    @try {
+        CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+        if (!imageBuffer) return;
+        if (CVPixelBufferIsPlanar(imageBuffer)) return;
+        if (CVPixelBufferGetPixelFormatType(imageBuffer) != kCVPixelFormatType_32BGRA) return;
 
-    if (CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
-        return;
-    }
-    size_t w = CVPixelBufferGetWidth(imageBuffer);
-    size_t h = CVPixelBufferGetHeight(imageBuffer);
-    size_t bpr = CVPixelBufferGetBytesPerRow(imageBuffer);
-    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
+        if (CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+            return;
+        }
+        size_t w = CVPixelBufferGetWidth(imageBuffer);
+        size_t h = CVPixelBufferGetHeight(imageBuffer);
+        size_t bpr = CVPixelBufferGetBytesPerRow(imageBuffer);
+        const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
 
-    if (base && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
-        size_t need = w * h * 4;
-        [self.cond lock];
-        if (!self.closed) {
-            if (need > self.latestCap) {
-                uint8_t *nb = (uint8_t *)realloc(self.latestRgba, need);
-                if (nb) {
-                    self.latestRgba = nb;
-                    self.latestCap = need;
-                }
-            }
-            if (self.latestRgba && need <= self.latestCap) {
-                for (size_t y = 0; y < h; y++) {
-                    const uint8_t *src = base + y * bpr;
-                    uint8_t *dst = self.latestRgba + y * w * 4;
-                    for (size_t x = 0; x < w; x++) {
-                        // BGRA -> RGBA
-                        dst[x * 4 + 0] = src[x * 4 + 2];
-                        dst[x * 4 + 1] = src[x * 4 + 1];
-                        dst[x * 4 + 2] = src[x * 4 + 0];
-                        dst[x * 4 + 3] = 255;
+        if (base && w > 0 && h > 0 && w <= 4096 && h <= 4096 && bpr >= w * 4) {
+            size_t need = w * h * 4;
+            [self.cond lock];
+            if (!self.closed) {
+                if (need > self.latestCap) {
+                    uint8_t *nb = (uint8_t *)realloc(self.latestRgba, need);
+                    if (nb) {
+                        self.latestRgba = nb;
+                        self.latestCap = need;
                     }
                 }
-                self.width = (uint32_t)w;
-                self.height = (uint32_t)h;
-                self.frameSeq += 1;
-                [self.cond broadcast];
+                if (self.latestRgba && need <= self.latestCap) {
+                    for (size_t y = 0; y < h; y++) {
+                        const uint8_t *src = base + y * bpr;
+                        uint8_t *dst = self.latestRgba + y * w * 4;
+                        for (size_t x = 0; x < w; x++) {
+                            // BGRA -> RGBA
+                            dst[x * 4 + 0] = src[x * 4 + 2];
+                            dst[x * 4 + 1] = src[x * 4 + 1];
+                            dst[x * 4 + 2] = src[x * 4 + 0];
+                            dst[x * 4 + 3] = 255;
+                        }
+                    }
+                    self.width = (uint32_t)w;
+                    self.height = (uint32_t)h;
+                    self.frameSeq += 1;
+                    [self.cond broadcast];
+                }
             }
+            [self.cond unlock];
         }
-        [self.cond unlock];
-    }
 
-    CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+        CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
 }
 
 @end
@@ -209,86 +230,98 @@ void *xq_mac_camera_open(uint32_t device_index,
                          char *err_buf,
                          size_t err_cap) {
     @autoreleasepool {
-        AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
-        if (st == AVAuthorizationStatusDenied || st == AVAuthorizationStatusRestricted) {
-            xq_write_err(err_buf, err_cap, "未授予摄像头权限，请在系统设置 -> 隐私与安全性 -> 摄像头中允许象棋X");
-            return NULL;
-        }
-        if (st == AVAuthorizationStatusNotDetermined) {
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            __block BOOL granted = NO;
-            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok) {
-                granted = ok;
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)));
-            if (!granted) {
-                xq_write_err(err_buf, err_cap, "摄像头权限未获授权");
+        @try {
+            // Guard against macOS TCC SIGABRT when Info.plist lacks NSCameraUsageDescription.
+            if (!xq_has_camera_usage_description()) {
+                xq_write_err(err_buf, err_cap, "当前构建缺少摄像头权限声明（NSCameraUsageDescription），请使用完整安装包或重新构建后重试");
                 return NULL;
             }
-        }
 
-        NSArray<AVCaptureDevice *> *devices = xq_discover_video_devices();
-        if ((NSUInteger)device_index >= [devices count]) {
-            xq_write_err(err_buf, err_cap, "未找到指定编号的摄像头设备，请刷新设备列表后重试");
-            return NULL;
-        }
-        AVCaptureDevice *device = devices[(NSUInteger)device_index];
+            AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+            if (st == AVAuthorizationStatusDenied || st == AVAuthorizationStatusRestricted) {
+                xq_write_err(err_buf, err_cap, "未授予摄像头权限，请在系统设置 -> 隐私与安全性 -> 摄像头中允许象棋X");
+                return NULL;
+            }
+            if (st == AVAuthorizationStatusNotDetermined) {
+                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                __block BOOL granted = NO;
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok) {
+                    granted = ok;
+                    dispatch_semaphore_signal(sem);
+                }];
+                dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)));
+                if (!granted) {
+                    xq_write_err(err_buf, err_cap, "摄像头权限未获授权");
+                    return NULL;
+                }
+            }
 
-        NSError *error = nil;
-        AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
-        if (!input || error) {
-            const char *msg = error ? [[error localizedDescription] UTF8String] : "无法打开摄像头输入";
-            xq_write_err(err_buf, err_cap, msg ?: "无法打开摄像头输入");
-            return NULL;
-        }
+            NSArray<AVCaptureDevice *> *devices = xq_discover_video_devices();
+            if ((NSUInteger)device_index >= [devices count]) {
+                xq_write_err(err_buf, err_cap, "未找到指定编号的摄像头设备，请刷新设备列表后重试");
+                return NULL;
+            }
+            AVCaptureDevice *device = devices[(NSUInteger)device_index];
 
-        AVCaptureSession *session = [[AVCaptureSession alloc] init];
-        [session beginConfiguration];
+            NSError *error = nil;
+            AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+            if (!input || error) {
+                const char *msg = error ? [[error localizedDescription] UTF8String] : "无法打开摄像头输入";
+                xq_write_err(err_buf, err_cap, msg ?: "无法打开摄像头输入");
+                return NULL;
+            }
 
-        if (![session canAddInput:input]) {
+            AVCaptureSession *session = [[AVCaptureSession alloc] init];
+            [session beginConfiguration];
+
+            if (![session canAddInput:input]) {
+                [session commitConfiguration];
+                xq_write_err(err_buf, err_cap, "摄像头输入无法加入采集会话");
+                return NULL;
+            }
+            [session addInput:input];
+
+            // Configure preset after adding input so device-specific preset support is checked accurately.
+            if ((req_w >= 1920 || req_h >= 1080) && [session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
+                session.sessionPreset = AVCaptureSessionPreset1920x1080;
+            } else if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+                session.sessionPreset = AVCaptureSessionPreset1280x720;
+            } else if ([session canSetSessionPreset:AVCaptureSessionPresetHigh]) {
+                session.sessionPreset = AVCaptureSessionPresetHigh;
+            }
+
+            AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
+            output.videoSettings = @{
+                (NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)
+            };
+            output.alwaysDiscardsLateVideoFrames = YES;
+
+            XqMacCamDelegate *delegate = [[XqMacCamDelegate alloc] init];
+            dispatch_queue_t queue = dispatch_queue_create("com.xiangqix.camera.capture", DISPATCH_QUEUE_SERIAL);
+            [output setSampleBufferDelegate:delegate queue:queue];
+
+            if (![session canAddOutput:output]) {
+                [session commitConfiguration];
+                xq_write_err(err_buf, err_cap, "摄像头视频输出初始化失败");
+                return NULL;
+            }
+            [session addOutput:output];
             [session commitConfiguration];
-            xq_write_err(err_buf, err_cap, "摄像头输入无法加入采集会话");
+            [session startRunning];
+
+            XqMacCamBox *box = [[XqMacCamBox alloc] init];
+            box.session = session;
+            box.output = output;
+            box.delegate = delegate;
+            box.queue = queue;
+            box.lastGrabbedSeq = 0;
+
+            return (__bridge_retained void *)box;
+        } @catch (NSException *ex) {
+            const char *reason = ex.reason ? [ex.reason UTF8String] : "打开系统摄像头时发生异常";
+            xq_write_err(err_buf, err_cap, reason ?: "打开系统摄像头时发生异常");
             return NULL;
         }
-        [session addInput:input];
-
-        // Configure preset after adding input so device-specific preset support is checked accurately.
-        if ((req_w >= 1920 || req_h >= 1080) && [session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
-            session.sessionPreset = AVCaptureSessionPreset1920x1080;
-        } else if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
-            session.sessionPreset = AVCaptureSessionPreset1280x720;
-        } else if ([session canSetSessionPreset:AVCaptureSessionPresetHigh]) {
-            session.sessionPreset = AVCaptureSessionPresetHigh;
-        }
-
-        AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
-        output.videoSettings = @{
-            (NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)
-        };
-        output.alwaysDiscardsLateVideoFrames = YES;
-
-        XqMacCamDelegate *delegate = [[XqMacCamDelegate alloc] init];
-        dispatch_queue_t queue = dispatch_queue_create("com.xiangqix.camera.capture", DISPATCH_QUEUE_SERIAL);
-        [output setSampleBufferDelegate:delegate queue:queue];
-
-        if (![session canAddOutput:output]) {
-            [session commitConfiguration];
-            xq_write_err(err_buf, err_cap, "摄像头视频输出初始化失败");
-            return NULL;
-        }
-        [session addOutput:output];
-        [session commitConfiguration];
-        [session startRunning];
-
-        XqMacCamBox *box = [[XqMacCamBox alloc] init];
-        box.session = session;
-        box.output = output;
-        box.delegate = delegate;
-        box.queue = queue;
-        box.lastGrabbedSeq = 0;
-
-        return (__bridge_retained void *)box;
     }
 }
 
@@ -303,36 +336,41 @@ int32_t xq_mac_camera_grab(void *handle,
         *out_w = 0;
         *out_h = 0;
 
-        XqMacCamBox *box = (__bridge XqMacCamBox *)handle;
-        XqMacCamDelegate *del = box.delegate;
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
+        @try {
+            XqMacCamBox *box = (__bridge XqMacCamBox *)handle;
+            XqMacCamDelegate *del = box.delegate;
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
 
-        [del.cond lock];
-        while (!del.closed && del.frameSeq == box.lastGrabbedSeq) {
-            if (![del.cond waitUntilDate:deadline]) {
-                break;
+            [del.cond lock];
+            while (!del.closed && del.frameSeq == box.lastGrabbedSeq) {
+                if (![del.cond waitUntilDate:deadline]) {
+                    break;
+                }
             }
-        }
-        if (del.closed || del.frameSeq == box.lastGrabbedSeq || !del.latestRgba || del.width == 0 || del.height == 0) {
+            if (del.closed || del.frameSeq == box.lastGrabbedSeq || !del.latestRgba || del.width == 0 || del.height == 0) {
+                [del.cond unlock];
+                return -2;
+            }
+            uint32_t w = del.width;
+            uint32_t h = del.height;
+            size_t len = (size_t)w * (size_t)h * 4;
+            uint8_t *copy = (uint8_t *)malloc(len);
+            if (!copy) {
+                [del.cond unlock];
+                return -3;
+            }
+            memcpy(copy, del.latestRgba, len);
+            box.lastGrabbedSeq = del.frameSeq;
             [del.cond unlock];
-            return -2;
-        }
-        uint32_t w = del.width;
-        uint32_t h = del.height;
-        size_t len = (size_t)w * (size_t)h * 4;
-        uint8_t *copy = (uint8_t *)malloc(len);
-        if (!copy) {
-            [del.cond unlock];
-            return -3;
-        }
-        memcpy(copy, del.latestRgba, len);
-        box.lastGrabbedSeq = del.frameSeq;
-        [del.cond unlock];
 
-        *out_rgba = copy;
-        *out_w = w;
-        *out_h = h;
-        return 0;
+            *out_rgba = copy;
+            *out_w = w;
+            *out_h = h;
+            return 0;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return -4;
+        }
     }
 }
 
@@ -343,12 +381,19 @@ void xq_mac_camera_free_buf(uint8_t *buf) {
 void xq_mac_camera_close(void *handle) {
     @autoreleasepool {
         if (!handle) return;
-        XqMacCamBox *box = (__bridge_transfer XqMacCamBox *)handle;
-        [box.delegate.cond lock];
-        box.delegate.closed = YES;
-        [box.delegate.cond broadcast];
-        [box.delegate.cond unlock];
-        [box.output setSampleBufferDelegate:nil queue:NULL];
-        [box.session stopRunning];
+        @try {
+            XqMacCamBox *box = (__bridge_transfer XqMacCamBox *)handle;
+            [box.delegate.cond lock];
+            box.delegate.closed = YES;
+            [box.delegate.cond broadcast];
+            [box.delegate.cond unlock];
+            [box.session stopRunning];
+            [box.output setSampleBufferDelegate:nil queue:NULL];
+            if (box.queue) {
+                dispatch_sync(box.queue, ^{});
+            }
+        } @catch (NSException *ex) {
+            (void)ex;
+        }
     }
 }
