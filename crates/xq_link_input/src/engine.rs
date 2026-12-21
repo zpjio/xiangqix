@@ -50,6 +50,11 @@ pub trait PlatformBackend: Send {
     fn check_target_permission(&self, _window_id: u64) -> Result<(), InputError> {
         Ok(())
     }
+    /// Returns whether every point in `points` falls within an active display's visible bounds.
+    /// Defaults to `true` for backends that cannot query display geometry.
+    fn points_on_screen(&self, _points: &[ScreenPx]) -> bool {
+        true
+    }
     fn cursor(&self) -> Option<ScreenPx>;
     fn check_topmost(&self, window_id: u64, points: &[ScreenPx]) -> TopmostCheck;
     fn activate_window(&mut self, window_id: u64) -> Result<(), InputError>;
@@ -220,6 +225,14 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
         if let Some(wid) = expected_window_id {
             self.backend.check_target_permission(wid)?;
         }
+        let target_pts = [plan.target_from, plan.target_to];
+        if target_pts
+            .iter()
+            .any(|p| !p.x.is_finite() || !p.y.is_finite())
+            || !self.backend.points_on_screen(&target_pts)
+        {
+            return Err(InputError::TargetOffScreen);
+        }
 
         let _initial_top = self.ensure_window_ready(
             expected_window_id,
@@ -259,7 +272,12 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                                 let seg_start =
                                     prev_expected_cursor.or(initial_cursor).unwrap_or(exp);
                                 let drift = point_to_segment_distance_px(actual, seg_start, exp);
-                                if drift > USER_TAKEOVER_DRIFT_PX {
+                                // If an intermediate Bezier waypoint momentarily bulges outside
+                                // the display edge, the OS clamps the physical cursor to the edge;
+                                // skip user-takeover detection for that waypoint.
+                                if drift > USER_TAKEOVER_DRIFT_PX
+                                    && self.backend.points_on_screen(&[exp])
+                                {
                                     // Yield briefly and reset step pacing so async OS pointer lag
                                     // settles without triggering a catch-up burst.
                                     sleep_abortable(Duration::from_millis(12), abort_flag)?;
@@ -564,6 +582,7 @@ mod tests {
         abort_on_move_idx: Option<usize>,
         abort_flag_ref: Option<std::sync::Arc<AtomicBool>>,
         inject_user_drift_on_move_idx: Option<usize>,
+        screen_bounds: Option<(f64, f64)>,
     }
 
     impl MockBackend {
@@ -583,6 +602,7 @@ mod tests {
                 abort_on_move_idx: None,
                 abort_flag_ref: None,
                 inject_user_drift_on_move_idx: None,
+                screen_bounds: None,
             }
         }
     }
@@ -604,6 +624,15 @@ mod tests {
                 return Err(InputError::PermissionDenied(msg.clone()));
             }
             Ok(())
+        }
+
+        fn points_on_screen(&self, points: &[ScreenPx]) -> bool {
+            let Some((max_x, max_y)) = self.screen_bounds else {
+                return true;
+            };
+            points
+                .iter()
+                .all(|p| p.x >= 0.0 && p.x < max_x && p.y >= 0.0 && p.y < max_y)
         }
 
         fn cursor(&self) -> Option<ScreenPx> {
@@ -643,7 +672,15 @@ mod tests {
                 .filter(|e| e.starts_with("move:"))
                 .count();
             if !self.drop_moves && prev_moves >= self.drop_first_n_moves {
-                self.cursor_pos = Some(pos);
+                let effective = if let Some((max_x, max_y)) = self.screen_bounds {
+                    ScreenPx {
+                        x: pos.x.clamp(0.0, (max_x - 1.0).max(0.0)),
+                        y: pos.y.clamp(0.0, (max_y - 1.0).max(0.0)),
+                    }
+                } else {
+                    pos
+                };
+                self.cursor_pos = Some(effective);
             }
             self.events.push(format!("move:{dragging}"));
             let move_count = self
@@ -920,5 +957,116 @@ mod tests {
         engine
             .execute(&plan, Some(1), &abort)
             .expect("transient post-popup move delivery lag should recover after repost");
+    }
+
+    #[test]
+    fn offscreen_target_fails_fast_without_moving_pointer() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.screen_bounds = Some((1440.0, 900.0));
+        backend.cursor_pos = Some(ScreenPx { x: 800.0, y: 400.0 });
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        let plan = build_move_plan(
+            Some(ScreenPx { x: 800.0, y: 400.0 }),
+            ScreenPx {
+                x: 1300.0,
+                y: 400.0,
+            },
+            ScreenPx {
+                x: 1520.0,
+                y: 400.0,
+            },
+            MoveGesture::Click,
+            &MotionProfile::default(),
+            41,
+        );
+        let abort = AtomicBool::new(false);
+        let err = engine.execute(&plan, Some(1), &abort).unwrap_err();
+        assert!(
+            matches!(err, InputError::TargetOffScreen),
+            "expected TargetOffScreen, got {err:?}"
+        );
+        assert_eq!(engine.backend.activated, 0);
+        assert_eq!(
+            engine
+                .backend
+                .events
+                .iter()
+                .filter(|e| e.starts_with("move:"))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn bezier_arc_clamped_at_screen_edge_does_not_false_trigger_user_intervened() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.screen_bounds = Some((1440.0, 900.0));
+        backend.cursor_pos = Some(ScreenPx {
+            x: 1438.0,
+            y: 100.0,
+        });
+        let mut engine = ActuatorEngine::with_timings(backend, 100, 0);
+        // Construct a plan whose endpoints are both on-screen near the right edge, while
+        // intermediate Bezier waypoints bulge > USER_TAKEOVER_DRIFT_PX past the right edge
+        // and get clamped by the OS to x = 1439.
+        let plan = InputPlan {
+            actions: vec![
+                InputAction::MoveTo {
+                    pos: ScreenPx {
+                        x: 1438.0,
+                        y: 120.0,
+                    },
+                    step_delay_ms: 0,
+                    dragging: false,
+                },
+                InputAction::MoveTo {
+                    pos: ScreenPx {
+                        x: 1495.0,
+                        y: 200.0,
+                    },
+                    step_delay_ms: 0,
+                    dragging: false,
+                },
+                InputAction::MoveTo {
+                    pos: ScreenPx {
+                        x: 1510.0,
+                        y: 300.0,
+                    },
+                    step_delay_ms: 0,
+                    dragging: false,
+                },
+                InputAction::MoveTo {
+                    pos: ScreenPx {
+                        x: 1490.0,
+                        y: 400.0,
+                    },
+                    step_delay_ms: 0,
+                    dragging: false,
+                },
+                InputAction::MoveTo {
+                    pos: ScreenPx {
+                        x: 1436.0,
+                        y: 500.0,
+                    },
+                    step_delay_ms: 0,
+                    dragging: false,
+                },
+                InputAction::MouseDown(MouseButton::Left),
+                InputAction::MouseUp(MouseButton::Left),
+            ],
+            target_from: ScreenPx {
+                x: 1438.0,
+                y: 100.0,
+            },
+            target_to: ScreenPx {
+                x: 1436.0,
+                y: 500.0,
+            },
+            gesture: MoveGesture::Click,
+        };
+        let abort = AtomicBool::new(false);
+        engine
+            .execute(&plan, Some(1), &abort)
+            .expect("clamped off-screen Bezier arc should not trigger UserIntervened");
     }
 }

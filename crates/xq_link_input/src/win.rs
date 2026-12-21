@@ -101,6 +101,7 @@ extern "system" {
     fn IsWindow(hwnd: isize) -> i32;
     fn GetSystemMetrics(n_index: i32) -> i32;
     fn WindowFromPoint(point: POINT) -> isize;
+    fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
     fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
     fn GetWindow(hwnd: isize, u_cmd: u32) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
@@ -388,6 +389,26 @@ impl PlatformBackend for WinBackend {
         } else {
             None
         }
+    }
+
+    fn points_on_screen(&self, points: &[ScreenPx]) -> bool {
+        const MONITOR_DEFAULTTONULL: u32 = 0;
+        let _dpi = DpiAwarenessGuard::enter_per_monitor_v2();
+        points.iter().all(|pt| {
+            if !pt.x.is_finite() || !pt.y.is_finite() {
+                return false;
+            }
+            let hmon = unsafe {
+                MonitorFromPoint(
+                    POINT {
+                        x: pt.x.round() as i32,
+                        y: pt.y.round() as i32,
+                    },
+                    MONITOR_DEFAULTTONULL,
+                )
+            };
+            hmon != 0
+        })
     }
 
     fn check_topmost(&self, window_id: u64, points: &[ScreenPx]) -> TopmostCheck {
