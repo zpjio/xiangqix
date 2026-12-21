@@ -166,7 +166,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'cmd-export',
-        label: '分享与导出（局面图 .png / 分享链接 / PGN / FEN）',
+        label: '分享与导出（局面图 .png / PGN / FEN）',
         shortcut: 'E',
         action: () => {
           onOpenModal('fen-pgn', { ioTab: 'export' });
