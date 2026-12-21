@@ -184,7 +184,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     positionSearchActive: a.libraryPositionSearchActive,
     canSaveCurrentGame: a.lib.canSaveCurrentGame,
     isExistingUserSave: a.lib.isExistingUserSave,
-    isAnalyzing: a.eng.isAnalyzing,
+    isAnalyzing: a.eng.isAnalyzing && !(a.link.uiState.active && a.link.uiState.mode === 'auto_play'),
     workspace: a.workspace,
     externalBooks: a.opening.externalBooks,
     cloudBookEnabled: a.cloudBookEnabled,
