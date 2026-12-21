@@ -69,6 +69,12 @@ extern "C" {
     fn CGEventPost(tap: u32, event: *mut c_void);
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
     fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+    fn CGGetDisplaysWithPoint(
+        point: CGPoint,
+        max_displays: u32,
+        displays: *mut u32,
+        matching_display_count: *mut u32,
+    ) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -689,6 +695,21 @@ impl PlatformBackend for MacBackend {
                 "请在系统设置 → 隐私与安全性 → 辅助功能 中授权象棋X".to_string()
             },
         }
+    }
+
+    fn points_on_screen(&self, points: &[ScreenPx]) -> bool {
+        points.iter().all(|pt| {
+            if !pt.x.is_finite() || !pt.y.is_finite() {
+                return false;
+            }
+            let mut display_id: u32 = 0;
+            let mut count: u32 = 0;
+            let err = unsafe {
+                CGGetDisplaysWithPoint(CGPoint { x: pt.x, y: pt.y }, 1, &mut display_id, &mut count)
+            };
+            // Fail-open if CoreGraphics returns an unexpected error so normal clicks aren't blocked.
+            err != 0 || count > 0
+        })
     }
 
     fn cursor(&self) -> Option<ScreenPx> {

@@ -63,6 +63,28 @@ impl PlatformBackend for X11Backend {
         }
     }
 
+    fn points_on_screen(&self, points: &[ScreenPx]) -> bool {
+        let Some(conn) = self.conn.as_ref() else {
+            return true;
+        };
+        let Ok(cookie) = conn.get_geometry(self.root) else {
+            return true;
+        };
+        let Ok(geom) = cookie.reply() else {
+            return true;
+        };
+        let w = geom.width as f64;
+        let h = geom.height as f64;
+        points.iter().all(|pt| {
+            pt.x.is_finite()
+                && pt.y.is_finite()
+                && pt.x >= 0.0
+                && pt.x < w
+                && pt.y >= 0.0
+                && pt.y < h
+        })
+    }
+
     fn cursor(&self) -> Option<ScreenPx> {
         let conn = self.conn.as_ref()?;
         let reply = conn.query_pointer(self.root).ok()?.reply().ok()?;

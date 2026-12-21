@@ -30,6 +30,8 @@ pub enum InputError {
     PermissionDenied(String),
     #[error("target window is not in foreground")]
     TargetNotForeground,
+    #[error("目标棋盘部分超出屏幕可视区域，请将外部棋盘窗口完整移入屏幕内后再继续")]
+    TargetOffScreen,
     #[error("user moved pointer during execution")]
     UserIntervened,
     #[error("input action aborted")]
