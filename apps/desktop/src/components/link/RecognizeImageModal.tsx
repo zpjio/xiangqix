@@ -1,8 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Clipboard, Image as ImageIcon, Loader2, SlidersHorizontal, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Image as ImageIcon,
+  Loader2,
+  SlidersHorizontal,
+  Upload,
+} from 'lucide-react';
 import type { CloudAccountStatus } from '../../cloudBridge';
 import { isTauriRuntime } from '../../engineBridge';
 import { getVisionQuota, recordDailyUsage } from '../../utils/featureGate';
+import { parseFenToPieces } from '../../utils/xiangqiRules';
 import {
   bytesToBase64,
   linkListProfiles,
@@ -10,15 +21,30 @@ import {
 } from '../../linkBridge';
 import type { ProfileSummaryDto, StaticRecognitionResultDto } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
+import { MiniBoardPreview } from '../MiniBoardPreview';
 import { ThemeSelect } from '../ThemeSelect';
 
 const MAX_RECOGNIZE_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp']);
+const LOW_CONFIDENCE_THRESHOLD = 90;
+
+function replaceFenTurn(fen: string, turn: 'red' | 'black'): string {
+  const trimmed = fen.trim();
+  if (!trimmed) return trimmed;
+  const parts = trimmed.split(/\s+/);
+  const turnChar = turn === 'red' ? 'w' : 'b';
+  if (parts.length === 1) {
+    return `${parts[0]} ${turnChar} - - 0 1`;
+  }
+  parts[1] = turnChar;
+  return parts.join(' ');
+}
 
 export interface RecognizeImageModalProps {
   initialImageFile?: File | null;
   onInitialImageConsumed?: () => void;
+  useTraditionalChar?: boolean;
   cloudStatus?: CloudAccountStatus | null;
   onOpenAccount?: () => void;
   onApplyFen: (fen: string) => boolean;
@@ -30,6 +56,7 @@ export interface RecognizeImageModalProps {
 export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   initialImageFile,
   onInitialImageConsumed,
+  useTraditionalChar = false,
   cloudStatus = null,
   onOpenAccount,
   onApplyFen,
@@ -48,6 +75,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [err, setErr] = useState<string | null>(null);
   const [res, setRes] = useState<StaticRecognitionResultDto | null>(null);
   const [editableFen, setEditableFen] = useState('');
+  const [previewFlipped, setPreviewFlipped] = useState(false);
+  const [showFenEditor, setShowFenEditor] = useState(false);
   const [usageTick, setUsageTick] = useState(0);
   const visionQuota = getVisionQuota(cloudStatus);
   void usageTick;
@@ -101,6 +130,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         replacePreviewUrl(URL.createObjectURL(file));
         setRes(null);
         setEditableFen('');
+        setPreviewFlipped(false);
+        setShowFenEditor(false);
       } catch {
         setErr('读取图片文件失败，请重试');
       }
@@ -132,6 +163,11 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     return () => window.removeEventListener('paste', onPaste);
   }, [loadImageFile]);
 
+  const handleSideToMoveChange = useCallback((nextSide: 'red' | 'black') => {
+    setSideToMove(nextSide);
+    setEditableFen((prev) => (prev.trim() ? replaceFenTurn(prev, nextSide) : prev));
+  }, []);
+
   const runRecognize = async () => {
     if (!imgBase64 || busy) return;
     if (!tauriAvailable) {
@@ -147,6 +183,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     setErr(null);
     setRes(null);
     setEditableFen('');
+    setShowFenEditor(false);
     try {
       const out = await linkRecognizeImage({
         base64Bytes: imgBase64,
@@ -157,12 +194,24 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       setUsageTick((t) => t + 1);
       setRes(out);
       setEditableFen(out.fen);
+      setPreviewFlipped(out.orientation === 'black_bottom');
     } catch (e) {
       setErr(String(e));
     } finally {
       setBusy(false);
     }
   };
+
+  const parsedPreview = useMemo(() => {
+    const trimmed = editableFen.trim();
+    if (!trimmed) return null;
+    return parseFenToPieces(trimmed);
+  }, [editableFen]);
+
+  const lowConfidence =
+    res !== null && res.confidencePct !== null && res.confidencePct < LOW_CONFIDENCE_THRESHOLD;
+  const hasWarnings = res !== null && (res.warnings.length > 0 || !res.validSetup);
+  const needsReview = lowConfidence || hasWarnings || (res !== null && !parsedPreview);
 
   const applyRecognizedFen = (targetWorkspace: 'study' | 'setup') => {
     const fenToApply = editableFen.trim() || res?.fen || '';
@@ -172,13 +221,52 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       setErr('FEN 格式不合法，未能载入棋盘（请检查盘面编码或先修正后再试）');
       return;
     }
+    const pieceTotal = parsedPreview ? parsedPreview.pieces.length : (res?.pieceCount ?? 0);
     onSwitchWorkspace(targetWorkspace);
     onStatus?.(
       targetWorkspace === 'setup'
-        ? `图片识局已载入「局面编辑」（${res?.pieceCount ?? 0} 子）`
-        : `图片识局已导入（${res?.pieceCount ?? 0} 子）`,
+        ? `图片识局已载入「局面编辑」（${pieceTotal} 子）`
+        : `图片识局已导入（${pieceTotal} 子）`,
     );
     onClose();
+  };
+
+  const quotaLabel =
+    visionQuota.limit === null
+      ? 'Pro 会员 · 今日识谱不限次'
+      : visionQuota.tier === 'pro'
+        ? `Pro 会员 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
+        : visionQuota.tier === 'free'
+          ? `免费账号 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
+          : `游客体验 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`;
+
+  const dragHandlers = {
+    onDragEnter: (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDragging(true);
+    },
+    onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDragging(true);
+    },
+    onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setIsDragging(false);
+      }
+    },
+    onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDragging(false);
+      const file = e.dataTransfer.files?.[0];
+      if (file) {
+        void loadImageFile(file);
+      }
+    },
   };
 
   return (
@@ -212,7 +300,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
               { value: 'red', label: '红方先行' },
               { value: 'black', label: '黑方先行' },
             ]}
-            onChange={setSideToMove}
+            onChange={handleSideToMoveChange}
             ariaLabel="轮走方"
             containerClassName="w-full"
             triggerClassName="px-2.5 py-1.5 text-xs"
@@ -220,107 +308,123 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         </div>
       </div>
 
-      <div
-        onDragEnter={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsDragging(true);
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsDragging(true);
-        }}
-        onDragLeave={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setIsDragging(false);
-          }
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsDragging(false);
-          const file = e.dataTransfer.files?.[0];
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
           if (file) {
             void loadImageFile(file);
           }
         }}
-        className={`rounded-lg border-2 border-dashed p-4 flex flex-col items-center justify-center gap-2.5 transition-colors ${
-          isDragging
-            ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
-            : 'xq-border bg-[var(--xq-bg-canvas)]'
-        }`}
-      >
-        {imgPreviewUrl ? (
-          <img
-            src={imgPreviewUrl}
-            alt="待识别棋盘"
-            className="max-h-52 rounded border xq-border object-contain"
-          />
-        ) : (
-          <ImageIcon className="w-7 h-7 xq-text-muted opacity-70" />
-        )}
-        <div className="text-xs xq-text-secondary text-center truncate max-w-full">
-          {imgLabel ? `已载入：${imgLabel}` : '拖入棋盘截图、点击选图，或直接按 Ctrl/Cmd+V 粘贴'}
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (file) {
-              void loadImageFile(file);
-            }
-          }}
-        />
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{imgPreviewUrl ? '更换图片' : '选择图片文件'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={!imgBase64 || busy || !tauriAvailable}
-            onClick={() => void runRecognize()}
-            className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-          >
-            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clipboard className="w-3.5 h-3.5" />}
-            <span>{busy ? '识别中…' : '开始识别'}</span>
-          </button>
-        </div>
-        <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap justify-center">
-          <span>
-            {visionQuota.limit === null
-              ? 'Pro 会员 · 今日识谱不限次'
-              : visionQuota.tier === 'pro'
-                ? `Pro 会员 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
-                : visionQuota.tier === 'free'
-                  ? `免费账号 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
-                  : `游客体验 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`}
-          </span>
-          {visionQuota.tier !== 'pro' && onOpenAccount && (
+      />
+
+      {!res ? (
+        <div
+          {...dragHandlers}
+          className={`rounded-lg border-2 border-dashed p-4 flex flex-col items-center justify-center gap-2.5 transition-colors ${
+            isDragging
+              ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+              : 'xq-border bg-[var(--xq-bg-canvas)]'
+          }`}
+        >
+          {imgPreviewUrl ? (
+            <img
+              src={imgPreviewUrl}
+              alt="待识别棋盘"
+              className="max-h-52 rounded border xq-border object-contain"
+            />
+          ) : (
+            <ImageIcon className="w-7 h-7 xq-text-muted opacity-70" />
+          )}
+          <div className="text-xs xq-text-secondary text-center truncate max-w-full">
+            {imgLabel ? `已载入：${imgLabel}` : '拖入棋盘截图、点击选图，或直接按 Ctrl/Cmd+V 粘贴'}
+          </div>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onOpenAccount}
-              className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
             >
-              {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
+              <Upload className="w-3.5 h-3.5" />
+              <span>{imgPreviewUrl ? '更换图片' : '选择图片文件'}</span>
             </button>
+            <button
+              type="button"
+              disabled={!imgBase64 || busy || !tauriAvailable}
+              onClick={() => void runRecognize()}
+              className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clipboard className="w-3.5 h-3.5" />}
+              <span>{busy ? '识别中…' : '开始识别'}</span>
+            </button>
+          </div>
+          <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap justify-center">
+            <span>{quotaLabel}</span>
+            {visionQuota.tier !== 'pro' && onOpenAccount && (
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+              >
+                {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
+              </button>
+            )}
+          </div>
+          {!tauriAvailable && (
+            <div className="text-xs xq-text-muted">当前为浏览器预览模式，图片识局需在桌面端运行</div>
           )}
         </div>
-        {!tauriAvailable && (
-          <div className="text-xs xq-text-muted">当前为浏览器预览模式，图片识局需在桌面端运行</div>
-        )}
-      </div>
+      ) : (
+        <div
+          {...dragHandlers}
+          className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+            isDragging
+              ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/10'
+              : 'xq-border bg-[var(--xq-bg-canvas)]'
+          }`}
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="xq-text-primary truncate font-medium">
+              {imgLabel ? `已载入：${imgLabel}` : '已载入图片'}
+            </div>
+            <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap">
+              <span>{quotaLabel}</span>
+              {visionQuota.tier !== 'pro' && onOpenAccount && (
+                <button
+                  type="button"
+                  onClick={onOpenAccount}
+                  className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                >
+                  {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>更换图片</span>
+            </button>
+            <button
+              type="button"
+              disabled={!imgBase64 || busy || !tauriAvailable}
+              onClick={() => void runRecognize()}
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Clipboard className="w-3.5 h-3.5" />}
+              <span>{busy ? '识别中…' : '重新识别'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {err && (
         <div className="p-2.5 rounded-md border border-[var(--xq-accent-crimson)]/45 bg-[var(--xq-accent-crimson)]/10 text-xs text-[var(--xq-accent-crimson)] flex items-center justify-between gap-2">
@@ -338,51 +442,194 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       )}
 
       {res && (
-        <div className="rounded-lg border xq-border p-3 bg-[var(--xq-bg-surface)] space-y-2 text-xs">
+        <div className="rounded-lg border xq-border p-3 bg-[var(--xq-bg-surface)] space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium xq-text-primary">
-              识别完成 · {res.pieceCount} 子 · {res.emptyCount} 空位 ·{' '}
+              识别完成 · {parsedPreview ? parsedPreview.pieces.length : res.pieceCount} 子 ·{' '}
               {res.orientation === 'red_bottom' ? '红在下' : '黑在下'}
             </span>
             {res.confidencePct !== null && (
-              <span className="font-mono-tabular text-[var(--xq-accent-jade)]">
+              <span
+                className={`font-mono-tabular font-medium ${
+                  lowConfidence
+                    ? 'text-[var(--xq-accent-gold)]'
+                    : 'text-[var(--xq-accent-jade)]'
+                }`}
+              >
                 置信度 {res.confidencePct}%
               </span>
             )}
           </div>
-          <input
-            type="text"
-            value={editableFen}
-            onChange={(e) => {
-              setEditableFen(e.target.value);
-              setErr(null);
-            }}
-            aria-label="识别出的 FEN 编码"
-            className="w-full font-mono-tabular text-[0.75rem] p-2 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-          />
-          {res.warnings.length > 0 && (
-            <div className="text-[var(--xq-accent-gold)] space-y-0.5">
-              {res.warnings.map((w, i) => (
-                <div key={i}>• {w}</div>
-              ))}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11px] xq-text-muted">
+                <span>原图</span>
+                <span>核对参考</span>
+              </div>
+              <div className="flex-1 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-2 flex items-center justify-center min-h-[220px]">
+                {imgPreviewUrl ? (
+                  <img
+                    src={imgPreviewUrl}
+                    alt="待识别棋盘原图"
+                    className="max-h-[250px] w-auto max-w-full rounded object-contain"
+                  />
+                ) : (
+                  <span className="xq-text-muted">无原图预览</span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11px] xq-text-muted">
+                <span>识别局面预览（{previewFlipped ? '黑在下' : '红在下'}）</span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFlipped((f) => !f)}
+                  className="inline-flex items-center gap-1 xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
+                  title="切换预览视角，仅用于对照原图"
+                >
+                  <ArrowUpDown className="w-3 h-3" />
+                  <span>翻转视角</span>
+                </button>
+              </div>
+              <div className="flex-1 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-2 flex items-center justify-center min-h-[220px]">
+                {parsedPreview ? (
+                  <MiniBoardPreview
+                    pieces={parsedPreview.pieces}
+                    flipped={previewFlipped}
+                    useTraditionalChar={useTraditionalChar}
+                    className="max-w-[225px] border-0"
+                  />
+                ) : (
+                  <div className="text-center xq-text-muted px-3 leading-relaxed">
+                    当前 FEN 编码无效，请展开检查或重新识别
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {(hasWarnings || lowConfidence) && (
+            <div className="p-2.5 rounded-md border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-[var(--xq-accent-gold)] space-y-1">
+              <div className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {lowConfidence && res.warnings.length === 0
+                    ? '识别置信度偏低，建议对照原图核对后再分析，或先进入「摆棋微调」修正'
+                    : '检测到盘面异常，建议先进入「摆棋微调」核对修正'}
+                </span>
+              </div>
+              {res.warnings.length > 0 && (
+                <div className="space-y-0.5 pl-5">
+                  {res.warnings.map((w, i) => (
+                    <div key={i}>• {w}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-1">
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="xq-text-muted">轮走方</span>
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]">
+                <button
+                  type="button"
+                  onClick={() => handleSideToMoveChange('red')}
+                  className={`px-2.5 py-0.5 rounded text-xs cursor-pointer transition-colors ${
+                    sideToMove === 'red'
+                      ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-crimson)] font-semibold'
+                      : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                  }`}
+                >
+                  红先
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSideToMoveChange('black')}
+                  className={`px-2.5 py-0.5 rounded text-xs cursor-pointer transition-colors ${
+                    sideToMove === 'black'
+                      ? 'bg-[var(--xq-bg-active)] xq-text-primary font-semibold'
+                      : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                  }`}
+                >
+                  黑先
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={() => applyRecognizedFen('setup')}
-              className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+              onClick={() => setShowFenEditor((v) => !v)}
+              aria-expanded={showFenEditor}
+              className="inline-flex items-center gap-1 text-xs xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>摆棋微调</span>
+              <span>{showFenEditor ? '收起 FEN 编码' : '查看 / 编辑 FEN'}</span>
+              {showFenEditor ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => applyRecognizedFen('study')}
-              className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
-            >
-              导入至「拆棋复盘」
-            </button>
+          </div>
+
+          {showFenEditor && (
+            <input
+              type="text"
+              value={editableFen}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setEditableFen(nextVal);
+                setErr(null);
+                const parsed = parseFenToPieces(nextVal);
+                if (parsed) {
+                  setSideToMove(parsed.turn);
+                }
+              }}
+              aria-label="识别出的 FEN 编码"
+              className="w-full font-mono-tabular text-[0.75rem] p-2 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
+            />
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t xq-border">
+            {needsReview ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => applyRecognizedFen('study')}
+                  className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                >
+                  仍导入「拆棋复盘」
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyRecognizedFen('setup')}
+                  className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>摆棋微调</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => applyRecognizedFen('setup')}
+                  className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>摆棋微调</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyRecognizedFen('study')}
+                  className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs cursor-pointer"
+                >
+                  导入至「拆棋复盘」
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
