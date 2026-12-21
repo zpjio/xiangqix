@@ -138,41 +138,19 @@ function resolveShareBaseUrl(): string {
   return `${origin}${pathname}`;
 }
 
-export function parseShareHashFromLocation(): {
-  session: DecodedShareSession | null;
-  hadShareParam: boolean;
-} {
-  if (typeof window === 'undefined') {
-    return { session: null, hadShareParam: false };
-  }
-
-  const hash = window.location.hash || '';
-  const search = window.location.search || '';
-  let rawToken: string | null = null;
-
-  if (hash.startsWith('#share=')) {
-    rawToken = hash.slice('#share='.length).split('&')[0];
-  } else {
-    const sp = new URLSearchParams(search);
-    rawToken = sp.get('share');
-  }
-
-  if (!rawToken) {
-    return { session: null, hadShareParam: false };
-  }
-
+function decodeShareRawToken(rawToken: string): DecodedShareSession | null {
   try {
     const bytes = base64UrlToBytes(decodeURIComponent(rawToken));
     const json = new TextDecoder().decode(bytes);
     const parsed = JSON.parse(json) as Partial<CompactSharePayload>;
     if (parsed.v !== 1 || !Array.isArray(parsed.m)) {
-      return { session: null, hadShareParam: true };
+      return null;
     }
 
     const baseFen = typeof parsed.bf === 'string' && parsed.bf.trim() ? parsed.bf.trim() : INITIAL_FEN;
     const fenParsed = parseFenToPieces(baseFen);
     if (!fenParsed) {
-      return { session: null, hadShareParam: true };
+      return null;
     }
 
     const compactMoves = parsed.m
@@ -231,29 +209,63 @@ export function parseShareHashFromLocation(): {
         : undefined;
 
     return {
-      hadShareParam: true,
-      session: {
-        basePieces: fenParsed.pieces,
-        baseTurn: fenParsed.turn,
-        currentPieces,
-        currentTurn,
-        moves: replayed.moves,
-        ...(validMoveTree ? { moveTree: validMoveTree } : {}),
-        ply: clampedPly,
-        flipped: parsed.fl === 1,
-        metadata: {
-          ...(parsed.r ? { redPlayer: parsed.r } : {}),
-          ...(parsed.b ? { blackPlayer: parsed.b } : {}),
-          ...(parsed.e ? { event: parsed.e } : {}),
-          ...(parsed.o ? { opening: parsed.o } : {}),
-          ...(validResult ? { result: validResult } : {}),
-          isFavorite: false,
-        },
+      basePieces: fenParsed.pieces,
+      baseTurn: fenParsed.turn,
+      currentPieces,
+      currentTurn,
+      moves: replayed.moves,
+      ...(validMoveTree ? { moveTree: validMoveTree } : {}),
+      ply: clampedPly,
+      flipped: parsed.fl === 1,
+      metadata: {
+        ...(parsed.r ? { redPlayer: parsed.r } : {}),
+        ...(parsed.b ? { blackPlayer: parsed.b } : {}),
+        ...(parsed.e ? { event: parsed.e } : {}),
+        ...(parsed.o ? { opening: parsed.o } : {}),
+        ...(validResult ? { result: validResult } : {}),
+        isFavorite: false,
       },
     };
   } catch {
-    return { session: null, hadShareParam: true };
+    return null;
   }
+}
+
+export function parseShareUrlFromText(input: string): DecodedShareSession | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(?:[#?&]|^)share=([A-Za-z0-9_%-]+)/);
+  if (!match?.[1]) return null;
+  return decodeShareRawToken(match[1]);
+}
+
+export function parseShareHashFromLocation(): {
+  session: DecodedShareSession | null;
+  hadShareParam: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { session: null, hadShareParam: false };
+  }
+
+  const hash = window.location.hash || '';
+  const search = window.location.search || '';
+  let rawToken: string | null = null;
+
+  if (hash.startsWith('#share=')) {
+    rawToken = hash.slice('#share='.length).split('&')[0];
+  } else {
+    const sp = new URLSearchParams(search);
+    rawToken = sp.get('share');
+  }
+
+  if (!rawToken) {
+    return { session: null, hadShareParam: false };
+  }
+
+  return {
+    session: decodeShareRawToken(rawToken),
+    hadShareParam: true,
+  };
 }
 
 export interface BattlePosterRenderOptions {

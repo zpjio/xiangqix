@@ -109,13 +109,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
               onOpenAccount={props.onOpenCloudAccountModal}
               onOpenHandoffPgn={async (pgn, _title, targetPly) => {
                 props.onSwitchWorkspace('study');
-                const ok = await props.onApplyPgn(pgn);
-                if (ok && typeof targetPly === 'number' && targetPly > 0 && props.onJumpPly) {
-                  window.setTimeout(() => {
-                    props.onJumpPly?.(targetPly);
-                  }, 60);
-                }
-                return ok;
+                return props.onApplyPgn(pgn, undefined, targetPly);
               }}
               onUnreadCountChange={props.onUnreadCountChange}
             />

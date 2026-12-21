@@ -39,6 +39,7 @@ import {
   buildShareUrl,
   copyBattleReportPngToClipboard,
   downloadBattleReportPng,
+  parseShareUrlFromText,
   renderBattleReportCanvas,
 } from '../../utils/shareExport';
 import {
@@ -47,6 +48,7 @@ import {
   formatGameToWechatText,
   INITIAL_FEN,
   parseFenToPieces,
+  piecesToFen,
   sanitizeExportFilename,
 } from '../../utils/xiangqiRules';
 import type { CloudAccountStatus } from '../../cloudBridge';
@@ -118,7 +120,7 @@ export interface ImportExportModalProps {
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' }) => void;
   onApplyFen: (fen: string) => boolean;
-  onApplyPgn: (text: string, fenFallback?: string) => Promise<boolean>;
+  onApplyPgn: (text: string, fenFallback?: string, initialPly?: number) => Promise<boolean>;
   onApplyParsedImportSession?: (session: ParsedImportSession) => void;
   onRestoreLibraryBackup?: (
     games: LibraryGameItem[],
@@ -270,6 +272,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           turn: fenParsed.turn,
         };
       }
+    }
+
+    const shareSession = parseShareUrlFromText(trimmed);
+    if (shareSession) {
+      return {
+        kind: 'share' as const,
+        mainlineMoves: shareSession.moves.length,
+        ply: shareSession.ply,
+      };
     }
 
     const pgnParsed = parsePgnTextToMoveTreeSession(trimmed);
@@ -443,9 +454,37 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       return;
     }
 
+    const shareSession = parseShareUrlFromText(trimmed);
+    if (shareSession) {
+      const shareBaseFen = piecesToFen(shareSession.basePieces, shareSession.baseTurn);
+      const shareMeta: GameMetadata = {
+        redPlayer: shareSession.metadata.redPlayer || '红方',
+        blackPlayer: shareSession.metadata.blackPlayer || '黑方',
+        event: shareSession.metadata.event || '分享续拆棋局',
+        date: shareSession.metadata.date || new Date().toISOString().slice(0, 10),
+        result: shareSession.metadata.result || '进行中',
+        site: '',
+        opening: shareSession.metadata.opening || '',
+        isFavorite: false,
+      };
+      const sharePgn = formatGameToPgn(shareMeta, shareSession.moves, shareBaseFen, true);
+      setIsImporting(true);
+      try {
+        const ok = await onApplyPgn(sharePgn, shareBaseFen, shareSession.ply);
+        if (!ok) {
+          setFenError('未能识别该续拆链接内容，请重试');
+          return;
+        }
+        onClose();
+      } finally {
+        setIsImporting(false);
+      }
+      return;
+    }
+
     const pgnParsed = parsePgnTextToMoveTreeSession(trimmed);
     if (!pgnParsed || (pgnParsed.moves.length === 0 && !pgnParsed.hasExplicitFen)) {
-      setFenError('未能识别该棋谱或局面：请检查 FEN 编码或 PGN 着法记谱');
+      setFenError('未能识别该棋谱或局面：请检查 FEN 编码、PGN 记谱或续拆链接');
       return;
     }
 
@@ -1055,7 +1094,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     setFenError(null);
                   }}
                   placeholder={
-                    '直接粘贴 FEN 编码（如 rnbakabnr/9/... w - - 0 1）\n或完整 PGN 文本（支持中文纵线、ICCS 坐标、嵌套变着 ( ... ) 与 [FEN]）'
+                    '直接粘贴 FEN 编码（如 rnbakabnr/9/... w - - 0 1）\n、完整 PGN 文本（支持中文纵线、ICCS 坐标、嵌套变着 ( ... ) 与 [FEN]）或续拆 #share= 链接'
                   }
                   className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
                 />
@@ -1063,6 +1102,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <div className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular">
                     已识别单局面 FEN（{importPreview.turn === 'red' ? '红方' : '黑方'}先行 · 共{' '}
                     {importPreview.pieceCount} 子），将载入至「拆棋复盘」
+                  </div>
+                )}
+                {importPreview?.kind === 'share' && (
+                  <div className="text-xs text-[var(--xq-accent-jade)] font-mono-tabular">
+                    已识别续拆分享链接：共 {importPreview.mainlineMoves} 手，将载入至第{' '}
+                    {importPreview.ply} 手
                   </div>
                 )}
                 {importPreview?.kind === 'pgn' && (

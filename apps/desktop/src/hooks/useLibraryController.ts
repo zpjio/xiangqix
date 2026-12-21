@@ -316,6 +316,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setIsAnalyzing(false);
       setManualTerminalOutcome(null);
       setDismissedDrawClaimKey(null);
+      setFlipped(false);
       setMetadata((prev) => ({
         ...prev,
         opening: '导入 FEN 局面',
@@ -339,13 +340,14 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setIsAnalyzing,
       setManualTerminalOutcome,
       setDismissedDrawClaimKey,
+      setFlipped,
       setMetadata,
       setStatusMessage,
     ],
   );
 
   const handleApplyPgn = useCallback(
-    async (text: string, fenFallback?: string): Promise<boolean> => {
+    async (text: string, fenFallback?: string, initialPly?: number): Promise<boolean> => {
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -359,12 +361,16 @@ export function useLibraryController(p: UseLibraryControllerParams) {
           ...m,
           piecesSnapshot: m.piecesSnapshot.map((p) => ({ ...p })),
         }));
+        const targetPly =
+          typeof initialPly === 'number' && Number.isInteger(initialPly)
+            ? Math.max(0, Math.min(clonedMoves.length, initialPly))
+            : clonedMoves.length;
         const nextTree = hydrateMoveTreeFromCompact(
           treeSession.moveTree,
           clonedBase,
           treeSession.baseTurn,
           clonedMoves,
-          clonedMoves.length,
+          targetPly,
         );
         rememberSessionStart(clonedBase, treeSession.baseTurn);
         setStudyResetNonce((n) => n + 1);
@@ -375,6 +381,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         setIsAnalyzing(false);
         setManualTerminalOutcome(null);
         setDismissedDrawClaimKey(null);
+        setFlipped(false);
         setMetadata((prev) => ({
           ...prev,
           redPlayer: treeSession.metadata.redPlayer || prev.redPlayer,
@@ -413,6 +420,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
             applyStudyMoveTree(freshTree, fenParsed.pieces, fenParsed.turn);
             setActiveLibraryGameId(null);
             setWorkspace('study');
+            setFlipped(false);
             return true;
           }
         }
@@ -425,13 +433,18 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         return false;
       }
       const baseT = campFromFen(startFen);
-      const nextTree = buildMoveTreeFromLinearMoves(rebuilt.moves, undefined, rebuilt.moves.length);
+      const targetPly =
+        typeof initialPly === 'number' && Number.isInteger(initialPly)
+          ? Math.max(0, Math.min(rebuilt.moves.length, initialPly))
+          : rebuilt.moves.length;
+      const nextTree = buildMoveTreeFromLinearMoves(rebuilt.moves, undefined, targetPly);
       rememberSessionStart(rebuilt.startPieces, baseT);
       setStudyResetNonce((n) => n + 1);
       applyStudyMoveTree(nextTree, rebuilt.startPieces, baseT);
       setActiveLibraryGameId(null);
       setWorkspace('study');
       setRightTab('moves');
+      setFlipped(false);
       const h = parsed.headers || {};
       setMetadata((prev) => ({
         ...prev,
@@ -468,6 +481,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setIsAnalyzing,
       setManualTerminalOutcome,
       setDismissedDrawClaimKey,
+      setFlipped,
       setMetadata,
       setStatusMessage,
     ],
@@ -503,6 +517,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setIsAnalyzing(false);
       setManualTerminalOutcome(null);
       setDismissedDrawClaimKey(null);
+      setFlipped(false);
       setMetadata((prev) => ({
         ...prev,
         redPlayer: session.metadata.redPlayer || prev.redPlayer,
@@ -540,6 +555,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setIsAnalyzing,
       setManualTerminalOutcome,
       setDismissedDrawClaimKey,
+      setFlipped,
       setMetadata,
       setImportBannerMessage,
       setStatusMessage,

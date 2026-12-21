@@ -49,9 +49,12 @@ function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null
   let ply: number | undefined;
   if (qIdx >= 0) {
     const params = new URLSearchParams(rest.slice(qIdx + 1));
-    const parsedPly = Number(params.get('ply'));
-    if (Number.isInteger(parsedPly) && parsedPly > 0) {
-      ply = parsedPly;
+    const rawPly = params.get('ply');
+    if (rawPly !== null && rawPly.trim() !== '') {
+      const parsedPly = Number(rawPly);
+      if (Number.isInteger(parsedPly) && parsedPly >= 0) {
+        ply = parsedPly;
+      }
     }
   }
   try {
