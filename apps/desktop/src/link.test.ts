@@ -17,6 +17,7 @@ import {
   normalizeLinkMode,
 } from './linkBridge';
 import { deriveLinkBannerPresentation } from './components/link/LinkPanel';
+import { computeBoardCropRect } from './components/link/RecognizeImageModal';
 import {
   appendOrSelectMoveInTree,
   buildMoveTreeFromLinearMoves,
@@ -1111,5 +1112,59 @@ describe('computeLinkPendingQuality', () => {
     });
 
     expect(res).toBeNull();
+  });
+});
+
+describe('computeBoardCropRect', () => {
+  it('crops phone screenshot to padded board region using homography', () => {
+    // 1080x2340 phone screenshot with board at x:[140..940], y:[520..1420] (100px per cell)
+    const geom = {
+      h_img_from_board: [
+        [100, 0, 140],
+        [0, 100, 520],
+        [0, 0, 1],
+      ],
+      cell_pitch_x: 100,
+      cell_pitch_y: 100,
+    };
+    const rect = computeBoardCropRect(geom, 1080, 2340);
+    expect(rect).toEqual({
+      sx: 75,
+      sy: 455,
+      sw: 930,
+      sh: 1030,
+    });
+  });
+
+  it('returns null when board already fills >= 94% of the image', () => {
+    const geom = {
+      h_img_from_board: [
+        [100, 0, 65],
+        [0, 100, 65],
+        [0, 0, 1],
+      ],
+      cell_pitch_x: 100,
+      cell_pitch_y: 100,
+    };
+    expect(computeBoardCropRect(geom, 930, 1030)).toBeNull();
+  });
+
+  it('returns null for missing or degenerate geometry', () => {
+    expect(computeBoardCropRect(null, 1080, 2340)).toBeNull();
+    expect(
+      computeBoardCropRect(
+        {
+          h_img_from_board: [
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+          ],
+          cell_pitch_x: 0,
+          cell_pitch_y: 0,
+        },
+        1080,
+        2340,
+      ),
+    ).toBeNull();
   });
 });
