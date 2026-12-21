@@ -876,7 +876,7 @@ export default function App() {
     }
     setStatusMessage(
       firstHint
-        ? '实时分析已开启 · 按 A 键随时暂停或继续，按空格沿最佳招演进'
+        ? '已开启分析 · A 键启停，空格走最佳着'
         : '正在启动实时分析…',
     );
     eng.setLastAnalysisEnabled(true);
@@ -1372,10 +1372,22 @@ export default function App() {
           if (workspace !== 'study') {
             gameplay.handleSwitchWorkspace('study');
           }
-          if (eng.engineStatus === 'ready' && !eng.isAnalyzing) {
+          if (eng.engineStatus !== 'ready' || review.reviewRuntime?.status === 'running') {
+            return;
+          }
+          if (eng.primaryError) {
+            eng.handleRetryPrimaryEngine();
+            return;
+          }
+          if (!eng.isAnalyzing) {
+            try {
+              window.localStorage.setItem('xiangqix.hint.analysisHotkey.v1', '1');
+            } catch {
+              /* ignore */
+            }
             eng.setLastAnalysisEnabled(true);
             eng.setIsAnalyzing(true);
-            setStatusMessage('实时分析已开启 · 按 A 键随时暂停或继续');
+            setStatusMessage('已开启分析 · A 键启停，空格走最佳着');
           }
         }}
         onWelcomeStartPlay={() => {
