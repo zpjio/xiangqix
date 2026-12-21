@@ -74,6 +74,47 @@ function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null
 const INBOX_PAGE_LIMIT = 40;
 const COLLAPSE_CHAR_THRESHOLD = 140;
 const COLLAPSE_LINE_THRESHOLD = 3;
+const OPENED_HANDOFFS_STORAGE_KEY = 'xiangqix.inbox.openedHandoffs.v1';
+const MAX_OPENED_HANDOFFS = 200;
+
+function readOpenedHandoffKeys(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(OPENED_HANDOFFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOpenedHandoffKey(prev: Record<string, number>, key: string): Record<string, number> {
+  const next: Record<string, number> = { ...prev, [key]: Date.now() };
+  const entries = Object.entries(next);
+  if (entries.length > MAX_OPENED_HANDOFFS) {
+    entries.sort((a, b) => b[1] - a[1]);
+    const trimmed = Object.fromEntries(entries.slice(0, MAX_OPENED_HANDOFFS));
+    try {
+      window.localStorage.setItem(OPENED_HANDOFFS_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+      // ignore storage quota errors
+    }
+    return trimmed;
+  }
+  try {
+    window.localStorage.setItem(OPENED_HANDOFFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+function getTimeBucketLabel(ms: number): '今天' | '更早' {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return ms >= startOfToday ? '今天' : '更早';
+}
 
 const CATEGORY_ORDER: CloudMessageCategory[] = ['membership', 'promo', 'content', 'system'];
 
@@ -152,6 +193,9 @@ export const InboxModal: React.FC<InboxModalProps> = ({
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | CloudMessageCategory>('all');
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [openedHandoffKeys, setOpenedHandoffKeys] = useState<Record<string, number>>(() =>
+    readOpenedHandoffKeys(),
+  );
   const [deletingKeys, setDeletingKeys] = useState<Record<string, boolean>>({});
   const [markingAll, setMarkingAll] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -384,20 +428,29 @@ export const InboxModal: React.FC<InboxModalProps> = ({
       if (!target) return null;
       const handoff = decodeDesktopHandoffTarget(target);
       if (handoff && onOpenHandoffPgn) {
+        const key = messageKey(msg);
+        const alreadyOpened = Boolean(openedHandoffKeys[key]);
         return (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               void handleMarkOneRead(msg);
-              void Promise.resolve(onOpenHandoffPgn(handoff.pgn, msg.title, handoff.ply)).then((ok) => {
-                if (ok) onClose();
-              });
+              void Promise.resolve(onOpenHandoffPgn(handoff.pgn, msg.title, handoff.ply)).then(
+                (ok) => {
+                  if (ok) {
+                    setOpenedHandoffKeys((prev) => saveOpenedHandoffKey(prev, key));
+                    onClose();
+                  }
+                },
+              );
             }}
-            className="px-3 py-1 rounded-md xq-btn-primary text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className={`px-3 py-1 rounded-md text-xs flex items-center gap-1 cursor-pointer ${
+              alreadyOpened ? 'xq-btn-secondary font-medium' : 'xq-btn-primary font-semibold'
+            }`}
           >
             <Monitor className="w-3 h-3" />
-            <span>{msg.actionLabel || '立即打开续拆'}</span>
+            <span>{alreadyOpened ? '再次打开续拆' : msg.actionLabel || '立即打开续拆'}</span>
           </button>
         );
       }
@@ -443,7 +496,9 @@ export const InboxModal: React.FC<InboxModalProps> = ({
           void handleMarkOneRead(msg);
           onOpenAccount();
         }}
-        className="px-3 py-1 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1 cursor-pointer"
+        className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1 cursor-pointer ${
+          msg.read ? 'xq-btn-secondary' : 'xq-btn-primary'
+        }`}
       >
         <Crown className="w-3 h-3" />
         <span>{msg.actionLabel || '查看会员'}</span>
@@ -474,86 +529,76 @@ export const InboxModal: React.FC<InboxModalProps> = ({
       </header>
 
       {cloudSignedIn && desktopRuntime && (
-        <div className="px-4 py-2.5 border-b xq-border shrink-0 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setFilter('all')}
-                className={`px-2.5 py-1 rounded-md border cursor-pointer ${
-                  filter === 'all' ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                全部 ({messages.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('unread')}
-                className={`px-2.5 py-1 rounded-md border cursor-pointer ${
-                  filter === 'unread' ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
-              >
-                未读 ({unreadCount})
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {unreadCount > 0 && (
-                <button
-                  type="button"
-                  disabled={markingAll}
-                  onClick={() => void handleMarkAllRead()}
-                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  {markingAll ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <CheckCheck className="w-3.5 h-3.5" />
-                  )}
-                  <span>全部已读</span>
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void loadInbox()}
-                className="p-1.5 rounded-md xq-btn-secondary cursor-pointer disabled:opacity-50"
-                title="刷新消息"
-                aria-label="刷新消息"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
+        <div className="px-4 py-2.5 border-b xq-border shrink-0 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap text-xs">
+            <button
+              type="button"
+              onClick={() => setFilter('all')}
+              className={`px-2.5 py-1 rounded-md border cursor-pointer ${
+                filter === 'all' ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              全部 ({messages.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilter('unread')}
+              className={`px-2.5 py-1 rounded-md border cursor-pointer ${
+                filter === 'unread' ? 'xq-btn-option-active' : 'xq-btn-option'
+              }`}
+            >
+              未读 ({unreadCount})
+            </button>
 
-          {availableCategories.length >= 2 && (
-            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+            {availableCategories.length >= 2 && (
+              <>
+                <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--xq-border-default)]" />
+                {availableCategories.map((catKey) => {
+                  const meta = CATEGORY_META[catKey];
+                  const active = effectiveCategoryFilter === catKey;
+                  return (
+                    <button
+                      key={catKey}
+                      type="button"
+                      onClick={() => setCategoryFilter(active ? 'all' : catKey)}
+                      className={`px-2.5 py-1 rounded-full border cursor-pointer transition-colors ${
+                        active ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {meta.label}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {unreadCount > 0 && (
               <button
                 type="button"
-                onClick={() => setCategoryFilter('all')}
-                className={`px-2 py-0.5 rounded-full border cursor-pointer transition-colors ${
-                  effectiveCategoryFilter === 'all' ? 'xq-btn-option-active' : 'xq-btn-option'
-                }`}
+                disabled={markingAll}
+                onClick={() => void handleMarkAllRead()}
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                全部分类
+                {markingAll ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCheck className="w-3.5 h-3.5" />
+                )}
+                <span>全部已读</span>
               </button>
-              {availableCategories.map((catKey) => {
-                const meta = CATEGORY_META[catKey];
-                const active = effectiveCategoryFilter === catKey;
-                return (
-                  <button
-                    key={catKey}
-                    type="button"
-                    onClick={() => setCategoryFilter(catKey)}
-                    className={`px-2 py-0.5 rounded-full border cursor-pointer transition-colors ${
-                      active ? 'xq-btn-option-active' : 'xq-btn-option'
-                    }`}
-                  >
-                    {meta.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadInbox()}
+              className="p-1.5 rounded-md xq-btn-secondary cursor-pointer disabled:opacity-50"
+              title="刷新消息"
+              aria-label="刷新消息"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -619,49 +664,105 @@ export const InboxModal: React.FC<InboxModalProps> = ({
             ) : (
               <>
                 <div className="space-y-2.5">
-                  {visibleMessages.map((msg) => {
+                  {visibleMessages.map((msg, idx) => {
                     const key = messageKey(msg);
                     const cat = CATEGORY_META[msg.category] ?? CATEGORY_META.system;
                     const longBody = isLongMessageBody(msg.body);
                     const expanded = Boolean(expandedKeys[key]);
                     const isDeleting = Boolean(deletingKeys[key]);
+                    const alreadyOpened = Boolean(openedHandoffKeys[key]);
                     const actionNode = renderActionButton(msg);
+                    const bucket = getTimeBucketLabel(msg.createdAt);
+                    const prevBucket =
+                      idx > 0 ? getTimeBucketLabel(visibleMessages[idx - 1].createdAt) : null;
+                    const showBucketHeader = bucket !== prevBucket;
 
                     return (
-                      <div
-                        key={key}
-                        onClick={() => handleCardClick(msg)}
-                        title={msg.read ? undefined : '点击标记为已读'}
-                        className={`p-3.5 rounded-xl border transition-colors ${
-                          msg.read
-                            ? 'xq-border xq-elevated opacity-85'
-                            : 'border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/5 hover:border-[var(--xq-accent-gold)]/70 cursor-pointer'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            {!msg.read && (
-                              <span
-                                className="w-2 h-2 rounded-full bg-[var(--xq-accent-gold)] shrink-0"
-                                aria-label="未读"
-                              />
-                            )}
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-xs font-medium shrink-0 ${cat.cls}`}
-                            >
-                              {cat.label}
-                            </span>
-                            <span className="text-xs font-semibold xq-text-primary truncate">
-                              {msg.title}
-                            </span>
+                      <React.Fragment key={key}>
+                        {showBucketHeader && (
+                          <div
+                            className={`text-[11px] font-medium xq-text-muted px-0.5 ${
+                              idx > 0 ? 'pt-2' : ''
+                            }`}
+                          >
+                            {bucket}
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                        )}
+                        <div
+                          onClick={() => handleCardClick(msg)}
+                          title={msg.read ? undefined : '点击标记为已读'}
+                          className={`group p-3.5 rounded-xl border transition-colors ${
+                            msg.read
+                              ? 'xq-border bg-[var(--xq-bg-elevated)]/60'
+                              : 'border-[var(--xq-accent-gold)]/50 bg-[var(--xq-accent-gold)]/6 hover:border-[var(--xq-accent-gold)]/75 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {!msg.read && (
+                                <span
+                                  className="w-2 h-2 rounded-full bg-[var(--xq-accent-gold)] shrink-0"
+                                  aria-label="未读"
+                                />
+                              )}
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-xs font-medium shrink-0 ${cat.cls}`}
+                              >
+                                {cat.label}
+                              </span>
+                              <span
+                                className={`text-xs font-semibold truncate ${
+                                  msg.read ? 'xq-text-secondary' : 'xq-text-primary'
+                                }`}
+                              >
+                                {msg.title}
+                              </span>
+                              {alreadyOpened && (
+                                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)] flex items-center gap-0.5 shrink-0">
+                                  <CheckCheck className="w-3 h-3" />
+                                  <span>已打开</span>
+                                </span>
+                              )}
+                            </div>
                             <span
-                              className="text-xs xq-text-muted font-mono"
+                              className="text-xs xq-text-muted font-mono shrink-0"
                               title={formatFullMsgTime(msg.createdAt)}
                             >
                               {formatMsgTime(msg.createdAt)}
                             </span>
+                          </div>
+
+                          <div
+                            className={`mt-1.5 text-xs xq-text-secondary leading-relaxed whitespace-pre-wrap ${
+                              longBody && !expanded ? 'line-clamp-3' : ''
+                            }`}
+                          >
+                            {msg.body}
+                          </div>
+
+                          <div className="mt-2.5 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {actionNode}
+                              {longBody && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => toggleExpand(msg, e)}
+                                  className="text-xs xq-text-muted hover:xq-text-primary flex items-center gap-0.5 cursor-pointer"
+                                >
+                                  {expanded ? (
+                                    <>
+                                      <span>收起</span>
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span>展开全文</span>
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
                             <button
                               type="button"
                               disabled={isDeleting}
@@ -669,7 +770,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                                 e.stopPropagation();
                                 void handleDelete(msg);
                               }}
-                              className="p-1 rounded xq-text-muted hover:text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/10 transition-colors cursor-pointer disabled:opacity-40"
+                              className="p-1 rounded xq-text-muted opacity-50 group-hover:opacity-100 focus:opacity-100 hover:text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/10 transition-all cursor-pointer disabled:opacity-40"
                               title="删除"
                               aria-label="删除消息"
                             >
@@ -677,40 +778,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
                             </button>
                           </div>
                         </div>
-
-                        <div
-                          className={`mt-1.5 text-xs xq-text-secondary leading-relaxed whitespace-pre-wrap ${
-                            longBody && !expanded ? 'line-clamp-3' : ''
-                          }`}
-                        >
-                          {msg.body}
-                        </div>
-
-                        {(longBody || actionNode) && (
-                          <div className="mt-2.5 flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">{actionNode}</div>
-                            {longBody && (
-                              <button
-                                type="button"
-                                onClick={(e) => toggleExpand(msg, e)}
-                                className="text-xs xq-text-muted hover:xq-text-primary flex items-center gap-0.5 cursor-pointer"
-                              >
-                                {expanded ? (
-                                  <>
-                                    <span>收起</span>
-                                    <ChevronUp className="w-3.5 h-3.5" />
-                                  </>
-                                ) : (
-                                  <>
-                                    <span>展开全文</span>
-                                    <ChevronDown className="w-3.5 h-3.5" />
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                      </React.Fragment>
                     );
                   })}
                 </div>
