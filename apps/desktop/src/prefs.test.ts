@@ -66,11 +66,11 @@ describe('loadPrefs legacy engine migration', () => {
     expect(prefs.evalFile).toBe('/opt/engines/engine.nnue');
   });
 
-  it('defaults playUseOpeningBook to true and preserves explicit false', () => {
+  it('always enables playUseOpeningBook even if legacy prefs stored false', () => {
     expect(loadPrefs().playUseOpeningBook).toBe(true);
 
     localStorage.setItem(KEY, JSON.stringify({ playUseOpeningBook: false }));
-    expect(loadPrefs().playUseOpeningBook).toBe(false);
+    expect(loadPrefs().playUseOpeningBook).toBe(true);
   });
 
   it('defaults syncStudyStrength to standard and validates persisted values', () => {
