@@ -1353,7 +1353,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
             <span>启动时引擎分析</span>
             <FieldHint
               align="left"
-              text="「默认待机」冷启动安静省电，按 A 或点「开始分析」随时推演；「记住上次」会沿用上次手动开关状态；「总是开启」每次启动自动推演。"
+              text="默认待机：启动后不自动算棋，按 A 随时开启；记住上次：沿用上次手动开关；总是开启：启动后自动推演。"
             />
           </div>
           <div className="grid grid-cols-3 gap-1">

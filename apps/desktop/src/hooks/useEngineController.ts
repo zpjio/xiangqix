@@ -260,7 +260,9 @@ export function useEngineController({
           workspaceRef.current,
         );
         setIsAnalyzing(autoStart);
-        setStatusMessage(autoStart ? '引擎可用，已自动开始分析' : '引擎已就绪 · 按 A 或点「开始分析」推演');
+        if (autoStart) {
+          setStatusMessage('已自动开始引擎分析');
+        }
         void refreshEngineLabel();
       } else {
         if (isTauriRuntime()) {

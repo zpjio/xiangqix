@@ -315,7 +315,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     tab: 'shortcuts',
     tabLabel: '快捷键',
     title: '命令面板（Ctrl/Cmd + K）与常用快捷键',
-    summary: '记不住快捷键按 Ctrl/Cmd + K 搜中文即可；←/→ 步进，↑/↓ 切分支，Space 走最佳着，C 双擎，H 支招，F 翻盘，N 坐标。',
+    summary: '记不住快捷键按 Ctrl/Cmd + K 搜中文即可；←/→ 步进，↑/↓ 切分支，A 开关分析，Space 走最佳着，C 双擎，H 支招，F 翻盘，N 坐标。',
     keywords: '快捷键 命令面板 ctrl+k cmd+k f1 步进 翻转 坐标 鼠标 右键 c h g x',
   },
   ...FAQ_ITEMS.map((item) => ({
@@ -1115,6 +1115,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                     ['← / →', '退一步 / 进一步'],
                     ['Home / End', '跳至开局 / 终局'],
                     ['↑ / ↓', '切换同层兄弟变着'],
+                    ['A', '开关实时分析'],
                     ['Space', '走出当前引擎最佳着'],
                     ['C', '开关双擎对比'],
                     ['G / X', '防剧透遮罩 / 左右镜像整谱'],

@@ -136,7 +136,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
           <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
           <span className="xq-text-primary truncate">
             {welcomeAssetsReady
-              ? '欢迎使用象棋X：内置引擎、开局库与残局库已就绪，离线即可开始分析与人机对弈。'
+              ? '引擎、开局库与残局库已就绪，离线即可使用。'
               : '首次使用提示：内置引擎资源尚未就绪，前往设置可查看状态或导入本地引擎。'}
           </span>
         </div>
@@ -149,7 +149,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
                   onClick={onWelcomeStartAnalysis}
                   className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
                 >
-                  开始引擎分析
+                  开始分析
                 </button>
               )}
               {onWelcomeStartPlay && (
