@@ -42,6 +42,7 @@ where
 {
     let client = reqwest::blocking::Client::builder()
         .user_agent(desktop_user_agent())
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(timeout_secs.max(15)))
         .build()
         .map_err(|e| format!("HTTP 客户端失败：{e}"))?;

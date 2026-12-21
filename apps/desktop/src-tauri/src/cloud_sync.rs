@@ -1142,16 +1142,6 @@ pub fn peek_entitlement_snapshot(
     }
 }
 
-/// `(signed_in, link_auto_play)` snapshot for Link access gates.
-pub fn peek_link_credentials(
-    app: &AppHandle,
-    games_state: &GamesState,
-    cloud_state: &CloudSyncState,
-) -> (bool, bool) {
-    let snap = peek_entitlement_snapshot(app, games_state, cloud_state);
-    (snap.signed_in, snap.link_auto_play)
-}
-
 /// Best-effort entitlements refresh; verifies Ed25519 lease when embedded.
 pub fn try_refresh_entitlements_blocking(
     app: &AppHandle,

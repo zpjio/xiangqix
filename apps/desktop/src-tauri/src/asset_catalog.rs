@@ -13,7 +13,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::asset_keys::{has_prod_seed, resolve_pack_key, AssetKeyVault};
+use crate::asset_keys::{has_prod_seed, is_tier1_key_id, resolve_pack_key, AssetKeyVault};
 use crate::cloud_sync::{cloud_authorized_post, cloud_optional_get};
 use crate::download::{atomic_write_bytes, download_file_with_progress, fetch_text, verify_sha256};
 use crate::engine_cmd::{
@@ -1363,6 +1363,18 @@ impl Drop for InFlightInstallGuard {
     }
 }
 
+fn ensure_xqpack_key_available(app: &AppHandle, entry: &AssetCatalogEntry) -> Result<(), String> {
+    if entry.format != "xqpack" || entry.download_endpoint.is_some() {
+        return Ok(());
+    }
+    if let Some(kid) = entry.key_id {
+        if is_tier1_key_id(kid) {
+            resolve_pack_key(Some(app), kid)?;
+        }
+    }
+    Ok(())
+}
+
 fn install_catalog_entry_blocking(
     app: &AppHandle,
     engine_arc: &Arc<EngineState>,
@@ -1378,6 +1390,7 @@ fn install_catalog_entry_blocking(
             entry.name, entry.min_app
         ));
     }
+    ensure_xqpack_key_available(app, entry)?;
 
     // 所有官方 OSS 公网直链统一改写为 server 内网代理 / CDN 地址。
     let mut download_urls = crate::oss_proxy::resolve_download_urls(&entry.urls);
@@ -1654,6 +1667,10 @@ pub fn spawn_background_tablebase_ensure(app: AppHandle, engine_state: Arc<Engin
             let Some(entry) = official_tablebase_entry_from_manifest() else {
                 return;
             };
+            if let Err(reason) = ensure_xqpack_key_available(&app, &entry) {
+                eprintln!("xiangqix background tablebase skipped: {reason}");
+                return;
+            }
 
             if let Ok(mut lock) = load_lock(&app) {
                 if lock.tablebase_auto_disabled {
@@ -1733,7 +1750,7 @@ pub async fn asset_catalog_install(
             .find(|e| e.id == clean_id)
             .ok_or_else(|| format!("未在官方签名清单中找到资产包：{clean_id}"))?;
 
-        install_catalog_entry_blocking(&app, &engine_arc, &entry, 120)
+        install_catalog_entry_blocking(&app, &engine_arc, &entry, 300)
     })
     .await
     .map_err(|e| format!("安装资产包失败：{e}"))?
