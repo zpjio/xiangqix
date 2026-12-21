@@ -318,10 +318,8 @@ export function loadPrefs(): DesktopPrefs {
       compareMode: Boolean(parsed.compareMode && secondaryEnginePath),
       engineProtocol: parseProtocolPref(parsed.engineProtocol),
       secondaryEngineProtocol: parseProtocolPref(parsed.secondaryEngineProtocol),
-      splitDualResources:
-        typeof parsed.splitDualResources === "boolean"
-          ? parsed.splitDualResources
-          : DEFAULT_PREFS.splitDualResources,
+      // Always split CPU/memory across dual engines to avoid oversubscription.
+      splitDualResources: true,
       engineProfiles,
       clockPresetId: parseClockPresetId(parsed.clockPresetId),
       showBoardCoordinates:

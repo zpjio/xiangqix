@@ -257,7 +257,6 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onClearSecondaryEngine: a.eng.handleClearSecondaryEngine,
     onChangeEngineProtocol: a.eng.handleChangeEngineProtocol,
     onChangeSecondaryProtocol: a.eng.handleChangeSecondaryProtocol,
-    onChangeSplitDualResources: a.eng.setSplitDualResources,
     onSavePrimaryProfile: a.eng.handleSavePrimaryProfile,
     onSaveSecondaryProfile: a.eng.handleSaveSecondaryProfile,
     onActivateProfile: a.eng.handleActivateProfile,
