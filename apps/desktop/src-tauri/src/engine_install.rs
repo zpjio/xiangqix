@@ -635,15 +635,12 @@ fn validate_engine_archive_file(path: &Path, ext: &str) -> Result<(), String> {
                 return Err("所选 .7z 文件格式无效，请确认选择了完整的 7z 引擎压缩包。".to_string());
             }
         }
-        "zip" => {
+        "zip"
             if !(header.starts_with(b"PK\x03\x04")
                 || header.starts_with(b"PK\x05\x06")
-                || header.starts_with(b"PK\x07\x08"))
-            {
-                return Err(
-                    "所选 .zip 文件格式无效，请确认选择了完整的 ZIP 引擎压缩包。".to_string(),
-                );
-            }
+                || header.starts_with(b"PK\x07\x08")) =>
+        {
+            return Err("所选 .zip 文件格式无效，请确认选择了完整的 ZIP 引擎压缩包。".to_string());
         }
         _ => {}
     }

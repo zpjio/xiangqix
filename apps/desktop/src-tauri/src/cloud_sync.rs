@@ -1076,6 +1076,7 @@ pub struct EntitlementSnapshot {
     pub signed_in: bool,
     pub link_auto_play: bool,
     pub ai_coach: bool,
+    #[allow(dead_code)] // 从 lease 透传，前端暂未消费
     pub ai_coach_daily: u32,
     pub live_broadcast: bool,
 }
