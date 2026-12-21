@@ -298,9 +298,13 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   const lastAutoSavedSnapshotRef = useRef<string | null>(null);
 
   const handleApplyFen = useCallback(
-    (fenStr: string): boolean => {
+    (
+      fenStr: string,
+      options?: { flipped?: boolean; targetWorkspace?: 'study' | 'setup' },
+    ): boolean => {
       const parsed = parseFenToPieces(fenStr);
       if (!parsed) return false;
+      const targetWs = options?.targetWorkspace ?? 'study';
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -311,18 +315,20 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       setStudyResetNonce((n) => n + 1);
       applyStudyMoveTree(freshTree, parsed.pieces, parsed.turn);
       setActiveLibraryGameId(null);
-      setWorkspace('study');
+      setWorkspace(targetWs);
       setRightTab('moves');
       setIsAnalyzing(false);
       setManualTerminalOutcome(null);
       setDismissedDrawClaimKey(null);
-      setFlipped(false);
+      setFlipped(Boolean(options?.flipped));
       setMetadata((prev) => ({
         ...prev,
         opening: '导入 FEN 局面',
         isFavorite: false,
       }));
-      setStatusMessage('已导入 FEN 局面至拆棋复盘');
+      setStatusMessage(
+        targetWs === 'setup' ? '已载入 FEN 局面至局面编辑' : '已导入 FEN 局面至拆棋复盘',
+      );
       return true;
     },
     [

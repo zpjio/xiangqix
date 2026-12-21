@@ -330,6 +330,7 @@ export function useSetupController(a: UseSetupControllerArgs) {
     (fenText: string): boolean => {
       const parsed = parseFenToPieces(fenText);
       if (!parsed) return false;
+      sessionsRef.current.setup = null;
       setSetupPlacementError(null);
       setIllegalMoveWarning(null);
       setSetupSelectedTemplate(null);
@@ -337,7 +338,7 @@ export function useSetupController(a: UseSetupControllerArgs) {
       setSetupTurn(parsed.turn);
       return true;
     },
-    [setIllegalMoveWarning, setPieces],
+    [sessionsRef, setIllegalMoveWarning, setPieces],
   );
 
   const handleFinishSetup = useCallback(() => {

@@ -47,8 +47,8 @@ export interface RecognizeImageModalProps {
   useTraditionalChar?: boolean;
   cloudStatus?: CloudAccountStatus | null;
   onOpenAccount?: () => void;
-  onApplyFen: (fen: string) => boolean;
-  onSwitchWorkspace: (ws: WorkspaceMode) => void;
+  onApplyFen: (fen: string, options?: { flipped?: boolean; targetWorkspace?: 'study' | 'setup' }) => boolean;
+  onSwitchWorkspace?: (ws: WorkspaceMode) => void;
   onStatus?: (msg: string) => void;
   onClose: () => void;
 }
@@ -60,7 +60,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   cloudStatus = null,
   onOpenAccount,
   onApplyFen,
-  onSwitchWorkspace,
   onStatus,
   onClose,
 }) => {
@@ -216,13 +215,12 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const applyRecognizedFen = (targetWorkspace: 'study' | 'setup') => {
     const fenToApply = editableFen.trim() || res?.fen || '';
     if (!fenToApply) return;
-    const ok = onApplyFen(fenToApply);
+    const ok = onApplyFen(fenToApply, { flipped: previewFlipped, targetWorkspace });
     if (!ok) {
       setErr('FEN 格式不合法，未能载入棋盘（请检查盘面编码或先修正后再试）');
       return;
     }
     const pieceTotal = parsedPreview ? parsedPreview.pieces.length : (res?.pieceCount ?? 0);
-    onSwitchWorkspace(targetWorkspace);
     onStatus?.(
       targetWorkspace === 'setup'
         ? `图片识局已载入「局面编辑」（${pieceTotal} 子）`
@@ -487,7 +485,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
                   type="button"
                   onClick={() => setPreviewFlipped((f) => !f)}
                   className="inline-flex items-center gap-1 xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
-                  title="切换预览视角，仅用于对照原图"
+                  title="切换视角（导入后同步生效）"
                 >
                   <ArrowUpDown className="w-3 h-3" />
                   <span>翻转视角</span>

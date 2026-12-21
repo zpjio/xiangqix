@@ -102,7 +102,10 @@ export interface GameLibraryModalProps {
   onDownloadLibraryPgn?: (id: string) => void;
   onExportLibraryGame?: (game: LibraryGameItem) => void;
   currentFen?: string;
-  onApplyFen?: (fen: string) => void;
+  onApplyFen?: (
+    fen: string,
+    options?: { flipped?: boolean; targetWorkspace?: 'study' | 'setup' },
+  ) => boolean;
   onRefreshLibrary?: () => Promise<void>;
   showCloudNudge?: boolean;
   localLibraryGameCount?: number;

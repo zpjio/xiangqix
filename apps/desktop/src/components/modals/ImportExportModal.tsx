@@ -118,7 +118,7 @@ export interface ImportExportModalProps {
   onClose: () => void;
   onSwitchWorkspace: (ws: WorkspaceMode) => void;
   onOpenModal: (id: ActiveModalId, opts?: { importMode?: 'fen-pgn' | 'image'; ioTab?: 'import' | 'export' }) => void;
-  onApplyFen: (fen: string) => boolean;
+  onApplyFen: (fen: string, options?: { flipped?: boolean; targetWorkspace?: 'study' | 'setup' }) => boolean;
   onApplyPgn: (text: string, fenFallback?: string, initialPly?: number) => Promise<boolean>;
   onApplyParsedImportSession?: (session: ParsedImportSession) => void;
   onRestoreLibraryBackup?: (

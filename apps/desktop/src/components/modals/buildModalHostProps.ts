@@ -195,7 +195,13 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onOpenModal: a.onOpenModal,
     onToggleLectureSpoilerMask: a.opening.handleToggleLectureSpoilerMask,
     onMirrorStudyTree: a.gameplay.handleMirrorStudyTree,
-    onApplyFen: a.lib.handleApplyFen,
+    onApplyFen: (fen, options) => {
+      const ok = a.lib.handleApplyFen(fen, options);
+      if (ok && options?.targetWorkspace === 'setup') {
+        a.gameplay.handleApplySetupFen(fen);
+      }
+      return ok;
+    },
     onApplyPgn: a.lib.handleApplyPgn,
     onApplyParsedImportSession: a.lib.handleApplyParsedImportSession,
     onExportLibraryBackup: a.lib.handleExportLibraryBackup,
