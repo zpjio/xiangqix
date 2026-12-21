@@ -25,7 +25,7 @@ import {
   stopLiveAnalysis,
   stopSecondaryLiveAnalysis,
 } from '../hostEngine';
-import type { EngineProfilePref, EngineProtocolPref, DesktopPrefs } from '../prefs';
+import { shouldAutoStartAnalysis, type EngineProfilePref, type EngineProtocolPref, type DesktopPrefs, type StartupAnalysisMode } from '../prefs';
 import {
   OBSERVE_BACKPRESSURE_HIGH_MS,
   OBSERVE_BACKPRESSURE_LOW_MS,
@@ -144,6 +144,12 @@ export function useEngineController({
   );
 
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [startupAnalysisMode, setStartupAnalysisMode] = useState<StartupAnalysisMode>(
+    initialPrefs.startupAnalysisMode,
+  );
+  const [lastAnalysisEnabled, setLastAnalysisEnabled] = useState<boolean>(
+    initialPrefs.lastAnalysisEnabled,
+  );
   const [multiPvCount, setMultiPvCount] = useState<1 | 2 | 3>(
     Math.min(3, Math.max(1, initialPrefs.multipv)) as 1 | 2 | 3,
   );
@@ -248,8 +254,13 @@ export function useEngineController({
       if (cancelled) return;
       setEngineStatus(st);
       if (st === 'ready') {
-        setIsAnalyzing(workspaceRef.current === 'study');
-        setStatusMessage('引擎可用');
+        const autoStart = shouldAutoStartAnalysis(
+          initialPrefs.startupAnalysisMode,
+          initialPrefs.lastAnalysisEnabled,
+          workspaceRef.current,
+        );
+        setIsAnalyzing(autoStart);
+        setStatusMessage(autoStart ? '引擎可用，已自动开始分析' : '引擎已就绪 · 按 A 或点「开始分析」推演');
         void refreshEngineLabel();
       } else {
         if (isTauriRuntime()) {
@@ -1413,6 +1424,10 @@ export function useEngineController({
     engineProfiles,
     isAnalyzing,
     setIsAnalyzing,
+    startupAnalysisMode,
+    setStartupAnalysisMode,
+    lastAnalysisEnabled,
+    setLastAnalysisEnabled,
     multiPvCount,
     setMultiPvCount,
     depthCeiling,

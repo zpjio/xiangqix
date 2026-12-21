@@ -52,6 +52,7 @@ export interface UseWorkspaceHotkeysParams {
   onMirrorStudyTree: () => void;
   onTriggerHint: () => void;
   onToggleCompareMode: () => void;
+  onToggleLiveAnalysis?: () => void;
   onExecuteMoveOnBoard: (from: Position, to: Position) => void;
   setAppTheme: React.Dispatch<React.SetStateAction<AppTheme>>;
   setFlipped: React.Dispatch<React.SetStateAction<boolean>>;
@@ -83,6 +84,7 @@ export function useWorkspaceHotkeys({
   onMirrorStudyTree,
   onTriggerHint,
   onToggleCompareMode,
+  onToggleLiveAnalysis,
   onExecuteMoveOnBoard,
   setAppTheme,
   setFlipped,
@@ -211,6 +213,9 @@ export function useWorkspaceHotkeys({
       } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'x' && workspace === 'study') {
         e.preventDefault();
         onMirrorStudyTree();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a' && workspace === 'study') {
+        e.preventDefault();
+        onToggleLiveAnalysis?.();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'c' && workspace === 'study') {
         e.preventDefault();
         onToggleCompareMode();
@@ -274,6 +279,7 @@ export function useWorkspaceHotkeys({
     onMirrorStudyTree,
     onTriggerHint,
     onToggleCompareMode,
+    onToggleLiveAnalysis,
     onExecuteMoveOnBoard,
     setAppTheme,
     setFlipped,

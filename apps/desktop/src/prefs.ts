@@ -37,6 +37,18 @@ export type UiScale = FontScale;
 export type UiTheme = AppTheme;
 export type ReviewSpeed = "slow" | "normal" | "fast";
 export type EngineProtocolPref = "auto" | "uci" | "ucci";
+export type StartupAnalysisMode = "manual" | "remember" | "auto";
+
+export function shouldAutoStartAnalysis(
+  mode: StartupAnalysisMode,
+  lastAnalysisEnabled: boolean,
+  workspace: string,
+): boolean {
+  if (workspace !== "study") return false;
+  if (mode === "auto") return true;
+  if (mode === "remember") return Boolean(lastAnalysisEnabled);
+  return false;
+}
 
 export type EngineProfilePref = {
   id: string;
@@ -92,6 +104,8 @@ export type DesktopPrefs = {
   cloudBookEnabled: boolean;
   cloudBookEndpoint: string;
   autoDownloadUpdate: boolean;
+  startupAnalysisMode: StartupAnalysisMode;
+  lastAnalysisEnabled: boolean;
 };
 
 export const DEFAULT_PREFS: DesktopPrefs = {
@@ -138,7 +152,14 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   cloudBookEnabled: false,
   cloudBookEndpoint: "https://www.chessdb.cn/chessdb.php",
   autoDownloadUpdate: true,
+  startupAnalysisMode: "manual",
+  lastAnalysisEnabled: false,
 };
+
+function parseStartupAnalysisMode(v: unknown): StartupAnalysisMode {
+  if (v === "manual" || v === "remember" || v === "auto") return v;
+  return DEFAULT_PREFS.startupAnalysisMode;
+}
 
 function parseProtocolPref(v: unknown): EngineProtocolPref {
   if (v === "uci" || v === "ucci" || v === "auto") return v;
@@ -316,6 +337,8 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.autoDownloadUpdate === "boolean"
           ? parsed.autoDownloadUpdate
           : DEFAULT_PREFS.autoDownloadUpdate,
+      startupAnalysisMode: parseStartupAnalysisMode(parsed.startupAnalysisMode),
+      lastAnalysisEnabled: Boolean(parsed.lastAnalysisEnabled),
     };
   } catch {
     return { ...DEFAULT_PREFS };
