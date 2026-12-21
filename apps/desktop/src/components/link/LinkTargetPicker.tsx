@@ -304,7 +304,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
             )}
             {cameras.length === 0 ? (
               <div className="px-2.5 py-2 rounded-lg border xq-border text-[0.7rem] xq-text-muted">
-                未检测到摄像头，连接后点上方「刷新」
+                {targets?.cameraUnavailableReason || '未检测到摄像头，连接后点上方「刷新」'}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">

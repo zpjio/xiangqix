@@ -171,6 +171,7 @@ export interface TargetsListDto {
   windows: TargetCandidateWindowDto[];
   monitors: TargetMonitorDto[];
   cameras?: TargetCameraDto[];
+  cameraUnavailableReason?: string | null;
   permissions: LinkPermissionsDto;
   inputReady: boolean;
   inputNote: string;

@@ -9,7 +9,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use xq_book::build_from_pgn_text;
 use xq_link_capture::{
-    default_enumerator, list_cameras, open_camera_permission_settings,
+    camera_unavailable_reason, default_enumerator, list_cameras, open_camera_permission_settings,
     open_screen_permission_settings, open_source, CameraInfo, CapturePermissions, MonitorInfo,
     SourceSpec, WindowInfo,
 };
@@ -107,6 +107,8 @@ pub struct TargetsListDto {
     pub monitors: Vec<MonitorInfo>,
     #[serde(default)]
     pub cameras: Vec<CameraInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_unavailable_reason: Option<String>,
     pub permissions: CapturePermissions,
     pub input_ready: bool,
     pub input_note: String,
@@ -361,6 +363,7 @@ pub async fn link_list_targets(
         let windows = enumerator.list_windows().unwrap_or_default();
         let monitors = enumerator.list_monitors().unwrap_or_default();
         let cameras = list_cameras();
+        let camera_unavailable_reason = camera_unavailable_reason();
         let permissions = LinkState::permissions_status();
         let caps = xq_link_input::default_driver().capabilities();
 
@@ -418,6 +421,7 @@ pub async fn link_list_targets(
             windows: candidates,
             monitors,
             cameras,
+            camera_unavailable_reason,
             permissions,
             input_ready: caps.foreground && caps.permission_granted,
             input_note: caps.note,

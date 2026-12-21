@@ -65,6 +65,18 @@ const LAST_TARGET_KEY = 'xiangqix_link_last_target_v1';
 type StickyTarget = { spec: SourceSpecDto; label: string };
 type LinkModalTab = 'setup' | 'calibrate' | 'advanced';
 
+function windowListSignature(res: TargetsListDto): string {
+  const wins = res.windows
+    .map(
+      (w) =>
+        `${w.window.id}:${Math.round(w.window.bounds.width)}x${Math.round(w.window.bounds.height)}`,
+    )
+    .sort()
+    .join(',');
+  const cams = (res.cameras ?? []).map((c) => c.deviceIndex).join(',');
+  return `${wins}|${cams}`;
+}
+
 function sameSourceSpec(a: SourceSpecDto | null, b: SourceSpecDto | null): boolean {
   if (a === b) return true;
   if (!a || !b || a.kind !== b.kind) return false;
@@ -224,6 +236,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const prevSessionStateRef = useRef<SessionState>(uiState.sessionState);
   const mountedRef = useRef(true);
   const refreshReqIdRef = useRef(0);
+  const refreshInFlightRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  const lastWindowSigRef = useRef('');
   const modelRefreshReqIdRef = useRef(0);
 
   // Keep live preview streaming while active and viewing setup/calibrate tabs.
@@ -311,6 +326,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
   const applyTargetList = useCallback(
     (res: TargetsListDto, probed: boolean) => {
+      lastWindowSigRef.current = windowListSignature(res);
+      lastRefreshAtRef.current = Date.now();
       setTargets(res);
       const currentSpec = selectedSpecRef.current;
       // Drop sticky window pick if that window id no longer exists (app relaunch).
@@ -370,26 +387,72 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   );
 
   const refreshTargets = useCallback(
-    async (includeAllOverride?: boolean) => {
+    async (includeAllOverride?: boolean, silent = false) => {
       const reqId = ++refreshReqIdRef.current;
-      setLoadingTargets(true);
-      setProbeHint('正在探测窗口…');
+      refreshInFlightRef.current = true;
+      if (!silent) {
+        setLoadingTargets(true);
+        setProbeHint('正在探测窗口…');
+      }
       try {
         const res = await linkListTargets(true, includeAllOverride ?? showAllWindows);
         if (!mountedRef.current || reqId !== refreshReqIdRef.current) return;
         applyTargetList(res, true);
       } catch (e) {
         if (!mountedRef.current || reqId !== refreshReqIdRef.current) return;
-        onStatus(`枚举目标失败：${String(e)}`);
-        setProbeHint('枚举窗口失败，请检查屏幕录制权限后重试。');
+        if (!silent) {
+          onStatus(`枚举目标失败：${String(e)}`);
+          setProbeHint('枚举窗口失败，请检查屏幕录制权限后重试。');
+        }
       } finally {
-        if (mountedRef.current && reqId === refreshReqIdRef.current) {
-          setLoadingTargets(false);
+        if (reqId === refreshReqIdRef.current) {
+          refreshInFlightRef.current = false;
+          if (mountedRef.current && !silent) {
+            setLoadingTargets(false);
+          }
         }
       }
     },
     [applyTargetList, onStatus, showAllWindows],
   );
+
+  // Auto-refresh targets on window focus (debounced) and via lightweight metadata-only
+  // polling when no target is selected yet so newly opened chess windows appear automatically.
+  useEffect(() => {
+    if (tab !== 'setup' || uiState.active) return;
+    const onFocus = () => {
+      if (refreshInFlightRef.current) return;
+      if (Date.now() - lastRefreshAtRef.current < 2500) return;
+      void refreshTargets(undefined, true);
+    };
+    window.addEventListener('focus', onFocus);
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (!selectedSpec) {
+      timer = setInterval(() => {
+        if (
+          document.hidden ||
+          refreshInFlightRef.current ||
+          selectedSpecRef.current != null
+        ) {
+          return;
+        }
+        void linkListTargets(false, showAllWindows)
+          .then((quick) => {
+            if (!mountedRef.current || refreshInFlightRef.current) return;
+            if (windowListSignature(quick) !== lastWindowSigRef.current) {
+              void refreshTargets(undefined, true);
+            }
+          })
+          .catch(() => {});
+      }, 3500);
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (timer) clearInterval(timer);
+    };
+  }, [tab, uiState.active, selectedSpec, showAllWindows, refreshTargets]);
 
   const refreshModels = useCallback(async (remote: boolean) => {
     const reqId = ++modelRefreshReqIdRef.current;

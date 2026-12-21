@@ -421,6 +421,10 @@ pub fn open_camera_permission_settings() -> Result<(), CaptureError> {
     camera::open_camera_permission_settings()
 }
 
+pub fn camera_unavailable_reason() -> Option<String> {
+    camera::camera_unavailable_reason()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};

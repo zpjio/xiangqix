@@ -110,6 +110,7 @@ mod platform {
     }
 
     extern "C" {
+        fn xq_mac_camera_is_tcc_safe() -> i32;
         fn xq_mac_camera_auth_status() -> i32;
         fn xq_mac_camera_list(out_buf: *mut XqMacCameraEntry, max_count: i32) -> i32;
         fn xq_mac_camera_open(
@@ -128,6 +129,17 @@ mod platform {
         ) -> i32;
         fn xq_mac_camera_free_buf(buf: *mut u8);
         fn xq_mac_camera_close(handle: *mut c_void);
+    }
+
+    pub fn unavailable_reason() -> Option<String> {
+        if unsafe { xq_mac_camera_is_tcc_safe() } == 0 {
+            Some(
+                "当前为未打包开发版（非 .app 包），macOS 暂不枚举摄像头；请使用打包版 .app 测试"
+                    .to_string(),
+            )
+        } else {
+            None
+        }
     }
 
     pub fn check_permission() -> PermissionState {
@@ -527,6 +539,17 @@ pub fn check_camera_permission() -> PermissionState {
 
 pub fn open_camera_permission_settings() -> Result<(), CaptureError> {
     platform::open_permission_settings()
+}
+
+pub fn camera_unavailable_reason() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        platform::unavailable_reason()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 pub struct CameraSource {

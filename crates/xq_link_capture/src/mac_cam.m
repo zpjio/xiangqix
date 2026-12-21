@@ -85,6 +85,12 @@ static BOOL xq_is_camera_tcc_safe(void) {
     return bundlePath != nil && [bundlePath hasSuffix:@".app"];
 }
 
+int32_t xq_mac_camera_is_tcc_safe(void) {
+    @autoreleasepool {
+        return xq_is_camera_tcc_safe() ? 1 : 0;
+    }
+}
+
 // Returns: 0 = not_determined, 1 = denied/restricted, 2 = authorized
 int32_t xq_mac_camera_auth_status(void) {
     @autoreleasepool {
