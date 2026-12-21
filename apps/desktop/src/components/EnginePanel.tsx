@@ -403,6 +403,15 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     );
   };
 
+  const showIdleCtaCard =
+    engineStatus === 'ready' &&
+    !masked &&
+    !primaryError &&
+    !isAnalyzing &&
+    !analysisBlockedReason &&
+    !(compareMode && !hasSecondaryEngine) &&
+    !liveAnalysisHidden;
+
   return (
     <section className="flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* 引擎舱顶栏：紧凑克制（启动开关 + 简洁运行态 + 双擎开关 + 收起） */}
@@ -410,7 +419,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
         {engineStatus === 'ready' ? (
           <>
             <div className="flex items-center gap-2 min-w-0 flex-1">
-              {!liveAnalysisHidden && (
+              {!liveAnalysisHidden && !showIdleCtaCard && (
                 <button
                   type="button"
                   onClick={onToggleAnalysis}
@@ -478,7 +487,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     </span>
                   ) : null}
                 </span>
-              ) : !compareMode ? (
+              ) : !compareMode || showIdleCtaCard ? (
                 <span
                   className="text-xs xq-text-muted flex items-center gap-1 min-w-0"
                   title={
@@ -493,7 +502,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
                   )}
                   <span className="truncate font-medium xq-text-secondary">
-                    {primaryError ? `${engineLabel}（启动失败）` : engineLabel}
+                    {primaryError
+                      ? `${engineLabel}（启动失败）`
+                      : compareMode
+                        ? `${engineLabel} · 双擎`
+                        : engineLabel}
                   </span>
                 </span>
               ) : null}
@@ -692,10 +705,10 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium xq-text-primary">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0" aria-hidden="true" />
-                    <span className="truncate">{engineLabel} 已就绪</span>
+                    <span className="truncate">实时分析待命</span>
                   </div>
                   <p className="text-[11px] xq-text-muted leading-snug">
-                    推演最佳招、胜率变化与多路变着（按 <kbd className="px-1 py-0.5 rounded border xq-border font-mono-tabular text-[10px]">A</kbd> 随时启停）
+                    推演最佳着与多路变着 · 按 <kbd className="px-1 py-0.5 rounded border xq-border font-mono-tabular text-[10px]">A</kbd> 启停
                   </p>
                 </div>
                 {!liveAnalysisHidden && (
