@@ -419,8 +419,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     analysisBlockedReason
                       ? analysisBlockedReason
                       : isAnalyzing
-                        ? '停止当前局面实时分析'
-                        : '开始当前局面实时分析（不切换复盘报告）'
+                        ? '停止当前局面实时分析（快捷键 A）'
+                        : '开始当前局面实时分析（快捷键 A）'
                   }
                   className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                     isAnalyzing
@@ -681,14 +681,37 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             </div>
           </div>
         ) : !isAnalyzing && !(compareMode && !hasSecondaryEngine) ? (
-          <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs xq-text-muted bg-[var(--xq-bg-canvas)]/35">
-            <span className="truncate">
-              {analysisBlockedReason
-                ? analysisBlockedReason
-                : `${engineLabel}已就绪 · 点击左上方「开始分析」推演当前局面`}
-            </span>
-            <span className="text-[11px] font-mono-tabular shrink-0 opacity-75">待命中</span>
-          </div>
+          analysisBlockedReason ? (
+            <div className="py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs xq-text-muted bg-[var(--xq-bg-canvas)]/35">
+              <span className="truncate">{analysisBlockedReason}</span>
+              <span className="text-[11px] font-mono-tabular shrink-0 opacity-75">待命中</span>
+            </div>
+          ) : (
+            <div className="p-3 bg-[var(--xq-bg-canvas)]/45">
+              <div className="rounded-lg border xq-border bg-[var(--xq-bg-surface)]/80 px-3 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium xq-text-primary">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0" aria-hidden="true" />
+                    <span className="truncate">{engineLabel} 已就绪</span>
+                  </div>
+                  <p className="text-[11px] xq-text-muted leading-snug">
+                    推演最佳招、胜率变化与多路变着（按 <kbd className="px-1 py-0.5 rounded border xq-border font-mono-tabular text-[10px]">A</kbd> 随时启停）
+                  </p>
+                </div>
+                {!liveAnalysisHidden && (
+                  <button
+                    type="button"
+                    onClick={onToggleAnalysis}
+                    disabled={analysisDisabled}
+                    className="px-2.5 py-1.5 rounded-md text-xs font-medium xq-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>开始分析</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )
         ) : !compareMode && !primaryLine ? (
           <div role="status" aria-live="polite" className="p-2.5 space-y-1.5">
             <div className="px-2.5 py-1.5 rounded-md bg-[var(--xq-bg-canvas)]/60 flex items-center justify-between gap-2 text-xs">
