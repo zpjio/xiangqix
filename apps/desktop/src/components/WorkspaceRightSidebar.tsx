@@ -90,6 +90,7 @@ export interface WorkspaceRightSidebarProps {
   scrubGlance: boolean;
   isSettled?: boolean;
   secondarySettled?: boolean;
+  linkAutoPlayActive?: boolean;
   linkObserveActive?: boolean;
   syncStudyStrength?: 'off' | 'fast' | 'standard' | 'deep';
   observeDeepOverride?: boolean;
@@ -573,8 +574,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     coachReviewJson,
   ]);
 
+  const effectiveIsAnalyzing = props.isAnalyzing && !props.linkAutoPlayActive;
   const engineExpandedNeedsFlexHeight =
-    props.isAnalyzing || props.compareMode || props.engineStatus !== 'ready';
+    effectiveIsAnalyzing || props.compareMode || props.engineStatus !== 'ready';
 
   return (
     <aside
@@ -620,12 +622,16 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
 
       {workspace === 'study' && isEngineCompact && props.engineStatus === 'ready' ? (
         <EngineCompactStrip
-          isAnalyzing={props.isAnalyzing}
-          analysisDisabled={props.reviewRuntime?.status === 'running'}
+          isAnalyzing={effectiveIsAnalyzing}
+          analysisDisabled={
+            props.reviewRuntime?.status === 'running' || Boolean(props.linkAutoPlayActive)
+          }
           analysisBlockedReason={
             props.reviewRuntime?.status === 'running'
               ? '棋谱分析进行中，请先取消后再开始实时分析'
-              : null
+              : props.linkAutoPlayActive
+                ? '自动走棋进行中，已暂停实时分析以保障走子算力（切换观棋或断开连线后可用）'
+                : null
           }
           masked={props.isStudySpoilerMasked}
           topLine={props.analysisFresh ? (props.multiPvLines[0] ?? null) : null}
@@ -646,7 +652,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
         <EnginePanel
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}
-          isAnalyzing={props.isAnalyzing}
+          isAnalyzing={effectiveIsAnalyzing}
           depthCeiling={props.depthCeiling}
           scrubGlance={props.scrubGlance}
           isSettled={props.isSettled}
@@ -690,7 +696,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           analysisBlockedReason={
             props.reviewRuntime?.status === 'running'
               ? '棋谱分析进行中，请先取消后再开始实时分析'
-              : null
+              : props.linkAutoPlayActive
+                ? '自动走棋进行中，已暂停实时分析以保障走子算力（切换观棋或断开连线后可用）'
+                : null
           }
           onImportEngineArchive={props.onImportEngineArchive}
           onOpenEngineGuidePage={props.onOpenEngineGuidePage}
