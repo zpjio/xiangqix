@@ -1855,7 +1855,7 @@ pub async fn asset_catalog_uninstall(
             lock.active_tablebase_id = None;
             restore_builtin_tablebase(&app, &engine_arc);
         }
-        save_lock(app, &lock)
+        save_lock(&app, &lock)
     })
     .await
     .map_err(|e| format!("卸载资产包失败：{e}"))?
