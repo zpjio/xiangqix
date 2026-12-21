@@ -44,6 +44,9 @@ export interface AppTopBannersProps {
   showWelcomeGuide?: boolean;
   welcomeAssetsReady?: boolean;
   onOpenAssetsSettings?: () => void;
+  onWelcomeStartAnalysis?: () => void;
+  onWelcomeStartPlay?: () => void;
+  onWelcomeOpenLink?: () => void;
   onDismissWelcomeGuide?: () => void;
   hasShareSession: boolean;
   shareBannerDismissed: boolean;
@@ -111,6 +114,9 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   showWelcomeGuide = false,
   welcomeAssetsReady = true,
   onOpenAssetsSettings,
+  onWelcomeStartAnalysis,
+  onWelcomeStartPlay,
+  onWelcomeOpenLink,
   onDismissWelcomeGuide,
   hasShareSession,
   shareBannerDismissed,
@@ -135,22 +141,55 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {onOpenAssetsSettings && (
-            <button
-              type="button"
-              onClick={onOpenAssetsSettings}
-              className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer"
-            >
-              {welcomeAssetsReady ? '查看棋力资源' : '前往设置'}
-            </button>
+          {welcomeAssetsReady ? (
+            <>
+              {onWelcomeStartAnalysis && (
+                <button
+                  type="button"
+                  onClick={onWelcomeStartAnalysis}
+                  className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
+                >
+                  开始引擎分析
+                </button>
+              )}
+              {onWelcomeStartPlay && (
+                <button
+                  type="button"
+                  onClick={onWelcomeStartPlay}
+                  className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer"
+                >
+                  人机对弈
+                </button>
+              )}
+              {onWelcomeOpenLink && (
+                <button
+                  type="button"
+                  onClick={onWelcomeOpenLink}
+                  className="px-2 py-0.5 rounded xq-btn-secondary cursor-pointer"
+                >
+                  连线观棋
+                </button>
+              )}
+            </>
+          ) : (
+            onOpenAssetsSettings && (
+              <button
+                type="button"
+                onClick={onOpenAssetsSettings}
+                className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
+              >
+                前往设置
+              </button>
+            )
           )}
           {onDismissWelcomeGuide && (
             <button
               type="button"
               onClick={onDismissWelcomeGuide}
-              className="px-2 py-0.5 rounded xq-btn-primary cursor-pointer"
+              aria-label="关闭引导提示"
+              className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
             >
-              知道了
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -232,7 +271,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         isDetachedFromLive={linkDetachedFromLive}
         onSwitchMode={onSwitchLinkMode}
         onRequireAutoPlayAccount={onRequireAutoPlayAccount}
-        onSnapToLive={onSnapLinkToLive}
+        onSnapLinkToLive={onSnapLinkToLive}
         onPause={() => onPauseLink?.()}
         onResume={() => onResumeLink?.()}
         onQuickResync={onResyncLink ? () => onResyncLink() : undefined}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUILTIN_ENGINE_PATH, DEFAULT_PREFS, loadPrefs, savePrefs } from './prefs';
+import { BUILTIN_ENGINE_PATH, DEFAULT_PREFS, loadPrefs, savePrefs, shouldAutoStartAnalysis } from './prefs';
 import { analyzeOptsForDifficulty, validatePlayDifficultyTable } from './playVsEngine';
 
 const KEY = 'xiangqix.desktop.prefs.v1';
@@ -129,5 +129,30 @@ describe('playVsEngine opening book contract', () => {
       JSON.stringify({ ...DEFAULT_PREFS, sidebarWidth: 9999 }),
     );
     expect(loadPrefs().sidebarWidth).toBe(DEFAULT_PREFS.sidebarWidth);
+  });
+});
+
+describe('startupAnalysisMode preference', () => {
+  it('defaults to manual quiet startup and false lastAnalysisEnabled', () => {
+    expect(DEFAULT_PREFS.startupAnalysisMode).toBe('manual');
+    expect(DEFAULT_PREFS.lastAnalysisEnabled).toBe(false);
+    expect(shouldAutoStartAnalysis('manual', true, 'study')).toBe(false);
+    expect(shouldAutoStartAnalysis('remember', false, 'study')).toBe(false);
+    expect(shouldAutoStartAnalysis('remember', true, 'study')).toBe(true);
+    expect(shouldAutoStartAnalysis('auto', false, 'study')).toBe(true);
+    expect(shouldAutoStartAnalysis('auto', true, 'play')).toBe(false);
+  });
+
+  it('persists and parses startupAnalysisMode and lastAnalysisEnabled safely', () => {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ startupAnalysisMode: 'remember', lastAnalysisEnabled: true }),
+    );
+    const loaded = loadPrefs();
+    expect(loaded.startupAnalysisMode).toBe('remember');
+    expect(loaded.lastAnalysisEnabled).toBe(true);
+
+    localStorage.setItem(KEY, JSON.stringify({ startupAnalysisMode: 'invalid' }));
+    expect(loadPrefs().startupAnalysisMode).toBe('manual');
   });
 });

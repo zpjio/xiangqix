@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { exportPgn } from '../engineBridge';
 import type { GameReviewProfile } from '../gameReview';
 import { isTauriRuntime } from '../hostEngine';
-import { applyUiScale, applyUiTheme, loadPrefs, savePrefs, type EngineProtocolPref, type EngineProfilePref } from '../prefs';
+import { applyUiScale, applyUiTheme, loadPrefs, savePrefs, type EngineProtocolPref, type EngineProfilePref, type StartupAnalysisMode } from '../prefs';
 import { movesToUciList, resultToPgnToken, startFenFromSession } from '../sessionLoad';
 import type {
   ActiveModalId,
@@ -58,6 +58,8 @@ export interface UseAppSideEffectsArgs {
   cloudBookEndpoint: string;
   playUseOpeningBook: boolean;
   autoDownloadUpdate: boolean;
+  startupAnalysisMode: StartupAnalysisMode;
+  lastAnalysisEnabled: boolean;
   impactEffect: ImpactEffect | null;
   setImpactEffect: React.Dispatch<React.SetStateAction<ImpactEffect | null>>;
   importBannerMessage: string | null;
@@ -84,7 +86,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
-    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate, impactEffect, setImpactEffect,
+    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate, startupAnalysisMode, lastAnalysisEnabled, impactEffect, setImpactEffect,
     importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
     setLegalTargets, activeModal, studyMoveTree, activeMovesList, metadata, sessionStartPieces,
     sessionStartTurn, setExportedPgn,
@@ -133,6 +135,8 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       cloudBookEndpoint,
       playUseOpeningBook,
       autoDownloadUpdate,
+      startupAnalysisMode,
+      lastAnalysisEnabled,
     });
   }, [
     appTheme, fontScale, soundEnabled, boardTheme, fontScheme, useTraditionalChar, showBoardCoordinates,
@@ -141,6 +145,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
     cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate,
+    startupAnalysisMode, lastAnalysisEnabled,
   ]);
 
   useEffect(() => {
