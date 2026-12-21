@@ -14,21 +14,16 @@ typedef struct {
 } XqMacCameraEntry;
 
 static NSArray<AVCaptureDevice *> *xq_discover_video_devices(void) {
+    // 不使用 @available(macOS 14.0, *)：cc 单独编译的 .m 中 @available 会生成
+    // ___isPlatformVersionAtLeast 强引用，与主二进制 -mmacosx-version-min=11.0.0
+    // 在新 SDK 上链接失败（与 mac_sck.m 同源坑）。AVCaptureDeviceType 常量本身即
+    // 以下固定字符串，用字面量等价替代；discovery session 会忽略不认识的类型，
+    // 因此无条件全部加入即可，旧系统不会崩溃。
     NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray array];
-    [types addObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
-#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
-    if (@available(macOS 14.0, *)) {
-        [types addObject:AVCaptureDeviceTypeExternal];
-        [types addObject:AVCaptureDeviceTypeContinuityCamera];
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        [types addObject:AVCaptureDeviceTypeExternalUnknown];
-#pragma clang diagnostic pop
-    }
-#else
-    [types addObject:AVCaptureDeviceTypeExternalUnknown];
-#endif
+    [types addObject:@"AVCaptureDeviceTypeBuiltInWideAngleCamera"];
+    [types addObject:@"AVCaptureDeviceTypeExternal"];
+    [types addObject:@"AVCaptureDeviceTypeContinuityCamera"];
+    [types addObject:@"AVCaptureDeviceTypeExternalUnknown"];
     AVCaptureDeviceDiscoverySession *discovery =
         [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
                                                                mediaType:AVMediaTypeVideo
@@ -37,13 +32,10 @@ static NSArray<AVCaptureDevice *> *xq_discover_video_devices(void) {
 }
 
 static uint8_t xq_device_is_continuity_or_virtual(AVCaptureDevice *dev) {
-#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
-    if (@available(macOS 14.0, *)) {
-        if ([dev.deviceType isEqualToString:AVCaptureDeviceTypeContinuityCamera]) {
-            return 1;
-        }
+    // 字面量等价替代 AVCaptureDeviceTypeContinuityCamera，避开 @available 强引用。
+    if ([dev.deviceType isEqualToString:@"AVCaptureDeviceTypeContinuityCamera"]) {
+        return 1;
     }
-#endif
     NSString *lower = [dev.localizedName lowercaseString];
     if ([lower containsString:@"iphone"] ||
         [lower containsString:@"ipad"] ||
