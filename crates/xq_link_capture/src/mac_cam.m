@@ -66,15 +66,32 @@ static void xq_write_err(char *buf, size_t cap, const char *msg) {
     buf[n] = '\0';
 }
 
-static BOOL xq_has_camera_usage_description(void) {
-    id val = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSCameraUsageDescription"];
-    return [val isKindOfClass:[NSString class]] && [(NSString *)val length] > 0;
+static BOOL xq_is_camera_tcc_safe(void) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    if (!bundle) return NO;
+    id val = [bundle objectForInfoDictionaryKey:@"NSCameraUsageDescription"];
+    if (![val isKindOfClass:[NSString class]] || [(NSString *)val length] == 0) {
+        return NO;
+    }
+    // Unbundled binaries (e.g. `tauri dev` running target/debug/xiangqix-desktop)
+    // lack a .app bundle and signed camera entitlement; macOS TCC sends SIGABRT
+    // even on `authorizationStatusForMediaType:` or device discovery.
+    // Allow explicit opt-in via env var for developers who ad-hoc sign with entitlements.
+    const char *allow_unbundled = getenv("XIANGQIX_ALLOW_UNBUNDLED_CAMERA");
+    if (allow_unbundled && strcmp(allow_unbundled, "1") == 0) {
+        return YES;
+    }
+    NSString *bundlePath = [bundle bundlePath];
+    return bundlePath != nil && [bundlePath hasSuffix:@".app"];
 }
 
 // Returns: 0 = not_determined, 1 = denied/restricted, 2 = authorized
 int32_t xq_mac_camera_auth_status(void) {
     @autoreleasepool {
         @try {
+            if (!xq_is_camera_tcc_safe()) {
+                return 0;
+            }
             AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
             switch (st) {
                 case AVAuthorizationStatusAuthorized:
@@ -97,6 +114,9 @@ int32_t xq_mac_camera_list(XqMacCameraEntry *out_buf, int32_t max_count) {
     @autoreleasepool {
         if (!out_buf || max_count <= 0) return 0;
         @try {
+            if (!xq_is_camera_tcc_safe()) {
+                return 0;
+            }
             NSArray<AVCaptureDevice *> *devices = xq_discover_video_devices();
             int32_t count = (int32_t)[devices count];
             if (count > max_count) count = max_count;
@@ -231,9 +251,9 @@ void *xq_mac_camera_open(uint32_t device_index,
                          size_t err_cap) {
     @autoreleasepool {
         @try {
-            // Guard against macOS TCC SIGABRT when Info.plist lacks NSCameraUsageDescription.
-            if (!xq_has_camera_usage_description()) {
-                xq_write_err(err_buf, err_cap, "当前构建缺少摄像头权限声明（NSCameraUsageDescription），请使用完整安装包或重新构建后重试");
+            // Guard against macOS TCC SIGABRT on unbundled dev builds or missing usage description.
+            if (!xq_is_camera_tcc_safe()) {
+                xq_write_err(err_buf, err_cap, "当前为未打包开发版（非 .app 包），macOS 会拦截摄像头访问；请使用打包后的 .app 测试，或在签名后设置 XIANGQIX_ALLOW_UNBUNDLED_CAMERA=1");
                 return NULL;
             }
 
