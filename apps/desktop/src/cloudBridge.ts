@@ -104,6 +104,13 @@ export function canUseAiCoach(status: CloudAccountStatus | null | undefined): bo
   return Boolean(ent.planCode && ent.planCode !== 'free');
 }
 
+/** Whether the signed-in account has Pro membership (monthly+) for camera board observation. */
+export function canUseCameraLink(status: CloudAccountStatus | null | undefined): boolean {
+  if (!status?.signedIn) return false;
+  if (canUseAiCoach(status)) return true;
+  return status.entitlements?.features?.linkAutoPlay === true;
+}
+
 /** Whether the signed-in account has Annual / Lifetime entitlement for live digital-human broadcast. */
 export function canUseLiveBroadcast(status: CloudAccountStatus | null | undefined): boolean {
   if (!status?.signedIn) return false;

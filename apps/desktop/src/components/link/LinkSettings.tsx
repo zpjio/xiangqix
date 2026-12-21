@@ -131,6 +131,7 @@ export interface LinkModePickerProps {
   mode: LinkMode;
   canLinkObserve: boolean;
   canLinkAutoPlay: boolean;
+  autoPlayDisabledReason?: string;
   onSelectMode: (mode: LinkMode) => Promise<void>;
   onRequireAccount: () => void;
 }
@@ -139,6 +140,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
   mode,
   canLinkObserve,
   canLinkAutoPlay,
+  autoPlayDisabledReason,
   onSelectMode,
   onRequireAccount,
 }) => {
@@ -173,25 +175,32 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
       <div className="text-xs font-semibold xq-text-primary">连线模式</div>
       <div className="grid grid-cols-2 gap-2">
         {modeOptions.map((opt) => {
-          const active = mode === opt.id || (opt.id === 'observe' && mode === 'assist');
+          const disabledBySource = opt.id === 'auto_play' && Boolean(autoPlayDisabledReason);
+          const effectiveMode: LinkMode = autoPlayDisabledReason ? 'observe' : mode;
+          const active =
+            effectiveMode === opt.id || (opt.id === 'observe' && effectiveMode === 'assist');
           return (
             <button
               key={opt.id}
               type="button"
+              disabled={disabledBySource}
               onClick={() => {
+                if (disabledBySource) return;
                 if (opt.locked) {
                   onRequireAccount();
                   return;
                 }
                 void onSelectMode(opt.id);
               }}
-              className={`px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
-                active ? 'xq-btn-option-active' : 'xq-btn-option'
-              } ${opt.locked ? 'opacity-75' : ''}`}
+              className={`px-3 py-2 rounded-lg border text-left transition-colors ${
+                disabledBySource ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              } ${active ? 'xq-btn-option-active' : 'xq-btn-option'} ${
+                opt.locked && !disabledBySource ? 'opacity-75' : ''
+              }`}
             >
               <div className="flex items-center justify-between gap-1.5">
                 <div className="text-xs font-semibold flex items-center gap-1.5">
-                  {opt.locked ? (
+                  {opt.locked && !disabledBySource ? (
                     <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
                   ) : (
                     opt.icon
@@ -203,7 +212,11 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
                 )}
               </div>
               <div className="text-[0.6875rem] xq-text-muted truncate mt-0.5">
-                {opt.locked ? opt.lockHint : opt.desc}
+                {disabledBySource
+                  ? autoPlayDisabledReason
+                  : opt.locked
+                    ? opt.lockHint
+                    : opt.desc}
               </div>
             </button>
           );
@@ -215,6 +228,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
 
 export interface LinkQuickSettingsProps {
   config: LinkConfig;
+  observeOnly?: boolean;
   onChangeConfig: (next: LinkConfig) => Promise<void>;
   syncStudyStrength?: SyncStudyStrength;
   onChangeSyncStudyStrength?: (strength: SyncStudyStrength) => void;
@@ -223,12 +237,13 @@ export interface LinkQuickSettingsProps {
 
 export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   config,
+  observeOnly = false,
   onChangeConfig,
   syncStudyStrength = 'standard',
   onChangeSyncStudyStrength,
   onStatus,
 }) => {
-  const showAutoPlayStyle = config.mode === 'auto_play';
+  const showAutoPlayStyle = !observeOnly && config.mode === 'auto_play';
   const effectiveStudyAnalysis =
     config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play');
 

@@ -101,6 +101,8 @@ export function shouldReturnAfterAccountLogin(params: {
   isSignedIn: boolean;
   wasCanAutoPlay: boolean;
   isCanAutoPlay: boolean;
+  wasCanCamera?: boolean;
+  isCanCamera?: boolean;
 }): 'signed_in' | 'upgraded' | null {
   if (params.activeModal !== 'account' || !params.returnModal || params.pendingAccountChoice) {
     return null;
@@ -108,7 +110,11 @@ export function shouldReturnAfterAccountLogin(params: {
   if (!params.wasSignedIn && params.isSignedIn) {
     return 'signed_in';
   }
-  if (params.returnModal === 'link' && !params.wasCanAutoPlay && params.isCanAutoPlay) {
+  if (
+    params.returnModal === 'link' &&
+    ((!params.wasCanAutoPlay && params.isCanAutoPlay) ||
+      (params.wasCanCamera === false && params.isCanCamera === true))
+  ) {
     return 'upgraded';
   }
   return null;
@@ -157,6 +163,7 @@ export type LinkUiAction =
   | {
       type: 'session_started';
       targetLabel: string;
+      sourceKind?: SourceSpecDto['kind'];
       orientationMode?: OrientationMode;
       ourSideChoice?: OurSideChoice;
     }
@@ -176,6 +183,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         active: true,
         sessionState: 'acquiring',
         targetLabel: action.targetLabel,
+        sourceKind: action.sourceKind,
         orientationMode: action.orientationMode ?? state.orientationMode,
         ourSideChoice: action.ourSideChoice ?? state.ourSideChoice,
       };
@@ -975,6 +983,7 @@ export function useLinkController({
       dispatch({
         type: 'session_started',
         targetLabel: label,
+        sourceKind: spec.kind,
         orientationMode: orientPref,
         ourSideChoice: sidePref,
       });
@@ -1019,7 +1028,9 @@ export function useLinkController({
       } else if (autoplayOn) {
         setStatusMessage(`已开启连线并启动自动走棋：${label}`);
       } else if (startWithAutoPlay && spec.kind !== 'window') {
-        setStatusMessage(`已开启连线（全屏仅支持观棋模式）：${label}`);
+        setStatusMessage(
+          `已开启连线（${spec.kind === 'camera' ? '摄像头' : '全屏'}仅支持观棋模式）：${label}`,
+        );
       } else {
         setStatusMessage(`已开启连线（观棋）：${label}`);
       }

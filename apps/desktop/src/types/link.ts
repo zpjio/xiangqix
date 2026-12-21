@@ -148,15 +148,30 @@ export interface TargetMonitorDto {
   isPrimary: boolean;
 }
 
+export interface TargetCameraDto {
+  deviceIndex: number;
+  name: string;
+  isContinuityOrVirtual?: boolean;
+}
+
+export interface CameraSpecDto {
+  deviceIndex: number;
+  width: number;
+  height: number;
+}
+
 export interface LinkPermissionsDto {
   screenRecording: PermissionState;
   accessibility: PermissionState;
+  camera?: PermissionState;
   note: string;
 }
 
 export interface TargetsListDto {
   windows: TargetCandidateWindowDto[];
   monitors: TargetMonitorDto[];
+  cameras?: TargetCameraDto[];
+  cameraUnavailableReason?: string | null;
   permissions: LinkPermissionsDto;
   inputReady: boolean;
   inputNote: string;
@@ -168,7 +183,8 @@ export interface TargetsListDto {
 
 export type SourceSpecDto =
   | { kind: 'window'; value: number }
-  | { kind: 'monitor'; value: number };
+  | { kind: 'monitor'; value: number }
+  | { kind: 'camera'; value: CameraSpecDto };
 
 export interface LinkStatusSnapshotDto {
   active: boolean;
@@ -344,6 +360,7 @@ export interface LinkUiState {
   autoplaySessionConfirmed: boolean;
   registeredHotkey: string | null;
   targetLabel: string;
+  sourceKind?: SourceSpecDto['kind'];
   epoch: number;
   ply: number;
   lastFen: string | null;

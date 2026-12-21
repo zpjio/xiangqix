@@ -32,6 +32,9 @@
       "resources/nets/": "nets/",
       "resources/books/": "books/"
     },
+    "macOS": {
+      "entitlements": "Entitlements.plist"
+    },
     "windows": {
       "nsis": {
         "languages": ["SimpChinese", "English"],

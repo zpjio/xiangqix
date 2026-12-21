@@ -3,7 +3,7 @@ name = "xq_link_capture"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Cross-platform window/monitor frame capture and replay source for XiangqiX link"
+description = "Cross-platform window/monitor/camera frame capture and replay source for XiangqiX link"
 
 [features]
 default = []
@@ -18,5 +18,5 @@ xq_link_vision = { path = "../xq_link_vision" }
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["shm"] }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.build-dependencies]
 cc = "1"

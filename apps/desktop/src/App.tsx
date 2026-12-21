@@ -34,6 +34,7 @@ import { useOpeningAndMistakesController } from './hooks/useOpeningAndMistakesCo
 import { useCloudSyncController } from './hooks/useCloudSyncController';
 import {
   canUseAiCoach,
+  canUseCameraLink,
   canUseLiveBroadcast,
   cloudMessagesUnreadCount,
   type CloudAccountStatus,
@@ -141,8 +142,13 @@ export default function App() {
 
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
   const [accountReturnModal, setAccountReturnModal] = useState<ActiveModalId>(null);
-  const accountOpenedSnapshotRef = useRef<{ signedIn: boolean; canLinkAutoPlay: boolean }>({
+  const accountOpenedSnapshotRef = useRef<{
+    signedIn: boolean;
+    canLinkCamera: boolean;
+    canLinkAutoPlay: boolean;
+  }>({
     signedIn: false,
+    canLinkCamera: false,
     canLinkAutoPlay: false,
   });
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
@@ -676,6 +682,7 @@ export default function App() {
   });
 
   const cloudSignedIn = Boolean(cloud.status?.signedIn);
+  const cloudCanLinkCamera = canUseCameraLink(cloud.status);
   const cloudCanLinkAutoPlay = Boolean(
     cloud.status?.signedIn && cloud.status?.entitlements?.features?.linkAutoPlay === true,
   );
@@ -713,6 +720,7 @@ export default function App() {
         setAccountReturnModal(opts?.returnTo ?? null);
         accountOpenedSnapshotRef.current = {
           signedIn: cloudSignedIn,
+          canLinkCamera: cloudCanLinkCamera,
           canLinkAutoPlay: cloudCanLinkAutoPlay,
         };
       } else {
@@ -720,7 +728,7 @@ export default function App() {
       }
       setActiveModal(id);
     },
-    [cloudSignedIn, cloudCanLinkAutoPlay],
+    [cloudSignedIn, cloudCanLinkCamera, cloudCanLinkAutoPlay],
   );
 
   useEffect(() => {
@@ -751,6 +759,8 @@ export default function App() {
       isSignedIn: cloudSignedIn,
       wasCanAutoPlay: accountOpenedSnapshotRef.current.canLinkAutoPlay,
       isCanAutoPlay: cloudCanLinkAutoPlay,
+      wasCanCamera: accountOpenedSnapshotRef.current.canLinkCamera,
+      isCanCamera: cloudCanLinkCamera,
     });
     if (!outcome || !accountReturnModal) return;
     const target = accountReturnModal;
@@ -764,6 +774,7 @@ export default function App() {
     accountReturnModal,
     cloud.pendingAccountChoice,
     cloudSignedIn,
+    cloudCanLinkCamera,
     cloudCanLinkAutoPlay,
   ]);
 

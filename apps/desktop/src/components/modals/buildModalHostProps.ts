@@ -26,7 +26,7 @@ import type {
 } from '../../types/xiangqi';
 import { formatMoveTreeToPgn } from '../../utils/moveTree';
 import { downloadTextFile, formatGameToPgn } from '../../utils/xiangqiRules';
-import { canUseAiCoach, canUseLiveBroadcast } from '../../cloudBridge';
+import { canUseAiCoach, canUseCameraLink, canUseLiveBroadcast } from '../../cloudBridge';
 import { isProAccount } from '../../utils/featureGate';
 import type { ModalHostProps } from './ModalHost';
 
@@ -266,6 +266,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeCloudBookEnabled: a.onChangeCloudBookEnabled,
     onChangeCloudBookEndpoint: a.onChangeCloudBookEndpoint,
     canLinkObserve: Boolean(a.cloud.status?.signedIn),
+    canLinkCamera: canUseCameraLink(a.cloud.status),
     canLinkAutoPlay: Boolean(
       a.cloud.status?.signedIn && a.cloud.status?.entitlements?.features?.linkAutoPlay === true,
     ),

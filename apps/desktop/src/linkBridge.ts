@@ -108,9 +108,11 @@ export async function linkListTargets(
     return {
       windows: [],
       monitors: [],
+      cameras: [],
       permissions: {
         screenRecording: 'not_required',
         accessibility: 'not_required',
+        camera: 'not_required',
         note: '浏览器预览模式无法截取桌面窗口',
       },
       inputReady: false,
@@ -268,13 +270,14 @@ export async function linkPermissionsStatus(): Promise<LinkPermissionsDto> {
     return {
       screenRecording: 'not_required',
       accessibility: 'not_required',
+      camera: 'not_required',
       note: '浏览器预览模式',
     };
   }
   return invoke<LinkPermissionsDto>('link_permissions_status');
 }
 
-export async function linkOpenPermissionSettings(kind: 'screen' | 'accessibility'): Promise<void> {
+export async function linkOpenPermissionSettings(kind: 'screen' | 'accessibility' | 'camera'): Promise<void> {
   requireTauri('打开系统设置');
   await invoke('link_open_permission_settings', { kind });
 }

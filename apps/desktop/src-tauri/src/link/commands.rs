@@ -9,8 +9,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use xq_book::build_from_pgn_text;
 use xq_link_capture::{
-    default_enumerator, open_screen_permission_settings, open_source, CapturePermissions,
-    MonitorInfo, SourceSpec, WindowInfo,
+    camera_unavailable_reason, default_enumerator, list_cameras, open_camera_permission_settings,
+    open_screen_permission_settings, open_source, CameraInfo, CapturePermissions, MonitorInfo,
+    SourceSpec, WindowInfo,
 };
 use xq_link_core::config::{
     AutoPlayRiskAck, LinkConfig, LinkMode, TargetProfile, CURRENT_RISK_NOTICE_VERSION,
@@ -34,9 +35,9 @@ use crate::games_cmd::GamesState;
 use crate::link::access::{self, LinkAccess};
 use crate::link::{
     count_pieces_in_fen, load_active_ai_models_report, load_cached_templates_for_skin,
-    load_profile, load_profile_templates, now_ms, resolve_source_cache_key, sanitize_id,
-    save_cached_templates, try_load_compatible_skin_cache, LinkState, LinkStatusSnapshot,
-    VisionControlMsg,
+    load_pinned_geometry, load_profile, load_profile_templates, now_ms, resolve_source_cache_key,
+    sanitize_id, save_cached_templates, save_pinned_geometry, try_load_compatible_skin_cache,
+    LinkState, LinkStatusSnapshot, VisionControlMsg,
 };
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -104,6 +105,10 @@ pub struct TargetCandidateWindowDto {
 pub struct TargetsListDto {
     pub windows: Vec<TargetCandidateWindowDto>,
     pub monitors: Vec<MonitorInfo>,
+    #[serde(default)]
+    pub cameras: Vec<CameraInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_unavailable_reason: Option<String>,
     pub permissions: CapturePermissions,
     pub input_ready: bool,
     pub input_note: String,
@@ -320,6 +325,8 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
     )
 }
 
+const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
+
 /// Prefer a single clear board hit; if several look similar, leave recommendation empty
 /// so the UI asks the user to confirm.
 fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
@@ -329,7 +336,7 @@ fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
     let mut ranked = scored.to_vec();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let (best_id, best_score) = ranked[0];
-    if best_score < 0.35 {
+    if best_score < MIN_BOARD_CANDIDATE_SCORE {
         return None;
     }
     if ranked.len() == 1 {
@@ -355,6 +362,8 @@ pub async fn link_list_targets(
         let enumerator = default_enumerator();
         let windows = enumerator.list_windows().unwrap_or_default();
         let monitors = enumerator.list_monitors().unwrap_or_default();
+        let cameras = list_cameras();
+        let camera_unavailable_reason = camera_unavailable_reason();
         let permissions = LinkState::permissions_status();
         let caps = xq_link_input::default_driver().capabilities();
 
@@ -377,7 +386,7 @@ pub async fn link_list_targets(
                 continue;
             }
             let score = if do_probe {
-                probe_window_board_score(w.id)
+                probe_window_board_score(w.id).filter(|s| *s >= MIN_BOARD_CANDIDATE_SCORE)
             } else {
                 None
             };
@@ -411,6 +420,8 @@ pub async fn link_list_targets(
         Ok(TargetsListDto {
             windows: candidates,
             monitors,
+            cameras,
+            camera_unavailable_reason,
             permissions,
             input_ready: caps.foreground && caps.permission_granted,
             input_note: caps.note,
@@ -434,12 +445,27 @@ fn probe_window_board_score(window_id: u64) -> Option<f32> {
 pub async fn link_preview_target(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games_state: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     spec: SourceSpec,
     profile_id: Option<String>,
     orientation_override: Option<Orientation>,
 ) -> Result<TargetPreviewDto, String> {
     let link_state = link_state.inner().clone();
+    let games_state = games_state.inner().clone();
+    let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if matches!(spec, SourceSpec::Camera(_)) {
+            let mut access = access::from_cloud(&app, &games_state, &cloud_state);
+            if !access.can_camera {
+                let _ =
+                    cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
+                access = access::from_cloud(&app, &games_state, &cloud_state);
+            }
+            if !access.can_camera {
+                return Err(access::deny_camera_msg().to_string());
+            }
+        }
         let mut src = open_source(&spec).map_err(|e| e.to_string())?;
         let source_info = src.describe();
         let cf = src.grab().map_err(|e| e.to_string())?;
@@ -474,6 +500,12 @@ pub async fn link_preview_target(
         }
         if let Some(o) = orientation_override {
             recognizer.set_orientation_override(Some(o));
+        }
+        if let Some(pinned) = matches!(spec, SourceSpec::Camera(_))
+            .then(|| load_pinned_geometry(&app, &cache_key))
+            .flatten()
+        {
+            recognizer.set_pinned_geometry(Some(pinned), None);
         }
 
         let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
@@ -604,9 +636,13 @@ fn parse_piece_opt(raw: Option<&str>) -> Result<Option<Piece>, String> {
 pub async fn link_correct_preview_squares(
     app: AppHandle,
     link_state: State<'_, LinkState>,
+    games_state: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     args: CorrectPreviewSquaresArgs,
 ) -> Result<TargetPreviewDto, String> {
     let link_state = link_state.inner().clone();
+    let games_state = games_state.inner().clone();
+    let cloud_state = cloud.inner().clone();
     let mut parsed_corrections: Vec<(Square, Option<Piece>)> =
         Vec::with_capacity(args.corrections.len());
     for item in &args.corrections {
@@ -621,6 +657,11 @@ pub async fn link_correct_preview_squares(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let is_camera = matches!(args.spec, Some(SourceSpec::Camera(_)))
+            || access::is_active_camera(&link_state);
+        if is_camera && !access::from_cloud(&app, &games_state, &cloud_state).can_camera {
+            return Err(access::deny_camera_msg().to_string());
+        }
         // Active live session path: apply corrections directly into the live vision worker
         if link_state.last_snapshot().is_some() {
             if let Ok(out) = link_state.request_correct_squares(
@@ -714,6 +755,15 @@ pub async fn link_correct_preview_squares(
         if let Some(cached) = cached_templates {
             recognizer.set_cached_templates(cached);
         }
+        let is_camera = matches!(spec, SourceSpec::Camera(_));
+        if is_camera {
+            recognizer.set_camera_mode(true);
+            if let Some(ref g) = args.geometry_override {
+                save_pinned_geometry(&app, &cache_key, g);
+            } else if let Some(pinned) = load_pinned_geometry(&app, &cache_key) {
+                recognizer.set_pinned_geometry(Some(pinned), None);
+            }
+        }
         let obs_res = recognizer.apply_square_corrections(
             &cf.frame,
             args.geometry_override,
@@ -803,6 +853,9 @@ pub async fn link_start(
         let access = access::from_cloud(&app, &games_state, &cloud_state);
         if !access.can_observe {
             return Err(access::deny_observe_msg().to_string());
+        }
+        if matches!(args.spec, SourceSpec::Camera(_)) && !access.can_camera {
+            return Err(access::deny_camera_msg().to_string());
         }
         // Persist clamped mode before start (AutoPlay without membership → Observe).
         let is_window_source = matches!(args.spec, SourceSpec::Window(_));
@@ -1151,6 +1204,7 @@ pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
     match kind.as_str() {
         "screen" => open_screen_permission_settings().map_err(|e| e.to_string()),
         "accessibility" | "input" => open_input_permission_settings().map_err(|e| e.to_string()),
+        "camera" => open_camera_permission_settings().map_err(|e| e.to_string()),
         _ => Err(format!("未知权限类型：{kind}")),
     }
 }

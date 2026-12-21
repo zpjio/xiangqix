@@ -97,8 +97,26 @@ fn generate_entitlement_pubkey() {
     fs::write(&dest, content).expect("failed to write entitlement_pubkey.rs");
 }
 
+fn embed_macos_dev_info_plist() {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let profile = env::var("PROFILE").unwrap_or_default();
+    if target_os == "macos" && profile == "debug" {
+        let manifest_dir =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
+        let plist = manifest_dir.join("Info.plist");
+        println!("cargo:rerun-if-changed={}", plist.display());
+        if plist.exists() {
+            println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate");
+            println!("cargo:rustc-link-arg-bins=-Wl,__TEXT");
+            println!("cargo:rustc-link-arg-bins=-Wl,__info_plist");
+            println!("cargo:rustc-link-arg-bins=-Wl,{}", plist.display());
+        }
+    }
+}
+
 fn main() {
     generate_asset_key_material();
     generate_entitlement_pubkey();
+    embed_macos_dev_info_plist();
     tauri_build::build()
 }

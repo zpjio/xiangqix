@@ -226,6 +226,9 @@ struct PrevClassifiedBoard {
 
 const INCREMENTAL_FULL_REFRESH_INTERVAL: u8 = 24;
 const INCREMENTAL_PATCH_MAE_THRESHOLD: f32 = 0.012;
+const CAMERA_CALM_STREAK_REQUIRED: u8 = 3;
+const CAMERA_MOTION_MAX: f32 = 18.0;
+const CAMERA_BLUR_MIN: f32 = 8.0;
 
 pub struct HybridRecognizer {
     tracker: RoiTracker,
@@ -262,6 +265,13 @@ pub struct HybridRecognizer {
     last_valid_geom: Option<BoardGeometry>,
     last_valid_geom_dims: Option<(u32, u32)>,
     prev_classified: Option<PrevClassifiedBoard>,
+    /// Hard-locked 4-corner homography (e.g. manually calibrated camera view).
+    /// When set and frame dimensions match, per-frame board localization is skipped.
+    pinned_geometry: Option<(BoardGeometry, (u32, u32))>,
+    /// Camera-source mode: enables hand-occlusion / motion-blur settling gate.
+    camera_mode: bool,
+    camera_needs_settle: bool,
+    camera_calm_streak: u8,
 }
 
 impl HybridRecognizer {
@@ -300,11 +310,69 @@ impl HybridRecognizer {
             last_valid_geom: None,
             last_valid_geom_dims: None,
             prev_classified: None,
+            pinned_geometry: None,
+            camera_mode: false,
+            camera_needs_settle: false,
+            camera_calm_streak: 0,
         }
     }
 
     pub fn set_strategy(&mut self, strategy: RecognitionStrategy) {
         self.strategy = strategy;
+    }
+
+    pub fn set_camera_mode(&mut self, enabled: bool) {
+        self.camera_mode = enabled;
+        self.camera_needs_settle = false;
+        self.camera_calm_streak = 0;
+    }
+
+    pub fn set_pinned_geometry(
+        &mut self,
+        geom: Option<BoardGeometry>,
+        frame_dims: Option<(u32, u32)>,
+    ) {
+        match geom {
+            Some(g) => {
+                let dims = frame_dims.unwrap_or((0, 0));
+                self.pinned_geometry = Some((g.clone(), dims));
+                if dims.0 > 0 && dims.1 > 0 {
+                    self.tracker.restore_geometry_with_dims(g, dims);
+                } else {
+                    self.tracker.restore_geometry(g);
+                }
+            }
+            None => {
+                self.pinned_geometry = None;
+            }
+        }
+        self.prev_classified = None;
+    }
+
+    pub fn pinned_geometry(&self) -> Option<&BoardGeometry> {
+        self.pinned_geometry.as_ref().map(|(g, _)| g)
+    }
+
+    fn camera_stability_gate_blocks(&mut self, quality: &mut FrameQuality) -> bool {
+        let disturbed = quality.is_animating
+            || quality.is_exposed_bad
+            || quality.motion_energy > CAMERA_MOTION_MAX
+            || quality.blur_score < CAMERA_BLUR_MIN;
+        if disturbed {
+            self.camera_needs_settle = true;
+            self.camera_calm_streak = 0;
+            quality.is_animating = true;
+            return true;
+        }
+        if self.camera_needs_settle {
+            self.camera_calm_streak = self.camera_calm_streak.saturating_add(1);
+            if self.camera_calm_streak < CAMERA_CALM_STREAK_REQUIRED {
+                quality.is_animating = true;
+                return true;
+            }
+            self.camera_needs_settle = false;
+        }
+        false
     }
 
     pub fn set_templates(&mut self, bank: TemplateBank) {
@@ -563,6 +631,9 @@ impl HybridRecognizer {
         if let Some(ref g) = geom_override {
             self.tracker
                 .restore_geometry_with_dims(g.clone(), (frame.width, frame.height));
+            if self.camera_mode || self.pinned_geometry.is_some() {
+                self.pinned_geometry = Some((g.clone(), (frame.width, frame.height)));
+            }
         }
         let geom = geom_override
             .or_else(|| self.tracker.update(frame).map(|l| l.geometry))
@@ -714,9 +785,14 @@ impl HybridRecognizer {
             self.strategy
         };
 
+        let pinned_geom = self
+            .pinned_geometry
+            .as_ref()
+            .filter(|(_, dims)| *dims == (0, 0) || *dims == (frame.width, frame.height))
+            .map(|(g, _)| g.clone());
         let mut located = None;
-        let mut ai_geom = None;
-        if effective_strategy == RecognitionStrategy::DetectorOnly {
+        let mut ai_geom = pinned_geom;
+        if ai_geom.is_none() && effective_strategy == RecognitionStrategy::DetectorOnly {
             if let Some(loc_ai) = self.board_locator.as_mut() {
                 if let Ok(pred) = loc_ai.locate(frame) {
                     if let Some(g) = pred.geometry {
@@ -756,7 +832,29 @@ impl HybridRecognizer {
         };
 
         let bounds = geom.outer_bounds(frame.width, frame.height);
-        let quality = self.quality.evaluate(frame, bounds);
+        let mut quality = self.quality.evaluate(frame, bounds);
+        if self.camera_mode && self.camera_stability_gate_blocks(&mut quality) {
+            let orientation = self.orientation_override.unwrap_or(self.active_orientation);
+            let cells = self
+                .prev_classified
+                .as_ref()
+                .map(|p| p.cells)
+                .unwrap_or_else(|| [[CellDist::uniform(); 9]; 10]);
+            return Ok(Observation {
+                frame_ts_ms: ts_ms,
+                geometry: geom,
+                cells,
+                orientation,
+                quality,
+                source: RecognizerUsed::Template,
+                mean_confidence: 0.0,
+                min_confidence: 0.0,
+                drifted_cells: 0,
+                drifted_squares: 0,
+                visibility: BoardVisibility::TransientEffect,
+                skin_fingerprint: None,
+            });
+        }
 
         // Auto-bootstrap templates if missing and frame matches a start/ply-1 board
         if self.templates.is_none() && effective_strategy != RecognitionStrategy::DetectorOnly {
@@ -4143,5 +4241,45 @@ mod tests {
         assert!(!same_grid_geom(&base, &with_dual_a));
         assert!(!same_grid_geom(&with_dual_a, &with_dual_b));
         assert!(same_grid_geom(&with_dual_a, &with_dual_a));
+    }
+
+    #[test]
+    fn camera_stability_gate_requires_three_calm_frames_after_disturbance() {
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_camera_mode(true);
+
+        let calm = || FrameQuality {
+            blur_score: 40.0,
+            mean_luma: 120.0,
+            is_exposed_bad: false,
+            motion_energy: 2.0,
+            is_animating: false,
+        };
+
+        // Initial calm frame passes immediately
+        let mut q = calm();
+        assert!(!rec.camera_stability_gate_blocks(&mut q));
+
+        // Hand sweep triggers disturbance
+        let mut hand = FrameQuality {
+            blur_score: 40.0,
+            mean_luma: 120.0,
+            is_exposed_bad: false,
+            motion_energy: 25.0,
+            is_animating: false,
+        };
+        assert!(rec.camera_stability_gate_blocks(&mut hand));
+        assert!(hand.is_animating);
+
+        // Next 2 calm frames are still held for settling
+        let mut q1 = calm();
+        assert!(rec.camera_stability_gate_blocks(&mut q1));
+        let mut q2 = calm();
+        assert!(rec.camera_stability_gate_blocks(&mut q2));
+
+        // 3rd consecutive calm frame releases the gate
+        let mut q3 = calm();
+        assert!(!rec.camera_stability_gate_blocks(&mut q3));
+        assert!(!q3.is_animating);
     }
 }

@@ -38,6 +38,7 @@ import type {
   TargetPreviewDto,
 } from '../../types/link';
 import { INITIAL_FEN, parseFenToPieces } from '../../utils/xiangqiRules';
+import { FieldHint } from '../FieldHint';
 
 export interface LinkCalibrateViewProps {
   uiState: LinkUiState;
@@ -274,6 +275,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 
   const activePreview = uiState.active ? uiState.preview : staticPreview;
   const targetWindowId = selectedSpec?.kind === 'window' ? selectedSpec.value : null;
+  const isCameraSource =
+    selectedSpec?.kind === 'camera' ||
+    uiState.sourceKind === 'camera' ||
+    (uiState.active && uiState.targetLabel.startsWith('摄像头'));
   const gridLocked = Boolean(activePreview?.geometry);
   const activePiecesReady = uiState.active
     ? Boolean(uiState.diagnostics?.piecesReady)
@@ -332,7 +337,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       return gridLocked ? '已定位（未连线）' : '未连线';
     }
     if (isAnimating || followStatus === 'settling' || followStatus === 'animating') {
-      return '画面变动中';
+      return isCameraSource ? '等待落子稳定' : '画面变动中';
     }
     switch (followStatus) {
       case 'pending':
@@ -524,7 +529,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       }
       setAdjustingGrid(false);
       setCornerPts(null);
-      setNotice('ok', '已按手动四角对齐棋盘网格');
+      setNotice(
+        'ok',
+        isCameraSource ? '已锁定摄像头四角透视网格' : '已按手动四角对齐棋盘网格',
+      );
     } catch (e) {
       setNotice('err', `应用手动网格失败：${String(e)}`);
     } finally {
@@ -714,6 +722,11 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                     : '模板'}
               </span>
             )}
+            {isCameraSource && gridLocked && !adjustingGrid && (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium shrink-0">
+                四角已锁定
+              </span>
+            )}
             {!uiState.active && selectedLabel && (
               <span className="truncate xq-text-muted" title={selectedLabel}>
                 {selectedLabel}
@@ -721,17 +734,26 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {isCameraSource && (
+              <FieldHint text="建议固定支架俯拍、避免反光；手动标定四角后将锁定固定透视网格。" />
+            )}
             <button
               type="button"
               onClick={toggleAdjustGrid}
               disabled={!activePreview || busy}
-              title="当网格四角未精确对齐交点时，可手动拖动四角校准"
+              title="拖动四个角点精确对齐棋盘外框交点"
               className={`px-2 py-1 rounded border text-[0.7rem] flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                adjustingGrid ? 'xq-btn-option-active' : 'xq-btn-secondary'
+                adjustingGrid
+                  ? 'xq-btn-option-active'
+                  : isCameraSource && activePreview && !gridLocked
+                    ? 'xq-btn-primary'
+                    : 'xq-btn-secondary'
               }`}
             >
               <Crosshair className="w-3 h-3" />
-              <span>{adjustingGrid ? '取消微调' : '微调网格'}</span>
+              <span>
+                {adjustingGrid ? '取消标定' : isCameraSource ? '标定四角' : '微调网格'}
+              </span>
             </button>
             <button
               type="button"
@@ -751,9 +773,19 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </div>
         </div>
 
+        {isCameraSource && !adjustingGrid && activePreview && !gridLocked && (
+          <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/8 shrink-0">
+            <span className="xq-text-secondary">
+              尚未锁定棋盘透视，请点击右上角「标定四角」对齐实体棋盘
+            </span>
+          </div>
+        )}
+
         {adjustingGrid && (
           <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 shrink-0">
-            <span className="xq-text-primary">拖动四角圆点分别对齐棋盘四个角交点</span>
+            <span className="xq-text-primary">
+              依次拖动「左上 / 右上 / 右下 / 左下」圆点对齐棋盘四角交点
+            </span>
             <button
               type="button"
               disabled={busy}
@@ -888,38 +920,68 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                         </g>
                       );
                     })}
+                  {adjustingGrid && cornerPts && (
+                    <polygon
+                      points={cornerPts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                      fill="none"
+                      stroke="var(--xq-accent-gold)"
+                      strokeWidth={Math.max(1.5, activePreview.width / 300)}
+                      strokeDasharray={`${Math.max(6, activePreview.width / 80)} ${Math.max(4, activePreview.width / 120)}`}
+                      strokeOpacity={0.85}
+                      className="pointer-events-none"
+                    />
+                  )}
                   {adjustingGrid &&
-                    cornerPts?.map((pt, idx) => (
-                      <circle
-                        key={idx}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={Math.max(8, activePreview.width / 48)}
-                        fill="var(--xq-accent-gold)"
-                        fillOpacity={0.88}
-                        stroke="var(--xq-bg-canvas)"
-                        strokeWidth={Math.max(2, activePreview.width / 240)}
-                        className="cursor-grab active:cursor-grabbing"
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          draggingCornerRef.current = idx;
-                        }}
-                      />
-                    ))}
+                    cornerPts?.map((pt, idx) => {
+                      const handleR = Math.max(10, activePreview.width / 44);
+                      const cornerLabels = ['左上', '右上', '右下', '左下'] as const;
+                      return (
+                        <g
+                          key={idx}
+                          className="cursor-grab active:cursor-grabbing"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            draggingCornerRef.current = idx;
+                          }}
+                        >
+                          <circle
+                            cx={pt.x}
+                            cy={pt.y}
+                            r={handleR}
+                            fill="var(--xq-accent-gold)"
+                            fillOpacity={0.92}
+                            stroke="var(--xq-bg-canvas)"
+                            strokeWidth={Math.max(2, activePreview.width / 240)}
+                          />
+                          <text
+                            x={pt.x}
+                            y={pt.y}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={Math.max(8, handleR * 0.72)}
+                            fontWeight="bold"
+                            fill="var(--xq-bg-canvas)"
+                            className="pointer-events-none select-none"
+                          >
+                            {cornerLabels[idx]}
+                          </text>
+                        </g>
+                      );
+                    })}
                 </svg>
               )}
             </div>
           ) : !uiState.active && !selectedSpec ? (
             <div className="text-xs xq-text-muted text-center space-y-2 py-4">
               <Camera className="w-7 h-7 mx-auto opacity-60" />
-              <div>尚未选择目标窗口，请先在「快速连线」点选棋盘窗口</div>
+              <div>尚未选择目标，请先在「快速连线」点选窗口或摄像头</div>
               {onBackToSetup && (
                 <button
                   type="button"
                   onClick={onBackToSetup}
                   className="px-3 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
                 >
-                  去选择窗口
+                  去选择目标
                 </button>
               )}
             </div>
