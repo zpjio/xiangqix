@@ -13,7 +13,7 @@ import {
   Play,
   RefreshCw,
   Square,
-  Download,
+  ArrowDown,
   Zap,
 } from 'lucide-react';
 import { useEngineTelemetry } from '../state/engineTelemetryStore';
@@ -603,7 +603,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 title="支持 .7z / .zip 压缩包或本地可执行文件"
                 className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5 opacity-85" />
+                <ArrowDown className="w-3.5 h-3.5 opacity-85" />
                 <span>导入本地引擎</span>
               </button>
 
@@ -911,7 +911,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                       title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="py-1 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <Download className="w-3 h-3" />
+                      <ArrowDown className="w-3 h-3" />
                       <span>导入本地引擎</span>
                     </button>
                   </div>
@@ -978,7 +978,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                           title="支持 .7z / .zip 压缩包或本地可执行文件"
                           className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <Download className="w-3 h-3" />
+                          <ArrowDown className="w-3 h-3" />
                           <span>更换本地引擎</span>
                         </button>
                         {onOpenEngineHelp && (

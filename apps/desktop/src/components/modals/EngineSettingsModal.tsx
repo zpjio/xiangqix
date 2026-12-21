@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   BookmarkPlus,
   CheckCircle2,
   CircleHelp,
@@ -143,7 +144,6 @@ export interface EngineSettingsModalProps {
   onClearSecondaryEngine?: () => void;
   onChangeEngineProtocol?: (proto: EngineProtocolPref) => void;
   onChangeSecondaryProtocol?: (proto: EngineProtocolPref) => void;
-  onChangeSplitDualResources?: (split: boolean) => void;
   onSavePrimaryProfile?: () => void;
   onSaveSecondaryProfile?: () => void;
   onActivateProfile?: (profile: EngineProfilePref) => void;
@@ -237,7 +237,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onRetrySecondaryEngine,
   onOpenEngineHelp,
   onClearSecondaryEngine,
-  onChangeSplitDualResources,
   onSavePrimaryProfile,
   onSaveSecondaryProfile,
   onActivateProfile,
@@ -579,7 +578,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                     >
-                      <Download className="w-3 h-3" />
+                      <ArrowDown className="w-3 h-3" />
                       <span>更换本地引擎</span>
                     </button>
                     {onOpenEngineGuidePage && (
@@ -622,7 +621,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       title="支持 .7z / .zip 压缩包或本地可执行文件"
                       className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer disabled:opacity-40"
                     >
-                      <Download className="w-3 h-3" />
+                      <ArrowDown className="w-3 h-3" />
                       <span>
                         {engineStatus === 'installing'
                           ? `导入中 ${installProgress}%`
@@ -725,7 +724,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   title="支持 .7z / .zip 压缩包或本地可执行文件"
                   className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
                 >
-                  <Download className="w-3 h-3" />
+                  <ArrowDown className="w-3 h-3" />
                   <span>{secondaryEnginePath ? '更换本地引擎' : '导入本地引擎'}</span>
                 </button>
                 {onUseBuiltinSecondaryEngine && !secondaryIsBuiltin && (
@@ -1383,19 +1382,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5">
               <span>引擎算力分配</span>
-              <FieldHint text="保持「自动」即可，系统会按本机硬件自动平衡棋力与发热。" />
+              <FieldHint text="保持「自动」即可，系统会按本机硬件自动平衡棋力与发热；双引擎对比时会自动均分算力。" />
             </span>
-            {onChangeSplitDualResources && (
-              <label className="flex items-center gap-1 text-[11px] xq-text-muted cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={splitDualResources}
-                  onChange={(e) => onChangeSplitDualResources(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)]"
-                />
-                <span>双擎自动均分</span>
-              </label>
-            )}
           </div>
           <div className="space-y-1.5">
             <div>
@@ -1433,7 +1421,13 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-[11px] xq-text-muted mb-1">Hash 缓存</div>
+              <div className="flex items-center gap-1 text-[11px] xq-text-muted mb-1">
+                <span>内存缓存</span>
+                <FieldHint
+                  align="left"
+                  text="引擎用来记住已算过局面的内存空间（即 Hash 置换表）。适当调大可减少重复计算、提升长考棋力，日常保持「自动」即可。"
+                />
+              </div>
               <div className="grid grid-cols-4 gap-1">
                 {(
                   [
@@ -1468,8 +1462,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </div>
           {quotaPreview.isSplit && (
             <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
-              双擎并行配额生效中：每槽位 {quotaPreview.threadsPerSlot} 线程 /{' '}
-              {quotaPreview.hashMbPerSlot} MB
+              双引擎并行中：已自动均分算力，每引擎 {quotaPreview.threadsPerSlot} 线程 /{' '}
+              {quotaPreview.hashMbPerSlot} MB 内存
             </div>
           )}
         </div>
