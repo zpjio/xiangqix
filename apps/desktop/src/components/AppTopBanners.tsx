@@ -271,7 +271,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         isDetachedFromLive={linkDetachedFromLive}
         onSwitchMode={onSwitchLinkMode}
         onRequireAutoPlayAccount={onRequireAutoPlayAccount}
-        onSnapLinkToLive={onSnapLinkToLive}
+        onSnapToLive={onSnapLinkToLive}
         onPause={() => onPauseLink?.()}
         onResume={() => onResumeLink?.()}
         onQuickResync={onResyncLink ? () => onResyncLink() : undefined}
