@@ -636,7 +636,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
                       <span>分享链接（第 {effectiveExportPly} 手）</span>
                     </span>
-                    <span className="text-[11px] xq-text-muted">可在桌面端或小程序「导入」打开</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <input
