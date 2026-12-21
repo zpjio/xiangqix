@@ -296,6 +296,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const lastAutoSavedTargetIdRef = useRef<string | null>(null);
   const lastAutoSavedSnapshotRef = useRef<string | null>(null);
+  const saveInFlightRef = useRef(false);
 
   const handleApplyFen = useCallback(
     (
@@ -1352,8 +1353,38 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     const currentFenStr = piecesToFen(pieces, turn);
     const inferredOpening = getMatchedOpeningName() || metadata.opening || '自定义对局';
 
+    const buildMoveCoordsKey = (moves?: CompactLibraryMove[]) =>
+      (moves ?? [])
+        .map((m) => `${m.from.row}${m.from.col}${m.to.row}${m.to.col}`)
+        .join(',');
+    const targetMovesKey = buildMoveCoordsKey(compactMoves);
+    const targetBaseFenNorm = baseFenStr.trim();
+    const targetMoveTreeKey =
+      workspace === 'study' ? JSON.stringify(serializeMoveTreeToCompact(studyMoveTree)) : '';
+
+    const matchedExistingUser =
+      !(activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id))
+        ? libraryGames.find((g) => {
+            if (isBuiltinGameId(g.id)) return false;
+            if (g.category !== 'user' && g.category !== 'recent') return false;
+            if ((g.baseFen || g.fen || '').trim() !== targetBaseFenNorm) return false;
+            if (buildMoveCoordsKey(g.movesData) !== targetMovesKey) return false;
+            if (targetMoveTreeKey && g.moveTree) {
+              if (JSON.stringify(g.moveTree) !== targetMoveTreeKey) return false;
+            }
+            return true;
+          }) ?? null
+        : null;
+
     const existingUserTarget =
-      activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id) ? activeLibraryGame : null;
+      activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id)
+        ? activeLibraryGame
+        : matchedExistingUser;
+    const resolvedStoreId =
+      sessionStoreId ??
+      (existingUserTarget && /^\d+$/.test(existingUserTarget.id)
+        ? Number(existingUserTarget.id)
+        : null);
     const reviewSnap =
       workspace === 'study' && reviewRuntime ? snapshotFromRuntime(reviewRuntime) : null;
     // Incomplete / cancelled review must clear stored scores (empty string), not leave stale JSON.
@@ -1386,6 +1417,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
     if (!isTauriRuntime()) {
       if (existingUserTarget) {
+        setActiveLibraryGameId(existingUserTarget.id);
         setLocalFallbackUserGames((prev) =>
           prev.map((g) => (g.id === existingUserTarget.id ? newEntry : g)),
         );
@@ -1400,10 +1432,14 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       return;
     }
 
+    if (saveInFlightRef.current) {
+      return;
+    }
+    saveInFlightRef.current = true;
     setAutoSaveState('saving');
     void (async () => {
       try {
-        const upserted = await gamesUpsert(libraryItemToUpsertPayload(newEntry, sessionStoreId));
+        const upserted = await gamesUpsert(libraryItemToUpsertPayload(newEntry, resolvedStoreId));
         if (!upserted) {
           setAutoSaveState('idle');
           if (!silent) setStatusMessage('保存失败');
@@ -1413,13 +1449,17 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         await refreshLibrary();
         setAutoSaveState('saved');
         if (!silent) {
-          setStatusMessage(sessionStoreId ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+          setStatusMessage(
+            resolvedStoreId || existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库',
+          );
         }
       } catch (e) {
         setAutoSaveState('idle');
         if (!silent) {
           setStatusMessage(String(e).replace(/^Error:\s*/, '') || '保存失败');
         }
+      } finally {
+        saveInFlightRef.current = false;
       }
     })();
   }, [
@@ -1434,6 +1474,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     getMatchedOpeningName,
     metadata,
     activeLibraryGame,
+    libraryGames,
     studyMoveTree,
     reviewRuntime,
     sessionStoreId,
@@ -1573,6 +1614,35 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     (id: string) => {
       const target = libraryGames.find((g) => g.id === id);
       if (!target || target.category !== 'recent') return;
+      const targetMovesKey = (target.movesData ?? [])
+        .map((m) => `${m.from.row}${m.from.col}${m.to.row}${m.to.col}`)
+        .join(',');
+      const targetBaseNorm = (target.baseFen || target.fen || '').trim();
+      const duplicateUser = libraryGames.find(
+        (g) =>
+          g.id !== target.id &&
+          g.category === 'user' &&
+          !isBuiltinGameId(g.id) &&
+          (g.baseFen || g.fen || '').trim() === targetBaseNorm &&
+          (g.movesData ?? [])
+            .map((m) => `${m.from.row}${m.from.col}${m.to.row}${m.to.col}`)
+            .join(',') === targetMovesKey,
+      );
+      if (duplicateUser) {
+        if (isTauriRuntime() && /^\d+$/.test(id)) {
+          setSqliteGames((prev) => prev.filter((g) => g.id !== id));
+          void gamesDelete(Number(id))
+            .then(() => refreshLibrary())
+            .catch(() => undefined);
+        } else {
+          setLocalFallbackUserGames((prev) => prev.filter((g) => g.id !== id));
+        }
+        if (activeLibraryGameId === id) {
+          setActiveLibraryGameId(duplicateUser.id);
+        }
+        setStatusMessage('棋谱库中已存在相同自存对局，已自动合并去重');
+        return;
+      }
       const promoted: LibraryGameItem = {
         ...target,
         category: 'user',
@@ -1594,7 +1664,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         setStatusMessage('已转存至「自存对局」');
       }
     },
-    [libraryGames, refreshLibrary, setStatusMessage],
+    [libraryGames, activeLibraryGameId, setActiveLibraryGameId, refreshLibrary, setStatusMessage],
   );
 
   const handleToggleLibraryFavorite = useCallback(
