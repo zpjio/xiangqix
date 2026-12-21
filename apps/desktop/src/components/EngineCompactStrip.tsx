@@ -56,8 +56,8 @@ export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(
             analysisBlockedReason
               ? analysisBlockedReason
               : isAnalyzing
-                ? '停止实时分析'
-                : '开始实时分析'
+                ? '停止实时分析（快捷键 A）'
+                : '开始实时分析（快捷键 A）'
           }
           className={`w-5 h-5 rounded flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
             isAnalyzing ? 'xq-btn-engine-on' : 'xq-btn-primary'
