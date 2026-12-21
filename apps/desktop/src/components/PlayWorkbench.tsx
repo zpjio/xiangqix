@@ -29,7 +29,7 @@ export interface PlayWorkbenchProps {
   playHumanCamp: Camp;
   handicap: HandicapType;
   skillTier: EngineSkillTier;
-  playUseOpeningBook: boolean;
+  playUseOpeningBook?: boolean;
   playCustomPosition: { pieces: Piece[]; turn: Camp } | null;
   clockPresetId: ChessClockPresetId;
   clockPaused: boolean;
@@ -48,7 +48,7 @@ export interface PlayWorkbenchProps {
     clearCustom?: boolean,
   ) => void;
   onChangeSkillTier: (tier: EngineSkillTier) => void;
-  onChangePlayUseOpeningBook: (enabled: boolean) => void;
+  onChangePlayUseOpeningBook?: (enabled: boolean) => void;
   onChangeClockPreset: (presetId: ChessClockPresetId) => void;
   onToggleClockPaused: () => void;
   onOfferDraw: () => void;
@@ -109,7 +109,6 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   playHumanCamp,
   handicap,
   skillTier,
-  playUseOpeningBook,
   playCustomPosition,
   clockPresetId,
   clockPaused,
@@ -122,7 +121,6 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   playActionNotice,
   onStartPlayGame,
   onChangeSkillTier,
-  onChangePlayUseOpeningBook,
   onChangeClockPreset,
   onToggleClockPaused,
   onOfferDraw,
@@ -447,18 +445,7 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
             {/* 3. 电脑棋力（仅人机模式） */}
             {playOpponentMode === 'ai' && (
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs xq-text-secondary font-medium">3. 电脑棋力</label>
-                  <label className="flex items-center gap-1.5 text-xs xq-text-secondary cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={playUseOpeningBook}
-                      onChange={(e) => onChangePlayUseOpeningBook(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)]"
-                    />
-                    <span>使用开局库</span>
-                  </label>
-                </div>
+                <label className="text-xs xq-text-secondary font-medium">3. 电脑棋力</label>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [

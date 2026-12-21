@@ -299,10 +299,8 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.playPeekAnalysis === "boolean"
           ? parsed.playPeekAnalysis
           : DEFAULT_PREFS.playPeekAnalysis,
-      playUseOpeningBook:
-        typeof parsed.playUseOpeningBook === "boolean"
-          ? parsed.playUseOpeningBook
-          : DEFAULT_PREFS.playUseOpeningBook,
+      // Always enable opening book in Play mode (varied per difficulty tier via bookVariety).
+      playUseOpeningBook: true,
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
       gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
       boardTheme: parseBoardTheme(parsed.boardTheme),
