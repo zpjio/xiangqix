@@ -323,6 +323,8 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
     )
 }
 
+const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
+
 /// Prefer a single clear board hit; if several look similar, leave recommendation empty
 /// so the UI asks the user to confirm.
 fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
@@ -332,7 +334,7 @@ fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
     let mut ranked = scored.to_vec();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let (best_id, best_score) = ranked[0];
-    if best_score < 0.35 {
+    if best_score < MIN_BOARD_CANDIDATE_SCORE {
         return None;
     }
     if ranked.len() == 1 {
@@ -381,7 +383,7 @@ pub async fn link_list_targets(
                 continue;
             }
             let score = if do_probe {
-                probe_window_board_score(w.id)
+                probe_window_board_score(w.id).filter(|s| *s >= MIN_BOARD_CANDIDATE_SCORE)
             } else {
                 None
             };

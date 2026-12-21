@@ -69,7 +69,10 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
     const rec: WindowCandidate[] = [];
     const rest: WindowCandidate[] = [];
     for (const item of targets.windows) {
-      if (item.window.id === targets.recommendedWindowId || item.boardScore != null) {
+      if (
+        item.window.id === targets.recommendedWindowId ||
+        (item.boardScore != null && item.boardScore >= 0.35)
+      ) {
         rec.push(item);
       } else {
         rest.push(item);
@@ -118,7 +121,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               <span>需管理员</span>
             </span>
           )}
-          {(isRec || boardScore !== null) && (
+          {(isRec || (boardScore !== null && boardScore >= 0.35)) && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] text-[0.6875rem] flex items-center gap-1">
               <Sparkles className="w-3 h-3" />
               <span>

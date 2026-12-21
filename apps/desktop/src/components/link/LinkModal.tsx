@@ -331,7 +331,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           setProbeHint('上次选择的摄像头已断开，请重新点选');
         }
       }
-      const scored = res.windows.filter((w) => w.boardScore != null);
+      const scored = res.windows.filter(
+        (w) => w.boardScore != null && w.boardScore >= 0.35,
+      );
       if (probed) {
         if (res.recommendedWindowId != null && !userPickedRef.current) {
           const hit = res.windows.find((w) => w.window.id === res.recommendedWindowId);
@@ -521,7 +523,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           spec = { kind: 'window', value: probed.recommendedWindowId };
           label = hit?.window.title ?? '推荐窗口';
         } else {
-          const scored = probed.windows.filter((w) => w.boardScore != null);
+          const scored = probed.windows.filter((w) => w.boardScore != null && w.boardScore >= 0.35);
           if (scored.length > 1) {
             onStatus(`找到 ${scored.length} 个疑似棋盘，请先在列表中点选确认再连线`);
             return;
