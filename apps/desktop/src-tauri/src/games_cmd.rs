@@ -194,6 +194,80 @@ pub async fn games_save_pgn_text(text: String) -> Result<Option<String>, String>
     save_pgn_text_file(text).await
 }
 
+#[tauri::command]
+pub async fn games_save_text_file(
+    filename: String,
+    content: String,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    let safe_name = if filename.trim().is_empty() {
+        "xiangqix.txt".to_string()
+    } else {
+        filename.trim().to_string()
+    };
+    let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&safe_name);
+    if let (Some(name), Some(exts)) = (filter_name.as_deref(), extensions.as_ref()) {
+        let ext_refs: Vec<&str> = exts
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.'))
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !ext_refs.is_empty() {
+            dialog = dialog.add_filter(name, &ext_refs);
+        }
+    }
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, content).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("写入文件失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn games_save_binary_file(
+    filename: String,
+    base64_data: String,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.trim())
+        .map_err(|e| format!("解码图片数据失败：{e}"))?;
+    let safe_name = if filename.trim().is_empty() {
+        "xiangqix.png".to_string()
+    } else {
+        filename.trim().to_string()
+    };
+    let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&safe_name);
+    if let (Some(name), Some(exts)) = (filter_name.as_deref(), extensions.as_ref()) {
+        let ext_refs: Vec<&str> = exts
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.'))
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !ext_refs.is_empty() {
+            dialog = dialog.add_filter(name, &ext_refs);
+        }
+    }
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("写入文件失败：{e}"))?
+}
+
 async fn save_pgn_text_file(text: String) -> Result<Option<String>, String> {
     let picked = rfd::AsyncFileDialog::new()
         .add_filter("PGN", &["pgn"])

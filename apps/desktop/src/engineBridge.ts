@@ -1181,6 +1181,44 @@ export async function gamesSavePgnText(
   }
 }
 
+export async function gamesSaveTextFile(
+  filename: string,
+  content: string,
+  filterName?: string,
+  extensions?: string[],
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("games_save_text_file", {
+      filename,
+      content,
+      filterName: filterName ?? null,
+      extensions: extensions ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function gamesSaveBinaryFile(
+  filename: string,
+  base64Data: string,
+  filterName?: string,
+  extensions?: string[],
+): Promise<string | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<string | null>("games_save_binary_file", {
+      filename,
+      base64Data,
+      filterName: filterName ?? null,
+      extensions: extensions ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export type PositionSearchHitDto = {
   gameId: number;
   matchedPly: number;

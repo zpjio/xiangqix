@@ -17,6 +17,7 @@ import {
   Piece,
   PieceCraftStyle,
 } from '../types/xiangqi';
+import { gamesSaveBinaryFile, isTauriRuntime } from '../engineBridge';
 import { getXiangqiTheme } from '../themes/xiangqiThemes';
 import {
   buildBoardGrid,
@@ -120,22 +121,30 @@ export function buildShareUrl(params: {
   return `${baseUrl}#share=${encoded}`;
 }
 
+export const DEFAULT_PUBLIC_SHARE_BASE_URL = 'https://app.xiangqix.com';
+
 /**
- * 分享直链的可打开基址。
- * - 优先 `VITE_SHARE_BASE_URL`（部署网页版时配置），保证桌面壳也能复制出可打开的长链；
- * - 否则仅在真正的 http(s) 网页宿主下使用当前地址；
- * - 桌面 WebView（`tauri://localhost` / `http://tauri.localhost`）与文件宿主没有公网地址，
- *   只返回 `#share=…` 片段，避免复制出别人打不开的本机链接。
+ * 分享链接的公网基址（与移动端保持一致，默认指向 https://app.xiangqix.com）。
+ * - 优先 `VITE_SHARE_BASE_URL`；
+ * - 其次在非本地公网 http(s) 网页宿主下沿用当前地址；
+ * - 桌面 WebView（`tauri://localhost` / `http://tauri.localhost`）与本地开发环境统一回退至 DEFAULT_PUBLIC_SHARE_BASE_URL。
  */
 function resolveShareBaseUrl(): string {
   const envBase = (import.meta.env.VITE_SHARE_BASE_URL || '').trim();
   if (envBase) return `${envBase.replace(/\/+$/, '')}/`;
-  if (typeof window === 'undefined') return '';
-  const { protocol, hostname, origin, pathname } = window.location;
-  const isHttp = protocol === 'http:' || protocol === 'https:';
-  const isDesktopWebview = /(^|\.)tauri\.localhost$/i.test(hostname);
-  if (!isHttp || isDesktopWebview) return '';
-  return `${origin}${pathname}`;
+  if (typeof window !== 'undefined') {
+    const { protocol, hostname, origin, pathname } = window.location;
+    const isHttp = protocol === 'http:' || protocol === 'https:';
+    const isLocalHost =
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      /(^|\.)tauri\.localhost$/i.test(hostname);
+    if (isHttp && !isLocalHost) {
+      return `${origin}${pathname}`;
+    }
+  }
+  return `${DEFAULT_PUBLIC_SHARE_BASE_URL}/`;
 }
 
 function decodeShareRawToken(rawToken: string): DecodedShareSession | null {
@@ -596,13 +605,13 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = pal.headerText;
   ctx.font = '700 26px "Songti SC", "STSong", "Noto Serif CJK SC", sans-serif';
-  const titleText = options.metadata.opening || '象棋对局战报';
+  const titleText = options.metadata.opening || '象棋局面图';
   ctx.fillText(truncateCanvasText(ctx, titleText, 640), headerX + 58, headerY + 24);
 
   ctx.fillStyle = pal.mutedText;
   ctx.font = '500 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   const subParts = [
-    '象棋X 战报',
+    '象棋X',
     options.metadata.event || '棋局研习',
     options.metadata.date || '',
   ].filter(Boolean);
@@ -1019,7 +1028,7 @@ export function renderBattleReportCanvas(options: BattlePosterRenderOptions): HT
   ctx.textAlign = 'right';
   ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
   const rightMeta =
-    annCount > 0 ? `含 ${annCount} 处战术标注 · 象棋X 棋盘战报` : '象棋X · 九路十线棋谱战报';
+    annCount > 0 ? `含 ${annCount} 处战术标注 · 象棋X` : '象棋X · 九路十线局面图';
   ctx.fillText(rightMeta, W - 56, footerY);
 
   return canvas;
@@ -1030,32 +1039,47 @@ export function exportBattleReportPngDataUrl(options: BattlePosterRenderOptions)
   return canvas.toDataURL('image/png');
 }
 
-export function downloadBattleReportPng(options: BattlePosterRenderOptions): void {
+export async function downloadBattleReportPng(
+  options: BattlePosterRenderOptions,
+): Promise<boolean> {
   const canvas = renderBattleReportCanvas(options);
   const fileName = `${sanitizeExportFilename(
     `${options.metadata.redPlayer}_vs_${options.metadata.blackPlayer}_${options.metadata.opening || 'xiangqi'}`
-  )}_战报.png`;
+  )}_局面.png`;
 
-  canvas.toBlob((blob) => {
-    if (!blob) {
-      const url = canvas.toDataURL('image/png');
+  if (isTauriRuntime()) {
+    const dataUrl = canvas.toDataURL('image/png');
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return false;
+    const base64Data = dataUrl.slice(commaIdx + 1);
+    const saved = await gamesSaveBinaryFile(fileName, base64Data, 'PNG 图片', ['png']);
+    return Boolean(saved);
+  }
+
+  return new Promise<boolean>((resolve) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        const url = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        resolve(true);
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url;
+      a.href = blobUrl;
       a.download = fileName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      return;
-    }
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-  }, 'image/png');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      resolve(true);
+    }, 'image/png');
+  });
 }
 
 export async function copyBattleReportPngToClipboard(

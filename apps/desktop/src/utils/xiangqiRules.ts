@@ -1,3 +1,4 @@
+import { gamesSaveTextFile, isTauriRuntime } from '../engineBridge';
 import {
   BLACK_ROAD_NUMERALS,
   INITIAL_FEN,
@@ -1375,8 +1376,15 @@ export function sanitizeExportFilename(rawName: string): string {
   return rawName.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'xiangqi_game';
 }
 
-export function downloadTextFile(filename: string, content: string): void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+export async function downloadTextFile(filename: string, content: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const ext = filename.split('.').pop()?.toLowerCase() || 'txt';
+    const filterName =
+      ext === 'pgn' ? 'PGN 棋谱' : ext === 'json' ? 'JSON 文件' : '文本文件';
+    const saved = await gamesSaveTextFile(filename, content, filterName, [ext]);
+    return Boolean(saved);
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   try {
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1388,8 +1396,9 @@ export function downloadTextFile(filename: string, content: string): void {
     link.click();
     document.body.removeChild(link);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
   } catch {
-    // Ignore download restrictions
+    return false;
   }
 }
 

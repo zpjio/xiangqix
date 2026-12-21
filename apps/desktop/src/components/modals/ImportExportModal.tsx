@@ -37,7 +37,6 @@ import {
 } from '../../utils/moveTree';
 import {
   buildShareUrl,
-  copyBattleReportPngToClipboard,
   downloadBattleReportPng,
   parseShareUrlFromText,
   renderBattleReportCanvas,
@@ -170,7 +169,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
-  const [pngCopyStatus, setPngCopyStatus] = useState<CopyFeedbackState>('idle');
+  const [pngSaveStatus, setPngSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [pgnSaveStatus, setPgnSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [exportFormat, setExportFormat] = useState<'pgn' | 'wechat'>('pgn');
   const [copiedExportText, setCopiedExportText] = useState<CopyFeedbackState>('idle');
   const [annotateExport, setAnnotateExport] = useState(false);
@@ -543,7 +543,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
               ? '支持粘贴 FEN / PGN 棋谱、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
-              : `导出高清战报图 (.png)、当前第 ${effectiveExportPly} 手盘面 FEN 及标准 .pgn / 微信文本`}
+              : `保存当前第 ${effectiveExportPly} 手局面图，或复制分享链接、FEN 与棋谱`}
           </p>
         </div>
         <button
@@ -563,7 +563,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold xq-text-primary flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>高清战报图 (.png)</span>
+                  <span>局面图 (.png)</span>
                 </span>
                 <span className="text-xs xq-text-muted font-mono-tabular">1080×1400</span>
               </div>
@@ -572,63 +572,60 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 <div className="rounded-md overflow-hidden border xq-border bg-black/20 flex items-center justify-center">
                   <img
                     src={battlePosterPreviewUrl}
-                    alt="棋盘高清战报预览"
+                    alt="当前局面图预览"
                     className="w-full max-h-[19rem] object-contain"
                   />
                 </div>
               ) : (
                 <div className="h-56 rounded-md border xq-border flex items-center justify-center text-xs xq-text-muted">
-                  正在生成战报预览…
+                  正在生成预览…
                 </div>
               )}
 
               <div className="text-xs xq-text-muted leading-snug">
                 {effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length > 0
-                  ? `已收录 ${
+                  ? `含 ${
                       effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length
-                    } 处手绘标注、路数坐标与红黑对局信息`
-                  : '含当前棋具材质、路数坐标、净多子力与红黑对局信息'}
+                    } 处手绘标注、坐标与对局信息`
+                  : '含当前盘面、坐标与对局信息'}
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={!battlePosterOptions}
-                  onClick={() => {
-                    if (battlePosterOptions) {
-                      downloadBattleReportPng(battlePosterOptions);
+              <button
+                type="button"
+                disabled={!battlePosterOptions || pngSaveStatus === 'saving'}
+                onClick={async () => {
+                  if (!battlePosterOptions) return;
+                  setPngSaveStatus('saving');
+                  try {
+                    const saved = await downloadBattleReportPng(battlePosterOptions);
+                    if (saved) {
+                      setPngSaveStatus('saved');
+                      onStatus?.('局面图已保存');
+                      scheduleFeedbackReset(() => setPngSaveStatus('idle'), 1800);
+                    } else {
+                      setPngSaveStatus('idle');
                     }
-                  }}
-                  className="py-1.5 px-2.5 rounded-md xq-btn-primary flex items-center justify-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
-                >
+                  } catch {
+                    setPngSaveStatus('idle');
+                  }
+                }}
+                className="w-full py-1.5 px-3 rounded-md xq-btn-primary flex items-center justify-center gap-1.5 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
+              >
+                {pngSaveStatus === 'saving' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : pngSaveStatus === 'saved' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
                   <Download className="w-3.5 h-3.5" />
-                  <span>下载战报图</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!battlePosterOptions}
-                  onClick={async () => {
-                    if (!battlePosterOptions) return;
-                    const ok = await copyBattleReportPngToClipboard(battlePosterOptions);
-                    setPngCopyStatus(ok ? 'copied' : 'failed');
-                    scheduleFeedbackReset(() => setPngCopyStatus('idle'), 2000);
-                  }}
-                  className="py-1.5 px-2.5 rounded-md xq-btn-secondary flex items-center justify-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
-                >
-                  {pngCopyStatus === 'copied' ? (
-                    <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {pngCopyStatus === 'copied'
-                      ? '已复制图片'
-                      : pngCopyStatus === 'failed'
-                        ? '请改用下载'
-                        : '复制图片'}
-                  </span>
-                </button>
-              </div>
+                )}
+                <span>
+                  {pngSaveStatus === 'saving'
+                    ? '正在保存…'
+                    : pngSaveStatus === 'saved'
+                      ? '已保存图片'
+                      : '保存图片'}
+                </span>
+              </button>
             </div>
 
             <div className="md:col-span-7 space-y-3.5">
@@ -637,8 +634,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
                       <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                      <span>直链无损分享（打开即还原第 {effectiveExportPly} 手）</span>
+                      <span>分享链接（第 {effectiveExportPly} 手）</span>
                     </span>
+                    <span className="text-[11px] xq-text-muted">可在桌面端或小程序「导入」打开</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <input
@@ -664,10 +662,10 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       )}
                       <span>
                         {copiedShareUrl === 'copied'
-                          ? '已复制直链'
+                          ? '已复制'
                           : copiedShareUrl === 'failed'
                             ? '复制失败'
-                            : '复制直链'}
+                            : '复制链接'}
                       </span>
                     </button>
                   </div>
@@ -676,15 +674,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="font-semibold xq-text-secondary">当前盘面 FEN 编码</span>
+                  <span className="font-semibold xq-text-secondary">当前局面 FEN</span>
                 </div>
-                <div className="flex items-center flex-wrap gap-2">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     readOnly
                     value={currentFen}
                     onFocus={(e) => e.currentTarget.select()}
-                    className="flex-1 min-w-[10rem] px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
                   />
                   <button
                     type="button"
@@ -693,7 +691,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       setCopiedFen(ok ? 'copied' : 'failed');
                       scheduleFeedbackReset(() => setCopiedFen('idle'), 1600);
                     }}
-                    className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {copiedFen === 'copied' ? (
                       <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
@@ -705,21 +703,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                         ? '已复制'
                         : copiedFen === 'failed'
                           ? '复制失败'
-                          : '复制'}
+                          : '复制 FEN'}
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const baseName = sanitizeExportFilename(
-                        `${metadata.opening || 'position'}_${metadata.date || ''}`,
-                      );
-                      downloadTextFile(`${baseName}.fen`, `${currentFen}\n`);
-                    }}
-                    className="px-2.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5 opacity-85" />
-                    <span>.fen</span>
                   </button>
                 </div>
               </div>
@@ -786,7 +771,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 <div className="text-xs xq-text-muted font-mono-tabular">
                   {exportFormat === 'wechat'
                     ? activeExportMoves.length > 0
-                      ? `已生成微信纯中文战报 · 共 ${activeExportMoves.length} 手，可直接粘贴至聊天群`
+                      ? `已生成微信纯中文棋谱 · 共 ${activeExportMoves.length} 手，可直接粘贴至微信`
                       : '当前尚无实走着法，导出仅含对局信息与当前局面 FEN'
                     : activeExportMoves.length > 0
                       ? `已包含起始基准 [FEN]、主线 ${activeExportMoves.length} 手${
@@ -801,25 +786,48 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t xq-border">
-            <button
-              type="button"
-              onClick={() => {
-                const fileName = sanitizeExportFilename(
-                  `${metadata.redPlayer}_vs_${metadata.blackPlayer}_${
-                    metadata.opening || 'xiangqi'
-                  }`,
-                );
-                if (exportFormat === 'wechat') {
-                  downloadTextFile(`${fileName}.txt`, exportPreviewText);
-                } else {
-                  downloadTextFile(`${fileName}.pgn`, exportPreviewText);
-                }
-              }}
-              className="px-3.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{exportFormat === 'wechat' ? '下载 .txt 文本' : '下载 .pgn'}</span>
-            </button>
+            {exportFormat === 'pgn' && (
+              <button
+                type="button"
+                disabled={pgnSaveStatus === 'saving'}
+                onClick={async () => {
+                  const fileName = sanitizeExportFilename(
+                    `${metadata.redPlayer}_vs_${metadata.blackPlayer}_${
+                      metadata.opening || 'xiangqi'
+                    }`,
+                  );
+                  setPgnSaveStatus('saving');
+                  try {
+                    const saved = await downloadTextFile(`${fileName}.pgn`, exportPreviewText);
+                    if (saved) {
+                      setPgnSaveStatus('saved');
+                      onStatus?.('PGN 棋谱已保存');
+                      scheduleFeedbackReset(() => setPgnSaveStatus('idle'), 1800);
+                    } else {
+                      setPgnSaveStatus('idle');
+                    }
+                  } catch {
+                    setPgnSaveStatus('idle');
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45"
+              >
+                {pgnSaveStatus === 'saving' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : pgnSaveStatus === 'saved' ? (
+                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pgnSaveStatus === 'saving'
+                    ? '正在保存…'
+                    : pgnSaveStatus === 'saved'
+                      ? '已保存 .pgn'
+                      : '保存 .pgn'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -836,12 +844,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               )}
               <span>
                 {copiedExportText === 'copied'
-                  ? '已复制内容'
+                  ? '已复制'
                   : copiedExportText === 'failed'
                     ? '复制失败'
                     : exportFormat === 'pgn'
                       ? '复制 PGN'
-                      : '复制微信文本'}
+                      : '复制微信棋谱'}
               </span>
             </button>
           </div>

@@ -58,11 +58,11 @@ use engine_install::{engine_import_archive, engine_install_status, engine_open_g
 use games_cmd::{
     bookmarks_delete, bookmarks_list, bookmarks_upsert, games_delete, games_export_pgn,
     games_export_pgn_file, games_get, games_import_pgn, games_import_pgn_file, games_list,
-    games_list_summaries, games_opening_stats, games_save_pgn_text, games_search_position,
-    games_set_pinned, games_upsert, games_upsert_batch, library_delete_folder,
-    library_list_folders, library_list_mistake_cards, library_migrate_local_cache,
-    library_replace_folders, library_replace_mistake_cards, library_upsert_folder,
-    sync_apply_changeset, sync_export_changeset, sync_export_changeset_file,
+    games_list_summaries, games_opening_stats, games_save_binary_file, games_save_pgn_text,
+    games_save_text_file, games_search_position, games_set_pinned, games_upsert,
+    games_upsert_batch, library_delete_folder, library_list_folders, library_list_mistake_cards,
+    library_migrate_local_cache, library_replace_folders, library_replace_mistake_cards,
+    library_upsert_folder, sync_apply_changeset, sync_export_changeset, sync_export_changeset_file,
     sync_import_changeset_file, GamesState,
 };
 use link::commands::{
@@ -364,6 +364,8 @@ pub fn run() {
             games_export_pgn,
             games_export_pgn_file,
             games_save_pgn_text,
+            games_save_text_file,
+            games_save_binary_file,
             bookmarks_list,
             bookmarks_upsert,
             bookmarks_delete,
