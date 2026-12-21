@@ -634,6 +634,8 @@ export default function App() {
     fontScale,
     soundEnabled,
     autoDownloadUpdate,
+    startupAnalysisMode: eng.startupAnalysisMode,
+    lastAnalysisEnabled: eng.lastAnalysisEnabled,
     boardTheme,
     fontScheme,
     useTraditionalChar,
@@ -856,13 +858,28 @@ export default function App() {
     if (review.reviewRuntime?.status === 'running') return setStatusMessage('棋谱分析进行中，请先取消');
     if (eng.isAnalyzing) {
       eng.setIsAnalyzing(false);
+      eng.setLastAnalysisEnabled(false);
       return;
     }
     if (eng.primaryError) {
       eng.handleRetryPrimaryEngine();
       return;
     }
-    setStatusMessage('正在启动实时分析…');
+    let firstHint = false;
+    try {
+      if (window.localStorage.getItem('xiangqix.hint.analysisHotkey.v1') !== '1') {
+        window.localStorage.setItem('xiangqix.hint.analysisHotkey.v1', '1');
+        firstHint = true;
+      }
+    } catch {
+      /* ignore */
+    }
+    setStatusMessage(
+      firstHint
+        ? '实时分析已开启 · 按 A 键随时暂停或继续，按空格沿最佳招演进'
+        : '正在启动实时分析…',
+    );
+    eng.setLastAnalysisEnabled(true);
     eng.setIsAnalyzing(true);
   }, [workspace, eng, review.reviewRuntime?.status]);
 
@@ -934,6 +951,7 @@ export default function App() {
     onMirrorStudyTree: gameplay.handleMirrorStudyTree,
     onTriggerHint: gameplay.handleTriggerHint,
     onToggleCompareMode: handleToggleCompareMode,
+    onToggleLiveAnalysis: handleToggleLiveAnalysis,
     onExecuteMoveOnBoard: gameplay.executeMoveOnBoard,
     setAppTheme,
     setFlipped: sess.setFlipped,
@@ -1348,6 +1366,25 @@ export default function App() {
         onOpenAssetsSettings={() => {
           dismissWelcomeGuide();
           handleOpenModal('settings');
+        }}
+        onWelcomeStartAnalysis={() => {
+          dismissWelcomeGuide();
+          if (workspace !== 'study') {
+            gameplay.handleSwitchWorkspace('study');
+          }
+          if (eng.engineStatus === 'ready' && !eng.isAnalyzing) {
+            eng.setLastAnalysisEnabled(true);
+            eng.setIsAnalyzing(true);
+            setStatusMessage('实时分析已开启 · 按 A 键随时暂停或继续');
+          }
+        }}
+        onWelcomeStartPlay={() => {
+          dismissWelcomeGuide();
+          gameplay.handleSwitchWorkspace('play');
+        }}
+        onWelcomeOpenLink={() => {
+          dismissWelcomeGuide();
+          handleOpenModal('link');
         }}
         onDismissWelcomeGuide={dismissWelcomeGuide}
         hasShareSession={Boolean(initialShareParsed.session)}
