@@ -44,6 +44,7 @@ const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const BACKGROUND_SYNC_INTERVAL_MS = 30 * 60 * 1000;
 const AUTO_SYNC_MIN_GAP_MS = 30 * 1000;
 const ENTITLEMENT_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+const ENTITLEMENT_RETRY_DELAY_MS = 60 * 1000;
 
 function readNudgeDismissed(): boolean {
   if (typeof window === 'undefined') return true;
@@ -182,8 +183,14 @@ export function useCloudSyncController({
     void refreshStatus().then((s) => {
       void refreshMeta();
       if (s?.signedIn) {
-        lastEntitlementRefreshRef.current = Date.now();
-        void cloudRefreshEntitlements().then(() => refreshStatus()).catch(() => {});
+        const startedAt = Date.now();
+        lastEntitlementRefreshRef.current = startedAt;
+        void cloudRefreshEntitlements()
+          .then(() => refreshStatus())
+          .catch(() => {
+            lastEntitlementRefreshRef.current =
+              startedAt - ENTITLEMENT_REFRESH_INTERVAL_MS + ENTITLEMENT_RETRY_DELAY_MS;
+          });
       }
     });
   }, [isTauri, refreshMeta, refreshStatus]);
@@ -197,7 +204,10 @@ export function useCloudSyncController({
       lastEntitlementRefreshRef.current = now;
       void cloudRefreshEntitlements()
         .then(() => refreshStatus())
-        .catch(() => {});
+        .catch(() => {
+          lastEntitlementRefreshRef.current =
+            now - ENTITLEMENT_REFRESH_INTERVAL_MS + ENTITLEMENT_RETRY_DELAY_MS;
+        });
     };
     const maybeAutoSync = () => {
       const now = Date.now();
