@@ -41,6 +41,7 @@ const HelpManualModal = React.lazy(() =>
 export type ModalHostProps = {
   activeModal: ActiveModalId;
   onClose: () => void;
+  onJumpPly?: (ply: number) => void;
 } & CommandPaletteModalProps &
   GameLibraryModalProps &
   ImportExportModalProps &
@@ -106,9 +107,15 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo((props) => {
               cloudSignedIn={props.cloudSignedIn}
               onClose={props.onClose}
               onOpenAccount={props.onOpenCloudAccountModal}
-              onOpenHandoffPgn={async (pgn) => {
+              onOpenHandoffPgn={async (pgn, _title, targetPly) => {
                 props.onSwitchWorkspace('study');
-                return await props.onApplyPgn(pgn);
+                const ok = await props.onApplyPgn(pgn);
+                if (ok && typeof targetPly === 'number' && targetPly > 0 && props.onJumpPly) {
+                  window.setTimeout(() => {
+                    props.onJumpPly?.(targetPly);
+                  }, 60);
+                }
+                return ok;
               }}
               onUnreadCountChange={props.onUnreadCountChange}
             />

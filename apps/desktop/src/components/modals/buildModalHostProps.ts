@@ -190,6 +190,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     cloudBookEndpoint: a.cloudBookEndpoint,
     onClose: a.onClose,
     onSwitchWorkspace: a.gameplay.handleSwitchWorkspace,
+    onJumpPly: a.gameplay.handleJumpPly,
     onOpenModal: a.onOpenModal,
     onToggleLectureSpoilerMask: a.opening.handleToggleLectureSpoilerMask,
     onMirrorStudyTree: a.gameplay.handleMirrorStudyTree,

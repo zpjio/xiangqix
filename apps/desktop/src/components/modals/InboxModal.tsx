@@ -28,16 +28,32 @@ export interface InboxModalProps {
   cloudSignedIn?: boolean;
   onClose: () => void;
   onOpenAccount: () => void;
-  onOpenHandoffPgn?: (pgn: string, title?: string) => Promise<boolean> | boolean;
+  onOpenHandoffPgn?: (pgn: string, title?: string, targetPly?: number) => Promise<boolean> | boolean;
   onUnreadCountChange?: (count: number) => void;
 }
 
 const HANDOFF_PGN_PREFIX = 'xiangqix://handoff/pgn/';
 
-function decodeDesktopHandoffPgn(target: string): string | null {
+interface DecodedHandoffTarget {
+  pgn: string;
+  ply?: number;
+}
+
+function decodeDesktopHandoffTarget(target: string): DecodedHandoffTarget | null {
   if (!target.startsWith(HANDOFF_PGN_PREFIX)) return null;
-  const raw = target.slice(HANDOFF_PGN_PREFIX.length).trim();
+  const rest = target.slice(HANDOFF_PGN_PREFIX.length).trim();
+  if (!rest) return null;
+  const qIdx = rest.indexOf('?');
+  const raw = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).trim();
   if (!raw) return null;
+  let ply: number | undefined;
+  if (qIdx >= 0) {
+    const params = new URLSearchParams(rest.slice(qIdx + 1));
+    const parsedPly = Number(params.get('ply'));
+    if (Number.isInteger(parsedPly) && parsedPly > 0) {
+      ply = parsedPly;
+    }
+  }
   try {
     const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (raw.length % 4)) % 4);
     const bin = atob(padded);
@@ -46,7 +62,7 @@ function decodeDesktopHandoffPgn(target: string): string | null {
       bytes[i] = bin.charCodeAt(i);
     }
     const text = new TextDecoder('utf-8').decode(bytes).trim();
-    return text || null;
+    return text ? { pgn: text, ply } : null;
   } catch {
     return null;
   }
@@ -363,15 +379,15 @@ export const InboxModal: React.FC<InboxModalProps> = ({
     if (msg.actionType === 'open_url') {
       const target = msg.actionTarget?.trim();
       if (!target) return null;
-      const handoffPgn = decodeDesktopHandoffPgn(target);
-      if (handoffPgn && onOpenHandoffPgn) {
+      const handoff = decodeDesktopHandoffTarget(target);
+      if (handoff && onOpenHandoffPgn) {
         return (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               void handleMarkOneRead(msg);
-              void Promise.resolve(onOpenHandoffPgn(handoffPgn, msg.title)).then((ok) => {
+              void Promise.resolve(onOpenHandoffPgn(handoff.pgn, msg.title, handoff.ply)).then((ok) => {
                 if (ok) onClose();
               });
             }}
@@ -382,7 +398,7 @@ export const InboxModal: React.FC<InboxModalProps> = ({
           </button>
         );
       }
-      if (handoffPgn) return null;
+      if (handoff) return null;
       return (
         <button
           type="button"
