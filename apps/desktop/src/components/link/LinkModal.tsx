@@ -338,6 +338,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     selectedSpec?.kind === 'window'
       ? targets?.windows.find((w) => w.window.id === selectedSpec.value) ?? null
       : null;
+  const selectedAppName =
+    selectedSpec?.kind === 'camera'
+      ? 'camera'
+      : selectedSpec?.kind === 'monitor'
+        ? 'monitor'
+        : (selectedWindowCandidate?.window.appName ?? null);
   const isWeChatAutoPlayTarget =
     linkConfig.mode === 'auto_play' &&
     selectedSpec?.kind === 'window' &&
@@ -1336,6 +1342,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             selectedProfileId={selectedProfileId}
             selectedSpec={selectedSpec}
             selectedLabel={selectedLabel}
+            selectedAppName={selectedAppName}
             linkMode={linkConfig.mode}
             currentBoardFen={currentBoardFen}
             initialStaticPreview={miniPreview}

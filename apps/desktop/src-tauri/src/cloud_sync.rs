@@ -2580,6 +2580,111 @@ pub async fn cloud_download_content_pack(
     .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionFeedbackInput {
+    pub image_data_url: String,
+    pub source: String,
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub predicted_fen: Option<String>,
+    #[serde(default)]
+    pub corrected_fen: Option<String>,
+    #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub confidence_pct: Option<u8>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VisionFeedbackUploadRequest {
+    image_data_url: String,
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    predicted_fen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    corrected_fen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orientation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence_pct: Option<u8>,
+    platform: String,
+    app_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionFeedbackResponse {
+    pub ok: bool,
+    pub id: String,
+    pub oss_key: String,
+    pub deduplicated: bool,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn cloud_submit_vision_feedback(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    input: VisionFeedbackInput,
+) -> Result<VisionFeedbackResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if input.image_data_url.trim().is_empty() {
+            return Err("缺少棋盘截图，无法提交反馈".to_string());
+        }
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        let clean_opt = |v: Option<String>| {
+            v.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            })
+        };
+        let req = VisionFeedbackUploadRequest {
+            image_data_url: input.image_data_url,
+            source: input.source,
+            app_name: clean_opt(input.app_name),
+            predicted_fen: clean_opt(input.predicted_fen),
+            corrected_fen: clean_opt(input.corrected_fen),
+            orientation: clean_opt(input.orientation),
+            model_id: clean_opt(input.model_id),
+            confidence_pct: input.confidence_pct,
+            platform: current_platform().as_str().to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            note: clean_opt(input.note),
+        };
+        authorized_json(ctx, Method::POST, "/v1/vision/feedback", Some(&req))
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -481,3 +481,31 @@ export async function cloudDownloadContentPack(
 ): Promise<CloudContentPackDownloadReport> {
   return await invoke<CloudContentPackDownloadReport>('cloud_download_content_pack', { packKey });
 }
+
+export type VisionFeedbackSource = 'link_calibrate' | 'recognize_image';
+
+export interface VisionFeedbackInput {
+  imageDataUrl: string;
+  source: VisionFeedbackSource;
+  appName?: string | null;
+  predictedFen?: string | null;
+  correctedFen?: string | null;
+  orientation?: 'red_bottom' | 'black_bottom' | null;
+  modelId?: string | null;
+  confidencePct?: number | null;
+  note?: string | null;
+}
+
+export interface VisionFeedbackResponse {
+  ok: boolean;
+  id: string;
+  ossKey: string;
+  deduplicated: boolean;
+  message: string;
+}
+
+export async function cloudSubmitVisionFeedback(
+  input: VisionFeedbackInput,
+): Promise<VisionFeedbackResponse> {
+  return await invoke<VisionFeedbackResponse>('cloud_submit_vision_feedback', { input });
+}

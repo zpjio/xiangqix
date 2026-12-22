@@ -7,6 +7,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Flag,
   RefreshCw,
   RotateCcw,
   X,
@@ -36,6 +37,11 @@ import type {
   TargetPreviewDto,
 } from '../../types/link';
 import { INITIAL_FEN, parseFenToPieces } from '../../utils/xiangqiRules';
+import { cloudSubmitVisionFeedback } from '../../cloudBridge';
+import {
+  normalizeFeedbackAppName,
+  prepareVisionFeedbackImage,
+} from '../../utils/visionFeedback';
 import { FieldHint } from '../FieldHint';
 
 export interface LinkCalibrateViewProps {
@@ -44,6 +50,7 @@ export interface LinkCalibrateViewProps {
   selectedProfileId: string | null;
   selectedSpec: SourceSpecDto | null;
   selectedLabel?: string;
+  selectedAppName?: string | null;
   linkMode: LinkMode;
   currentBoardFen: string;
   initialStaticPreview?: TargetPreviewDto | null;
@@ -166,6 +173,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   selectedProfileId,
   selectedSpec,
   selectedLabel,
+  selectedAppName = null,
   linkMode,
   currentBoardFen,
   initialStaticPreview = null,
@@ -199,6 +207,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(true);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [hasCorrectedSquare, setHasCorrectedSquare] = useState(false);
+  const [visionSampleState, setVisionSampleState] = useState<'idle' | 'submitting' | 'sent'>('idle');
 
   const [staticPreview, setStaticPreviewState] = useState<TargetPreviewDto | null>(
     initialStaticPreview,
@@ -253,6 +263,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   }, [uiState.active, selectedSpec, selectedProfileId, orientMode, setStaticPreview]);
 
   useEffect(() => {
+    setHasCorrectedSquare(false);
+    setVisionSampleState('idle');
     if (uiState.active || !selectedSpec) {
       previewReqIdRef.current++;
       setPreviewLoading(false);
@@ -506,6 +518,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       if (!uiState.active) {
         setStaticPreview(res);
       }
+      setHasCorrectedSquare(true);
+      setVisionSampleState('idle');
 
       const nextProb = !res.piecesReady
         ? res.diagnosis?.problemSquares?.find((p) => p.square !== square)
@@ -669,6 +683,46 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       setBusy(false);
     }
   };
+
+  const handleSubmitVisionFeedback = async () => {
+    if (!activePreview?.jpegBase64 || visionSampleState === 'submitting') return;
+    setVisionSampleState('submitting');
+    setFeedback(null);
+    try {
+      const { dataUrl } = await prepareVisionFeedbackImage(
+        `data:image/jpeg;base64,${activePreview.jpegBase64}`,
+        activeGeometry,
+      );
+      const sourceKind = isCameraSource
+        ? 'camera'
+        : selectedSpec?.kind === 'monitor'
+          ? 'monitor'
+          : 'window';
+      const appName = normalizeFeedbackAppName(selectedAppName, sourceKind);
+      const res = await cloudSubmitVisionFeedback({
+        imageDataUrl: dataUrl,
+        source: 'link_calibrate',
+        appName,
+        predictedFen: displayFen,
+        correctedFen: hasCorrectedSquare ? displayFen : null,
+        orientation: liveOrientation,
+        modelId: uiState.diagnostics?.recognizer ?? null,
+        confidencePct: confPct != null ? Math.round(confPct) : null,
+      });
+      setVisionSampleState('sent');
+      setNotice('ok', res.deduplicated ? '该样本已提交过，感谢反馈' : '已收到识别样本，感谢反馈');
+    } catch (e) {
+      setVisionSampleState('idle');
+      setNotice('err', `反馈提交失败：${String(e)}`);
+    }
+  };
+
+  const showVisionFeedbackEntry =
+    Boolean(activePreview?.jpegBase64) &&
+    (!activePiecesReady ||
+      (confPct != null && confPct < 90) ||
+      hasCorrectedSquare ||
+      visionSampleState === 'sent');
 
   const calibrateFromStandardOpening = async () => {
     setBusy(true);
@@ -1183,6 +1237,39 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               </button>
             )}
           </div>
+
+          {showVisionFeedbackEntry && (
+            <div className="pt-2 border-t xq-border flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[0.65rem] xq-text-muted leading-snug">
+                  仅上传当前棋盘画面与识别数据用于模型优化
+                </span>
+                <button
+                  type="button"
+                  disabled={visionSampleState !== 'idle'}
+                  onClick={() => void handleSubmitVisionFeedback()}
+                  className={`px-2 py-1 rounded text-[0.68rem] inline-flex items-center gap-1 shrink-0 transition-colors ${
+                    visionSampleState === 'sent'
+                      ? 'text-[var(--xq-accent-jade)] bg-[var(--xq-accent-jade)]/10 cursor-default'
+                      : 'xq-btn-secondary cursor-pointer disabled:opacity-50'
+                  }`}
+                >
+                  {visionSampleState === 'sent' ? (
+                    <Check className="w-3 h-3" />
+                  ) : (
+                    <Flag className="w-3 h-3" />
+                  )}
+                  <span>
+                    {visionSampleState === 'submitting'
+                      ? '提交中…'
+                      : visionSampleState === 'sent'
+                        ? '已反馈'
+                        : '反馈识别有误'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 2. 朝向与执色 */}

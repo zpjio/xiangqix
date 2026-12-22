@@ -7,6 +7,7 @@ import {
   Clipboard,
   Copy,
   Crop,
+  Flag,
   Image as ImageIcon,
   Loader2,
   Maximize2,
@@ -16,7 +17,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { CloudAccountStatus } from '../../cloudBridge';
+import {
+  cloudSubmitVisionFeedback,
+  type CloudAccountStatus,
+} from '../../cloudBridge';
+import { prepareVisionFeedbackImage } from '../../utils/visionFeedback';
 import { isTauriRuntime } from '../../engineBridge';
 import { getVisionQuota, recordDailyUsage } from '../../utils/featureGate';
 import { parseFenToPieces } from '../../utils/xiangqiRules';
@@ -131,6 +136,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [editableFen, setEditableFen] = useState('');
   const [previewFlipped, setPreviewFlipped] = useState(false);
   const [fenCopied, setFenCopied] = useState(false);
+  const [feedbackState, setFeedbackState] = useState<'idle' | 'submitting' | 'sent'>('idle');
   const [usageTick, setUsageTick] = useState(0);
   const visionQuota = getVisionQuota(cloudStatus);
   void usageTick;
@@ -253,6 +259,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       setBusy(true);
       setErr(null);
       setFenCopied(false);
+      setFeedbackState('idle');
       try {
         const out = await linkRecognizeImage({
           base64Bytes: targetBase64,
@@ -306,6 +313,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         setEditableFen('');
         setPreviewFlipped(false);
         setFenCopied(false);
+        setFeedbackState('idle');
         if (tauriAvailable && getVisionQuota(cloudStatusRef.current).allowed) {
           void runRecognizeWithBase64(b64);
         }
@@ -363,6 +371,36 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     setSideToMove(nextSide);
     setEditableFen((prev) => (prev.trim() ? replaceFenTurn(prev, nextSide) : prev));
   }, []);
+
+  const handleSubmitFeedback = useCallback(async () => {
+    if (!res || feedbackState === 'submitting') return;
+    const imageSrc =
+      imgPreviewUrl ??
+      (imgBase64Ref.current ? `data:image/jpeg;base64,${imgBase64Ref.current}` : null);
+    if (!imageSrc) return;
+    setFeedbackState('submitting');
+    setErr(null);
+    try {
+      const { dataUrl } = await prepareVisionFeedbackImage(imageSrc, res.geometry);
+      const trimmedEdited = editableFen.trim();
+      const correctedFen =
+        trimmedEdited && trimmedEdited !== res.fen ? trimmedEdited : null;
+      const out = await cloudSubmitVisionFeedback({
+        imageDataUrl: dataUrl,
+        source: 'recognize_image',
+        appName: 'image_upload',
+        predictedFen: res.fen,
+        correctedFen,
+        orientation: res.orientation,
+        confidencePct: res.confidencePct != null ? Math.round(res.confidencePct) : null,
+      });
+      setFeedbackState('sent');
+      onStatus?.(out.deduplicated ? '该样本已提交过，感谢反馈' : '已收到识别样本，感谢反馈');
+    } catch (e) {
+      setFeedbackState('idle');
+      setErr(`反馈提交失败：${String(e)}`);
+    }
+  }, [res, feedbackState, imgPreviewUrl, editableFen, onStatus]);
 
   const handleCopyFen = useCallback(async () => {
     const fenText = editableFen.trim() || res?.fen || '';
@@ -740,7 +778,31 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-end gap-3 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-[11px]">
+            <button
+              type="button"
+              disabled={feedbackState !== 'idle'}
+              onClick={() => void handleSubmitFeedback()}
+              title="仅上传当前棋盘区域与识别数据用于模型优化"
+              className={`inline-flex items-center gap-1 transition-colors ${
+                feedbackState === 'sent'
+                  ? 'text-[var(--xq-accent-jade)] cursor-default'
+                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer disabled:opacity-50'
+              }`}
+            >
+              {feedbackState === 'sent' ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Flag className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {feedbackState === 'submitting'
+                  ? '正在提交样本…'
+                  : feedbackState === 'sent'
+                    ? '已提交样本，感谢反馈'
+                    : '识别不准？反馈样本'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => void handleCopyFen()}
