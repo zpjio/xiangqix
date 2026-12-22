@@ -370,6 +370,21 @@ fn chess_window_keyword_rank(title: &str, app_name: &str) -> u8 {
     0
 }
 
+/// Modest ranking prior for windows that already passed the visual board threshold.
+/// Keeps raw visual `board_score` intact for UI display while breaking ties in favor of
+/// chess clients / emulators without letting weak keyword hits override strong visual hits.
+fn chess_window_prior_bonus(title: &str, app_name: &str) -> f32 {
+    match chess_window_keyword_rank(title, app_name) {
+        2 => 0.08,
+        1 => 0.03,
+        _ => 0.0,
+    }
+}
+
+fn effective_board_rank_score(raw_score: f32, title: &str, app_name: &str) -> f32 {
+    raw_score + chess_window_prior_bonus(title, app_name)
+}
+
 /// Prefer a single clear board hit; if several look similar, leave recommendation empty
 /// so the UI asks the user to confirm.
 fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
@@ -434,7 +449,7 @@ pub async fn link_list_targets(
                 None
             };
             if let Some(s) = score {
-                scored_hits.push((w.id, s));
+                scored_hits.push((w.id, effective_board_rank_score(s, &w.title, &w.app_name)));
             }
             let requires_elevation = xq_link_input::target_window_requires_elevation(w.id);
             candidates.push(TargetCandidateWindowDto {
@@ -447,7 +462,13 @@ pub async fn link_list_targets(
         // Scored windows first (highest board confidence), then chess/emulator keyword hits,
         // then larger visible windows, with title as final tie-breaker.
         candidates.sort_by(|a, b| match (a.board_score, b.board_score) {
-            (Some(sa), Some(sb)) => sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal),
+            (Some(sa), Some(sb)) => {
+                let ea = effective_board_rank_score(sa, &a.window.title, &a.window.app_name);
+                let eb = effective_board_rank_score(sb, &b.window.title, &b.window.app_name);
+                eb.partial_cmp(&ea)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
+            }
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => {
@@ -1717,7 +1738,10 @@ pub fn link_set_preview_enabled(link_state: State<'_, LinkState>, enabled: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::{chess_window_keyword_rank, is_excluded_non_board_window};
+    use super::{
+        chess_window_keyword_rank, effective_board_rank_score, is_excluded_non_board_window,
+        recommend_board_window,
+    };
 
     #[test]
     fn excludes_os_and_dev_windows_while_keeping_browsers_and_chess_clients() {
@@ -1772,5 +1796,34 @@ mod tests {
         assert_eq!(chess_window_keyword_rank("PlayOK Xiangqi", "Chrome"), 2);
         assert_eq!(chess_window_keyword_rank("MuMu模拟器12", "MuMuPlayer"), 1);
         assert_eq!(chess_window_keyword_rank("收件箱", "Mail"), 0);
+    }
+
+    #[test]
+    fn effective_board_rank_breaks_ties_for_chess_window_over_noisy_grid() {
+        let chess_eff = effective_board_rank_score(0.52, "天天象棋 - 对局中", "WeChat");
+        let grid_eff = effective_board_rank_score(0.45, "季度预算表", "Microsoft Excel");
+        assert!(chess_eff > grid_eff);
+        assert_eq!(
+            recommend_board_window(&[(10, chess_eff), (20, grid_eff)]),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn strong_visual_emulator_still_beats_weak_chess_titled_window() {
+        let emu_eff = effective_board_rank_score(0.85, "MuMu模拟器12", "MuMuPlayer");
+        let video_eff = effective_board_rank_score(0.42, "象棋绝杀教学 - 哔哩哔哩", "Chrome");
+        assert!(emu_eff > video_eff);
+        assert_eq!(
+            recommend_board_window(&[(1, emu_eff), (2, video_eff)]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn two_close_chess_windows_still_require_user_confirmation() {
+        let a_eff = effective_board_rank_score(0.78, "天天象棋 - 房间1", "WeChat");
+        let b_eff = effective_board_rank_score(0.75, "天天象棋 - 房间2", "WeChat");
+        assert_eq!(recommend_board_window(&[(1, a_eff), (2, b_eff)]), None);
     }
 }
