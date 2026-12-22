@@ -24,6 +24,7 @@ import {
   coachExplainGameReview,
   coachExplainPosition,
   coachGetConfig,
+  getCoachProviderPreset,
   isCoachConfigured,
   onCoachStreamChunk,
   subscribeCoachConfigChanged,
@@ -596,12 +597,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               }}
               title={
                 !liveBroadcast.entitled
-                  ? '年卡 / 终身版专属：开启数字人直播讲棋'
+                  ? '年卡 / 终身版专属：开启直播 AI 讲棋推流'
                   : liveBroadcast.enabled
-                    ? '点击下播（停止数字人直播推送）'
+                    ? '点击下播（停止直播 AI 讲棋推流）'
                     : liveBroadcast.endpointConfigured
-                      ? '一键开播（落子自动向数字人讲棋）'
-                      : '前往设置配置数字人直播接口'
+                      ? '一键开播（落子自动推送 AI 讲棋解说）'
+                      : '前往设置配置直播 AI 讲棋推流接口'
               }
               className={`h-6 px-2 rounded-full border text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
                 liveBroadcast.enabled
@@ -636,26 +637,36 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           />
 
           {canUseAiCoach ? (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              title="配置 AI 模型与直播讲棋"
-              className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[140px] ${
-                configured
-                  ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                  : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  configured ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
-                }`}
-              />
-              <span className="truncate font-mono-tabular">
-                {configured ? config?.model || '已配置' : '配置模型'}
-              </span>
-              <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
-            </button>
+            (() => {
+              const providerLabel = config
+                ? getCoachProviderPreset(config.provider)?.label || '自定义模型'
+                : '配置模型';
+              const settingsTitle = configured && config?.model
+                ? `${providerLabel} · ${config.model}（点击配置 AI 模型与直播推流）`
+                : '配置 AI 模型与直播推流';
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title={settingsTitle}
+                  className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[140px] ${
+                    configured
+                      ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                      : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      configured ? 'bg-[var(--xq-accent-jade)]' : 'bg-[var(--xq-accent-amber)]'
+                    }`}
+                  />
+                  <span className="truncate">
+                    {configured ? providerLabel : '配置模型'}
+                  </span>
+                  <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
+                </button>
+              );
+            })()
           ) : (
             <button
               type="button"
@@ -746,8 +757,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   onClick={() => void liveBroadcast.narrateNow()}
                   title={
                     configured
-                      ? '立即向数字人播报当前局面'
-                      : '立即使用本地规则模板向数字人播报当前局面（免模型）'
+                      ? '立即推送当前局面的 AI 讲棋播报'
+                      : '立即使用本地规则模板推送当前局面播报（免模型）'
                   }
                   className="px-2 py-0.5 rounded xq-btn-primary text-xs cursor-pointer"
                 >
@@ -757,7 +768,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                title="数字人直播接口与触发节奏设置"
+                title="直播 AI 讲棋推流与触发节奏设置"
                 className="p-1 rounded xq-btn-secondary cursor-pointer"
               >
                 <Settings2 className="w-3 h-3" />

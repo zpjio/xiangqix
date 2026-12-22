@@ -133,9 +133,9 @@ const FAQ_ITEMS: FaqItem[] = [
   },
   {
     id: 'faq-ai-coach',
-    question: '「AI 教练」和数字人直播讲棋怎么开启？API 密钥安全吗？',
+    question: '「AI 教练」和直播 AI 讲棋推流怎么开启？API 密钥安全吗？',
     answer:
-      '在拆棋右侧栏切换到「AI 教练」页签即可使用（Pro 会员专享），支持单步攻防讲解、自由追问与整盘复盘总结。需先在「设置 → AI 教练与模型」选择模型商并填入 API Key（请求直连所选模型商，密钥仅保存在本机）。\n年卡 / 终身版还支持「数字人直播讲棋」，一键开播后落子自动播报，未配置大模型时也可用本地模板零延迟播报。',
+      '在拆棋右侧栏切换到「AI 教练」页签即可使用（Pro 会员专享），支持单步攻防讲解、自由追问与整盘复盘总结。需先在「设置 → AI 教练与模型」选择模型商并填入 API Key（请求直连所选模型商，密钥仅保存在本机）。\n年卡 / 终身版还支持「直播 AI 讲棋推流」（可对接外部数字人/OBS 字幕），一键开播后落子自动播报，未配置大模型时也可用本地模板零延迟播报。',
     keywords: 'ai教练 讲棋 追问 复盘总结 模型 api key 密钥 隐私 直播 数字人 播报 会员 pro 年卡',
     actionType: 'settings',
     actionLabel: '配置 AI 教练',
@@ -157,7 +157,7 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'faq-offline-backup',
     question: '不登录能用吗？免费版和会员有什么区别？换电脑棋谱会丢吗？',
     answer:
-      '本地引擎分析、对弈、复盘、棋谱库与错题本永久离线可用，不强制登录。免费登录即可使用「连线观棋」与基础云同步；Pro 会员解锁 AI 教练讲棋、5,000 局云同步（5 台设备）、Pro 谱库与每日 100 次 AI 识谱；年卡 / 终身版额外解锁「自动走棋」与「数字人直播讲棋」。\n换电脑前可在「棋谱库 → 备份与同步」导出全库备份文件，或登录账号开启跨端云同步。',
+      '本地引擎分析、对弈、复盘、棋谱库与错题本永久离线可用，不强制登录。免费登录即可使用「连线观棋」与基础云同步；Pro 会员解锁 AI 教练讲棋、5,000 局云同步（5 台设备）、Pro 谱库与每日 100 次 AI 识谱；年卡 / 终身版额外解锁「自动走棋」与「直播 AI 讲棋推流」。\n换电脑前可在「棋谱库 → 备份与同步」导出全库备份文件，或登录账号开启跨端云同步。',
     keywords: '登录 账号 离线 免费 会员 pro 年卡 终身 换电脑 备份 同步 搬家 小程序 云同步',
     actionType: 'account',
     actionLabel: '查看账号与权益',
@@ -249,9 +249,9 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     id: 's-ai-coach',
     tab: 'study-play',
     tabLabel: '拆棋与对弈',
-    title: 'AI 教练讲棋、整盘总结与数字人直播播报',
+    title: 'AI 教练讲棋、整盘总结与直播推流播报',
     summary:
-      '结合引擎主变讲解每步攻防棋理、自由追问与总结整盘转折点（Pro）；年卡/终身版支持一键开播数字人直播讲棋（免模型亦可用本地模板）。',
+      '结合引擎主变讲解每步攻防棋理、自由追问与总结整盘转折点（Pro）；年卡/终身版支持一键开播直播 AI 讲棋推流（可接外部数字人/OBS，免模型亦可用本地模板）。',
     keywords: 'ai 教练 讲棋 复盘总结 追问 直播 数字人 播报 风格 模型 api key mcp',
     actionType: 'settings',
     actionLabel: '配置 AI 教练',
@@ -846,7 +846,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 font-semibold xq-text-primary">
                   <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                  <span>AI 教练讲棋与数字人直播</span>
+                  <span>AI 教练讲棋与直播推流</span>
                 </div>
                 <button
                   type="button"
@@ -865,7 +865,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <strong className="xq-text-primary font-medium">密钥仅存本机</strong>：在「设置 → AI 教练与模型」选择模型商并填入 API Key，直连模型商不经第三方中转。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">数字人直播讲棋</strong>（年卡 / 终身版）：一键开播后落子自动解说，支持观战/自弈防作弊切换；未配模型时也能用本地模板零延迟播报。
+                  <strong className="xq-text-primary font-medium">直播 AI 讲棋推流</strong>（年卡 / 终身版）：一键开播后落子自动解说，支持观战/自弈防作弊切换；未配模型时也能用本地模板零延迟播报。
                 </li>
               </ul>
             </div>

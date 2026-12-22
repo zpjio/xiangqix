@@ -914,7 +914,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 <span>AI 教练</span>
                 {liveBroadcast.enabled && (
                   <span
-                    title={liveBroadcast.autoNarrate ? '直播数字人自动讲棋运行中' : '直播数字人推送已开启'}
+                    title={liveBroadcast.autoNarrate ? '直播 AI 讲棋推流运行中' : '直播 AI 讲棋推流已开启'}
                     className={`w-1.5 h-1.5 rounded-full ${
                       liveBroadcast.narrating
                         ? 'bg-[var(--xq-accent-crimson)] animate-ping'
@@ -947,10 +947,10 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 />
                 <span className="font-semibold xq-text-primary truncate">
                   {liveBroadcast.narrating
-                    ? '数字人播报中…'
+                    ? 'AI 讲棋播报中…'
                     : liveBroadcast.autoNarrate
-                      ? '数字人直播中'
-                      : '直播已暂停'}
+                      ? 'AI 讲棋推流中'
+                      : '推流已暂停'}
                 </span>
               </button>
               <div className="flex items-center gap-1 shrink-0">
@@ -987,7 +987,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                   type="button"
                   disabled={liveBroadcast.togglingEnabled}
                   onClick={() => void liveBroadcast.setBroadcastEnabled(false)}
-                  title="结束数字人直播"
+                  title="停止直播 AI 讲棋推流"
                   className="px-1.5 py-0.5 rounded xq-btn-secondary text-[11px] text-[var(--xq-accent-crimson)] cursor-pointer disabled:opacity-60"
                 >
                   下播

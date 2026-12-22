@@ -213,7 +213,7 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
             <Crown className="w-10 h-10 text-[var(--xq-accent-gold)] mx-auto" />
             <div className="text-base font-semibold xq-text-primary">您已是早鸟终身版会员</div>
             <div className="text-xs xq-text-secondary leading-relaxed">
-              永久享有全部象棋X Pro 权益（云同步棋谱、多设备登录、AI 教练深度讲棋、连线自动走棋与数字人直播），无需重复购买。
+              永久享有全部象棋X Pro 权益（云同步棋谱、多设备登录、AI 教练深度讲棋、连线自动走棋与直播 AI 讲棋推流），无需重复购买。
             </div>
             <button
               type="button"
@@ -434,9 +434,9 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
                   yearlyOnlyFeatures.push('连线「自动走棋」');
                 }
                 if (proLive) {
-                  proDesktopFeatures.push('「数字人直播讲棋」');
+                  proDesktopFeatures.push('「直播 AI 讲棋推流」');
                 } else if (yearlyLive) {
-                  yearlyOnlyFeatures.push('「数字人直播讲棋」');
+                  yearlyOnlyFeatures.push('「直播 AI 讲棋推流」');
                 }
 
                 const hasSyncReview =

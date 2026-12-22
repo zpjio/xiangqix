@@ -199,7 +199,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
         >
           <Radio className="w-4 h-4 text-[var(--xq-accent-crimson)] shrink-0" />
-          <span className="font-semibold text-[0.8125rem] xq-text-primary">直播数字人讲棋</span>
+          <span className="font-semibold text-[0.8125rem] xq-text-primary">直播 AI 讲棋推流</span>
           {!canUseLiveBroadcast ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
               <Crown className="w-3 h-3" />
@@ -261,7 +261,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           {!canUseLiveBroadcast && (
             <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-[11px]">
               <span className="xq-text-secondary">
-                数字人直播讲棋与「自动走棋」同为 <strong className="xq-text-primary">年卡 / 早鸟终身版</strong> 专属功能
+                直播 AI 讲棋推流与「自动走棋」同为 <strong className="xq-text-primary">年卡 / 早鸟终身版</strong> 专属功能
               </span>
               <button
                 type="button"
