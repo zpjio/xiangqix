@@ -12,6 +12,7 @@ import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import {
   defaultLinkConfig,
   linkAcceptAutoplayRisk,
+  linkActivateTargetWindow,
   linkConfirmAutoplaySession,
   linkGetConfig,
   linkPause,
@@ -229,6 +230,7 @@ export const initialLinkUiState: LinkUiState = {
   autoplaySessionConfirmed: false,
   registeredHotkey: null,
   targetLabel: '',
+  targetWindowId: null,
   epoch: 0,
   ply: 0,
   lastFen: null,
@@ -254,6 +256,7 @@ export type LinkUiAction =
       type: 'session_started';
       targetLabel: string;
       sourceKind?: SourceSpecDto['kind'];
+      targetWindowId?: number | null;
       orientationMode?: OrientationMode;
       ourSideChoice?: OurSideChoice;
     }
@@ -274,6 +277,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         sessionState: 'acquiring',
         targetLabel: action.targetLabel,
         sourceKind: action.sourceKind,
+        targetWindowId: action.targetWindowId ?? null,
         orientationMode: action.orientationMode ?? state.orientationMode,
         ourSideChoice: action.ourSideChoice ?? state.ourSideChoice,
       };
@@ -1083,6 +1087,7 @@ export function useLinkController({
         type: 'session_started',
         targetLabel: label,
         sourceKind: spec.kind,
+        targetWindowId: spec.kind === 'window' ? spec.value : null,
         orientationMode: orientPref,
         ourSideChoice: sidePref,
       });
@@ -1380,7 +1385,9 @@ export function useLinkController({
   }, []);
 
   const liveTipPly = studyMoveTree.nodes[liveTipNodeId]?.ply ?? 0;
+  const sideToggleInFlightRef = useRef(false);
   const toggleSideToMove = useCallback(async () => {
+    if (sideToggleInFlightRef.current || resyncingRef.current) return;
     const fen = uiState.lastFen?.trim();
     if (!uiState.active || !fen) return;
     const parts = fen.split(/\s+/);
@@ -1388,6 +1395,7 @@ export function useLinkController({
     const nextSide = parts[1] === 'w' ? 'b' : 'w';
     parts[1] = nextSide;
     const nextFen = parts.join(' ');
+    sideToggleInFlightRef.current = true;
     try {
       await linkResyncFen(
         nextFen,
@@ -1399,8 +1407,20 @@ export function useLinkController({
       );
     } catch (e) {
       setStatusMessage(`切换走子方失败：${String(e)}`);
+    } finally {
+      sideToggleInFlightRef.current = false;
     }
   }, [uiState.active, uiState.lastFen, uiState.ourSide, uiState.lastOrientation, setStatusMessage]);
+
+  const activateTargetWindow = useCallback(async () => {
+    const wid = uiState.targetWindowId;
+    if (!uiState.active || wid == null) return;
+    try {
+      await linkActivateTargetWindow(wid);
+    } catch (e) {
+      setStatusMessage(`切回目标窗口失败：${String(e)}`);
+    }
+  }, [uiState.active, uiState.targetWindowId, setStatusMessage]);
 
   const isDetachedFromLive =
     uiState.active &&
@@ -1425,6 +1445,7 @@ export function useLinkController({
       resumeSession,
       resyncSession,
       toggleSideToMove,
+      activateTargetWindow,
       setOrientationPref,
       updateConfig,
       changeMode,
@@ -1449,6 +1470,7 @@ export function useLinkController({
       resumeSession,
       resyncSession,
       toggleSideToMove,
+      activateTargetWindow,
       setOrientationPref,
       updateConfig,
       changeMode,

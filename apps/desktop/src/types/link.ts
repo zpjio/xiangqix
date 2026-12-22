@@ -361,6 +361,7 @@ export interface LinkUiState {
   registeredHotkey: string | null;
   targetLabel: string;
   sourceKind?: SourceSpecDto['kind'];
+  targetWindowId?: number | null;
   epoch: number;
   ply: number;
   lastFen: string | null;

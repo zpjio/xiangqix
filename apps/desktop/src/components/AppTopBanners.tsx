@@ -27,6 +27,7 @@ export interface AppTopBannersProps {
   onResumeLink?: () => void;
   onResyncLink?: () => void;
   onToggleLinkSideToMove?: () => void;
+  onActivateLinkTargetWindow?: () => void;
   onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
   onDisconnectLink?: () => void;
   onReturnToStudy?: () => void;
@@ -98,6 +99,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onResumeLink,
   onResyncLink,
   onToggleLinkSideToMove,
+  onActivateLinkTargetWindow,
   onOpenLinkModal,
   onDisconnectLink,
   onReturnToStudy,
@@ -278,6 +280,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         onResume={() => onResumeLink?.()}
         onQuickResync={onResyncLink ? () => onResyncLink() : undefined}
         onToggleSideToMove={onToggleLinkSideToMove}
+        onActivateTargetWindow={onActivateLinkTargetWindow}
         onOpenModal={(tab) => onOpenLinkModal?.(tab)}
         onDisconnect={() => onDisconnectLink?.()}
         onReturnToStudy={onReturnToStudy}

@@ -143,6 +143,33 @@ export function deriveLinkTelemetryAlert(
   return null;
 }
 
+export interface LinkPauseGuidance {
+  text: string;
+  needsWindowWake: boolean;
+}
+
+export function derivePauseGuidance(
+  isPaused: boolean,
+  lastWarning: string | null,
+): LinkPauseGuidance | null {
+  if (!isPaused) return null;
+  const raw = lastWarning?.trim() ?? '';
+  if (!raw) return null;
+  if (/急停|热键|左上角/.test(raw)) {
+    return { text: '已急停暂停，准备好后点右侧继续', needsWindowWake: false };
+  }
+  if (/人工|接管|鼠标/.test(raw)) {
+    return { text: '检测到人工接管鼠标，已暂停', needsWindowWake: false };
+  }
+  if (/窗口|遮挡|最小化|桌面|丢失/.test(raw)) {
+    return {
+      text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
+      needsWindowWake: true,
+    };
+  }
+  return { text: raw, needsWindowWake: false };
+}
+
 export interface LinkSessionBarProps {
   uiState: LinkUiState;
   emergencyHotkey?: string;
@@ -158,6 +185,7 @@ export interface LinkSessionBarProps {
   onResume: () => void;
   onQuickResync?: () => void;
   onToggleSideToMove?: () => void;
+  onActivateTargetWindow?: () => void;
   onOpenModal: (tab?: 'setup' | 'calibrate') => void;
   onDisconnect: () => void;
   onReturnToStudy?: () => void;
@@ -192,6 +220,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   onResume,
   onQuickResync,
   onToggleSideToMove,
+  onActivateTargetWindow,
   onOpenModal,
   onDisconnect,
   onReturnToStudy,
@@ -218,15 +247,8 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   const sideToMoveToken = uiState.lastFen?.trim().split(/\s+/)[1];
   const sideToMove =
     sideToMoveToken === 'w' ? 'red' : sideToMoveToken === 'b' ? 'black' : null;
-  const pauseHint = (() => {
-    if (!p.isPaused) return null;
-    const raw = uiState.lastWarning?.trim() ?? '';
-    if (!raw) return null;
-    if (/急停|热键|左上角/.test(raw)) return '已急停暂停，准备好后点右侧继续';
-    if (/人工|接管|鼠标/.test(raw)) return '检测到人工接管鼠标，已暂停';
-    if (/窗口|遮挡|最小化|桌面|丢失/.test(raw)) return '目标窗口被遮挡或丢失，请切回外部窗口后继续';
-    return raw;
-  })();
+  const pauseGuidance = derivePauseGuidance(p.isPaused, uiState.lastWarning);
+  const pauseHint = pauseGuidance?.text ?? null;
 
   return (
     <div
@@ -337,9 +359,10 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
         {!p.isPaused && sideToMove && onToggleSideToMove && (
           <button
             type="button"
+            disabled={resyncing}
             onClick={onToggleSideToMove}
             title={`当前轮到${sideToMove === 'red' ? '红方' : '黑方'}走棋；中途连线若走子方有误，点击一键切换`}
-            className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded border text-[0.7rem] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded border text-[0.7rem] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait transition-colors ${
               sideToMove === 'red'
                 ? 'border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/18'
                 : 'border-[var(--xq-border-strong)] bg-[var(--xq-bg-surface)]/90 xq-text-primary hover:bg-[var(--xq-bg-canvas)]'
@@ -418,6 +441,19 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
+        {pauseGuidance?.needsWindowWake &&
+          uiState.targetWindowId != null &&
+          onActivateTargetWindow && (
+            <button
+              type="button"
+              onClick={onActivateTargetWindow}
+              title="将外部棋盘窗口切回前台"
+              className="h-6 px-2 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>切回窗口</span>
+            </button>
+          )}
+
         {p.isPaused ? (
           <button
             type="button"

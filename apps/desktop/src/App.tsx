@@ -1412,6 +1412,9 @@ export default function App() {
         onToggleLinkSideToMove={() => {
           void link.toggleSideToMove();
         }}
+        onActivateLinkTargetWindow={() => {
+          void link.activateTargetWindow();
+        }}
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
         onDisconnectLink={() => {
           void link.stopSession();

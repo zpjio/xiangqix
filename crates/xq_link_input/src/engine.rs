@@ -1088,4 +1088,53 @@ mod tests {
             .execute(&plan, Some(1), &abort)
             .expect("clamped off-screen Bezier arc should not trigger UserIntervened");
     }
+
+    #[test]
+    fn mouse_up_large_drift_yields_user_intervened_and_cancels_drag() {
+        let mut backend = MockBackend::new(vec![TopmostCheck::TopmostAndFocused]);
+        backend.cursor_pos = Some(ScreenPx { x: 20.0, y: 20.0 });
+        let mut plan = build_move_plan(
+            Some(ScreenPx { x: 20.0, y: 20.0 }),
+            ScreenPx { x: 100.0, y: 100.0 },
+            ScreenPx { x: 220.0, y: 220.0 },
+            MoveGesture::Drag,
+            &MotionProfile::default(),
+            77,
+        );
+        for action in &mut plan.actions {
+            if let InputAction::WaitMs(ms) = action {
+                *ms = 0;
+            }
+        }
+        let total_moves = plan
+            .actions
+            .iter()
+            .filter(|a| matches!(a, InputAction::MoveTo { .. }))
+            .count();
+        assert!(total_moves >= 2);
+        // Inject a large user takeover drift on the final MoveTo right before MouseUp.
+        backend.inject_user_drift_on_move_idx = Some(total_moves);
+
+        let mut engine = ActuatorEngine::with_timings(backend, 200, 1);
+        let abort = AtomicBool::new(false);
+        let err = engine
+            .execute(&plan, Some(1), &abort)
+            .expect_err("drift right before MouseUp must yield UserIntervened");
+        assert!(
+            matches!(err, InputError::UserIntervened),
+            "expected UserIntervened, got {err:?}"
+        );
+        // Cleanup must cancel the drag at plan.target_from rather than releasing at target_to.
+        let expected_cancel = format!(
+            "btn:Left:false:{:.0},{:.0}",
+            plan.target_from.x.round(),
+            plan.target_from.y.round()
+        );
+        assert_eq!(
+            engine.backend.events.last().map(String::as_str),
+            Some(expected_cancel.as_str()),
+            "drag abort on MouseUp drift must release back at origin, events={:?}",
+            engine.backend.events
+        );
+    }
 }

@@ -16,7 +16,7 @@ import {
   normalizeLinkConfig,
   normalizeLinkMode,
 } from './linkBridge';
-import { deriveLinkBannerPresentation } from './components/link/LinkPanel';
+import { deriveLinkBannerPresentation, derivePauseGuidance } from './components/link/LinkPanel';
 import { computeBoardCropRect } from './components/link/RecognizeImageModal';
 import {
   appendOrSelectMoveInTree,
@@ -1166,5 +1166,71 @@ describe('computeBoardCropRect', () => {
         2340,
       ),
     ).toBeNull();
+  });
+});
+
+describe('Phase 3 link banner turnPhase, pause guidance & targetWindowId', () => {
+  it('maps all 6 autoplay turnPhase values and null fallback in deriveLinkBannerPresentation', () => {
+    const expected: Array<[NonNullable<typeof initialLinkUiState.turnPhase> | null, string]> = [
+      ['opponent_turn', '对方落子中'],
+      ['our_turn', '轮到我方'],
+      ['deciding', '思考中'],
+      ['pacing', '准备落子'],
+      ['acting', '落子中'],
+      ['verifying', '核对中'],
+      [null, '运行中'],
+    ];
+    for (const [turnPhase, label] of expected) {
+      const p = deriveLinkBannerPresentation({
+        sessionState: 'tracking',
+        mode: 'auto_play',
+        autoplayActive: true,
+        resyncPrompt: null,
+        turnPhase,
+      });
+      expect(p.tone).toBe('autoplay');
+      expect(p.stateLabel).toBe(label);
+      expect(p.badgeText).toBe(`自动走棋 · ${label}`);
+    }
+  });
+
+  it('derives scenario-specific pause guidance and window-wake eligibility', () => {
+    expect(derivePauseGuidance(false, '已急停')).toBeNull();
+    expect(derivePauseGuidance(true, null)).toBeNull();
+    expect(derivePauseGuidance(true, '   ')).toBeNull();
+
+    expect(derivePauseGuidance(true, '触发急停热键暂停')).toEqual({
+      text: '已急停暂停，准备好后点右侧继续',
+      needsWindowWake: false,
+    });
+    expect(derivePauseGuidance(true, '检测到人工移动鼠标')).toEqual({
+      text: '检测到人工接管鼠标，已暂停',
+      needsWindowWake: false,
+    });
+    expect(derivePauseGuidance(true, '目标窗口已被其他应用遮挡')).toEqual({
+      text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
+      needsWindowWake: true,
+    });
+    expect(derivePauseGuidance(true, '目标窗口已最小化或切换桌面')).toEqual({
+      text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
+      needsWindowWake: true,
+    });
+    expect(derivePauseGuidance(true, '自定义暂停原因')).toEqual({
+      text: '自定义暂停原因',
+      needsWindowWake: false,
+    });
+  });
+
+  it('stores targetWindowId on session_started and clears it on session_stopped', () => {
+    const started = linkReducer(initialLinkUiState, {
+      type: 'session_started',
+      targetLabel: '天天象棋',
+      sourceKind: 'window',
+      targetWindowId: 4242,
+    });
+    expect(started.targetWindowId).toBe(4242);
+
+    const stopped = linkReducer(started, { type: 'session_stopped' });
+    expect(stopped.targetWindowId).toBeNull();
   });
 });

@@ -4320,4 +4320,99 @@ mod tests {
         assert!(!rec.camera_stability_gate_blocks(&mut q3));
         assert!(!q3.is_animating);
     }
+
+    #[test]
+    fn diagnose_observation_surfaces_occlusion_exposure_animation_and_invalid_coords() {
+        let midgame = Position::from_fen(
+            "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/R1BAKAB1R w - - 0 6",
+        )
+        .expect("midgame fen");
+        let (frame, _) = render_synthetic_board(&midgame, Orientation::RedBottom);
+        let mock_cells = crate::cell_classifier::cells_from_position(&midgame, 0.94);
+
+        let mut rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        rec.set_cell_classifier(Some(Box::new(crate::cell_classifier::MockCellClassifier {
+            cells: mock_cells,
+        })));
+        let base_obs = rec.process_frame(&frame, 100).expect("base obs");
+
+        // 1) Occluded board with degraded confidence
+        let mut occluded = base_obs.clone();
+        occluded.mean_confidence = 0.30;
+        occluded.visibility = BoardVisibility::Occluded {
+            unreadable_cells: 6,
+        };
+        let occ_report = rec.diagnose_observation(&Ok(occluded), Some(Color::Red));
+        assert_eq!(occ_report.stage, RecognitionStage::PieceUncertain);
+        assert!(
+            occ_report.stage_message.contains("遮挡"),
+            "expected occlusion hint, got: {}",
+            occ_report.stage_message
+        );
+
+        // 2) Underexposed & overexposed frames
+        let mut dark = base_obs.clone();
+        dark.mean_confidence = 0.30;
+        dark.quality.is_exposed_bad = true;
+        dark.quality.mean_luma = 10.0;
+        let dark_report = rec.diagnose_observation(&Ok(dark), Some(Color::Red));
+        assert_eq!(dark_report.stage, RecognitionStage::PieceUncertain);
+        assert!(
+            dark_report.stage_message.contains("过暗"),
+            "expected underexposure hint, got: {}",
+            dark_report.stage_message
+        );
+
+        let mut bright = base_obs.clone();
+        bright.mean_confidence = 0.30;
+        bright.quality.is_exposed_bad = true;
+        bright.quality.mean_luma = 245.0;
+        let bright_report = rec.diagnose_observation(&Ok(bright), Some(Color::Red));
+        assert_eq!(bright_report.stage, RecognitionStage::PieceUncertain);
+        assert!(
+            bright_report.stage_message.contains("过曝"),
+            "expected overexposure hint, got: {}",
+            bright_report.stage_message
+        );
+
+        // 3) Transient animation / effect
+        let mut anim = base_obs.clone();
+        anim.mean_confidence = 0.30;
+        anim.visibility = BoardVisibility::TransientEffect;
+        let anim_report = rec.diagnose_observation(&Ok(anim), Some(Color::Red));
+        assert_eq!(anim_report.stage, RecognitionStage::PieceUncertain);
+        assert!(
+            anim_report.stage_message.contains("动画"),
+            "expected animation hint, got: {}",
+            anim_report.stage_message
+        );
+
+        // 4) Pure-coordinate rule violations (Advisor outside palace, Elephant off legal points,
+        //    un-crossed Pawn on odd file) must be flagged in problem_squares.
+        let mut illegal = base_obs;
+        let make_dist = |cls: CellClass| {
+            let mut probs = [1e-4f32; 15];
+            probs[cls.index()] = 0.96;
+            CellDist { probs }
+        };
+        // a0 (file=0, rank=0): RedAdvisor outside palace
+        illegal.cells[0][0] = make_dist(CellClass::RedAdvisor);
+        // b1 (file=1, rank=1): RedElephant on illegal square
+        illegal.cells[1][1] = make_dist(CellClass::RedElephant);
+        // b3 (file=1, rank=3): RedPawn on odd file before crossing river
+        illegal.cells[3][1] = make_dist(CellClass::RedPawn);
+
+        let illegal_report = rec.diagnose_observation(&Ok(illegal), Some(Color::Red));
+        let flagged: Vec<&str> = illegal_report
+            .problem_squares
+            .iter()
+            .map(|d| d.square.as_str())
+            .collect();
+        for sq in ["a0", "b1", "b3"] {
+            assert!(
+                flagged.contains(&sq),
+                "expected illegal square {sq} in problem_squares, got {flagged:?}"
+            );
+        }
+    }
 }
