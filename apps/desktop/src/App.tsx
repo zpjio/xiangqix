@@ -1360,9 +1360,8 @@ export default function App() {
       <LinkMiniHud
         uiState={link.uiState}
         emergencyHotkey={link.config.advanced.emergencyHotkey}
-        canLinkAutoPlay={cloudCanLinkAutoPlay}
-        modeSwitching={link.modeSwitching}
         resyncing={link.resyncing}
+        studyAnalysisEnabled={resolveEffectiveStudyAnalysis(link.config, link.uiState.mode)}
         lastMoveNotation={lastMove?.notation ?? null}
         engineEval={currentEngineEval}
         engineDepth={eng.analysisFresh ? (eng.multiPvData.lines[0]?.depth ?? null) : null}
@@ -1377,18 +1376,6 @@ export default function App() {
               handleOpenModal('link', { linkTab: 'calibrate' });
             }
           });
-        }}
-        onSwitchMode={(mode) => {
-          void link.switchMode(mode);
-        }}
-        onRequireAutoPlayAccount={() => {
-          handleSetLinkMiniMode(false);
-          setStatusMessage(
-            cloud.status?.signedIn
-              ? '自动走棋为付费会员功能，请升级会员后启用'
-              : '自动走棋需登录并升级付费会员',
-          );
-          handleOpenModal('account', { returnTo: 'close', requirePro: true });
         }}
         onActivateTargetWindow={() => {
           void link.activateTargetWindow({ resumeAfter: true });

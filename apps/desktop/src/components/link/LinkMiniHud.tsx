@@ -3,16 +3,14 @@ import {
   AlertTriangle,
   Crosshair,
   ExternalLink,
-  Eye,
   Maximize2,
   Pause,
   Play,
   RefreshCw,
   Unplug,
-  Zap,
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
-import type { LinkMode, LinkUiState } from '../../types/link';
+import type { LinkUiState } from '../../types/link';
 import {
   deriveLinkBannerPresentation,
   derivePauseGuidance,
@@ -21,9 +19,8 @@ import {
 export interface LinkMiniHudProps {
   uiState: LinkUiState;
   emergencyHotkey: string;
-  canLinkAutoPlay?: boolean;
-  modeSwitching?: boolean;
   resyncing?: boolean;
+  studyAnalysisEnabled?: boolean;
   lastMoveNotation?: string | null;
   engineEval?: {
     scoreCp: number | null;
@@ -34,8 +31,6 @@ export interface LinkMiniHudProps {
   onExpand: () => void;
   onPause: () => void;
   onResume: () => void;
-  onSwitchMode?: (mode: LinkMode) => void;
-  onRequireAutoPlayAccount?: () => void;
   onActivateTargetWindow?: () => void;
   onQuickResync?: () => void;
   onOpenCalibrate: () => void;
@@ -45,7 +40,8 @@ export interface LinkMiniHudProps {
 function formatEvalText(
   engineEval?: LinkMiniHudProps['engineEval'],
   decisionScoreCp?: number | null,
-): { text: string; tone: 'red' | 'black' | 'even' | 'none' } {
+  studyAnalysisEnabled = false,
+): { text: string; tone: 'red' | 'black' | 'even' | 'none' } | null {
   if (engineEval?.hasEngineScore) {
     if (typeof engineEval.mateIn === 'number' && engineEval.mateIn !== 0) {
       const side = engineEval.mateIn > 0 ? '红' : '黑';
@@ -69,23 +65,23 @@ function formatEvalText(
       ? { text: `红 +${pawns.toFixed(2)}`, tone: 'red' }
       : { text: `黑 +${Math.abs(pawns).toFixed(2)}`, tone: 'black' };
   }
-  return { text: '评估中…', tone: 'none' };
+  if (studyAnalysisEnabled) {
+    return { text: '分析中…', tone: 'none' };
+  }
+  return null;
 }
 
 export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   uiState,
   emergencyHotkey,
-  canLinkAutoPlay = true,
-  modeSwitching = false,
   resyncing = false,
+  studyAnalysisEnabled = false,
   lastMoveNotation,
   engineEval,
   engineDepth,
   onExpand,
   onPause,
   onResume,
-  onSwitchMode,
-  onRequireAutoPlayAccount,
   onActivateTargetWindow,
   onQuickResync,
   onOpenCalibrate,
@@ -94,12 +90,14 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   const p = deriveLinkBannerPresentation(uiState);
   const pauseGuidance = derivePauseGuidance(p.isPaused, uiState.lastWarning);
   const hotkeyLabel = formatHotkeyLabel(emergencyHotkey);
-  const isObserveOnlySession =
-    uiState.sourceKind === 'camera' || uiState.sourceKind === 'monitor';
   const canActivateWindow =
     uiState.sourceKind === 'window' && uiState.targetWindowId != null;
 
-  const evalSummary = formatEvalText(engineEval, uiState.decisionScoreCp);
+  const evalSummary = formatEvalText(
+    engineEval,
+    uiState.decisionScoreCp,
+    studyAnalysisEnabled,
+  );
 
   const dotCls =
     p.tone === 'autoplay'
@@ -111,9 +109,9 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
           : 'bg-[var(--xq-accent-gold)]';
 
   const evalBadgeCls =
-    evalSummary.tone === 'red'
+    evalSummary?.tone === 'red'
       ? 'text-[var(--xq-accent-crimson)] bg-[var(--xq-accent-crimson)]/12 border-[var(--xq-accent-crimson)]/30'
-      : evalSummary.tone === 'black'
+      : evalSummary?.tone === 'black'
         ? 'text-[var(--xq-accent-jade)] bg-[var(--xq-accent-jade)]/12 border-[var(--xq-accent-jade)]/30'
         : 'xq-text-secondary bg-[var(--xq-bg-elevated)] xq-border';
 
@@ -140,7 +138,7 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
           </span>
           {uiState.targetLabel && (
             <span
-              className="hidden sm:inline text-[0.68rem] xq-text-muted truncate max-w-[110px]"
+              className="text-[0.68rem] xq-text-muted truncate max-w-[96px]"
               title={uiState.targetLabel}
             >
               ({uiState.targetLabel})
@@ -159,7 +157,7 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
         </button>
       </div>
 
-      {/* 中行：异常告警优先；否则显示紧凑评估 + 最新着法 + 深度 */}
+      {/* 中行：异常告警优先；否则显示紧凑评估（仅开启拆棋分析或已有决策分值时展示） + 最新着法 */}
       {alertText ? (
         <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[0.72rem] min-w-0">
           <span className="flex items-center gap-1.5 min-w-0 text-[var(--xq-accent-gold)]">
@@ -198,11 +196,13 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
       ) : (
         <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/75 text-xs min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={`px-1.5 py-0.5 rounded border text-[0.7rem] font-mono-tabular font-medium shrink-0 ${evalBadgeCls}`}
-            >
-              {evalSummary.text}
-            </span>
+            {evalSummary && (
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[0.7rem] font-mono-tabular font-medium shrink-0 ${evalBadgeCls}`}
+              >
+                {evalSummary.text}
+              </span>
+            )}
             <span className="truncate xq-text-primary font-medium">
               {lastMoveNotation
                 ? `第 ${uiState.ply} 手 · ${lastMoveNotation}`
@@ -213,7 +213,7 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
                     : '等待开局同步'}
             </span>
           </div>
-          {typeof engineDepth === 'number' && engineDepth > 0 && (
+          {studyAnalysisEnabled && typeof engineDepth === 'number' && engineDepth > 0 && (
             <span className="text-[0.68rem] font-mono-tabular xq-text-muted shrink-0">
               d={engineDepth}
             </span>
@@ -221,14 +221,14 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
         </div>
       )}
 
-      {/* 底行：核心高频控制（暂停/继续 · 切观棋/自动走棋 · 断开） */}
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
+      {/* 底行：核心高频控制（暂停/继续 + 常驻急停快捷键提示 · 断开） */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           {p.isPaused ? (
             <button
               type="button"
               onClick={onResume}
-              className="h-7 px-2.5 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+              className="h-7 px-3 rounded-md xq-btn-primary text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
             >
               <Play className="w-3 h-3" />
               <span>继续</span>
@@ -238,69 +238,37 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
               type="button"
               onClick={onPause}
               title={`按 ${hotkeyLabel} 或将鼠标甩至左上角也可急停`}
-              className={`h-7 px-2.5 rounded-md text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0 ${
+              className={`h-7 px-3 rounded-md text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0 ${
                 p.tone === 'autoplay' ? 'xq-btn-danger' : 'xq-btn-secondary'
               }`}
             >
               <Pause className="w-3 h-3" />
-              <span>{p.isAutoPlay ? '暂停' : '暂停'}</span>
+              <span>暂停</span>
             </button>
           )}
 
-          {onSwitchMode && !isObserveOnlySession && (
-            <button
-              type="button"
-              disabled={modeSwitching}
-              onClick={() => {
-                if (p.isAutoPlay) {
-                  onSwitchMode('observe');
-                } else if (!canLinkAutoPlay) {
-                  onRequireAutoPlayAccount?.();
-                } else {
-                  onSwitchMode('auto_play');
-                }
-              }}
-              title={
-                p.isAutoPlay
-                  ? '切换为观棋模式（立即释放鼠标，由你手动走棋）'
-                  : '切换为自动走棋模式'
-              }
-              className="h-7 px-2 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
-            >
-              {p.isAutoPlay ? (
-                <>
-                  <Eye className="w-3 h-3" />
-                  <span>{modeSwitching ? '切换中…' : '切观棋'}</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="w-3 h-3 text-[var(--xq-accent-crimson)]" />
-                  <span>{modeSwitching ? '切换中…' : '自动走棋'}</span>
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {p.isAutoPlay && !p.isPaused && (
+          {p.isAutoPlay && (
             <span
-              className="hidden sm:inline text-[0.65rem] font-mono-tabular xq-text-muted"
-              title={`急停热键：${hotkeyLabel}（或鼠标甩至左上角）`}
+              className="inline-flex items-center gap-1 text-[0.68rem] xq-text-muted truncate"
+              title={`急停热键：${hotkeyLabel}（也可将鼠标快速甩至屏幕左上角暂停）`}
             >
-              {hotkeyLabel}
+              <span className="shrink-0">急停</span>
+              <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular text-[0.66rem] xq-text-secondary shrink-0">
+                {hotkeyLabel}
+              </kbd>
             </span>
           )}
-          <button
-            type="button"
-            onClick={onDisconnect}
-            title="断开连线并还原主窗口"
-            className="h-7 px-2 rounded-md xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Unplug className="w-3 h-3" />
-            <span>断开</span>
-          </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onDisconnect}
+          title="断开连线并还原主窗口"
+          className="h-7 px-2.5 rounded-md xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs flex items-center gap-1 cursor-pointer shrink-0"
+        >
+          <Unplug className="w-3 h-3" />
+          <span>断开</span>
+        </button>
       </div>
     </div>
   );

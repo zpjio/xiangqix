@@ -334,6 +334,16 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   }, []);
 
   const selectedCameraLocked = selectedSpec?.kind === 'camera' && !canLinkCamera;
+  const selectedWindowCandidate =
+    selectedSpec?.kind === 'window'
+      ? targets?.windows.find((w) => w.window.id === selectedSpec.value) ?? null
+      : null;
+  const isWeChatAutoPlayTarget =
+    linkConfig.mode === 'auto_play' &&
+    selectedSpec?.kind === 'window' &&
+    /微信|wechat|小程序/i.test(
+      `${selectedLabel} ${selectedWindowCandidate?.window.appName ?? ''}`,
+    );
   const isSwitchingTarget =
     uiState.active &&
     selectedSpec != null &&
@@ -779,10 +789,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const needsAccessPerm = perms?.accessibility === 'denied';
   const needsCameraPerm = perms?.camera === 'denied';
 
-  const selectedWindowCandidate =
-    selectedSpec?.kind === 'window'
-      ? targets?.windows.find((w) => w.window.id === selectedSpec.value)
-      : undefined;
   const needsElevationForSelected = Boolean(
     selectedWindowCandidate?.requiresElevation && targets?.canRelaunchElevated,
   );
@@ -1179,6 +1185,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
             {/* 右栏：目标画面即时预览卡 + 常用开关 */}
             <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto xq-scrollbar pr-0.5">
+              {isWeChatAutoPlayTarget && (
+                <div className="rounded-xl border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 px-3 py-2 text-[0.72rem] text-[var(--xq-accent-gold)] leading-relaxed flex items-start gap-2 shrink-0">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    微信桌面版 / 小程序可能限制自动鼠标操作并触发客户端退出，如遇异常建议改用「观棋模式」。
+                  </span>
+                </div>
+              )}
               <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-2.5 space-y-2 shrink-0">
                 <div className="flex items-center justify-between gap-2 text-[0.7rem]">
                   <div className="flex items-center gap-1.5 min-w-0">

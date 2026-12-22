@@ -334,6 +334,12 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
           />
         </div>
 
+        {config.mode === 'auto_play' && effectiveStudyAnalysis && (
+          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 text-[0.68rem] text-[var(--xq-accent-gold)] leading-relaxed">
+            自动走棋时开启同步拆棋分析会额外占用 CPU，可能拖慢落子速度，一般无需开启。
+          </div>
+        )}
+
         {effectiveStudyAnalysis && onChangeSyncStudyStrength && (
           <div className="flex items-center justify-between gap-2">
             <span className="xq-text-secondary shrink-0">分析强度</span>

@@ -1215,6 +1215,10 @@ describe('Phase 3 link banner turnPhase, pause guidance & targetWindowId', () =>
       text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
       needsWindowWake: true,
     });
+    expect(derivePauseGuidance(true, '目标棋盘丢失，已暂停')).toEqual({
+      text: '外部窗口已退出或丢失，若该应用限制自动操作建议改用观棋模式',
+      needsWindowWake: false,
+    });
     expect(derivePauseGuidance(true, '自定义暂停原因')).toEqual({
       text: '自定义暂停原因',
       needsWindowWake: false,

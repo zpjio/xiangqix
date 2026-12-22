@@ -162,7 +162,13 @@ export function derivePauseGuidance(
   if (/人工|接管|鼠标/.test(raw)) {
     return { text: '检测到人工接管鼠标，已暂停', needsWindowWake: false };
   }
-  if (/窗口|遮挡|最小化|桌面|丢失/.test(raw)) {
+  if (/丢失|关闭|退出/.test(raw)) {
+    return {
+      text: '外部窗口已退出或丢失，若该应用限制自动操作建议改用观棋模式',
+      needsWindowWake: false,
+    };
+  }
+  if (/窗口|遮挡|最小化|桌面/.test(raw)) {
     return {
       text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
       needsWindowWake: true,

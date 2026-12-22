@@ -369,6 +369,16 @@ unsafe fn dict_rect_key(dict: *const c_void, key: *const c_void) -> Option<CGRec
     }
 }
 
+/// Top titlebar / traffic-light button safety margin (logical px) on macOS windows.
+/// Rejects synthetic clicks that drift into the top chrome (e.g. red close button).
+const MAC_TITLEBAR_SAFE_TOP_PX: f64 = 28.0;
+const MAC_TITLEBAR_MIN_WINDOW_HEIGHT_PX: f64 = 160.0;
+
+fn point_in_titlebar_safe_zone(rect: &CGRect, pt: ScreenPx) -> bool {
+    rect.size.height >= MAC_TITLEBAR_MIN_WINDOW_HEIGHT_PX
+        && pt.y < rect.origin.y + MAC_TITLEBAR_SAFE_TOP_PX
+}
+
 fn rect_contains(r: &CGRect, pt: ScreenPx) -> bool {
     const INSET: f64 = 1.0;
     pt.x >= r.origin.x + INSET
@@ -407,6 +417,13 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
         }
     }
     let target_pid_i64 = target_pid.map(i64::from);
+
+    if let Some(rect) = expected_rect {
+        if pts.iter().any(|&pt| point_in_titlebar_safe_zone(&rect, pt)) {
+            log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, None);
+            return TopmostCheck::Covered;
+        }
+    }
 
     let mut matched = vec![false; pts.len()];
     let mut decided = vec![false; pts.len()];
@@ -917,5 +934,24 @@ mod tests {
             "NSProcessInfo.beginActivityWithOptions should return a valid token"
         );
         drop(guard);
+    }
+
+    #[test]
+    fn point_in_mac_titlebar_safe_zone_is_rejected() {
+        let win = CGRect {
+            origin: CGPoint { x: 100.0, y: 80.0 },
+            size: CGSize {
+                width: 520.0,
+                height: 740.0,
+            },
+        };
+        assert!(point_in_titlebar_safe_zone(
+            &win,
+            ScreenPx { x: 118.0, y: 94.0 }
+        ));
+        assert!(!point_in_titlebar_safe_zone(
+            &win,
+            ScreenPx { x: 260.0, y: 240.0 }
+        ));
     }
 }
