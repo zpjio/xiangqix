@@ -9,7 +9,9 @@ import {
   EyeOff,
   FileCode2,
   Play,
+  Loader2,
   RotateCcw,
+  Share2,
   Sparkles,
   Target,
 } from 'lucide-react';
@@ -50,6 +52,12 @@ interface GameReviewPanelProps {
   onOpenImportModal?: () => void;
   masked?: boolean;
   onRevealMasked?: () => void;
+  onShareReview?: (params: {
+    accuracyRed: number | null;
+    accuracyBlack: number | null;
+    brilliantCount: number;
+    openingName?: string | null;
+  }) => Promise<'weapp' | 'web' | false>;
   coachSection?: React.ReactNode;
 }
 
@@ -95,9 +103,11 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
   onOpenImportModal,
   masked = false,
   onRevealMasked,
+  onShareReview,
   coachSection,
 }) => {
   const [mistakeCampFilter, setMistakeCampFilter] = useState<MistakeCampFilter>('all');
+  const [shareState, setShareState] = useState<'idle' | 'loading' | 'copied_weapp' | 'copied_web' | 'failed'>('idle');
 
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
@@ -273,15 +283,65 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
               取消
             </button>
           ) : reviewed ? (
-            <button
-              type="button"
-              onClick={onStartReview}
-              disabled={engineUnavailable}
-              title={engineUnavailable ? '引擎未就绪' : '重新分析本局'}
-              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              重新分析
-            </button>
+            <>
+              {onShareReview && (
+                <button
+                  type="button"
+                  disabled={shareState === 'loading'}
+                  onClick={async () => {
+                    setShareState('loading');
+                    try {
+                      const res = await onShareReview({
+                        accuracyRed,
+                        accuracyBlack,
+                        brilliantCount: brilliantMoves.length,
+                        openingName: openingNameZh,
+                      });
+                      setShareState(
+                        res === 'weapp' ? 'copied_weapp' : res === 'web' ? 'copied_web' : 'failed',
+                      );
+                    } catch {
+                      setShareState('failed');
+                    }
+                    window.setTimeout(() => setShareState('idle'), 2000);
+                  }}
+                  title="复制复盘亮点与微信小程序直达续拆链接"
+                  className={`px-2.5 py-1 rounded-md text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                    brilliantMoves.length > 0 || (accuracyRed ?? 0) >= 85 || (accuracyBlack ?? 0) >= 85
+                      ? 'xq-btn-primary'
+                      : 'xq-btn-secondary'
+                  }`}
+                >
+                  {shareState === 'loading' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : shareState === 'copied_weapp' || shareState === 'copied_web' ? (
+                    <Check className="w-3 h-3" />
+                  ) : (
+                    <Share2 className="w-3 h-3" />
+                  )}
+                  <span>
+                    {shareState === 'loading'
+                      ? '生成中…'
+                      : shareState === 'copied_weapp'
+                        ? '已复制(小程序)'
+                        : shareState === 'copied_web'
+                          ? '已复制'
+                          : shareState === 'failed'
+                            ? '复制失败'
+                            : '分享复盘'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onStartReview}
+                disabled={engineUnavailable}
+                title={engineUnavailable ? '引擎未就绪' : '重新分析本局'}
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                重新分析
+              </button>
+            </>
           ) : null}
         </div>
       </div>

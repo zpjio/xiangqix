@@ -30,8 +30,16 @@ import {
   getMainlineNodes,
   selectNodeInTree,
   selectPlyInTree,
+  serializeMoveTreeToCompact,
 } from '../utils/moveTree';
-import type { MaterialStats } from '../utils/xiangqiRules';
+import {
+  buildReviewShareCopy,
+  buildShareToken,
+  buildShareUrl,
+  copyShareTextToClipboard,
+  createWeappShareUrlLink,
+} from '../utils/shareExport';
+import { piecesToFen, type MaterialStats } from '../utils/xiangqiRules';
 
 export interface BuildWorkspacePropsArgs {
   workspace: WorkspaceMode;
@@ -48,6 +56,7 @@ export interface BuildWorkspacePropsArgs {
   useTraditionalChar: boolean;
   showBoardCoordinates: boolean;
   cloudSignedIn: boolean;
+  referralCode?: string | null;
   canUseAiCoach: boolean;
   canUseLiveBroadcast: boolean;
   cloudBookEnabled: boolean;
@@ -378,6 +387,37 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onToggleCurrentFavorite: a.lib.handleToggleCurrentFavorite,
     onSaveCurrentGame: a.lib.handleSaveCurrentGame,
     onLoadSampleGame: a.handleLoadSample,
+    onShareReview: async ({ accuracyRed, accuracyBlack, brilliantCount, openingName }) => {
+      const compactTree = serializeMoveTreeToCompact(a.sess.studyMoveTree);
+      const baseParams = {
+        baseFen: piecesToFen(a.sess.sessionStartPieces, a.sess.sessionStartTurn),
+        moves: a.sess.mainMoves,
+        moveTree: compactTree,
+        currentPly: a.sess.currentPly,
+        flipped: a.sess.flipped,
+        metadata: a.exportMetadata,
+      };
+      const shareToken = buildShareToken(baseParams);
+      const fallbackUrl = buildShareUrl({ ...baseParams, referralCode: a.referralCode });
+      const weapp = await createWeappShareUrlLink({
+        shareToken,
+        referralCode: a.referralCode,
+      });
+      const isWeappDirect = Boolean(weapp?.urlLink);
+      const copyText = buildReviewShareCopy({
+        shareUrl: weapp?.urlLink || fallbackUrl,
+        totalPlies: a.sess.mainMoves.length,
+        accuracyRed,
+        accuracyBlack,
+        brilliantCount,
+        metadata: a.exportMetadata,
+        openingName,
+        isWeappDirect,
+      });
+      const ok = await copyShareTextToClipboard(copyText);
+      if (!ok) return false;
+      return isWeappDirect ? 'weapp' : 'web';
+    },
     onChangeReviewProfile: a.review.setGameReviewProfile,
     onStartGameReview: a.review.handleStartGameReview,
     onCancelGameReview: a.review.handleCancelGameReview,

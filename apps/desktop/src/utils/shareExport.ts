@@ -73,14 +73,17 @@ function base64UrlToBytes(b64Url: string): Uint8Array {
   return bytes;
 }
 
-export function buildShareUrl(params: {
+export interface BuildShareUrlParams {
   baseFen: string;
   moves: MoveRecord[];
   moveTree?: CompactMoveTree;
   currentPly: number;
   flipped: boolean;
   metadata: GameMetadata;
-}): string {
+  referralCode?: string | null;
+}
+
+export function buildShareToken(params: Omit<BuildShareUrlParams, 'referralCode'>): string {
   const payload: CompactSharePayload = {
     v: 1,
     m: params.moves.map((mv) => [mv.from.row, mv.from.col, mv.to.row, mv.to.col]),
@@ -117,8 +120,199 @@ export function buildShareUrl(params: {
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   const encoded = bytesToBase64Url(bytes);
-  const baseUrl = resolveShareBaseUrl();
-  return `${baseUrl}#share=${encoded}`;
+  return `#share=${encoded}`;
+}
+
+function appendRefParam(baseUrl: string, referralCode?: string | null): string {
+  const ref = (referralCode || '').trim();
+  if (!ref) return baseUrl;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}ref=${encodeURIComponent(ref)}`;
+}
+
+export function buildShareUrl(params: BuildShareUrlParams): string {
+  const token = buildShareToken(params);
+  const baseUrl = appendRefParam(resolveShareBaseUrl(), params.referralCode);
+  return `${baseUrl}${token}`;
+}
+
+export function buildReferralInviteUrl(referralCode: string): string {
+  return appendRefParam(resolveShareBaseUrl(), referralCode);
+}
+
+export function buildReferralInviteCopy(referralCode: string): string {
+  const code = referralCode.trim();
+  const url = buildReferralInviteUrl(code);
+  return [
+    '我在用「象棋X」拆棋复盘，支持引擎深度分析、错题本重练和拍照识盘。',
+    '用我的邀请链接注册/绑定，双方各得 7 天 Pro 会员：',
+    url,
+    `（邀请码：${code}）`,
+  ].join('\n');
+}
+
+function buildGameDisplayTitle(metadata: GameMetadata, openingName?: string | null): string {
+  const opening =
+    (openingName || '').trim() ||
+    (metadata.opening && metadata.opening !== DEFAULT_STUDY_METADATA.opening
+      ? metadata.opening.trim()
+      : '');
+  if (opening) return opening;
+  const event =
+    metadata.event && metadata.event !== DEFAULT_STUDY_METADATA.event
+      ? metadata.event.trim()
+      : '';
+  if (event) return event;
+  const red = metadata.redPlayer?.trim();
+  const black = metadata.blackPlayer?.trim();
+  if (
+    red &&
+    black &&
+    (red !== DEFAULT_STUDY_METADATA.redPlayer || black !== DEFAULT_STUDY_METADATA.blackPlayer)
+  ) {
+    return `${red} vs ${black}`;
+  }
+  return '';
+}
+
+export function buildPositionShareCopy(params: {
+  shareUrl: string;
+  currentPly: number;
+  totalPlies: number;
+  metadata: GameMetadata;
+  openingName?: string | null;
+  isWeappDirect?: boolean;
+}): string {
+  const title = buildGameDisplayTitle(params.metadata, params.openingName);
+  const plyLabel =
+    params.currentPly > 0
+      ? `第 ${params.currentPly} 手`
+      : params.totalPlies > 0
+        ? `共 ${params.totalPlies} 手`
+        : '当前局面';
+  const header = title
+    ? `【象棋X 局面分享】${title} · ${plyLabel}`
+    : `【象棋X 局面分享】${plyLabel}`;
+  const cta = params.isWeappDirect
+    ? params.currentPly > 0
+      ? `微信点开直达小程序，从第 ${params.currentPly} 手互动续拆：`
+      : '微信点开直达小程序，查看并互动续拆此局面：'
+    : params.currentPly > 0
+      ? `点开链接可直接从第 ${params.currentPly} 手互动续拆 / 引擎分析：`
+      : '点开链接可直接查看并互动续拆此局面：';
+  return `${header}\n${cta}\n${params.shareUrl}`;
+}
+
+export function buildReviewShareCopy(params: {
+  shareUrl: string;
+  totalPlies: number;
+  accuracyRed: number | null;
+  accuracyBlack: number | null;
+  brilliantCount: number;
+  metadata: GameMetadata;
+  openingName?: string | null;
+  isWeappDirect?: boolean;
+}): string {
+  const title = buildGameDisplayTitle(params.metadata, params.openingName);
+  const header = title
+    ? `【象棋X 整局复盘】${title}（共 ${params.totalPlies} 手）`
+    : `【象棋X 整局复盘】共 ${params.totalPlies} 手`;
+  const metrics: string[] = [];
+  if (typeof params.accuracyRed === 'number') metrics.push(`红方精准度 ${params.accuracyRed}%`);
+  if (typeof params.accuracyBlack === 'number') metrics.push(`黑方精准度 ${params.accuracyBlack}%`);
+  if (params.brilliantCount > 0) metrics.push(`全场 ${params.brilliantCount} 步妙手`);
+  const cta = params.isWeappDirect
+    ? '微信点开直达小程序，查看整局复盘并继续拆招：'
+    : '点开链接可在线复盘、查看失误解析并继续拆棋：';
+  return [header, ...(metrics.length > 0 ? [metrics.join(' · ')] : []), cta, params.shareUrl].join('\n');
+}
+
+export const DEFAULT_CLOUD_API_BASE_URL = 'https://api.xiangqix.com';
+
+export interface WeappShareUrlLinkResult {
+  code: string;
+  scene: string;
+  urlLink: string | null;
+}
+
+/**
+ * 向云端创建短期分享快照并申请微信小程序直达 URL Link（https://wxaurl.cn/...）。
+ * 网络不可用或未配置小程序凭据时静默返回 null，调用方可无感降级为通用网页链接。
+ */
+export async function createWeappShareUrlLink(params: {
+  shareToken: string;
+  referralCode?: string | null;
+  apiBaseUrl?: string;
+  timeoutMs?: number;
+}): Promise<WeappShareUrlLinkResult | null> {
+  const token = params.shareToken.trim();
+  if (!token || typeof fetch !== 'function') return null;
+  const apiBase = (
+    params.apiBaseUrl ||
+    (import.meta.env.VITE_CLOUD_API_BASE_URL as string | undefined) ||
+    DEFAULT_CLOUD_API_BASE_URL
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), params.timeoutMs ?? 4500)
+      : null;
+  try {
+    const resp = await fetch(`${apiBase}/v1/share/snapshots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token,
+        withUrlLink: true,
+        ...(params.referralCode?.trim() ? { referralCode: params.referralCode.trim() } : {}),
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Partial<WeappShareUrlLinkResult>;
+    if (!data?.code) return null;
+    return {
+      code: data.code,
+      scene: data.scene || `s_${data.code}`,
+      urlLink: typeof data.urlLink === 'string' && data.urlLink.startsWith('https://') ? data.urlLink : null,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutId);
+    }
+  }
+}
+
+export async function copyShareTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below for WKWebView / non-HTTPS contexts
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', 'true');
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    el.style.pointerEvents = 'none';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export const DEFAULT_PUBLIC_SHARE_BASE_URL = 'https://app.xiangqix.com';

@@ -6,6 +6,7 @@ import {
   Copy,
   Crown,
   Laptop,
+  Link2,
   LogOut,
   Mail,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CloudSyncController } from '../../hooks/useCloudSyncController';
+import { buildReferralInviteCopy, copyShareTextToClipboard } from '../../utils/shareExport';
 import { AccountLoginView, type DeviceLimitContextState } from './AccountLoginView';
 import { AccountSwitchConfirmPanel } from './AccountSwitchConfirmPanel';
 import { DeleteAccountPanel } from './DeleteAccountPanel';
@@ -57,7 +59,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
   const [redeemInput, setRedeemInput] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
-  const [copiedReferral, setCopiedReferral] = useState(false);
+  const [copiedReferral, setCopiedReferral] = useState<'idle' | 'code' | 'link'>('idle');
 
   // Sub-views
   const [showUpgrade, setShowUpgrade] = useState(false);
@@ -544,42 +546,73 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
               )}
 
               {status.entitlements?.referralCode && (
-                <div className="pt-2.5 border-t xq-border flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="xq-text-muted shrink-0">我的邀请码</span>
-                    <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-xs xq-text-primary">
-                      {status.entitlements.referralCode}
-                    </code>
+                <div className="pt-2.5 border-t xq-border space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="xq-text-muted shrink-0">邀请好友</span>
+                      <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-xs xq-text-primary">
+                        {status.entitlements.referralCode}
+                      </code>
+                    </div>
+                    <span className="text-xs xq-text-muted">
+                      好友绑定各得 7 天 Pro
+                      {(status.entitlements.referralCount ?? 0) > 0
+                        ? `（已邀 ${status.entitlements.referralCount} 位，+${status.entitlements.referralRewardDays ?? 0} 天）`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const code = status.entitlements?.referralCode;
                         if (!code) return;
-                        void navigator.clipboard?.writeText(code);
-                        setCopiedReferral(true);
-                        window.setTimeout(() => setCopiedReferral(false), 2000);
+                        const ok = await copyShareTextToClipboard(buildReferralInviteCopy(code));
+                        if (ok) {
+                          setCopiedReferral('link');
+                          window.setTimeout(() => setCopiedReferral('idle'), 2000);
+                        }
                       }}
-                      className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                      className="px-2.5 py-1 rounded xq-btn-primary text-xs flex items-center gap-1 cursor-pointer shrink-0"
                     >
-                      {copiedReferral ? (
+                      {copiedReferral === 'link' ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>已复制邀请链接</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-3 h-3" />
+                          <span>复制邀请链接</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const code = status.entitlements?.referralCode;
+                        if (!code) return;
+                        const ok = await copyShareTextToClipboard(code);
+                        if (ok) {
+                          setCopiedReferral('code');
+                          window.setTimeout(() => setCopiedReferral('idle'), 2000);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedReferral === 'code' ? (
                         <>
                           <Check className="w-3 h-3 text-[var(--xq-accent-jade)]" />
-                          <span>已复制</span>
+                          <span>已复制邀请码</span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3 h-3" />
-                          <span>复制</span>
+                          <span>仅复制邀请码</span>
                         </>
                       )}
                     </button>
                   </div>
-                  <span className="text-xs xq-text-muted">
-                    好友绑定各得 7 天 Pro
-                    {(status.entitlements.referralCount ?? 0) > 0
-                      ? `（已邀 ${status.entitlements.referralCount} 位，+${status.entitlements.referralRewardDays ?? 0} 天）`
-                      : ''}
-                  </span>
                 </div>
               )}
             </section>

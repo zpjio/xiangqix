@@ -1330,6 +1330,7 @@ export default function App() {
     useTraditionalChar,
     showBoardCoordinates,
     cloudSignedIn,
+    referralCode: cloud.status?.entitlements?.referralCode ?? null,
     canUseAiCoach: cloudCanUseAiCoach,
     canUseLiveBroadcast: cloudCanUseLiveBroadcast,
     cloudBookEnabled: effectiveCloudBookEnabled,

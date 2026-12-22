@@ -2165,7 +2165,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                           className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           <Share2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                          <span>分享战报</span>
+                          <span>分享本局</span>
                         </button>
                       )}
                     </div>

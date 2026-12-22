@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Share2,
   X,
 } from 'lucide-react';
 import type {
@@ -36,10 +37,14 @@ import {
   serializeMoveTreeToCompact,
 } from '../../utils/moveTree';
 import {
+  buildPositionShareCopy,
+  buildShareToken,
   buildShareUrl,
+  copyBattleReportPngToClipboard,
+  copyShareTextToClipboard,
+  createWeappShareUrlLink,
   downloadBattleReportPng,
   parseShareUrlFromText,
-  renderBattleReportCanvas,
 } from '../../utils/shareExport';
 import {
   downloadTextFile,
@@ -58,34 +63,6 @@ type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp']);
 const SEVEN_STARS_FEN = '5k3/4a4/4b4/7R1/3r4R/1p7/9/4p4/4pp3/4K3C w - - 0 1';
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback to execCommand below
-    }
-  }
-  if (typeof document === 'undefined') return false;
-  try {
-    const el = document.createElement('textarea');
-    el.value = text;
-    el.setAttribute('readonly', 'true');
-    el.style.position = 'fixed';
-    el.style.opacity = '0';
-    el.style.pointerEvents = 'none';
-    document.body.appendChild(el);
-    el.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(el);
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 function isStandaloneFenText(raw: string): boolean {
   const trimmed = raw.trim();
@@ -174,6 +151,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
+  const [copiedShareCopy, setCopiedShareCopy] = useState<'idle' | 'loading' | 'copied_weapp' | 'copied_web' | 'failed'>('idle');
+  const [pngCopyStatus, setPngCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
   const [pngSaveStatus, setPngSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [pgnSaveStatus, setPgnSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [exportFormat, setExportFormat] = useState<'pgn' | 'wechat'>('pgn');
@@ -189,7 +168,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   } | null>(null);
   const [pendingDroppedImage, setPendingDroppedImage] = useState<File | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
-  const [battlePosterPreviewUrl, setBattlePosterPreviewUrl] = useState('');
 
   const timersRef = useRef<number[]>([]);
   useEffect(() => {
@@ -347,12 +325,19 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     exportIncludeVariations,
   ]);
 
-  const shareDirectUrl = useMemo(() => {
+  const referralCode = cloudStatus?.entitlements?.referralCode?.trim() || null;
+
+  const shareCompactTree = useMemo(
+    () => (ioPage === 'export' && exportMoveTree ? serializeMoveTreeToCompact(exportMoveTree) : undefined),
+    [ioPage, exportMoveTree],
+  );
+
+  const shareToken = useMemo(() => {
     if (ioPage !== 'export') return '';
-    return buildShareUrl({
+    return buildShareToken({
       baseFen: effectiveExportBaseFen,
       moves: activeExportMoves,
-      moveTree: exportMoveTree ? serializeMoveTreeToCompact(exportMoveTree) : undefined,
+      moveTree: shareCompactTree,
       currentPly: effectiveExportPly,
       flipped: exportFlipped,
       metadata,
@@ -361,10 +346,32 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     ioPage,
     effectiveExportBaseFen,
     activeExportMoves,
-    exportMoveTree,
+    shareCompactTree,
     effectiveExportPly,
     exportFlipped,
     metadata,
+  ]);
+
+  const shareDirectUrl = useMemo(() => {
+    if (ioPage !== 'export') return '';
+    return buildShareUrl({
+      baseFen: effectiveExportBaseFen,
+      moves: activeExportMoves,
+      moveTree: shareCompactTree,
+      currentPly: effectiveExportPly,
+      flipped: exportFlipped,
+      metadata,
+      referralCode,
+    });
+  }, [
+    ioPage,
+    effectiveExportBaseFen,
+    activeExportMoves,
+    shareCompactTree,
+    effectiveExportPly,
+    exportFlipped,
+    metadata,
+    referralCode,
   ]);
 
   // 仅当存在公网 http(s) 直链时展示直链分享区块，避免桌面端向终端用户暴露开发环境变量说明
@@ -402,36 +409,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     exportFlipped,
     effectiveAnnotations,
   ]);
-
-  // 异步编码战报图预览，避免切换至导出页签时同步阻塞主线程
-  useEffect(() => {
-    if (!battlePosterOptions) {
-      setBattlePosterPreviewUrl('');
-      return;
-    }
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    const frameId = window.requestAnimationFrame(() => {
-      if (cancelled) return;
-      const canvas = renderBattleReportCanvas(battlePosterOptions);
-      canvas.toBlob((blob) => {
-        if (cancelled) return;
-        if (blob) {
-          objectUrl = URL.createObjectURL(blob);
-          setBattlePosterPreviewUrl(objectUrl);
-        } else {
-          setBattlePosterPreviewUrl(canvas.toDataURL('image/png'));
-        }
-      }, 'image/png');
-    });
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(frameId);
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [battlePosterOptions]);
 
   const handleSubmitImport = async () => {
     if (isImporting) return;
@@ -550,7 +527,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
               ? '支持粘贴局面码 / 棋谱文本、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
-              : `保存当前第 ${effectiveExportPly} 手局面图，或复制分享链接、局面码与棋谱`}
+              : `一键复制微信直达小程序续拆文案，或导出第 ${effectiveExportPly} 手局面图、FEN 与棋谱`}
           </p>
         </div>
         <button
@@ -565,38 +542,163 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
       {ioPage === 'export' ? (
         <div className="space-y-3.5 text-[0.8125rem]">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-            <div className="md:col-span-5 p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+          {hasPublicShareUrl && (
+            <div className="p-3.5 rounded-xl border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-bg-canvas)] space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="font-semibold xq-text-primary flex items-center gap-1.5">
-                  <ImageIcon className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>局面图 (.png)</span>
+                  <Share2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                  <span>互动续拆分享（第 {effectiveExportPly} 手）</span>
                 </span>
-                <span className="text-xs xq-text-muted font-mono-tabular">1080×1400</span>
+                {referralCode && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)]">
+                    已附带邀请码 · 好友绑定各得 7 天 Pro
+                  </span>
+                )}
               </div>
 
-              {battlePosterPreviewUrl ? (
-                <div className="rounded-md overflow-hidden border xq-border bg-black/20 flex items-center justify-center">
-                  <img
-                    src={battlePosterPreviewUrl}
-                    alt="当前局面图预览"
-                    className="w-full max-h-[19rem] object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="h-56 rounded-md border xq-border flex items-center justify-center text-xs xq-text-muted">
-                  正在生成预览…
-                </div>
-              )}
+              <p className="text-xs xq-text-muted leading-relaxed">
+                发到微信群或好友，点击即可直达小程序（或网页版）从当前手数继续拆棋复盘。
+              </p>
 
-              <div className="text-xs xq-text-muted leading-snug">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={copiedShareCopy === 'loading'}
+                  onClick={async () => {
+                    setCopiedShareCopy('loading');
+                    try {
+                      const weapp = await createWeappShareUrlLink({
+                        shareToken,
+                        referralCode,
+                      });
+                      const isWeappDirect = Boolean(weapp?.urlLink);
+                      const finalUrl = weapp?.urlLink || shareDirectUrl;
+                      const copyText = buildPositionShareCopy({
+                        shareUrl: finalUrl,
+                        currentPly: effectiveExportPly,
+                        totalPlies: activeExportMoves.length,
+                        metadata,
+                        isWeappDirect,
+                      });
+                      const ok = await copyShareTextToClipboard(copyText);
+                      if (ok) {
+                        setCopiedShareCopy(isWeappDirect ? 'copied_weapp' : 'copied_web');
+                        onStatus?.(
+                          isWeappDirect
+                            ? '已复制微信小程序直达分享文案'
+                            : '已复制互动续拆分享文案',
+                        );
+                      } else {
+                        setCopiedShareCopy('failed');
+                      }
+                    } catch {
+                      setCopiedShareCopy('failed');
+                    }
+                    scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2200);
+                  }}
+                  className="px-3.5 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  {copiedShareCopy === 'loading' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : copiedShareCopy === 'copied_weapp' || copiedShareCopy === 'copied_web' ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {copiedShareCopy === 'loading'
+                      ? '正在生成微信直达链接…'
+                      : copiedShareCopy === 'copied_weapp'
+                        ? '已复制（微信直达小程序）'
+                        : copiedShareCopy === 'copied_web'
+                          ? '已复制分享文案'
+                          : copiedShareCopy === 'failed'
+                            ? '复制失败'
+                            : '复制微信直达文案（小程序）'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyShareTextToClipboard(shareDirectUrl);
+                    setCopiedShareUrl(ok ? 'copied' : 'failed');
+                    scheduleFeedbackReset(() => setCopiedShareUrl('idle'), 1600);
+                  }}
+                  className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap"
+                >
+                  {copiedShareUrl === 'copied' ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {copiedShareUrl === 'copied'
+                      ? '已复制链接'
+                      : copiedShareUrl === 'failed'
+                        ? '复制失败'
+                        : '仅复制网页链接'}
+                  </span>
+                </button>
+              </div>
+
+              <input
+                type="text"
+                readOnly
+                value={shareDirectUrl}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular text-xs xq-text-muted"
+              />
+            </div>
+          )}
+
+          <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="font-semibold xq-text-primary flex items-center gap-1.5 text-xs">
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                <span>当前局面图 (.png)</span>
+              </div>
+              <div className="text-[11px] xq-text-muted mt-0.5">
                 {effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length > 0
-                  ? `含 ${
-                      effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length
-                    } 处手绘标注、坐标与对局信息`
-                  : '含当前盘面、坐标与对局信息'}
+                  ? `含 ${effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length} 处手绘标注、坐标与对局信息`
+                  : '含当前盘面、坐标与对局信息，可直接粘贴到聊天窗口'}
               </div>
-
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!battlePosterOptions || pngCopyStatus === 'copying'}
+                onClick={async () => {
+                  if (!battlePosterOptions) return;
+                  setPngCopyStatus('copying');
+                  try {
+                    const ok = await copyBattleReportPngToClipboard(battlePosterOptions);
+                    setPngCopyStatus(ok ? 'copied' : 'failed');
+                    if (ok) onStatus?.('局面图已复制到剪贴板');
+                  } catch {
+                    setPngCopyStatus('failed');
+                  }
+                  scheduleFeedbackReset(() => setPngCopyStatus('idle'), 1800);
+                }}
+                className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
+              >
+                {pngCopyStatus === 'copying' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : pngCopyStatus === 'copied' ? (
+                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pngCopyStatus === 'copying'
+                    ? '复制中…'
+                    : pngCopyStatus === 'copied'
+                      ? '已复制图片'
+                      : pngCopyStatus === 'failed'
+                        ? '当前环境不支持'
+                        : '复制局面图'}
+                </span>
+              </button>
               <button
                 type="button"
                 disabled={!battlePosterOptions || pngSaveStatus === 'saving'}
@@ -616,12 +718,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     setPngSaveStatus('idle');
                   }
                 }}
-                className="w-full py-1.5 px-3 rounded-md xq-btn-primary flex items-center justify-center gap-1.5 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
+                className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
               >
                 {pngSaveStatus === 'saving' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : pngSaveStatus === 'saved' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
@@ -629,55 +731,14 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   {pngSaveStatus === 'saving'
                     ? '正在保存…'
                     : pngSaveStatus === 'saved'
-                      ? '已保存图片'
+                      ? '已保存'
                       : '保存图片'}
                 </span>
               </button>
             </div>
+          </div>
 
-            <div className="md:col-span-7 space-y-3.5">
-              {hasPublicShareUrl && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between flex-wrap gap-1">
-                    <span className="font-semibold xq-text-secondary flex items-center gap-1.5">
-                      <Link2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                      <span>分享链接（第 {effectiveExportPly} 手）</span>
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={shareDirectUrl}
-                      onFocus={(e) => e.currentTarget.select()}
-                      className="flex-1 min-w-0 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await copyTextToClipboard(shareDirectUrl);
-                        setCopiedShareUrl(ok ? 'copied' : 'failed');
-                        scheduleFeedbackReset(() => setCopiedShareUrl('idle'), 1600);
-                      }}
-                      className="px-3 py-1.5 rounded-md xq-btn-primary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {copiedShareUrl === 'copied' ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Link2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {copiedShareUrl === 'copied'
-                          ? '已复制'
-                          : copiedShareUrl === 'failed'
-                            ? '复制失败'
-                            : '复制链接'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
+          <div className="space-y-3.5">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between flex-wrap gap-1">
                   <span className="font-semibold xq-text-secondary">当前局面 FEN</span>
@@ -693,7 +754,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      const ok = await copyTextToClipboard(currentFen);
+                      const ok = await copyShareTextToClipboard(currentFen);
                       setCopiedFen(ok ? 'copied' : 'failed');
                       scheduleFeedbackReset(() => setCopiedFen('idle'), 1600);
                     }}
@@ -788,7 +849,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       : '当前尚无实走着法，导出仅含对局信息与起始局面'}
                 </div>
               </div>
-            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t xq-border">
@@ -837,7 +897,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
             <button
               type="button"
               onClick={async () => {
-                const ok = await copyTextToClipboard(exportPreviewText);
+                const ok = await copyShareTextToClipboard(exportPreviewText);
                 setCopiedExportText(ok ? 'copied' : 'failed');
                 scheduleFeedbackReset(() => setCopiedExportText('idle'), 1600);
               }}

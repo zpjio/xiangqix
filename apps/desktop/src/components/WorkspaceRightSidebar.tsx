@@ -259,6 +259,12 @@ export interface WorkspaceRightSidebarProps {
   onToggleCurrentFavorite: () => void;
   onSaveCurrentGame: () => void;
   onLoadSampleGame: () => void;
+  onShareReview?: (params: {
+    accuracyRed: number | null;
+    accuracyBlack: number | null;
+    brilliantCount: number;
+    openingName?: string | null;
+  }) => Promise<'weapp' | 'web' | false>;
   onChangeReviewProfile: (p: GameReviewProfile) => void;
   onStartGameReview: () => void;
   onCancelGameReview: () => void;
@@ -1167,6 +1173,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 onAddAllMistakesToVault={props.onAddAllMistakesToVault}
                 onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
                 onLoadSampleGame={props.onLoadSampleGame}
+                onShareReview={props.onShareReview}
                 onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
                 masked={props.isStudySpoilerMasked}
                 onRevealMasked={
