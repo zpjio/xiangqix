@@ -24,6 +24,18 @@ pub struct SavedWindowState {
     pub y: Option<i32>,
     #[serde(default)]
     pub maximized: bool,
+    #[serde(default)]
+    pub mini_x: Option<i32>,
+    #[serde(default)]
+    pub mini_y: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowRectPx {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +113,32 @@ fn pick_best_monitor(
 
         let overlap_w = (w_right.min(m_right) - i64::from(x).max(i64::from(m.x))).max(0);
         let overlap_h = (w_bottom.min(m_bottom) - i64::from(y).max(i64::from(m.y))).max(0);
+        let area = overlap_w * overlap_h;
+        let is_better = match best {
+            Some((_, best_area)) => area > best_area,
+            None => true,
+        };
+        if area > 0 && is_better {
+            best = Some((m, area));
+        }
+    }
+    best.map(|(m, _)| m)
+}
+
+fn pick_monitor_for_phys_rect(
+    rect: WindowRectPx,
+    monitors: &[WorkAreaRect],
+) -> Option<&WorkAreaRect> {
+    let mut best: Option<(&WorkAreaRect, i64)> = None;
+    let r_w = i64::from(rect.width.max(1));
+    let r_h = i64::from(rect.height.max(1));
+    let w_right = i64::from(rect.x) + r_w;
+    let w_bottom = i64::from(rect.y) + r_h;
+    for m in monitors {
+        let m_right = i64::from(m.x) + i64::from(m.width);
+        let m_bottom = i64::from(m.y) + i64::from(m.height);
+        let overlap_w = (w_right.min(m_right) - i64::from(rect.x).max(i64::from(m.x))).max(0);
+        let overlap_h = (w_bottom.min(m_bottom) - i64::from(rect.y).max(i64::from(m.y))).max(0);
         let area = overlap_w * overlap_h;
         let is_better = match best {
             Some((_, best_area)) => area > best_area,
@@ -218,8 +256,14 @@ pub fn restore_main_window(app: &AppHandle) {
         .and_then(|raw| serde_json::from_str::<SavedWindowState>(&raw).ok());
 
     if let Some(ref s) = loaded {
-        if let Ok(mut guard) = app.state::<WindowStateStore>().inner.lock() {
+        let store = app.state::<WindowStateStore>();
+        if let Ok(mut guard) = store.inner.lock() {
             *guard = Some(s.clone());
+        }
+        if let (Some(mx), Some(my)) = (s.mini_x, s.mini_y) {
+            if let Ok(mut guard) = store.mini_pos.lock() {
+                *guard = Some((mx, my));
+            }
         }
     }
 
@@ -268,6 +312,8 @@ pub fn record_window_geometry(window: &Window, store: &WindowStateStore) {
                         x: None,
                         y: None,
                         maximized: true,
+                        mini_x: None,
+                        mini_y: None,
                     });
                 }
             }
@@ -287,37 +333,62 @@ pub fn record_window_geometry(window: &Window, store: &WindowStateStore) {
     let pos = window.outer_position().ok();
 
     if let Ok(mut guard) = store.inner.lock() {
+        let (mini_x, mini_y) = guard
+            .as_ref()
+            .map(|prev| (prev.mini_x, prev.mini_y))
+            .unwrap_or((None, None));
         *guard = Some(SavedWindowState {
             width: logical_w.max(MIN_WIDTH),
             height: logical_h.max(MIN_HEIGHT),
             x: pos.map(|p| p.x),
             y: pos.map(|p| p.y),
             maximized: false,
+            mini_x,
+            mini_y,
         });
     }
 }
 
+fn clamp_mini_to_monitor(x: i32, y: i32, m: &WorkAreaRect) -> (i32, i32) {
+    let scale = m.scale_factor.max(0.5);
+    let w_phys = (MINI_WIDTH * scale).round() as i32;
+    let h_phys = ((MINI_HEIGHT + TITLEBAR_RESERVE_LOGICAL) * scale).round() as i32;
+    let max_x = (m.x + m.width as i32 - w_phys).max(m.x);
+    let max_y = (m.y + m.height as i32 - h_phys).max(m.y);
+    (x.clamp(m.x, max_x), y.clamp(m.y, max_y))
+}
+
 fn resolve_mini_position(
     saved_pos: Option<(i32, i32)>,
+    anchor_window: Option<WindowRectPx>,
     monitors: &[WorkAreaRect],
 ) -> Option<(i32, i32)> {
     if let Some((x, y)) = saved_pos {
         if let Some(m) = pick_best_monitor(x, y, MINI_WIDTH, MINI_HEIGHT, monitors) {
+            return Some(clamp_mini_to_monitor(x, y, m));
+        }
+    }
+    if let Some(anchor) = anchor_window {
+        if let Some(m) = pick_monitor_for_phys_rect(anchor, monitors).or_else(|| monitors.first()) {
             let scale = m.scale_factor.max(0.5);
             let w_phys = (MINI_WIDTH * scale).round() as i32;
-            let h_phys = ((MINI_HEIGHT + TITLEBAR_RESERVE_LOGICAL) * scale).round() as i32;
-            let max_x = (m.x + m.width as i32 - w_phys).max(m.x);
-            let max_y = (m.y + m.height as i32 - h_phys).max(m.y);
-            return Some((x.clamp(m.x, max_x), y.clamp(m.y, max_y)));
+            let margin = (MINI_DOCK_MARGIN_LOGICAL * scale).round() as i32;
+            let centered_x = anchor.x + (anchor.width - w_phys) / 2;
+            let top_y = if anchor.y <= m.y {
+                m.y + margin
+            } else {
+                anchor.y
+            };
+            return Some(clamp_mini_to_monitor(centered_x, top_y, m));
         }
     }
     let m = monitors.first()?;
     let scale = m.scale_factor.max(0.5);
     let w_phys = (MINI_WIDTH * scale).round() as i32;
     let margin = (MINI_DOCK_MARGIN_LOGICAL * scale).round() as i32;
-    let x = (m.x + m.width as i32 - w_phys - margin).max(m.x);
+    let x = m.x + (m.width as i32 - w_phys) / 2;
     let y = m.y + margin;
-    Some((x, y))
+    Some(clamp_mini_to_monitor(x, y, m))
 }
 
 pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String> {
@@ -331,6 +402,21 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
             let _ = window.set_always_on_top(true);
             return Ok(true);
         }
+
+        // Capture current window rect and any previously saved mini position
+        // before unmaximize/resize triggers intermediate window move events.
+        let pre_mini_rect = window
+            .outer_position()
+            .ok()
+            .zip(window.outer_size().ok())
+            .filter(|(_, s)| s.width >= 100 && s.height >= 100)
+            .map(|(p, s)| WindowRectPx {
+                x: p.x,
+                y: p.y,
+                width: s.width as i32,
+                height: s.height as i32,
+            });
+        let saved_mini = store.mini_pos.lock().ok().and_then(|g| *g);
 
         if window.is_fullscreen().unwrap_or(false) {
             let _ = window.set_fullscreen(false);
@@ -346,6 +432,8 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
                             x: None,
                             y: None,
                             maximized: true,
+                            mini_x: saved_mini.map(|(x, _)| x),
+                            mini_y: saved_mini.map(|(_, y)| y),
                         });
                     }
                 }
@@ -364,6 +452,8 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
                         x: pos.map(|p| p.x),
                         y: pos.map(|p| p.y),
                         maximized: false,
+                        mini_x: saved_mini.map(|(x, _)| x),
+                        mini_y: saved_mini.map(|(_, y)| y),
                     });
                 }
             }
@@ -378,8 +468,7 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
         let _ = window.set_always_on_top(true);
 
         let monitors = collect_monitors(&window);
-        let saved_mini = store.mini_pos.lock().ok().and_then(|g| *g);
-        if let Some((x, y)) = resolve_mini_position(saved_mini, &monitors) {
+        if let Some((x, y)) = resolve_mini_position(saved_mini, pre_mini_rect, &monitors) {
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
 
@@ -422,10 +511,17 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
 pub fn save_window_state(app: &AppHandle) {
     let snapshot = {
         let store = app.state::<WindowStateStore>();
+        let mini_pos = store.mini_pos.lock().ok().and_then(|g| *g);
         let Ok(guard) = store.inner.lock() else {
             return;
         };
-        guard.clone()
+        guard.clone().map(|mut state| {
+            if let Some((mx, my)) = mini_pos {
+                state.mini_x = Some(mx);
+                state.mini_y = Some(my);
+            }
+            state
+        })
     };
     let Some(state) = snapshot else {
         return;
@@ -510,6 +606,8 @@ mod tests {
             x: Some(1500),
             y: Some(80),
             maximized: false,
+            mini_x: None,
+            mini_y: None,
         };
         let res = resolve_window_placement(Some(&saved), &monitors);
         assert_eq!(res.width, 1600.0);
@@ -533,6 +631,8 @@ mod tests {
             x: Some(3000),
             y: Some(100),
             maximized: false,
+            mini_x: None,
+            mini_y: None,
         };
         let res = resolve_window_placement(Some(&saved), &monitors);
         assert_eq!(res.width, 1440.0);
@@ -555,6 +655,8 @@ mod tests {
             x: Some(120),
             y: Some(60),
             maximized: true,
+            mini_x: None,
+            mini_y: None,
         };
         let res = resolve_window_placement(Some(&saved), &monitors);
         assert_eq!(res.width, 1320.0);
@@ -564,24 +666,63 @@ mod tests {
     }
 
     #[test]
-    fn mini_position_docks_top_right_by_default_and_clamps_saved() {
-        let monitors = [WorkAreaRect {
-            x: 0,
+    fn mini_position_anchors_to_current_window_and_restores_saved() {
+        let monitors = [
+            WorkAreaRect {
+                x: 0,
+                y: 0,
+                width: 1440,
+                height: 900,
+                scale_factor: 1.0,
+            },
+            WorkAreaRect {
+                x: 1440,
+                y: 0,
+                width: 2560,
+                height: 1400,
+                scale_factor: 1.0,
+            },
+        ];
+
+        // Anchors to the top-center of the current normal window on the same monitor
+        let anchor = WindowRectPx {
+            x: 120,
+            y: 80,
+            width: 1200,
+            height: 760,
+        };
+        let anchored = resolve_mini_position(None, Some(anchor), &monitors).expect("anchored pos");
+        assert_eq!(anchored, (120 + (1200 - MINI_WIDTH as i32) / 2, 80));
+
+        // Maximized window on secondary monitor stays on secondary monitor's top-center
+        let secondary_max = WindowRectPx {
+            x: 1440,
             y: 0,
-            width: 1440,
-            height: 900,
-            scale_factor: 1.0,
-        }];
-        let docked = resolve_mini_position(None, &monitors).expect("docked pos");
+            width: 2560,
+            height: 1400,
+        };
+        let sec_pos = resolve_mini_position(None, Some(secondary_max), &monitors).expect("sec pos");
         assert_eq!(
-            docked,
+            sec_pos,
             (
-                1440 - MINI_WIDTH as i32 - MINI_DOCK_MARGIN_LOGICAL as i32,
+                1440 + (2560 - MINI_WIDTH as i32) / 2,
                 MINI_DOCK_MARGIN_LOGICAL as i32
             )
         );
 
-        let restored = resolve_mini_position(Some((200, 120)), &monitors).expect("restored pos");
+        // Fallback without anchor centers near top of primary monitor instead of top-right corner
+        let fallback = resolve_mini_position(None, None, &monitors).expect("fallback pos");
+        assert_eq!(
+            fallback,
+            (
+                (1440 - MINI_WIDTH as i32) / 2,
+                MINI_DOCK_MARGIN_LOGICAL as i32
+            )
+        );
+
+        // Previously dragged mini position takes priority and stays clamped to its monitor
+        let restored =
+            resolve_mini_position(Some((200, 120)), Some(anchor), &monitors).expect("restored pos");
         assert_eq!(restored, (200, 120));
     }
 }
