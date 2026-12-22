@@ -361,17 +361,31 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
         )}
 
         {showAutoPlayStyle && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="xq-text-primary inline-flex items-center gap-1">
-              <span>新局自动续走</span>
-              <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
-            </span>
-            <ToggleSwitch
-              checked={config.advanced.autoContinueNewGame}
-              ariaLabel="新局自动续走"
-              onChange={(checked) => patchAdvanced({ autoContinueNewGame: checked })}
-            />
-          </div>
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <span className="xq-text-primary inline-flex items-center gap-1">
+                <span>开始时自动切迷你浮窗</span>
+                <FieldHint text="默认关闭。开启后启动自动走棋时自动收起为置顶迷你浮窗，断开或需要校准时自动展开。" />
+              </span>
+              <ToggleSwitch
+                checked={config.autoMiniOnAutoPlay}
+                ariaLabel="开始时自动切迷你浮窗"
+                onChange={(checked) => patchConfig({ autoMiniOnAutoPlay: checked })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="xq-text-primary inline-flex items-center gap-1">
+                <span>新局自动续走</span>
+                <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
+              </span>
+              <ToggleSwitch
+                checked={config.advanced.autoContinueNewGame}
+                ariaLabel="新局自动续走"
+                onChange={(checked) => patchAdvanced({ autoContinueNewGame: checked })}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

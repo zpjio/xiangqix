@@ -40,11 +40,13 @@ export function normalizeLinkConfig(config: LinkConfig): LinkConfig {
   const mode = normalizeLinkMode(config.mode);
   const syncBoard = config.syncBoard ?? true;
   const syncStudyAnalysis = config.syncStudyAnalysis ?? null;
+  const autoMiniOnAutoPlay = config.autoMiniOnAutoPlay ?? false;
   const autoContinueNewGame = config.advanced.autoContinueNewGame ?? false;
   if (
     mode === config.mode &&
     syncBoard === config.syncBoard &&
     syncStudyAnalysis === config.syncStudyAnalysis &&
+    autoMiniOnAutoPlay === config.autoMiniOnAutoPlay &&
     autoContinueNewGame === config.advanced.autoContinueNewGame
   ) {
     return config;
@@ -54,6 +56,7 @@ export function normalizeLinkConfig(config: LinkConfig): LinkConfig {
     mode,
     syncBoard,
     syncStudyAnalysis,
+    autoMiniOnAutoPlay,
     advanced:
       autoContinueNewGame === config.advanced.autoContinueNewGame
         ? config.advanced
@@ -71,6 +74,7 @@ export function defaultLinkConfig(): LinkConfig {
     recognition: 'auto',
     syncBoard: true,
     syncStudyAnalysis: null,
+    autoMiniOnAutoPlay: false,
     autoplayRiskAck: { status: 'none' },
     advanced: {
       timeControl: {

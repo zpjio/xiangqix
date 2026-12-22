@@ -374,6 +374,11 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
 
   const handleSubmitFeedback = useCallback(async () => {
     if (!res || feedbackState === 'submitting') return;
+    if (!cloudStatusRef.current?.signedIn) {
+      setErr('登录后即可提交样本（模型优化后将收到站内通知）');
+      handleOpenAccount();
+      return;
+    }
     const imageSrc =
       imgPreviewUrl ??
       (imgBase64Ref.current ? `data:image/jpeg;base64,${imgBase64Ref.current}` : null);
@@ -383,8 +388,10 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     try {
       const { dataUrl } = await prepareVisionFeedbackImage(imageSrc, res.geometry);
       const trimmedEdited = editableFen.trim();
+      const editedPlacement = trimmedEdited.split(/\s+/)[0] ?? '';
+      const rawPlacement = res.fen.trim().split(/\s+/)[0] ?? '';
       const correctedFen =
-        trimmedEdited && trimmedEdited !== res.fen ? trimmedEdited : null;
+        trimmedEdited && editedPlacement !== rawPlacement ? trimmedEdited : null;
       const out = await cloudSubmitVisionFeedback({
         imageDataUrl: dataUrl,
         source: 'recognize_image',
@@ -400,7 +407,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       setFeedbackState('idle');
       setErr(`反馈提交失败：${String(e)}`);
     }
-  }, [res, feedbackState, imgPreviewUrl, editableFen, onStatus]);
+  }, [res, feedbackState, imgPreviewUrl, editableFen, onStatus, handleOpenAccount]);
 
   const handleCopyFen = useCallback(async () => {
     const fenText = editableFen.trim() || res?.fen || '';

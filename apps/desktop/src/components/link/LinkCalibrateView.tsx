@@ -51,6 +51,7 @@ export interface LinkCalibrateViewProps {
   selectedSpec: SourceSpecDto | null;
   selectedLabel?: string;
   selectedAppName?: string | null;
+  activeModelId?: string | null;
   linkMode: LinkMode;
   currentBoardFen: string;
   initialStaticPreview?: TargetPreviewDto | null;
@@ -174,6 +175,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   selectedSpec,
   selectedLabel,
   selectedAppName = null,
+  activeModelId = null,
   linkMode,
   currentBoardFen,
   initialStaticPreview = null,
@@ -209,6 +211,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [hasCorrectedSquare, setHasCorrectedSquare] = useState(false);
   const [visionSampleState, setVisionSampleState] = useState<'idle' | 'submitting' | 'sent'>('idle');
+  const initialPredictedFenRef = useRef<string | null>(null);
 
   const [staticPreview, setStaticPreviewState] = useState<TargetPreviewDto | null>(
     initialStaticPreview,
@@ -241,6 +244,9 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const fetchStaticPreview = useCallback(async () => {
     if (uiState.active || !selectedSpec) return;
     const reqId = ++previewReqIdRef.current;
+    initialPredictedFenRef.current = null;
+    setHasCorrectedSquare(false);
+    setVisionSampleState('idle');
     setPreviewLoading(true);
     setPreviewError(null);
     try {
@@ -263,6 +269,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   }, [uiState.active, selectedSpec, selectedProfileId, orientMode, setStaticPreview]);
 
   useEffect(() => {
+    initialPredictedFenRef.current = null;
     setHasCorrectedSquare(false);
     setVisionSampleState('idle');
     if (uiState.active || !selectedSpec) {
@@ -320,6 +327,11 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     ? (uiState.diagnostics?.recognizedFen ?? null)
     : (staticPreview?.recognizedFen ?? null);
   const displayFen = recognizedFen ?? diagnosis?.rawFen ?? null;
+  useEffect(() => {
+    if (!hasCorrectedSquare && displayFen) {
+      initialPredictedFenRef.current = displayFen;
+    }
+  }, [hasCorrectedSquare, displayFen]);
   const recognizedPieceCount = uiState.active
     ? (uiState.diagnostics?.recognizedPieceCount ?? null)
     : (staticPreview?.recognizedPieceCount ?? null);
@@ -699,14 +711,17 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           ? 'monitor'
           : 'window';
       const appName = normalizeFeedbackAppName(selectedAppName, sourceKind);
+      const predictedFen = initialPredictedFenRef.current ?? displayFen;
+      const correctedFen =
+        hasCorrectedSquare && displayFen && displayFen !== predictedFen ? displayFen : null;
       const res = await cloudSubmitVisionFeedback({
         imageDataUrl: dataUrl,
         source: 'link_calibrate',
         appName,
-        predictedFen: displayFen,
-        correctedFen: hasCorrectedSquare ? displayFen : null,
+        predictedFen,
+        correctedFen,
         orientation: liveOrientation,
-        modelId: uiState.diagnostics?.recognizer ?? null,
+        modelId: uiState.diagnostics?.recognizer ?? activeModelId ?? null,
         confidencePct: confPct != null ? Math.round(confPct) : null,
       });
       setVisionSampleState('sent');

@@ -138,6 +138,9 @@ pub struct LinkConfig {
     /// `None` = auto (Observe enables study MultiPV analysis; AutoPlay disables it to avoid dual-engine contention).
     #[serde(default)]
     pub sync_study_analysis: Option<bool>,
+    /// Auto-enter the compact Mini HUD window when AutoPlay starts (opt-in, default false).
+    #[serde(default)]
+    pub auto_mini_on_auto_play: bool,
     pub autoplay_risk_ack: AutoPlayRiskAck,
     pub advanced: AdvancedConfig,
 }
@@ -153,6 +156,7 @@ impl Default for LinkConfig {
             recognition: RecognitionMode::Auto,
             sync_board: true,
             sync_study_analysis: None,
+            auto_mini_on_auto_play: false,
             autoplay_risk_ack: AutoPlayRiskAck::None,
             advanced: AdvancedConfig::default(),
         }

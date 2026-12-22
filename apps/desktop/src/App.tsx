@@ -734,6 +734,31 @@ export default function App() {
     }
   }, [link.uiState.active, linkMiniMode, handleSetLinkMiniMode]);
 
+  const prevLinkActiveRef = useRef(false);
+  useEffect(() => {
+    const wasActive = prevLinkActiveRef.current;
+    prevLinkActiveRef.current = link.uiState.active;
+    if (
+      !wasActive &&
+      link.uiState.active &&
+      link.uiState.mode === 'auto_play' &&
+      link.config.autoMiniOnAutoPlay &&
+      !linkMiniMode
+    ) {
+      if (activeModal === 'link') {
+        setActiveModal(null);
+      }
+      handleSetLinkMiniMode(true);
+    }
+  }, [
+    link.uiState.active,
+    link.uiState.mode,
+    link.config.autoMiniOnAutoPlay,
+    linkMiniMode,
+    activeModal,
+    handleSetLinkMiniMode,
+  ]);
+
   const handleOpenModal = useCallback(
     (
       id: ActiveModalId,

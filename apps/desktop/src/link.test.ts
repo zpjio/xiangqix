@@ -46,6 +46,7 @@ describe('linkReducer', () => {
     expect(def.mode).toBe('observe');
     expect(def.syncBoard).toBe(true);
     expect(def.syncStudyAnalysis).toBeNull();
+    expect(def.autoMiniOnAutoPlay).toBe(false);
     expect(def.advanced.autoContinueNewGame).toBe(false);
   });
 
@@ -61,10 +62,12 @@ describe('linkReducer', () => {
     } as Record<string, unknown>;
     delete legacy.syncBoard;
     delete legacy.syncStudyAnalysis;
+    delete legacy.autoMiniOnAutoPlay;
     delete (legacy.advanced as Record<string, unknown>).autoContinueNewGame;
     const normalized = normalizeLinkConfig(legacy as unknown as ReturnType<typeof defaultLinkConfig>);
     expect(normalized.syncBoard).toBe(true);
     expect(normalized.syncStudyAnalysis).toBeNull();
+    expect(normalized.autoMiniOnAutoPlay).toBe(false);
     expect(normalized.advanced.autoContinueNewGame).toBe(false);
   });
 

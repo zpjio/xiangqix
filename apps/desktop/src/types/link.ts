@@ -69,6 +69,7 @@ export interface LinkConfig {
   recognition: RecognitionMode;
   syncBoard: boolean;
   syncStudyAnalysis: boolean | null;
+  autoMiniOnAutoPlay: boolean;
   autoplayRiskAck: AutoPlayRiskAck;
   advanced: AdvancedLinkConfig;
 }
