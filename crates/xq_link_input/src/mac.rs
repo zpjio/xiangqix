@@ -386,9 +386,31 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
         return TopmostCheck::Covered;
     }
     let count = unsafe { CFArrayGetCount(arr.0) };
+
+    // Pre-scan for expected_wid so we know target_pid before evaluating front-to-back overlays.
+    let mut target_pid: Option<i32> = None;
+    let mut expected_rect: Option<CGRect> = None;
+    for i in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
+        if dict.is_null() {
+            continue;
+        }
+        let wid = unsafe { dict_i64_key(dict, keys.window_number) }
+            .filter(|&n| n > 0)
+            .map(|n| n as u64);
+        if wid == Some(expected_wid) {
+            target_pid = unsafe { dict_i64_key(dict, keys.window_owner_pid) }
+                .filter(|&n| n > 0)
+                .map(|n| n as i32);
+            expected_rect = unsafe { dict_rect_key(dict, keys.window_bounds) };
+            break;
+        }
+    }
+    let target_pid_i64 = target_pid.map(i64::from);
+
     let mut matched = vec![false; pts.len()];
     let mut decided = vec![false; pts.len()];
-    let mut target_pid: Option<i32> = None;
+    let mut first_blocker: Option<(u64, Option<i64>, i64, f64, CGRect)> = None;
 
     for i in 0..count {
         let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
@@ -412,8 +434,14 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
             continue;
         };
         let owner_pid = unsafe { dict_i64_key(dict, keys.window_owner_pid) };
-        // Ignore XiangqiX's own floating/translucent overlay windows.
-        if wid != expected_wid && owner_pid == Some(self_pid) && (layer > 0 || alpha < 0.99) {
+        // Ignore XiangqiX's own floating/translucent overlay windows, as well as the target
+        // app's own floating/translucent child overlays (e.g. WeChat MiniProgram / iPhone
+        // Mirroring / emulator HUD layers) while still blocking opaque layer-0 sibling windows.
+        if wid != expected_wid
+            && (owner_pid == Some(self_pid)
+                || (target_pid_i64.is_some() && owner_pid == target_pid_i64))
+            && (layer > 0 || alpha < 0.99)
+        {
             continue;
         }
         let Some(rect) = (unsafe { dict_rect_key(dict, keys.window_bounds) }) else {
@@ -422,13 +450,14 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
         if rect.size.width < 10.0 || rect.size.height < 10.0 {
             continue;
         }
-        if wid == expected_wid && target_pid.is_none() {
-            target_pid = owner_pid.filter(|&n| n > 0).map(|n| n as i32);
-        }
         for (idx, &pt) in pts.iter().enumerate() {
             if !decided[idx] && rect_contains(&rect, pt) {
                 decided[idx] = true;
-                matched[idx] = wid == expected_wid;
+                let is_target = wid == expected_wid;
+                matched[idx] = is_target;
+                if !is_target && first_blocker.is_none() {
+                    first_blocker = Some((wid, owner_pid, layer, alpha, rect));
+                }
             }
         }
         if decided.iter().all(|&d| d) {
@@ -437,6 +466,7 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     }
 
     if !matched.iter().all(|&m| m) {
+        log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, first_blocker);
         return TopmostCheck::Covered;
     }
     if let Some(tpid) = target_pid {
@@ -450,6 +480,32 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
 thread_local! {
     static FOCUSED_PID_CACHE: std::cell::RefCell<Option<(std::time::Instant, Option<i32>)>> =
         const { std::cell::RefCell::new(None) };
+    static LAST_COVERED_LOG: std::cell::RefCell<Option<std::time::Instant>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn log_covered_diagnostic(
+    expected_wid: u64,
+    target_pid: Option<i32>,
+    expected_rect: Option<CGRect>,
+    pts: &[ScreenPx],
+    blocker: Option<(u64, Option<i64>, i64, f64, CGRect)>,
+) {
+    let now = std::time::Instant::now();
+    let should_log = LAST_COVERED_LOG.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_some_and(|prev| now.saturating_duration_since(prev).as_millis() < 800) {
+            return false;
+        }
+        *slot = Some(now);
+        true
+    });
+    if !should_log {
+        return;
+    }
+    eprintln!(
+        "[xq-link-mac-topmost] covered expected_wid={expected_wid} target_pid={target_pid:?} expected_rect={expected_rect:?} pts={pts:?} blocker={blocker:?}"
+    );
 }
 
 fn invalidate_focused_app_pid_cache() {
@@ -573,6 +629,38 @@ fn activate_ns_running_app(pid: i32) {
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let app = msg_by_pid(cls, sel_by_pid, pid);
             if !app.is_null() {
+                // macOS 14+ Cooperative Activation: yield activation from XiangqiX to the
+                // target app before activating it so WindowServer raises it reliably.
+                let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr().cast());
+                if !ns_app_cls.is_null() {
+                    let sel_shared = sel_registerName(b"sharedApplication\0".as_ptr().cast());
+                    let msg_shared: unsafe extern "C" fn(
+                        *const c_void,
+                        *const c_void,
+                    ) -> *mut c_void =
+                        std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                    let shared_app = msg_shared(ns_app_cls, sel_shared);
+                    if !shared_app.is_null() {
+                        let sel_yield =
+                            sel_registerName(b"yieldActivationToApplication:\0".as_ptr().cast());
+                        let sel_responds =
+                            sel_registerName(b"respondsToSelector:\0".as_ptr().cast());
+                        let msg_responds: unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_void,
+                            *const c_void,
+                        ) -> bool =
+                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        if msg_responds(shared_app, sel_responds, sel_yield) {
+                            let msg_yield: unsafe extern "C" fn(
+                                *mut c_void,
+                                *const c_void,
+                                *mut c_void,
+                            ) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                            msg_yield(shared_app, sel_yield, app);
+                        }
+                    }
+                }
                 let sel_act = sel_registerName(b"activateWithOptions:\0".as_ptr().cast());
                 let msg_act: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool =
                     std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
@@ -613,7 +701,7 @@ fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
                 }
             }
             if let Some(win) = best_el {
-                if best_diff.map_or(count == 1, |d| d <= 24.0) {
+                if best_diff.map_or(count == 1, |d| d <= 80.0 || count == 1) {
                     let _ = AXUIElementSetAttributeValue(win, keys.ax_minimized, kCFBooleanFalse);
                     let _ = AXUIElementPerformAction(win, keys.ax_raise);
                     let _ = AXUIElementSetAttributeValue(win, keys.ax_main, kCFBooleanTrue);
