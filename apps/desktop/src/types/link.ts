@@ -360,6 +360,7 @@ export interface LinkUiState {
   autoplaySessionConfirmed: boolean;
   registeredHotkey: string | null;
   targetLabel: string;
+  sourceSpec?: SourceSpecDto | null;
   sourceKind?: SourceSpecDto['kind'];
   targetWindowId?: number | null;
   epoch: number;

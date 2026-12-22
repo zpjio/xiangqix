@@ -637,8 +637,7 @@ fn activate_ns_running_app(pid: i32) {
                     let msg_shared: unsafe extern "C" fn(
                         *const c_void,
                         *const c_void,
-                    ) -> *mut c_void =
-                        std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                    ) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
                     let shared_app = msg_shared(ns_app_cls, sel_shared);
                     if !shared_app.is_null() {
                         let sel_yield =
@@ -649,8 +648,7 @@ fn activate_ns_running_app(pid: i32) {
                             *mut c_void,
                             *const c_void,
                             *const c_void,
-                        ) -> bool =
-                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        ) -> bool = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
                         if msg_responds(shared_app, sel_responds, sel_yield) {
                             let msg_yield: unsafe extern "C" fn(
                                 *mut c_void,

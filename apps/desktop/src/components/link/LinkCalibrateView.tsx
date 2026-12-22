@@ -556,10 +556,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       setCornerPts(null);
       setNotice(
         'ok',
-        isCameraSource ? '已锁定摄像头四角透视网格' : '已按手动四角对齐棋盘网格',
+        isCameraSource ? '已锁定摄像头四角透视棋盘' : '已按手动四角对齐棋盘',
       );
     } catch (e) {
-      setNotice('err', `应用手动网格失败：${String(e)}`);
+      setNotice('err', `应用棋盘对齐失败：${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -704,7 +704,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 
   const diagSteps = [
     { key: 'capture', label: '画面', ok: step1Ok, warn: false, err: !step1Ok && Boolean(activePreview) },
-    { key: 'grid', label: '网格', ok: step2Ok, warn: false, err: step1Ok && !step2Ok },
+    { key: 'grid', label: '棋盘', ok: step2Ok, warn: false, err: step1Ok && !step2Ok },
     { key: 'pieces', label: '棋子', ok: step3Ok, warn: step2Ok && !step3Ok, err: false },
     { key: 'verify', label: '校验', ok: step4Ok, warn: false, err: stage === 'rule_invalid' },
   ];
@@ -766,7 +766,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
             >
               <Crosshair className="w-3 h-3" />
               <span>
-                {adjustingGrid ? '取消标定' : isCameraSource ? '标定四角' : '微调网格'}
+                {adjustingGrid ? '取消标定' : isCameraSource ? '标定四角' : '对齐棋盘'}
               </span>
             </button>
             <button
@@ -828,7 +828,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                 className="px-2.5 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer"
               >
                 <Check className="w-3 h-3" />
-                <span>应用网格</span>
+                <span>应用对齐</span>
               </button>
             </div>
           </div>

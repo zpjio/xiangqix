@@ -230,6 +230,7 @@ export const initialLinkUiState: LinkUiState = {
   autoplaySessionConfirmed: false,
   registeredHotkey: null,
   targetLabel: '',
+  sourceSpec: null,
   targetWindowId: null,
   epoch: 0,
   ply: 0,
@@ -255,6 +256,7 @@ export type LinkUiAction =
   | {
       type: 'session_started';
       targetLabel: string;
+      sourceSpec?: SourceSpecDto | null;
       sourceKind?: SourceSpecDto['kind'];
       targetWindowId?: number | null;
       orientationMode?: OrientationMode;
@@ -276,6 +278,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
         active: true,
         sessionState: 'acquiring',
         targetLabel: action.targetLabel,
+        sourceSpec: action.sourceSpec ?? null,
         sourceKind: action.sourceKind,
         targetWindowId: action.targetWindowId ?? null,
         orientationMode: action.orientationMode ?? state.orientationMode,
@@ -1086,6 +1089,7 @@ export function useLinkController({
       dispatch({
         type: 'session_started',
         targetLabel: label,
+        sourceSpec: spec,
         sourceKind: spec.kind,
         targetWindowId: spec.kind === 'window' ? spec.value : null,
         orientationMode: orientPref,

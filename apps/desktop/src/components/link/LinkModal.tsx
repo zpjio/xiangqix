@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Camera,
   CheckCircle2,
@@ -247,6 +248,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [modelProgressMap, setModelProgressMap] = useState<Record<string, ModelInstallProgressDto>>({});
   const [starting, setStarting] = useState(false);
+  const [switchingTarget, setSwitchingTarget] = useState(false);
   const [probeHint, setProbeHint] = useState<string | null>(null);
   const [showAllWindows, setShowAllWindows] = useState(false);
   const [closeOnAutoplayReady, setCloseOnAutoplayReady] = useState(false);
@@ -332,6 +334,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   }, []);
 
   const selectedCameraLocked = selectedSpec?.kind === 'camera' && !canLinkCamera;
+  const isSwitchingTarget =
+    uiState.active &&
+    selectedSpec != null &&
+    (uiState.sourceSpec != null
+      ? !sameSourceSpec(uiState.sourceSpec, selectedSpec)
+      : Boolean(selectedLabel && selectedLabel !== uiState.targetLabel));
 
   const fetchMiniPreview = useCallback(async () => {
     if (uiState.active || !selectedSpec || selectedCameraLocked) return;
@@ -521,11 +529,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
   useEffect(() => {
     mountedRef.current = true;
-    const sticky = loadStickyTarget();
-    if (sticky) {
+    if (uiState.active && uiState.sourceSpec) {
       userPickedRef.current = true;
-      setSelection(sticky.spec, sticky.label);
-      setProbeHint(sticky.spec.kind === 'camera' ? '已恢复上次摄像头' : '已恢复上次窗口');
+      setSelection(uiState.sourceSpec, uiState.targetLabel);
+      setProbeHint('当前正在连线，点选其他目标可直接切换');
+    } else {
+      const sticky = loadStickyTarget();
+      if (sticky) {
+        userPickedRef.current = true;
+        setSelection(sticky.spec, sticky.label);
+        setProbeHint(sticky.spec.kind === 'camera' ? '已恢复上次摄像头' : '已恢复上次窗口');
+      }
     }
     void refreshTargets(false);
     void refreshModels(false).then(() => {
@@ -622,7 +636,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       requireAccount('连线需登录后使用（免费账号即可观棋）');
       return;
     }
+    const switching = uiStateRef.current.active;
     setStarting(true);
+    setSwitchingTarget(switching);
     try {
       let spec = selectedSpecRef.current;
       let label = selectedLabel;
@@ -674,19 +690,26 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           return;
         }
       }
+      if (switching) {
+        await onStopLink();
+        if (!mountedRef.current) return;
+      }
       await onStartLink(
         spec,
         label,
         selectedProfileId,
         wantAutoPlay,
-        uiState.orientationMode,
-        uiState.ourSideChoice,
+        switching ? 'auto' : uiState.orientationMode,
+        switching ? 'auto' : uiState.ourSideChoice,
       );
       onCloseRef.current();
     } catch (e) {
-      onStatus(`启动连线失败：${String(e)}`);
+      onStatus(`${switching ? '切换连线失败' : '启动连线失败'}：${String(e)}`);
     } finally {
-      if (mountedRef.current) setStarting(false);
+      if (mountedRef.current) {
+        setStarting(false);
+        setSwitchingTarget(false);
+      }
     }
   };
 
@@ -1385,7 +1408,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
                 )}
                 <span className="truncate xq-text-secondary" title={selectedLabel}>
-                  目标：{selectedLabel}
+                  {isSwitchingTarget ? '切换目标：' : '目标：'}
+                  {selectedLabel}
                 </span>
               </>
             ) : (
@@ -1396,14 +1420,46 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           {uiState.active ? (
-            <button
-              type="button"
-              onClick={() => void onStopLink()}
-              className="px-4 py-1.5 rounded-lg xq-btn-danger text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>断开连线</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={starting}
+                onClick={() => void onStopLink()}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  isSwitchingTarget ? 'xq-btn-ghost' : 'xq-btn-danger px-4'
+                }`}
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>断开连线</span>
+              </button>
+              {isSwitchingTarget && (
+                <button
+                  type="button"
+                  disabled={starting}
+                  onClick={() => void handleOneClickStart()}
+                  className="px-4 py-1.5 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {canLinkObserve && !selectedCameraLocked ? (
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {starting
+                      ? '切换中…'
+                      : !canLinkObserve
+                        ? '登录后连线'
+                        : selectedCameraLocked
+                          ? '升级 Pro 解锁'
+                          : !isObserveOnlyTarget &&
+                              canLinkAutoPlay &&
+                              linkConfig.mode === 'auto_play'
+                            ? '切换并自动走棋'
+                            : '切换并连线'}
+                  </span>
+                </button>
+              )}
+            </>
           ) : (
             <button
               type="button"
@@ -1418,7 +1474,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               )}
               <span>
                 {starting
-                  ? '启动中…'
+                  ? switchingTarget
+                    ? '切换中…'
+                    : '启动中…'
                   : !canLinkObserve
                     ? '登录后连线'
                     : selectedCameraLocked
