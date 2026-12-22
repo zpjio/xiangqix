@@ -322,6 +322,9 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className={config.syncBoard ? 'xq-text-primary' : 'xq-text-muted opacity-60'}>
             同步拆棋分析
+            <span className="ml-1.5 text-[0.66rem] xq-text-muted font-normal">
+              观棋默认开 · 自动默认关
+            </span>
           </span>
           <ToggleSwitch
             checked={effectiveStudyAnalysis}
@@ -336,8 +339,8 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
         </div>
 
         {effectiveStudyAnalysis && onChangeSyncStudyStrength && (
-          <div className="flex items-center justify-between gap-2 pl-2 border-l-2 xq-border">
-            <span className="text-[0.7rem] xq-text-muted shrink-0">分析强度</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="xq-text-secondary shrink-0">分析强度</span>
             <div className="grid grid-cols-3 gap-1 w-40">
               {strengthOptions.map((opt) => (
                 <button
@@ -376,14 +379,14 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
 export interface LinkAdvancedSettingsProps {
   config: LinkConfig;
   models: ModelCatalogItemDto[];
-  books: BookSummaryDto[];
+  books?: BookSummaryDto[];
   profiles: ProfileSummaryDto[];
   selectedProfileId: string | null;
   onSelectProfileId: (profileId: string | null) => void;
   modelProgressMap: Record<string, ModelInstallProgressDto>;
   onChangeConfig: (next: LinkConfig) => Promise<void>;
   onRefreshModels: (remote: boolean) => Promise<void>;
-  onRefreshBooks: () => Promise<void>;
+  onRefreshBooks?: () => Promise<void>;
   onRefreshProfiles: () => Promise<void>;
   onStatus: (msg: string) => void;
 }
@@ -563,7 +566,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <h3 className="text-xs font-semibold xq-text-primary">棋盘视觉识别</h3>
-            <FieldHint text="内置模板识别开箱即用；AI 视觉识别包（约 2.2 MB）首次启动自动后台下载并跨版本复用，支持暗色皮肤、异形棋子与中局直连。" />
+            <FieldHint text="开箱即用，AI 视觉包自动后台就绪，兼容深色皮肤、异形棋子与中局直连。" />
           </div>
           <button
             type="button"

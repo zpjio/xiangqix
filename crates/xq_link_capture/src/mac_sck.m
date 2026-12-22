@@ -50,6 +50,8 @@ API_AVAILABLE(macos(12.3))
     os_unfair_lock _lock;
     uint8_t *_rgba;
     size_t _capacity;
+    uint8_t *_staging;
+    size_t _stagingCapacity;
     uint32_t _width;
     uint32_t _height;
     BOOL _hasFrame;
@@ -67,6 +69,8 @@ API_AVAILABLE(macos(12.3))
         _lock = OS_UNFAIR_LOCK_INIT;
         _rgba = NULL;
         _capacity = 0;
+        _staging = NULL;
+        _stagingCapacity = 0;
         _width = 0;
         _height = 0;
         _hasFrame = NO;
@@ -82,6 +86,11 @@ API_AVAILABLE(macos(12.3))
         free(_rgba);
         _rgba = NULL;
         _capacity = 0;
+    }
+    if (_staging != NULL) {
+        free(_staging);
+        _staging = NULL;
+        _stagingCapacity = 0;
     }
     os_unfair_lock_unlock(&_lock);
 }
@@ -121,22 +130,21 @@ API_AVAILABLE(macos(12.3))
     }
 
     size_t needed = w * h * 4;
-    os_unfair_lock_lock(&_lock);
-    if (_capacity < needed) {
-        uint8_t *grown = (uint8_t *)realloc(_rgba, needed);
+    // Swizzle into _staging outside _lock (sampleQueue is serial, so _staging is exclusive here).
+    if (_stagingCapacity < needed) {
+        uint8_t *grown = (uint8_t *)realloc(_staging, needed);
         if (grown == NULL) {
-            os_unfair_lock_unlock(&_lock);
             CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
             return;
         }
-        _rgba = grown;
-        _capacity = needed;
+        _staging = grown;
+        _stagingCapacity = needed;
     }
 
     // Swizzle 32BGRA -> RGBA with opaque alpha.
     for (size_t y = 0; y < h; y++) {
         const uint8_t *row = srcBase + y * bpr;
-        uint8_t *dst = _rgba + y * w * 4;
+        uint8_t *dst = _staging + y * w * 4;
         for (size_t x = 0; x < w; x++) {
             size_t o = x * 4;
             dst[o] = row[o + 2];
@@ -145,6 +153,15 @@ API_AVAILABLE(macos(12.3))
             dst[o + 3] = 255;
         }
     }
+
+    // Publish via O(1) pointer swap under _lock.
+    os_unfair_lock_lock(&_lock);
+    uint8_t *prev = _rgba;
+    size_t prevCap = _capacity;
+    _rgba = _staging;
+    _capacity = _stagingCapacity;
+    _staging = prev;
+    _stagingCapacity = prevCap;
     _width = (uint32_t)w;
     _height = (uint32_t)h;
     _hasFrame = YES;

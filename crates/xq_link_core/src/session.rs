@@ -122,7 +122,10 @@ pub struct Session {
     occlusion_warning_emitted: bool,
     deferred_act: Option<DeferredAct>,
     act_click_start_ms: Option<u64>,
-    last_obs: Option<(xq_link_vision::Observation, u64)>,
+    last_obs: Option<(std::sync::Arc<xq_link_vision::Observation>, u64)>,
+    last_analysis_emit_ms: u64,
+    last_analysis_depth: u32,
+    cached_search_legal_moves: Option<(u64, usize)>,
 }
 
 impl Session {
@@ -181,6 +184,9 @@ impl Session {
             deferred_act: None,
             act_click_start_ms: None,
             last_obs: None,
+            last_analysis_emit_ms: 0,
+            last_analysis_depth: 0,
+            cached_search_legal_moves: None,
         }
     }
 
@@ -269,10 +275,11 @@ impl Session {
                 screen_map,
                 cursor,
             } => {
+                let obs = std::sync::Arc::new(*obs);
                 self.screen_map = screen_map;
                 self.last_cursor = cursor;
                 self.last_geometry = Some(obs.geometry.clone());
-                self.last_obs = Some(((*obs).clone(), now_ms));
+                self.last_obs = Some((std::sync::Arc::clone(&obs), now_ms));
                 if matches!(
                     self.state,
                     SessionState::Acquiring | SessionState::Calibrating | SessionState::Reacquiring
@@ -558,20 +565,34 @@ impl Session {
                         }
                         self.last_eval_cp = Some(score_cp);
 
-                        effects.push(Effect::Emit(LinkEvent::Analysis {
-                            epoch,
-                            depth,
-                            score_cp,
-                            pv,
-                            nps,
-                        }));
+                        let should_emit_analysis = depth > self.last_analysis_depth
+                            || now_ms.saturating_sub(self.last_analysis_emit_ms) >= 100;
+                        if should_emit_analysis {
+                            self.last_analysis_depth = depth;
+                            self.last_analysis_emit_ms = now_ms;
+                            effects.push(Effect::Emit(LinkEvent::Analysis {
+                                epoch,
+                                depth,
+                                score_cp,
+                                pv,
+                                nps,
+                            }));
+                        }
 
                         // Soft time-limit stop check
+                        let legal_move_count = match self.cached_search_legal_moves {
+                            Some((ep, cnt)) if ep == epoch => cnt,
+                            _ => {
+                                let cnt = self.tracker.confirmed.legal_moves().len();
+                                self.cached_search_legal_moves = Some((epoch, cnt));
+                                cnt
+                            }
+                        };
                         let style_cap = self.config.derived_pacing().max_ms;
                         let budget = self.time_mgr.allocate_budget_for_side(
                             self.tracker.history.len() as u32,
                             &ComplexityInputs {
-                                legal_move_count: self.tracker.confirmed.legal_moves().len(),
+                                legal_move_count,
                                 is_recapture: false,
                                 is_book_hit: false,
                                 bestmove_changes: self.bestmove_changes,
@@ -2008,6 +2029,9 @@ impl Session {
     }
 
     fn clear_search_state(&mut self) {
+        self.last_analysis_depth = 0;
+        self.last_analysis_emit_ms = 0;
+        self.cached_search_legal_moves = None;
         self.watchdog.on_search_stopped();
         self.search_hard_deadline_ms = None;
         self.soft_stop_sent = false;
@@ -2053,15 +2077,15 @@ impl Session {
         now_ms: u64,
         effects: &mut Vec<Effect>,
     ) {
-        let valid_mv =
-            Move::from_uci(uci).filter(|mv| self.tracker.confirmed.legal_moves().contains(mv));
+        let legal_moves = self.tracker.confirmed.legal_moves();
+        let valid_mv = Move::from_uci(uci).filter(|mv| legal_moves.contains(mv));
         let Some(mv) = valid_mv else {
             if source != DecisionSource::Engine {
                 effects.push(Effect::Emit(LinkEvent::Warning {
                     message: format!("决策输出非法着法 {uci}，已自动回退引擎计算"),
                 }));
                 self.start_engine_search(now_ms, effects);
-            } else if self.tracker.confirmed.legal_moves().is_empty() {
+            } else if legal_moves.is_empty() {
                 let result = if self.tracker.confirmed.side_to_move == xq_rules::Color::Red {
                     "0-1"
                 } else {
@@ -2116,7 +2140,7 @@ impl Session {
         }
 
         let style_cap = self.config.derived_pacing().max_ms;
-        let legal_cnt = self.tracker.confirmed.legal_moves().len();
+        let legal_cnt = legal_moves.len();
         let budget = self.time_mgr.allocate_budget_for_side(
             self.tracker.history.len() as u32,
             &ComplexityInputs {
@@ -2726,6 +2750,8 @@ impl Session {
             return;
         };
 
+        self.tracker
+            .update_verify_timings_from_p95(self.time_mgr.latency.p95_ms());
         if let Err(e) = self
             .tracker
             .start_verify(mv, now_ms, delay_ms.saturating_add(3_500))

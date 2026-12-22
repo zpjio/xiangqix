@@ -128,6 +128,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    fn LoadLibraryW(lp_lib_file_name: *const u16) -> isize;
     fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> isize;
     fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
     fn QueryFullProcessImageNameW(
@@ -282,6 +283,41 @@ impl Drop for DpiAwarenessGuard {
                 }
             }
         }
+    }
+}
+
+fn monitor_dpi_scale(hmonitor: isize) -> f64 {
+    if hmonitor == 0 {
+        return 1.0;
+    }
+    type GetDpiForMonitorFn = unsafe extern "system" fn(isize, u32, *mut u32, *mut u32) -> i32;
+    static FN_PTR: std::sync::OnceLock<Option<GetDpiForMonitorFn>> = std::sync::OnceLock::new();
+    let getter = *FN_PTR.get_or_init(|| {
+        let mut shcore_w: Vec<u16> = "shcore.dll\0".encode_utf16().collect();
+        let mut hmod = unsafe { GetModuleHandleW(shcore_w.as_ptr()) };
+        if hmod == 0 {
+            hmod = unsafe { LoadLibraryW(shcore_w.as_mut_ptr()) };
+        }
+        if hmod == 0 {
+            return None;
+        }
+        let proc = unsafe { GetProcAddress(hmod, b"GetDpiForMonitor\0".as_ptr()) };
+        if proc == 0 {
+            return None;
+        }
+        Some(unsafe { std::mem::transmute::<isize, GetDpiForMonitorFn>(proc) })
+    });
+    let Some(get_dpi) = getter else {
+        return 1.0;
+    };
+    let mut dpi_x: u32 = 96;
+    let mut dpi_y: u32 = 96;
+    // MDT_EFFECTIVE_DPI = 0
+    let hr = unsafe { get_dpi(hmonitor, 0, &mut dpi_x, &mut dpi_y) };
+    if hr == 0 && dpi_x > 0 {
+        (dpi_x as f64 / 96.0).clamp(0.5, 4.0)
+    } else {
+        1.0
     }
 }
 
@@ -558,7 +594,7 @@ impl WindowEnumerator for WinEnumerator {
                         width: w,
                         height: h,
                     },
-                    dpi_scale: 1.0,
+                    dpi_scale: monitor_dpi_scale(hmon),
                     is_primary,
                 }
             })
@@ -830,6 +866,7 @@ impl WinMonitorSource {
         } else {
             format!("显示器 {label}").trim().to_string()
         };
+        let dpi_scale = monitor_dpi_scale(hmonitor);
         Ok(Self {
             hmonitor,
             rect,
@@ -839,7 +876,7 @@ impl WinMonitorSource {
                 title,
                 width: w,
                 height: h,
-                dpi_scale: 1.0,
+                dpi_scale,
                 backend: "win32-desktop".to_string(),
             },
             scratch: WinGdiScratch::default(),
@@ -886,8 +923,10 @@ impl FrameSource for WinMonitorSource {
         unsafe { SelectObject(self.scratch.mem_dc, old) };
 
         let frame = self.scratch.read_rgba()?;
+        let dpi_scale = monitor_dpi_scale(self.hmonitor);
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
+        self.last_info.dpi_scale = dpi_scale;
         let screen_rect = ScreenRect {
             x: mx as f64,
             y: my as f64,
@@ -899,7 +938,7 @@ impl FrameSource for WinMonitorSource {
             frame,
             ts_ms: now_ms(),
             screen_rect,
-            dpi_scale: 1.0,
+            dpi_scale,
             input_map,
             health: CaptureHealth::Healthy,
         })

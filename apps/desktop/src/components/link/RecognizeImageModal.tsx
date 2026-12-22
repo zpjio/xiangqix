@@ -123,7 +123,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [profileId, setProfileId] = useState('');
   const [sideToMove, setSideToMove] = useState<'red' | 'black'>('red');
   const [imgLabel, setImgLabel] = useState<string | null>(null);
-  const [imgBase64, setImgBase64] = useState<string | null>(null);
+  const imgBase64Ref = useRef<string | null>(null);
+  const [hasImage, setHasImage] = useState(false);
   const [imgPreviewUrl, setImgPreviewUrl] = useState<string | null>(null);
   const [croppedPreviewUrl, setCroppedPreviewUrl] = useState<string | null>(null);
   const [cropMode, setCropMode] = useState<'board' | 'full'>('board');
@@ -255,7 +256,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
 
   const runRecognizeWithBase64 = useCallback(
     async (base64Override?: string) => {
-      const targetBase64 = base64Override ?? imgBase64;
+      const targetBase64 = base64Override ?? imgBase64Ref.current;
       if (!targetBase64) return;
       if (!tauriAvailable) {
         setErr('图片识局仅支持桌面客户端运行，请在桌面版中使用');
@@ -292,7 +293,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         }
       }
     },
-    [imgBase64, tauriAvailable],
+    [tauriAvailable],
   );
 
   const loadImageFile = useCallback(
@@ -314,7 +315,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         const b64 = bytesToBase64(new Uint8Array(ab));
         currentFileRef.current = file;
         stashedAuthReturnImage = null;
-        setImgBase64(b64);
+        imgBase64Ref.current = b64;
+        setHasImage(true);
         setImgLabel(file.name || fallbackLabel);
         replacePreviewUrl(URL.createObjectURL(file));
         replaceCroppedUrl(null);
@@ -479,13 +481,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
 
   return (
     <div className="space-y-3">
-      {!res && (
-        <p className="text-xs xq-text-secondary">
-          支持拖入、选择本地棋盘截图，或直接{' '}
-          <kbd className="px-1 py-0.5 rounded border xq-border">Ctrl/Cmd+V</kbd>{' '}
-          粘贴剪贴板图片，载入后将自动开始识别。
-        </p>
-      )}
+
 
       <input
         ref={fileInputRef}
@@ -543,7 +539,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
               <Upload className="w-3.5 h-3.5" />
               <span>{imgPreviewUrl ? '更换图片' : '选择图片文件'}</span>
             </button>
-            {imgBase64 && (
+            {hasImage && (
               <button
                 type="button"
                 disabled={busy || !tauriAvailable}
@@ -635,7 +631,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={!imgBase64 || busy || !tauriAvailable}
+              disabled={!hasImage || busy || !tauriAvailable}
               onClick={() => void runRecognizeWithBase64()}
               className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
             >

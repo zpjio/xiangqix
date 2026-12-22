@@ -19,7 +19,6 @@ import {
   clearLinkReopenAfterRestart,
   consumeLinkRestartHint,
   formatHotkeyLabel,
-  linkListBooks,
   linkListProfiles,
   linkListTargets,
   linkOpenPermissionSettings,
@@ -34,7 +33,6 @@ import {
 } from '../../linkBridge';
 import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
-  BookSummaryDto,
   LinkConfig,
   LinkMode,
   LinkUiState,
@@ -51,6 +49,7 @@ import type {
 import {
   isLinkRecognitionReady,
   shouldAutoCloseLinkModal,
+  useLiveLinkPreview,
 } from '../../hooks/useLinkController';
 import { buildGridLines, LinkCalibrateView } from './LinkCalibrateView';
 import {
@@ -61,6 +60,38 @@ import {
 import { LinkTargetPicker } from './LinkTargetPicker';
 
 const LAST_TARGET_KEY = 'xiangqix_link_last_target_v1';
+const PROFILE_BY_TARGET_KEY = 'xiangqix_link_profile_by_target_v1';
+const REMOTE_MODEL_CATALOG_COOLDOWN_MS = 10 * 60 * 1000;
+let lastRemoteModelCatalogAt = 0;
+
+function loadSavedProfileForTarget(label: string): string | null {
+  if (!label) return null;
+  try {
+    const raw = localStorage.getItem(PROFILE_BY_TARGET_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    const val = map[label];
+    return typeof val === 'string' && val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveProfileForTarget(label: string, profileId: string | null) {
+  if (!label) return;
+  try {
+    const raw = localStorage.getItem(PROFILE_BY_TARGET_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (profileId) {
+      map[label] = profileId;
+    } else {
+      delete map[label];
+    }
+    localStorage.setItem(PROFILE_BY_TARGET_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore quota */
+  }
+}
 
 type StickyTarget = { spec: SourceSpecDto; label: string };
 type LinkModalTab = 'setup' | 'calibrate' | 'advanced';
@@ -157,6 +188,7 @@ export interface LinkModalProps {
   }) => void;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<LinkConfig>;
   onChangeLinkMode: (mode: LinkMode) => Promise<LinkConfig>;
+  onSwitchLinkMode?: (mode: LinkMode) => Promise<boolean>;
   onAcceptAutoplayRisk: () => Promise<LinkConfig>;
   onConfirmAutoplaySession: (confirmed: boolean) => Promise<void>;
   onOpenCloudAccountModal: () => void;
@@ -179,6 +211,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   onChangeOrientationPref,
   onUpdateLinkConfig,
   onChangeLinkMode,
+  onSwitchLinkMode,
   onAcceptAutoplayRisk,
   onConfirmAutoplaySession,
   onOpenCloudAccountModal,
@@ -210,7 +243,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [selectedLabel, setSelectedLabel] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [models, setModels] = useState<ModelCatalogItemDto[]>([]);
-  const [books, setBooks] = useState<BookSummaryDto[]>([]);
+  const [pendingAutoPlayConfirm, setPendingAutoPlayConfirm] = useState(false);
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [modelProgressMap, setModelProgressMap] = useState<Record<string, ModelInstallProgressDto>>({});
   const [starting, setStarting] = useState(false);
@@ -237,15 +270,23 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const mountedRef = useRef(true);
   const refreshReqIdRef = useRef(0);
   const refreshInFlightRef = useRef(false);
+  const livePreview = useLiveLinkPreview();
+  const effectiveLivePreview = livePreview ?? uiState.preview;
+  const miniPreviewFetchedAtRef = useRef(0);
   const lastRefreshAtRef = useRef(0);
   const lastWindowSigRef = useRef('');
   const modelRefreshReqIdRef = useRef(0);
 
-  // Keep live preview streaming while active and viewing setup/calibrate tabs.
+  // Single authoritative owner of linkSetPreviewEnabled; also pauses when window is hidden/minimized.
   useEffect(() => {
     if (!uiState.active || tab === 'advanced') return;
-    void linkSetPreviewEnabled(true);
+    const syncPreviewState = () => {
+      void linkSetPreviewEnabled(!document.hidden);
+    };
+    syncPreviewState();
+    document.addEventListener('visibilitychange', syncPreviewState);
     return () => {
+      document.removeEventListener('visibilitychange', syncPreviewState);
       void linkSetPreviewEnabled(false);
     };
   }, [uiState.active, tab]);
@@ -281,9 +322,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setSelectedSpec(spec);
     setSelectedLabel(label);
     if (prev !== null && changed) {
-      setSelectedProfileId(null);
+      setSelectedProfileId(loadSavedProfileForTarget(label));
       setMiniPreview(null);
       setMiniPreviewError(null);
+    } else if (prev === null && label) {
+      const saved = loadSavedProfileForTarget(label);
+      if (saved) setSelectedProfileId(saved);
     }
   }, []);
 
@@ -301,6 +345,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         uiState.orientationMode === 'auto' ? null : uiState.orientationMode,
       );
       if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
+      miniPreviewFetchedAtRef.current = Date.now();
       setMiniPreview(res);
     } catch (e) {
       if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
@@ -457,6 +502,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const refreshModels = useCallback(async (remote: boolean) => {
     const reqId = ++modelRefreshReqIdRef.current;
     try {
+      if (remote) {
+        lastRemoteModelCatalogAt = Date.now();
+      }
       const list = await modelListCatalog(remote);
       if (mountedRef.current && reqId === modelRefreshReqIdRef.current) {
         setModels(list);
@@ -464,11 +512,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     } catch {
       // Keep existing catalog list on transient fetch/read errors.
     }
-  }, []);
-
-  const refreshBooks = useCallback(async () => {
-    const list = await linkListBooks().catch(() => []);
-    if (mountedRef.current) setBooks(list);
   }, []);
 
   const refreshProfiles = useCallback(async () => {
@@ -486,11 +529,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
     void refreshTargets(false);
     void refreshModels(false).then(() => {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        Date.now() - lastRemoteModelCatalogAt >= REMOTE_MODEL_CATALOG_COOLDOWN_MS
+      ) {
         void refreshModels(true);
       }
     });
-    void refreshBooks();
     void refreshProfiles();
     let cancelled = false;
     let unlisten: (() => void) | undefined;
@@ -636,15 +681,47 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     }
   };
 
+  const applyAutoPlayMode = async () => {
+    setPendingAutoPlayConfirm(false);
+    try {
+      const latest = uiStateRef.current;
+      if (latest.active && onSwitchLinkMode) {
+        await onSwitchLinkMode('auto_play');
+      } else {
+        await onAcceptAutoplayRisk();
+        if (latest.active) {
+          await onConfirmAutoplaySession(true);
+        }
+        await onChangeLinkMode('auto_play');
+      }
+      if (latest.active) {
+        if (isLinkRecognitionReady(uiStateRef.current)) {
+          onStatus('已开启自动走棋');
+          onCloseRef.current();
+        } else {
+          setCloseOnAutoplayReady(true);
+          onStatus('已开启自动走棋，识别就绪后自动开始');
+        }
+      }
+    } catch (e) {
+      onStatus(`切换自动走棋失败：${String(e)}`);
+    }
+  };
+
   const handleModeSelect = async (mode: LinkMode) => {
     if (mode === 'observe' || mode === 'assist') {
+      setPendingAutoPlayConfirm(false);
       if (!canLinkObserve) {
         requireAccount('连线需登录后使用（免费账号即可观棋）');
         return;
       }
       try {
         setCloseOnAutoplayReady(false);
-        await onChangeLinkMode('observe');
+        if (uiStateRef.current.active && onSwitchLinkMode) {
+          await onSwitchLinkMode('observe');
+        } else {
+          await onChangeLinkMode('observe');
+        }
       } catch (e) {
         onStatus(`切换观棋模式失败：${String(e)}`);
       }
@@ -658,25 +735,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       );
       return;
     }
-    try {
-      await onAcceptAutoplayRisk();
-      const latest = uiStateRef.current;
-      if (latest.active) {
-        await onConfirmAutoplaySession(true);
-      }
-      await onChangeLinkMode('auto_play');
-      if (latest.active) {
-        if (isLinkRecognitionReady(uiStateRef.current)) {
-          onStatus('已开启自动走棋');
-          onCloseRef.current();
-        } else {
-          setCloseOnAutoplayReady(true);
-          onStatus('已开启自动走棋，识别就绪后自动开始');
-        }
-      }
-    } catch (e) {
-      onStatus(`切换自动走棋失败：${String(e)}`);
+    if (linkConfig.autoplayRiskAck?.status === 'none') {
+      setPendingAutoPlayConfirm(true);
+      return;
     }
+    await applyAutoPlayMode();
   };
 
   const perms = targets?.permissions;
@@ -701,6 +764,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     let announcedScreen = false;
     let announcedCamera = false;
     const pollPermissions = () => {
+      if (document.hidden) return;
       void linkPermissionsStatus()
         .then((nextPerms) => {
           if (!active || !mountedRef.current) return;
@@ -749,7 +813,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         })
         .catch(() => {});
     };
-    const timer = setInterval(pollPermissions, 1000);
+    const timer = setInterval(pollPermissions, 2500);
     window.addEventListener('focus', pollPermissions);
     return () => {
       active = false;
@@ -776,7 +840,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     [onStatus, selectedLabel],
   );
 
-  const activeMiniPreview = uiState.active ? uiState.preview : miniPreview;
+  const activeMiniPreview = uiState.active ? effectiveLivePreview : miniPreview;
   const miniGridLines = useMemo(
     () => buildGridLines(activeMiniPreview?.geometry ?? null),
     [activeMiniPreview?.geometry],
@@ -1171,6 +1235,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             linkMode={linkConfig.mode}
             currentBoardFen={currentBoardFen}
             initialStaticPreview={miniPreview}
+            initialStaticPreviewFetchedAt={miniPreviewFetchedAtRef.current}
             onStaticPreviewChange={setMiniPreview}
             onChangeOrientationPref={onChangeOrientationPref}
             onRefreshProfiles={refreshProfiles}
@@ -1185,16 +1250,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             <LinkAdvancedSettings
               config={linkConfig}
               models={models}
-              books={books}
               profiles={profiles}
               selectedProfileId={selectedProfileId}
-              onSelectProfileId={setSelectedProfileId}
+              onSelectProfileId={(id) => {
+                setSelectedProfileId(id);
+                saveProfileForTarget(selectedLabel, id);
+              }}
               modelProgressMap={modelProgressMap}
               onChangeConfig={async (next) => {
                 await onUpdateLinkConfig(next);
               }}
               onRefreshModels={refreshModels}
-              onRefreshBooks={refreshBooks}
               onRefreshProfiles={refreshProfiles}
               onStatus={onStatus}
             />
@@ -1202,19 +1268,45 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         )}
       </div>
 
+      {pendingAutoPlayConfirm && (
+        <div className="px-5 py-2.5 border-t border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/8 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <span className="xq-text-primary leading-snug">
+            首次开启自动走棋：将自动操控鼠标落子（请遵守平台规则）。随时按{' '}
+            <kbd className="px-1 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem]">
+              {hotkeyText}
+            </kbd>{' '}
+            或将鼠标甩至屏幕左上角即可急停。
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPendingAutoPlayConfirm(false)}
+              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void applyAutoPlayMode()}
+              className="px-2.5 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
+            >
+              了解并开启
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 固定底栏：左侧急停与当前目标摘要 · 右侧主操作 CTA */}
       <footer className="px-5 py-3 border-t xq-border bg-[var(--xq-bg-surface)]/80 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0 text-[0.72rem] xq-text-muted">
           {!isObserveOnlyTarget && linkConfig.mode === 'auto_play' && (
             <>
-              <span
-                className="inline-flex items-center gap-1 shrink-0"
-                title="自动走棋时按此快捷键或将鼠标移至屏幕左上角均可紧急暂停"
-              >
+              <span className="inline-flex items-center gap-1 shrink-0">
                 <span>急停</span>
                 <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem] xq-text-primary">
                   {hotkeyText}
                 </kbd>
+                <span className="hidden md:inline opacity-75">或鼠标甩至左上角</span>
               </span>
               <span className="hidden sm:inline opacity-40">·</span>
             </>

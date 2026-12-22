@@ -420,6 +420,8 @@ pub struct MacWindowSource {
     window_id: u64,
     last_info: SourceInfo,
     last_bounds: ScreenRect,
+    last_onscreen: bool,
+    last_meta_check_ms: u64,
     sck: Option<SckStream>,
     sck_bounds: (u32, u32),
     grab_count: u32,
@@ -462,6 +464,8 @@ impl MacWindowSource {
                 dpi_scale: 1.0,
                 backend: "coregraphics".to_string(),
             },
+            last_onscreen: true,
+            last_meta_check_ms: 0,
             sck: None,
             sck_bounds,
             grab_count: 0,
@@ -483,24 +487,36 @@ impl FrameSource for MacWindowSource {
         // Do NOT require OnScreenOnly: covered / other-Space windows must still capture
         // via CGWindowListCreateImage(IncludingWindow). Only fail hard if the window
         // disappeared entirely and we have no cached bounds.
-        let mut is_onscreen = true;
-        if let Some((meta, onscreen)) = lookup_single_window_with_onscreen(self.window_id) {
-            is_onscreen = onscreen;
-            self.last_bounds = meta.bounds;
-            if !meta.title.is_empty() {
-                self.last_info.title = meta.title;
+        let now = now_ms();
+        let should_refresh_meta = self.sck.is_none()
+            || self.grab_count < 2
+            || self.last_bounds.width < 1.0
+            || self.last_bounds.height < 1.0
+            || now.saturating_sub(self.last_meta_check_ms) >= 250;
+        let mut is_onscreen = self.last_onscreen;
+        if should_refresh_meta {
+            self.last_meta_check_ms = now;
+            if let Some((meta, onscreen)) = lookup_single_window_with_onscreen(self.window_id) {
+                is_onscreen = onscreen;
+                self.last_onscreen = onscreen;
+                self.last_bounds = meta.bounds;
+                if !meta.title.is_empty() {
+                    self.last_info.title = meta.title;
+                }
+            } else if let Some((meta, onscreen)) = lookup_window_with_onscreen(self.window_id, true)
+            {
+                is_onscreen = onscreen;
+                self.last_onscreen = onscreen;
+                self.last_bounds = meta.bounds;
+                if !meta.title.is_empty() {
+                    self.last_info.title = meta.title;
+                }
+            } else if self.last_bounds.width < 1.0 || self.last_bounds.height < 1.0 {
+                return Err(CaptureError::SourceUnavailable(format!(
+                    "目标窗口 #{} 已关闭",
+                    self.window_id
+                )));
             }
-        } else if let Some((meta, onscreen)) = lookup_window_with_onscreen(self.window_id, true) {
-            is_onscreen = onscreen;
-            self.last_bounds = meta.bounds;
-            if !meta.title.is_empty() {
-                self.last_info.title = meta.title;
-            }
-        } else if self.last_bounds.width < 1.0 || self.last_bounds.height < 1.0 {
-            return Err(CaptureError::SourceUnavailable(format!(
-                "目标窗口 #{} 已关闭",
-                self.window_id
-            )));
         }
 
         self.grab_count = self.grab_count.saturating_add(1);
@@ -847,9 +863,10 @@ fn capture_window_cgimage(window_id: u64) -> Result<RgbaFrame, CaptureError> {
 }
 
 fn capture_window_screencapture_cli(window_id: u64) -> Result<RgbaFrame, CaptureError> {
-    let path = std::env::temp_dir().join(format!("xq_link_win_{window_id}.png"));
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("xq_link_win_{pid}_{window_id}.png"));
     let _ = std::fs::remove_file(&path);
-    let status = Command::new("screencapture")
+    let mut child = Command::new("screencapture")
         .args([
             "-l",
             &window_id.to_string(),
@@ -858,9 +875,33 @@ fn capture_window_screencapture_cli(window_id: u64) -> Result<RgbaFrame, Capture
             "png",
             path.to_str().unwrap_or("/tmp/xq_link_win.png"),
         ])
-        .status()
+        .spawn()
         .map_err(|e| CaptureError::Platform(format!("screencapture: {e}")))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&path);
+                    return Err(CaptureError::SourceUnavailable(
+                        "screencapture 截窗超时".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&path);
+                return Err(CaptureError::Platform(format!("screencapture: {e}")));
+            }
+        }
+    };
     if !status.success() || !path.exists() {
+        let _ = std::fs::remove_file(&path);
         return Err(CaptureError::SourceUnavailable(
             "screencapture 截窗失败".into(),
         ));

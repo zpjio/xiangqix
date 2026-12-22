@@ -47,7 +47,7 @@ fn engine_loop(
 
     loop {
         let timeout = if active_search.is_some() {
-            Duration::from_millis(3)
+            Duration::from_millis(6)
         } else {
             Duration::from_millis(150)
         };
@@ -166,7 +166,7 @@ fn engine_loop(
                 }
             }
             loop {
-                match h.poll_line(Duration::from_millis(2)) {
+                match h.poll_line(Duration::from_millis(1)) {
                     Ok(Some(EngineLine::Info(info))) => {
                         if info.multipv.unwrap_or(1) != 1 {
                             continue;

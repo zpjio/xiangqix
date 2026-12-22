@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { isTauriRuntime } from '../engineBridge';
 import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import {
@@ -146,6 +154,68 @@ export function resolveEffectiveStudyAnalysis(
   if (!config.syncBoard) return false;
   if (config.syncStudyAnalysis !== null) return config.syncStudyAnalysis;
   return mode !== 'auto_play';
+}
+
+type LivePreviewSnapshot = LinkUiState['preview'];
+let currentLivePreview: LivePreviewSnapshot = null;
+let pendingLivePreview: LivePreviewSnapshot = null;
+let livePreviewRafId: number | null = null;
+const livePreviewListeners = new Set<() => void>();
+
+function notifyLivePreviewListeners() {
+  for (const fn of livePreviewListeners) {
+    fn();
+  }
+}
+
+export function publishLiveLinkPreview(next: LivePreviewSnapshot) {
+  if (next === null) {
+    if (livePreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(livePreviewRafId);
+      livePreviewRafId = null;
+    }
+    pendingLivePreview = null;
+    if (currentLivePreview !== null) {
+      currentLivePreview = null;
+      notifyLivePreviewListeners();
+    }
+    return;
+  }
+  pendingLivePreview = next;
+  if (typeof requestAnimationFrame !== 'function') {
+    currentLivePreview = pendingLivePreview;
+    pendingLivePreview = null;
+    notifyLivePreviewListeners();
+    return;
+  }
+  if (livePreviewRafId !== null) return;
+  livePreviewRafId = requestAnimationFrame(() => {
+    livePreviewRafId = null;
+    if (pendingLivePreview !== null) {
+      currentLivePreview = pendingLivePreview;
+      pendingLivePreview = null;
+      notifyLivePreviewListeners();
+    }
+  });
+}
+
+function subscribeLiveLinkPreview(listener: () => void) {
+  livePreviewListeners.add(listener);
+  return () => {
+    livePreviewListeners.delete(listener);
+  };
+}
+
+function getLiveLinkPreviewSnapshot(): LivePreviewSnapshot {
+  return currentLivePreview;
+}
+
+export function useLiveLinkPreview(): LivePreviewSnapshot {
+  return useSyncExternalStore(
+    subscribeLiveLinkPreview,
+    getLiveLinkPreviewSnapshot,
+    getLiveLinkPreviewSnapshot,
+  );
 }
 
 export const initialLinkUiState: LinkUiState = {
@@ -879,6 +949,15 @@ export function useLinkController({
 
   const handleLinkEvent = useCallback(
     (ev: LinkEventDto) => {
+      if (ev.type === 'preview') {
+        publishLiveLinkPreview({
+          jpegBase64: ev.jpeg_base64,
+          width: ev.width,
+          height: ev.height,
+          geometry: ev.geometry,
+        });
+        return;
+      }
       dispatch({ type: 'event', event: ev });
       if (ev.type === 'position_confirmed') {
         setHintArrow?.(null);
@@ -948,7 +1027,7 @@ export function useLinkController({
         }
       }
     },
-    [workspaceRef, setStatusMessage, setHintArrow],
+    [workspaceRef, setStatusMessage, setHintArrow, setFlipped],
   );
 
   const orientationPrefRef = useRef<{
@@ -1018,7 +1097,8 @@ export function useLinkController({
         );
       } catch (e) {
         if (sessionNonceRef.current === myNonce) {
-          dispatch({ type: 'session_stopped' });
+          publishLiveLinkPreview(null);
+      dispatch({ type: 'session_stopped' });
         }
         throw e;
       }
@@ -1072,7 +1152,8 @@ export function useLinkController({
     setLiveTipNodeId(MOVE_TREE_ROOT_ID);
     setHintArrow?.(null);
     orientationPrefRef.current = { orientationMode: 'auto', ourSideChoice: 'auto' };
-    dispatch({ type: 'session_stopped' });
+    publishLiveLinkPreview(null);
+      dispatch({ type: 'session_stopped' });
     setStatusMessage('已断开连线');
   }, [setStatusMessage, setHintArrow, pendingQualityRef]);
 
@@ -1303,27 +1384,52 @@ export function useLinkController({
     liveTipNodeId !== MOVE_TREE_ROOT_ID &&
     studyMoveTree.activeNodeId !== liveTipNodeId;
 
-  return {
-    uiState,
-    config,
-    resyncing,
-    modeSwitching,
-    drainPaused,
-    liveTipNodeId,
-    liveTipPly,
-    isDetachedFromLive,
-    resumeDrain,
-    snapToLiveTip,
-    startSession,
-    stopSession,
-    pauseSession,
-    resumeSession,
-    resyncSession,
-    setOrientationPref,
-    updateConfig,
-    changeMode,
-    switchMode,
-    acceptAutoplayRisk,
-    confirmAutoplaySession,
-  };
+  return useMemo(
+    () => ({
+      uiState,
+      config,
+      resyncing,
+      modeSwitching,
+      drainPaused,
+      liveTipNodeId,
+      liveTipPly,
+      isDetachedFromLive,
+      resumeDrain,
+      snapToLiveTip,
+      startSession,
+      stopSession,
+      pauseSession,
+      resumeSession,
+      resyncSession,
+      setOrientationPref,
+      updateConfig,
+      changeMode,
+      switchMode,
+      acceptAutoplayRisk,
+      confirmAutoplaySession,
+    }),
+    [
+      uiState,
+      config,
+      resyncing,
+      modeSwitching,
+      drainPaused,
+      liveTipNodeId,
+      liveTipPly,
+      isDetachedFromLive,
+      resumeDrain,
+      snapToLiveTip,
+      startSession,
+      stopSession,
+      pauseSession,
+      resumeSession,
+      resyncSession,
+      setOrientationPref,
+      updateConfig,
+      changeMode,
+      switchMode,
+      acceptAutoplayRisk,
+      confirmAutoplaySession,
+    ],
+  );
 }

@@ -42,6 +42,15 @@ const STATE_LABEL: Record<SessionState, string> = {
   paused: '已暂停',
 };
 
+const TURN_PHASE_LABEL: Record<NonNullable<LinkUiState['turnPhase']>, string> = {
+  opponent_turn: '对方落子中',
+  our_turn: '轮到我方',
+  deciding: '思考中',
+  pacing: '准备落子',
+  acting: '落子中',
+  verifying: '核对中',
+};
+
 const MODE_LABEL = {
   observe: '观棋',
   assist: '观棋',
@@ -49,7 +58,9 @@ const MODE_LABEL = {
 } as const;
 
 export function deriveLinkBannerPresentation(
-  uiState: Pick<LinkUiState, 'sessionState' | 'mode' | 'autoplayActive' | 'resyncPrompt'>,
+  uiState: Pick<LinkUiState, 'sessionState' | 'mode' | 'autoplayActive' | 'resyncPrompt'> & {
+    turnPhase?: LinkUiState['turnPhase'];
+  },
 ): LinkBannerPresentation {
   const isPaused = uiState.sessionState === 'paused';
   const isAutoPlay = uiState.mode === 'auto_play';
@@ -68,7 +79,7 @@ export function deriveLinkBannerPresentation(
   const modeLabel = MODE_LABEL[uiState.mode];
   const stateLabel =
     tone === 'autoplay' && uiState.sessionState === 'tracking'
-      ? '运行中'
+      ? (uiState.turnPhase ? TURN_PHASE_LABEL[uiState.turnPhase] : '运行中')
       : STATE_LABEL[uiState.sessionState];
 
   return {
@@ -200,8 +211,8 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   const telemetryTooltip = telemetryParts.join(' · ');
   const telemetryAlert = deriveLinkTelemetryAlert(uiState);
   const hotkeyTooltip = uiState.registeredHotkey
-    ? `外部窗口获焦时按 ${hotkeyLabel} 急停，或将鼠标快速移至屏幕左上角急停（请遵守平台规则，风险自担）`
-    : `系统全局热键注册受限，已启用底层按键轮询；按 ${hotkeyLabel} 或将鼠标移至屏幕左上角均可急停（请遵守平台规则，风险自担）`;
+    ? `外部窗口获焦时按 ${hotkeyLabel}，或将鼠标快速甩至屏幕左上角即可急停`
+    : `已启用底层按键轮询：按 ${hotkeyLabel} 或将鼠标快速甩至屏幕左上角均可急停`;
 
   return (
     <div
@@ -258,7 +269,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
               }}
               title={
                 canLinkAutoPlay
-                  ? '一键切换为自动走棋（请遵守平台规则，风险自担）'
+                  ? '切换为自动走棋'
                   : '自动走棋为付费会员功能，点击升级解锁'
               }
               className={`h-5 px-2 rounded text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
@@ -316,13 +327,12 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
         {p.tone === 'autoplay' && (
           <span
             title={hotkeyTooltip}
-            className="hidden md:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap"
+            className="hidden sm:inline-flex items-center gap-1 xq-text-secondary shrink-0 whitespace-nowrap"
           >
-            <span>按</span>
+            <span>急停</span>
             <kbd className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-surface)] border border-[var(--xq-accent-crimson)]/35 font-mono-tabular text-xs xq-text-primary shrink-0">
               {hotkeyLabel}
             </kbd>
-            <span>急停</span>
           </span>
         )}
 
@@ -335,7 +345,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </span>
         )}
 
-        {p.isPaused && uiState.lastWarning && (
+        {!p.needsResync && uiState.lastWarning && (
           <span
             className="text-[var(--xq-accent-amber)] font-medium truncate min-w-0"
             title={uiState.lastWarning}

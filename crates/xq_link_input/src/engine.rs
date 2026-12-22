@@ -395,6 +395,13 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
                                 return Err(InputError::TargetNotForeground);
                             }
                         }
+                        if ever_moved_from_initial {
+                            if let Some(actual) = self.backend.cursor() {
+                                if cursor_distance_px(actual, pos) > USER_TAKEOVER_DRIFT_PX {
+                                    return Err(InputError::UserIntervened);
+                                }
+                            }
+                        }
                         if needs_pointer_reclaim(self.backend.cursor(), pos) {
                             let dragging = pressed == Some(MouseButton::Left);
                             self.backend.move_pointer(pos, dragging)?;
@@ -472,14 +479,29 @@ fn sleep_precise_chunk(dur: Duration) {
         fn CloseHandle(h_object: isize) -> i32;
     }
 
-    let h = unsafe {
-        CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        )
-    };
+    struct WinHighResTimer(isize);
+    impl Drop for WinHighResTimer {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static TIMER: WinHighResTimer = WinHighResTimer(unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        });
+    }
+
+    let h = TIMER.with(|t| t.0);
     if h == 0 {
         thread::sleep(dur);
         return;
@@ -492,9 +514,6 @@ fn sleep_precise_chunk(dur: Duration) {
         }
     } else {
         thread::sleep(dur);
-    }
-    unsafe {
-        let _ = CloseHandle(h);
     }
 }
 

@@ -1238,7 +1238,8 @@ impl TemplateClassifier {
         let mut conf_min = 1.0f32;
         let mut reclassified = 0usize;
         let same_orientation = orientation == bank.orientation;
-        let mut prepared_state: Option<(PreparedBank, Option<CampPrototypes>)> = None;
+        let mut prepared_state: Option<std::sync::Arc<(PreparedBank, Option<CampPrototypes>)>> =
+            None;
 
         for rank in 0..RANKS {
             for file in 0..FILES {
@@ -1269,12 +1270,9 @@ impl TemplateClassifier {
                     continue;
                 }
 
-                let (prepared, camp_proto) = prepared_state.get_or_insert_with(|| {
-                    (
-                        PreparedBank::new(bank, same_orientation),
-                        bank_camp_prototypes(bank),
-                    )
-                });
+                let cached = prepared_state
+                    .get_or_insert_with(|| cached_prepared_bank(bank, same_orientation));
+                let (prepared, camp_proto) = (&cached.0, &cached.1);
                 let (dist, top_conf) = classify_cell_with_patch(
                     frame,
                     geom,
@@ -1319,19 +1317,67 @@ impl TemplateClassifier {
     ) -> Option<(CellDist, f32)> {
         let (cx, cy) = geom.square_to_image(sq, orientation)?;
         let same_orientation = orientation == bank.orientation;
-        let camp_proto = bank_camp_prototypes(bank);
-        let prepared = PreparedBank::new(bank, same_orientation);
+        let cached = cached_prepared_bank(bank, same_orientation);
         Some(classify_cell_prepared(
             frame,
             geom,
             bank,
-            &prepared,
+            &cached.0,
             cx,
             cy,
             same_orientation,
-            camp_proto.as_ref(),
+            cached.1.as_ref(),
         ))
     }
+}
+
+fn template_bank_fingerprint(bank: &TemplateBank, same_orientation: bool) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, bank.entries.len() as u64);
+    mix(&mut h, bank.orientation as u64);
+    mix(&mut h, u64::from(same_orientation));
+    for e in &bank.entries {
+        mix(&mut h, e.class as u64);
+        mix(&mut h, e.patch.len() as u64);
+        if let Some(first) = e.patch.first() {
+            mix(&mut h, u64::from(first.to_bits()));
+        }
+        if let Some(mid) = e.patch.get(e.patch.len() / 2) {
+            mix(&mut h, u64::from(mid.to_bits()));
+        }
+        if let Some(last) = e.patch.last() {
+            mix(&mut h, u64::from(last.to_bits()));
+        }
+    }
+    h
+}
+
+fn cached_prepared_bank(
+    bank: &TemplateBank,
+    same_orientation: bool,
+) -> std::sync::Arc<(PreparedBank, Option<CampPrototypes>)> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(u64, std::sync::Arc<(PreparedBank, Option<CampPrototypes>)>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let key = template_bank_fingerprint(bank, same_orientation);
+    CACHE.with(|cell| {
+        if let Some((cached_key, arc)) = cell.borrow().as_ref() {
+            if *cached_key == key {
+                return std::sync::Arc::clone(arc);
+            }
+        }
+        let built = std::sync::Arc::new((
+            PreparedBank::new(bank, same_orientation),
+            bank_camp_prototypes(bank),
+        ));
+        *cell.borrow_mut() = Some((key, std::sync::Arc::clone(&built)));
+        built
+    })
 }
 
 struct PreparedInner {

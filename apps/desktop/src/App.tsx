@@ -618,9 +618,19 @@ export default function App() {
     const isObserve = link.uiState.active && link.uiState.mode !== 'auto_play';
     setLinkActiveForEngine(isAutoPlay);
     setLinkObserveForEngine(isObserve);
-    setLinkLatencyP95ForEngine(
-      isObserve ? (link.uiState.diagnostics?.latencyP95Ms ?? null) : null,
-    );
+    const rawP95 = isObserve ? (link.uiState.diagnostics?.latencyP95Ms ?? null) : null;
+    setLinkLatencyP95ForEngine((prev) => {
+      if (rawP95 === null || prev === null) return rawP95;
+      const crossedThreshold =
+        (prev <= 250 && rawP95 > 250) ||
+        (prev > 250 && rawP95 <= 250) ||
+        (prev <= 300 && rawP95 > 300) ||
+        (prev > 300 && rawP95 <= 300);
+      if (crossedThreshold || Math.abs(rawP95 - prev) >= 25) {
+        return rawP95;
+      }
+      return prev;
+    });
   }, [link.uiState.active, link.uiState.mode, link.uiState.diagnostics?.latencyP95Ms]);
 
   useEffect(() => {

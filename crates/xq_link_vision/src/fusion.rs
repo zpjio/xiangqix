@@ -1800,27 +1800,28 @@ impl HybridRecognizer {
                                     (xq_rules::Color::Red, 0..=2) | (xq_rules::Color::Black, 7..=9)
                                 )
                         }
-                        PieceKind::Advisor => {
-                            let mut tmp = Position::empty();
-                            tmp.set(sq, Some(pc));
-                            tmp.validate_setup()
-                                .err()
-                                .is_some_and(|e| e.contains("仕/士"))
-                        }
-                        PieceKind::Elephant => {
-                            let mut tmp = Position::empty();
-                            tmp.set(sq, Some(pc));
-                            tmp.validate_setup()
-                                .err()
-                                .is_some_and(|e| e.contains("相/象"))
-                        }
-                        PieceKind::Pawn => {
-                            let mut tmp = Position::empty();
-                            tmp.set(sq, Some(pc));
-                            tmp.validate_setup()
-                                .err()
-                                .is_some_and(|e| e.contains("兵/卒"))
-                        }
+                        PieceKind::Advisor => !matches!(
+                            (pc.color, sq.file, sq.rank),
+                            (xq_rules::Color::Red, 3 | 5, 0 | 2)
+                                | (xq_rules::Color::Red, 4, 1)
+                                | (xq_rules::Color::Black, 3 | 5, 7 | 9)
+                                | (xq_rules::Color::Black, 4, 8)
+                        ),
+                        PieceKind::Elephant => !matches!(
+                            (pc.color, sq.file, sq.rank),
+                            (xq_rules::Color::Red, 2 | 6, 0 | 4)
+                                | (xq_rules::Color::Red, 0 | 4 | 8, 2)
+                                | (xq_rules::Color::Black, 2 | 6, 5 | 9)
+                                | (xq_rules::Color::Black, 0 | 4 | 8, 7)
+                        ),
+                        PieceKind::Pawn => match pc.color {
+                            xq_rules::Color::Red => {
+                                sq.rank < 3 || (sq.rank < 5 && sq.file % 2 != 0)
+                            }
+                            xq_rules::Color::Black => {
+                                sq.rank > 6 || (sq.rank > 4 && sq.file % 2 != 0)
+                            }
+                        },
                         _ => false,
                     }
                 });
@@ -1893,10 +1894,28 @@ impl HybridRecognizer {
                     problem_squares,
                 };
             }
+            let uncertain_msg = match obs.visibility {
+                BoardVisibility::Occluded { unreadable_cells } if unreadable_cells >= 4 => format!(
+                    "棋盘局部可能被弹窗或遮挡物盖住（约 {unreadable_cells} 格受影响），请移开遮挡后重试"
+                ),
+                BoardVisibility::TransientEffect => {
+                    "检测到落子动画或特效干扰，请等待画面静止后自动刷新".into()
+                }
+                _ if obs.quality.is_exposed_bad => {
+                    if obs.quality.mean_luma < 18.0 {
+                        "画面过暗，请调亮目标窗口或改善光线后重试".into()
+                    } else {
+                        "画面过曝发白，请避免强光反光或调低亮度后重试".into()
+                    }
+                }
+                _ if obs.quality.is_animating => {
+                    "画面仍在移动或播放动画，请等待静止后自动刷新".into()
+                }
+                _ => "棋盘已锁定，但部分棋子置信度偏低；可在预览图点击高亮棋子一键纠偏".into(),
+            };
             return RecognitionReport {
                 stage: RecognitionStage::PieceUncertain,
-                stage_message: "棋盘已锁定，但部分棋子置信度偏低；可在预览图点击高亮棋子一键纠偏"
-                    .into(),
+                stage_message: uncertain_msg,
                 geometry: Some(obs.geometry.clone()),
                 orientation: obs.orientation,
                 raw_fen: Some(raw_fen),
@@ -1920,11 +1939,30 @@ impl HybridRecognizer {
             .first()
             .map(|d| format!("（如 {}）", d.square))
             .unwrap_or_default();
-        RecognitionReport {
-            stage: RecognitionStage::RuleInvalid,
-            stage_message: format!(
+        let invalid_msg = match obs.visibility {
+            BoardVisibility::Occluded { unreadable_cells } if unreadable_cells >= 4 => format!(
+                "棋盘局部被遮挡（约 {unreadable_cells} 格不可读），导致校验未通过；请移开弹窗/遮挡物后重试"
+            ),
+            BoardVisibility::TransientEffect => {
+                "检测到落子动画或弹窗特效干扰，请等待画面静止后自动重试".into()
+            }
+            _ if obs.quality.is_exposed_bad => {
+                if obs.quality.mean_luma < 18.0 {
+                    "画面过暗导致棋子识别异常，请调亮目标窗口后重试".into()
+                } else {
+                    "画面过曝发白导致棋子识别异常，请减少反光或调低亮度后重试".into()
+                }
+            }
+            _ if obs.quality.is_animating => {
+                "检测到画面动画尚未静止，请稍候自动重新识别".into()
+            }
+            _ => format!(
                 "棋盘与 {piece_count} 子位置已对齐（红{red_count}/黑{black_count}），但校验未通过：{rule_err}{first_sq_hint}；可在预览图直接点击错子修正"
             ),
+        };
+        RecognitionReport {
+            stage: RecognitionStage::RuleInvalid,
+            stage_message: invalid_msg,
             geometry: Some(obs.geometry.clone()),
             orientation: obs.orientation,
             raw_fen: Some(raw_fen),

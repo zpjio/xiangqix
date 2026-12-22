@@ -22,8 +22,8 @@ import {
   linkResyncFen,
   linkResyncVision,
   linkSetOrientation,
-  linkSetPreviewEnabled,
 } from '../../linkBridge';
+import { useLiveLinkPreview } from '../../hooks/useLinkController';
 import type {
   BoardGeometryDto,
   LinkMode,
@@ -49,6 +49,7 @@ export interface LinkCalibrateViewProps {
   linkMode: LinkMode;
   currentBoardFen: string;
   initialStaticPreview?: TargetPreviewDto | null;
+  initialStaticPreviewFetchedAt?: number;
   onStaticPreviewChange?: (preview: TargetPreviewDto | null) => void;
   onChangeOrientationPref?: (next: {
     orientationMode?: OrientationMode;
@@ -170,6 +171,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   linkMode,
   currentBoardFen,
   initialStaticPreview = null,
+  initialStaticPreviewFetchedAt = 0,
   onStaticPreviewChange,
   onChangeOrientationPref,
   onRefreshProfiles,
@@ -217,12 +219,17 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   );
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const livePreview = useLiveLinkPreview();
   const previewReqIdRef = useRef(0);
+  const skippedInitialFetchRef = useRef(false);
+  const cornerDragRafRef = useRef<number | null>(null);
+  const pendingCornerDragRef = useRef<{ idx: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
-    void linkSetPreviewEnabled(true);
     return () => {
-      void linkSetPreviewEnabled(false);
+      if (cornerDragRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(cornerDragRafRef.current);
+      }
     };
   }, []);
 
@@ -270,10 +277,27 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       }
       return;
     }
+    if (
+      !skippedInitialFetchRef.current &&
+      initialStaticPreview &&
+      initialStaticPreviewFetchedAt > 0 &&
+      Date.now() - initialStaticPreviewFetchedAt < 2500
+    ) {
+      skippedInitialFetchRef.current = true;
+      return;
+    }
+    skippedInitialFetchRef.current = true;
     void fetchStaticPreview();
-  }, [uiState.active, selectedSpec, fetchStaticPreview, setStaticPreview]);
+  }, [
+    uiState.active,
+    selectedSpec,
+    fetchStaticPreview,
+    setStaticPreview,
+    initialStaticPreview,
+    initialStaticPreviewFetchedAt,
+  ]);
 
-  const activePreview = uiState.active ? uiState.preview : staticPreview;
+  const activePreview = uiState.active ? (livePreview ?? uiState.preview) : staticPreview;
   const targetWindowId = selectedSpec?.kind === 'window' ? selectedSpec.value : null;
   const isCameraSource =
     selectedSpec?.kind === 'camera' ||
@@ -461,11 +485,19 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const x = Math.max(0, Math.min(activePreview.width, ((e.clientX - rect.left) / rect.width) * activePreview.width));
     const y = Math.max(0, Math.min(activePreview.height, ((e.clientY - rect.top) / rect.height) * activePreview.height));
-    setCornerPts((prev) => {
-      if (!prev) return prev;
-      const next: typeof prev = [{ ...prev[0] }, { ...prev[1] }, { ...prev[2] }, { ...prev[3] }];
-      next[idx] = { x, y };
-      return next;
+    pendingCornerDragRef.current = { idx, x, y };
+    if (cornerDragRafRef.current !== null) return;
+    cornerDragRafRef.current = requestAnimationFrame(() => {
+      cornerDragRafRef.current = null;
+      const pending = pendingCornerDragRef.current;
+      if (!pending) return;
+      pendingCornerDragRef.current = null;
+      setCornerPts((prev) => {
+        if (!prev) return prev;
+        const next: typeof prev = [{ ...prev[0] }, { ...prev[1] }, { ...prev[2] }, { ...prev[3] }];
+        next[pending.idx] = { x: pending.x, y: pending.y };
+        return next;
+      });
     });
   };
 
@@ -784,17 +816,39 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         {adjustingGrid && (
           <div className="flex items-center justify-between gap-2 text-[0.7rem] px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 shrink-0">
             <span className="xq-text-primary">
-              依次拖动「左上 / 右上 / 右下 / 左下」圆点对齐棋盘四角交点
+              拖动「左上 / 右上 / 右下 / 左下」圆点对齐棋盘四角交点
             </span>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void applyManualGrid()}
-              className="px-2.5 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <Check className="w-3 h-3" />
-              <span>应用网格</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activePreview?.geometry && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const g = activePreview.geometry;
+                    if (!g) return;
+                    const p0 = projectBoardPoint(g.h_img_from_board, 0, 0);
+                    const p1 = projectBoardPoint(g.h_img_from_board, 8, 0);
+                    const p2 = projectBoardPoint(g.h_img_from_board, 8, 9);
+                    const p3 = projectBoardPoint(g.h_img_from_board, 0, 9);
+                    if (p0 && p1 && p2 && p3) {
+                      setCornerPts([p0, p1, p2, p3]);
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.7rem] cursor-pointer"
+                >
+                  还原自动
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void applyManualGrid()}
+                className="px-2.5 py-0.5 rounded xq-btn-primary text-[0.7rem] flex items-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>应用网格</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -812,11 +866,17 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                   ref={svgRef}
                   viewBox={`0 0 ${activePreview.width} ${activePreview.height}`}
                   onPointerMove={handleSvgPointerMove}
-                  onPointerUp={() => {
+                  onPointerUp={(e) => {
                     draggingCornerRef.current = null;
+                    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
                   }}
-                  onPointerLeave={() => {
+                  onPointerCancel={(e) => {
                     draggingCornerRef.current = null;
+                    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
                   }}
                   className={`absolute inset-0 w-full h-full ${
                     showPiecesOverlay || adjustingGrid ? 'pointer-events-auto' : 'pointer-events-none'
@@ -942,6 +1002,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             draggingCornerRef.current = idx;
+                            svgRef.current?.setPointerCapture?.(e.pointerId);
                           }}
                         >
                           <circle
@@ -1040,7 +1101,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               {activePiecesReady
                 ? `就绪${confPct != null ? ` ${confPct}%` : ''}${recognizedPieceCount != null ? ` · ${recognizedPieceCount}子` : ''}`
                 : diagnosis
-                  ? `红${diagnosis.redCount} / 黑${diagnosis.blackCount}`
+                  ? `红${diagnosis.redCount} / 黑${diagnosis.blackCount}（需各≤16）`
                   : '未就绪'}
             </span>
           </div>
@@ -1103,7 +1164,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                 className="w-full px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                <span>重新识别并同步</span>
+                <span>重新识别</span>
               </button>
             ) : (
               <button
@@ -1245,7 +1306,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
             onClick={() => setShowAdvanced((v) => !v)}
             className="w-full flex items-center justify-between gap-2 text-xs font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
           >
-            <span>高级纠错（FEN 同步 / 模板采样）</span>
+            <span>手动修复</span>
             <ChevronDown
               className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
             />
@@ -1254,7 +1315,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           {showAdvanced && (
             <div className="space-y-2 pt-2 border-t xq-border">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[0.7rem] xq-text-muted">局面码（FEN）</span>
+                <span className="text-[0.7rem] xq-text-muted">局面码（高级）</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -1302,7 +1363,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                   className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>按 FEN 同步</span>
+                  <span>按局面码同步</span>
                 </button>
                 <button
                   type="button"
@@ -1321,7 +1382,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                   className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>重置模板</span>
+                  <span>重置学习</span>
                 </button>
                 <button
                   type="button"

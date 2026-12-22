@@ -550,9 +550,12 @@ impl LinkState {
                 return Err(e);
             }
         };
+        let parsed_emergency_hotkey =
+            xq_link_input::parse_hotkey(&config.advanced.emergency_hotkey);
         let (act_tx, act_handle) = match spawn_actuator_worker(
             abort_act_flag.clone(),
             act_gen.clone(),
+            parsed_emergency_hotkey,
             input_tx.clone(),
         ) {
             Ok(v) => v,
@@ -1318,6 +1321,10 @@ fn spawn_vision_thread(
 
                 if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
                     recognizer.on_capture_suspended();
+                    board_misses = board_misses.saturating_add(1);
+                    if board_misses == 8 {
+                        let _ = input_tx.send(Input::BoardLost);
+                    }
                     let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
                     let has_detector = recognizer.has_ai_model();
                     let suspended_res: Result<
@@ -1404,9 +1411,11 @@ fn spawn_preview_thread(
         .name("xq-link-preview".to_string())
         .spawn(move || {
             let mut last_seq = 0u64;
+            let mut last_frame_sig: Option<(u32, u32, u64)> = None;
             while !stop_flag.load(Ordering::Relaxed) {
                 if !preview_enabled.load(Ordering::Relaxed) {
                     last_seq = 0;
+                    last_frame_sig = None;
                     thread::sleep(Duration::from_millis(150));
                     continue;
                 }
@@ -1421,7 +1430,11 @@ fn spawn_preview_thread(
                 });
                 if let Some((seq, frame, geometry)) = pending {
                     last_seq = seq;
-                    if let Ok(jpeg) = frame.encode_jpeg_bytes(420) {
+                    let sig = preview_frame_signature(&frame);
+                    let unchanged = last_frame_sig == Some(sig);
+                    last_frame_sig = Some(sig);
+                    if !unchanged {
+                        if let Ok(jpeg) = frame.encode_jpeg_bytes(420) {
                         let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
                         let _ = channel.send(LinkEvent::Preview {
                             jpeg_base64: b64,
@@ -1429,6 +1442,7 @@ fn spawn_preview_thread(
                             height: frame.height,
                             geometry,
                         });
+                        }
                     }
                 }
                 for _ in 0..10 {
@@ -1470,11 +1484,16 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name("xq-link-actor".to_string())
         .spawn(move || {
+            let parsed_emergency_hotkey =
+                xq_link_input::parse_hotkey(&args.config.advanced.emergency_hotkey);
+            let mut last_cursor_px: Option<xq_link_input::ScreenPx> = None;
+            let mut corner_failsafe_armed = false;
             let mut sess = Session::new(args.config, now_ms());
             let mut events_log = JsonlAppender::new(args.events_log_path);
             let mut diag_log = JsonlAppender::new(args.diag_log_path);
             let mut diag_counter = 0u32;
             let diag_save_in_flight = Arc::new(AtomicUsize::new(0));
+            let export_in_flight = Arc::new(AtomicUsize::new(0));
             let mut dataset_counter = 0u32;
             let mut last_diag = Instant::now();
             let mut obs_count = 0u8;
@@ -1547,7 +1566,10 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 };
 
                 let now = now_ms();
-                if let Input::Observation { ref obs, .. } = input {
+                if let Input::Observation { ref obs, cursor, .. } = input {
+                    if let Some(c) = cursor {
+                        last_cursor_px = Some(c);
+                    }
                     obs_count = obs_count.saturating_add(1);
                     let latency_ms = now.saturating_sub(obs.frame_ts_ms).clamp(1, 2000);
                     sess.time_mgr.record_pipeline_latency(latency_ms);
@@ -1574,7 +1596,42 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                     }
                 }
 
-                let effects = sess.handle(input, now);
+                let autoplay_running = sess.can_act() && sess.state != SessionState::Paused;
+                let mut emergency_triggered = false;
+                if autoplay_running {
+                    if let Some(c) = last_cursor_px {
+                        let in_corner = xq_link_input::is_cursor_in_failsafe_corner(
+                            c,
+                            xq_link_input::DEFAULT_FAILSAFE_CORNER_PX,
+                        );
+                        if !in_corner {
+                            corner_failsafe_armed = true;
+                        } else if corner_failsafe_armed {
+                            emergency_triggered = true;
+                        }
+                    }
+                    if !emergency_triggered
+                        && parsed_emergency_hotkey
+                            .as_ref()
+                            .is_some_and(xq_link_input::is_hotkey_pressed)
+                    {
+                        emergency_triggered = true;
+                    }
+                } else {
+                    corner_failsafe_armed = false;
+                }
+
+                let mut effects = sess.handle(input, now);
+                if emergency_triggered && sess.state != SessionState::Paused {
+                    corner_failsafe_armed = false;
+                    args.abort_act_flag.store(true, Ordering::Relaxed);
+                    effects.extend(sess.handle(
+                        Input::Command(Command::Pause {
+                            reason: PauseReason::EmergencyHotkey,
+                        }),
+                        now,
+                    ));
+                }
                 for eff in effects {
                     match eff {
                         Effect::SetFrameRate(r) => {
@@ -1666,23 +1723,52 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 let _ = args
                                     .vision_tx
                                     .send(VisionControlMsg::ExpectedBoard(Some(fen.clone())));
-                                if sess.config.advanced.export_dataset_opt_in {
-                                    if let Some(snap) =
-                                        args.last_snapshot.lock().ok().and_then(|g| g.clone())
+                                if sess.config.advanced.export_dataset_opt_in
+                                    && export_in_flight
+                                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                                            (n < 2).then_some(n + 1)
+                                        })
+                                        .is_ok()
+                                {
+                                    let frame_opt = args
+                                        .last_snapshot
+                                        .lock()
+                                        .ok()
+                                        .and_then(|g| g.as_ref().map(|s| s.frame.clone()));
+                                    if let (Some(frame), Ok(pos)) =
+                                        (frame_opt, Position::from_fen(fen))
                                     {
-                                        if let Ok(pos) = Position::from_fen(fen) {
-                                            dataset_counter += 1;
-                                            let stem = format!("auto_{dataset_counter:05}");
-                                            let _ = export_sample(
-                                                &args.dataset_dir,
-                                                &stem,
-                                                &snap.frame,
-                                                &pos,
-                                                geometry,
-                                                orientation,
-                                                &AutoLabelMeta::default(),
-                                            );
+                                        dataset_counter += 1;
+                                        let stem = format!("auto_{dataset_counter:05}");
+                                        let dataset_dir = args.dataset_dir.clone();
+                                        let geom_cloned = geometry.clone();
+                                        let in_flight = export_in_flight.clone();
+                                        if thread::Builder::new()
+                                            .name("xq-link-export-sample".to_string())
+                                            .spawn(move || {
+                                                struct DecOnDrop(Arc<AtomicUsize>);
+                                                impl Drop for DecOnDrop {
+                                                    fn drop(&mut self) {
+                                                        self.0.fetch_sub(1, Ordering::AcqRel);
+                                                    }
+                                                }
+                                                let _guard = DecOnDrop(in_flight);
+                                                let _ = export_sample(
+                                                    &dataset_dir,
+                                                    &stem,
+                                                    &frame,
+                                                    &pos,
+                                                    &geom_cloned,
+                                                    orientation,
+                                                    &AutoLabelMeta::default(),
+                                                );
+                                            })
+                                            .is_err()
+                                        {
+                                            export_in_flight.fetch_sub(1, Ordering::AcqRel);
                                         }
+                                    } else {
+                                        export_in_flight.fetch_sub(1, Ordering::AcqRel);
                                     }
                                 }
                             }
@@ -1740,24 +1826,18 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
 
                 if last_diag.elapsed() >= Duration::from_secs(1) {
                     last_diag = Instant::now();
-                    let diag_suspended = args
-                        .last_snapshot
-                        .lock()
-                        .ok()
-                        .and_then(|g| {
-                            g.as_ref().map(|s| {
-                                s.capture_health
-                                    == xq_link_capture::CaptureHealth::OffSpaceOrSuspended
-                            })
-                        })
-                        .unwrap_or(false);
-                    if obs_count > 0 || diag_suspended {
-                        let mut diag_orient: Option<Orientation> = None;
-                        let mut diag_fen: Option<String> = None;
-                        let mut diag_pcount: Option<u8> = None;
-                        let mut diag_report: Option<RecognitionDiagnosisDto> = None;
-                        if let Ok(sg) = args.last_snapshot.lock() {
-                            if let Some(snap) = sg.as_ref() {
+                    sess.tracker
+                        .update_verify_timings_from_p95(sess.time_mgr.latency.p95_ms());
+                    let mut diag_suspended = false;
+                    let mut diag_orient: Option<Orientation> = None;
+                    let mut diag_fen: Option<String> = None;
+                    let mut diag_pcount: Option<u8> = None;
+                    let mut diag_report: Option<RecognitionDiagnosisDto> = None;
+                    if let Ok(sg) = args.last_snapshot.lock() {
+                        if let Some(snap) = sg.as_ref() {
+                            diag_suspended = snap.capture_health
+                                == xq_link_capture::CaptureHealth::OffSpaceOrSuspended;
+                            if obs_count > 0 || diag_suspended {
                                 last_has_templates = snap.has_templates;
                                 last_pieces_ready = if diag_suspended {
                                     false
@@ -1774,6 +1854,8 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                 diag_report = snap.diagnosis.clone();
                             }
                         }
+                    }
+                    if obs_count > 0 || diag_suspended {
                         let diag = LinkEvent::Diagnostics {
                             fps: obs_count,
                             latency_p95_ms: sess.time_mgr.latency.p95_ms(),
@@ -1977,6 +2059,7 @@ fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
 fn spawn_actuator_worker(
     abort_flag: Arc<AtomicBool>,
     act_gen: Arc<AtomicU64>,
+    emergency_hotkey: Option<xq_link_input::ParsedHotkey>,
     input_tx: Sender<Input>,
 ) -> Result<(Sender<ActuatorMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<ActuatorMsg>();
@@ -1998,9 +2081,32 @@ fn spawn_actuator_worker(
                             abort_flag.load(Ordering::Relaxed)
                                 || act_gen.load(Ordering::SeqCst) != my_gen
                         };
+                        let origin_in_corner = driver.cursor().is_some_and(|c| {
+                            xq_link_input::is_cursor_in_failsafe_corner(
+                                c,
+                                xq_link_input::DEFAULT_FAILSAFE_CORNER_PX,
+                            )
+                        });
                         let think_deadline = Instant::now() + Duration::from_millis(think_delay_ms);
                         while let Some(rem) = think_deadline.checked_duration_since(Instant::now()) {
                             if stale() {
+                                break;
+                            }
+                            let hotkey_hit = emergency_hotkey
+                                .as_ref()
+                                .is_some_and(xq_link_input::is_hotkey_pressed);
+                            let corner_hit = !origin_in_corner
+                                && driver.cursor().is_some_and(|c| {
+                                    xq_link_input::is_cursor_in_failsafe_corner(
+                                        c,
+                                        xq_link_input::DEFAULT_FAILSAFE_CORNER_PX,
+                                    )
+                                });
+                            if hotkey_hit || corner_hit {
+                                abort_flag.store(true, Ordering::Relaxed);
+                                let _ = input_tx.send(Input::Command(Command::Pause {
+                                    reason: PauseReason::EmergencyHotkey,
+                                }));
                                 break;
                             }
                             thread::sleep(rem.min(Duration::from_millis(25)));
@@ -2680,6 +2786,34 @@ pub(crate) fn recognized_fen_from_obs(obs: &xq_link_vision::Observation) -> Opti
     recognized_fen_from_obs_with_hint(obs, None)
 }
 
+fn preview_frame_signature(frame: &RgbaFrame) -> (u32, u32, u64) {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let len = frame.data.len();
+    if len > 0 {
+        let step = (len / 256).max(4) & !3;
+        let mut idx = 0usize;
+        while idx + 3 < len {
+            let px = u32::from_le_bytes([
+                frame.data[idx],
+                frame.data[idx + 1],
+                frame.data[idx + 2],
+                frame.data[idx + 3],
+            ]);
+            h ^= u64::from(px);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            idx += step;
+        }
+    }
+    (frame.width, frame.height, h)
+}
+
+#[derive(serde::Serialize)]
+struct JsonlLine<'a> {
+    ts_ms: u64,
+    #[serde(flatten)]
+    ev: &'a LinkEvent,
+}
+
 struct JsonlAppender {
     path: PathBuf,
     writer: Option<BufWriter<File>>,
@@ -2691,13 +2825,10 @@ impl JsonlAppender {
     }
 
     fn append(&mut self, ev: &LinkEvent) {
-        let Ok(mut val) = serde_json::to_value(ev) else {
-            return;
-        };
-        if let Some(obj) = val.as_object_mut() {
-            obj.insert("ts_ms".to_string(), serde_json::json!(now_ms()));
-        }
-        let Ok(line) = serde_json::to_string(&val) else {
+        let Ok(line) = serde_json::to_string(&JsonlLine {
+            ts_ms: now_ms(),
+            ev,
+        }) else {
             return;
         };
         if self.writer.is_none() {
@@ -2710,9 +2841,25 @@ impl JsonlAppender {
             }
         }
         if let Some(writer) = self.writer.as_mut() {
-            if writeln!(writer, "{line}").is_ok() {
+            if writeln!(writer, "{line}").is_ok()
+                && matches!(
+                    ev,
+                    LinkEvent::StateChanged { .. }
+                        | LinkEvent::GameOver { .. }
+                        | LinkEvent::Warning { .. }
+                        | LinkEvent::ResyncSuggested { .. }
+                )
+            {
                 let _ = writer.flush();
             }
+        }
+    }
+}
+
+impl Drop for JsonlAppender {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.flush();
         }
     }
 }

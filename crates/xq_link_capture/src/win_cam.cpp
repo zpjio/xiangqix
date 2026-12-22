@@ -46,6 +46,9 @@ struct XqWinCameraHandle {
     IMFMediaSource *source;
     IMFSourceReader *reader;
     bool mf_started;
+    uint32_t cached_w;
+    uint32_t cached_h;
+    LONG cached_stride;
 };
 
 static void xq_win_write_err(char *buf, size_t cap, const char *msg) {
@@ -237,6 +240,9 @@ void *xq_win_camera_open(uint32_t device_index,
     handle->source = source;
     handle->reader = reader;
     handle->mf_started = true;
+    handle->cached_w = 0;
+    handle->cached_h = 0;
+    handle->cached_stride = 0;
     return handle;
 }
 
@@ -257,6 +263,7 @@ int32_t xq_win_camera_grab(void *ptr,
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
 
     IMFSample *sample = nullptr;
+    bool format_changed = false;
     while (true) {
         DWORD flags = 0;
         HRESULT hr = h->reader->ReadSample(
@@ -264,6 +271,9 @@ int32_t xq_win_camera_grab(void *ptr,
             0, nullptr, &flags, nullptr, &sample);
         if (FAILED(hr)) {
             return -2;
+        }
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+            format_changed = true;
         }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
             if (sample) sample->Release();
@@ -278,17 +288,26 @@ int32_t xq_win_camera_grab(void *ptr,
         Sleep(10);
     }
 
-    IMFMediaType *cur_mt = nullptr;
-    UINT32 w = 0, height = 0;
-    LONG stride = 0;
-    if (SUCCEEDED(h->reader->GetCurrentMediaType(
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur_mt)) && cur_mt) {
-        MFGetAttributeSize(cur_mt, MF_MT_FRAME_SIZE, &w, &height);
-        UINT32 raw_stride = 0;
-        if (SUCCEEDED(cur_mt->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_stride))) {
-            stride = (LONG)raw_stride;
+    UINT32 w = h->cached_w;
+    UINT32 height = h->cached_h;
+    LONG stride = h->cached_stride;
+    if (format_changed || w == 0 || height == 0) {
+        IMFMediaType *cur_mt = nullptr;
+        w = 0;
+        height = 0;
+        stride = 0;
+        if (SUCCEEDED(h->reader->GetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur_mt)) && cur_mt) {
+            MFGetAttributeSize(cur_mt, MF_MT_FRAME_SIZE, &w, &height);
+            UINT32 raw_stride = 0;
+            if (SUCCEEDED(cur_mt->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_stride))) {
+                stride = (LONG)raw_stride;
+            }
+            cur_mt->Release();
         }
-        cur_mt->Release();
+        h->cached_w = w;
+        h->cached_h = height;
+        h->cached_stride = stride;
     }
     if (w == 0 || height == 0 || w > 4096 || height > 4096) {
         sample->Release();

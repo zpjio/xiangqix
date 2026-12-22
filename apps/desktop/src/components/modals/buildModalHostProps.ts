@@ -288,6 +288,7 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     onChangeOrientationPref: a.link.setOrientationPref,
     onUpdateLinkConfig: a.link.updateConfig,
     onChangeLinkMode: a.link.changeMode,
+    onSwitchLinkMode: a.link.switchMode,
     onAcceptAutoplayRisk: a.link.acceptAutoplayRisk,
     onConfirmAutoplaySession: a.link.confirmAutoplaySession,
     onTriggerHint: a.gameplay.handleTriggerHint,
