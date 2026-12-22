@@ -2,13 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   CircleHelp,
   Cloud,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FileText,
   Globe,
   Link2,
   RefreshCw,
@@ -22,6 +27,12 @@ import {
 } from 'lucide-react';
 import type { UpdateCheckResult, UpdateDownloadProgress } from '../../appBridge';
 import { WEBSITE_LABEL } from '../../productLinks';
+import {
+  buildDiagnosticReport,
+  copyDiagnosticReport,
+  exportDiagnosticReport,
+  getDiagnosticEntries,
+} from '../../utils/diagnostics';
 import type {
   ActiveModalId,
   EngineInstallStatus,
@@ -369,6 +380,11 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
   const [activeTab, setActiveTab] = useState<HelpManualTab>(initialHelpTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedFaqId, setExpandedFaqId] = useState<string>(FAQ_ITEMS[0].id);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagCopied, setDiagCopied] = useState(false);
+  const [diagPreviewOpen, setDiagPreviewOpen] = useState(false);
+  const [diagPreviewText, setDiagPreviewText] = useState<string | null>(null);
+  const [diagNotice, setDiagNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
 
   useEffect(() => {
     setActiveTab(initialHelpTab);
@@ -445,6 +461,77 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
   const hasUpdate = Boolean(updateInfo?.hasUpdate && updateInfo.latest);
   const updateReady = Boolean(updateReadyVersion && updateInfo?.latest && updateReadyVersion === updateInfo.latest);
   const displaySiteUrl = websiteUrl.trim() || `https://${WEBSITE_LABEL}`;
+  const recentDiagCount = activeTab === 'about' ? getDiagnosticEntries().length : 0;
+
+  const generateDiagnosticText = async (): Promise<string> => {
+    const text = await buildDiagnosticReport({
+      appVersion,
+      engineStatus,
+      engineLabel,
+      updateStatus: updateInfo?.status ?? null,
+      latestVersion: updateInfo?.latest ?? null,
+    });
+    setDiagPreviewText(text);
+    return text;
+  };
+
+  const handleCopyDiagnostics = async () => {
+    if (diagBusy) return;
+    setDiagBusy(true);
+    setDiagNotice(null);
+    try {
+      const text = await generateDiagnosticText();
+      const ok = await copyDiagnosticReport(text);
+      if (ok) {
+        setDiagCopied(true);
+        setDiagNotice({ tone: 'ok', text: '已复制脱敏诊断信息，可直接粘贴发给开发者或支持渠道。' });
+        window.setTimeout(() => setDiagCopied(false), 2000);
+      } else {
+        setDiagPreviewOpen(true);
+        setDiagNotice({ tone: 'warn', text: '当前环境不支持自动复制，已在下方展开预览供手动复制。' });
+      }
+    } catch {
+      setDiagNotice({ tone: 'warn', text: '生成或复制诊断信息失败，请稍后重试。' });
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    if (diagBusy) return;
+    setDiagBusy(true);
+    setDiagNotice(null);
+    try {
+      const text = await generateDiagnosticText();
+      const res = await exportDiagnosticReport(text);
+      if (res.method === 'tauri') {
+        setDiagNotice({ tone: 'ok', text: '已导出脱敏诊断文件。' });
+      } else if (res.method === 'browser') {
+        setDiagNotice({ tone: 'ok', text: '已开始下载脱敏诊断文件。' });
+      }
+    } catch {
+      setDiagNotice({ tone: 'warn', text: '导出诊断文件失败，请尝试改用「复制诊断信息」。' });
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const handleToggleDiagPreview = async () => {
+    if (diagPreviewOpen) {
+      setDiagPreviewOpen(false);
+      return;
+    }
+    if (diagBusy) return;
+    setDiagBusy(true);
+    try {
+      await generateDiagnosticText();
+      setDiagPreviewOpen(true);
+    } catch {
+      setDiagNotice({ tone: 'warn', text: '生成诊断预览失败，请稍后重试。' });
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   return (
     <div className="p-5 space-y-3 text-[0.8125rem]">
@@ -1274,6 +1361,80 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="p-2 rounded border xq-border bg-[var(--xq-bg-elevated)] text-xs xq-text-secondary">
                   更新说明：{updateInfo.notes}
                 </div>
+              )}
+            </div>
+
+            <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
+              <div className="flex items-start justify-between flex-wrap gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold xq-text-primary">问题排查与脱敏诊断</span>
+                    {recentDiagCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--xq-bg-elevated)] border xq-border text-[11px] xq-text-muted font-mono-tabular">
+                        近期异常 {recentDiagCount} 条
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] xq-text-muted leading-snug">
+                    仅包含版本、系统环境、权限/模型状态与脱敏运行异常，不含棋谱内容、账号邮箱或登录令牌。
+                  </p>
+                </div>
+
+                <div className="flex items-center flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={diagBusy}
+                    onClick={() => void handleCopyDiagnostics()}
+                    className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {diagCopied ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{diagCopied ? '已复制' : '复制诊断信息'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diagBusy}
+                    onClick={() => void handleExportDiagnostics()}
+                    className="px-2.5 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>导出诊断文件</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diagBusy}
+                    onClick={() => void handleToggleDiagPreview()}
+                    className="px-2 py-1.5 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    {diagPreviewOpen ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    <span>{diagPreviewOpen ? '收起预览' : '预览内容'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {diagNotice && (
+                <div
+                  className={`text-xs ${
+                    diagNotice.tone === 'ok'
+                      ? 'text-[var(--xq-accent-jade)]'
+                      : 'text-[var(--xq-accent-amber)]'
+                  }`}
+                >
+                  {diagNotice.text}
+                </div>
+              )}
+
+              {diagPreviewOpen && diagPreviewText && (
+                <pre className="p-2.5 rounded border xq-border bg-[var(--xq-bg-elevated)] text-[11px] leading-relaxed xq-text-secondary font-mono-tabular max-h-48 overflow-auto xq-scrollbar whitespace-pre-wrap break-all select-text">
+                  {diagPreviewText}
+                </pre>
               )}
             </div>
           </>
