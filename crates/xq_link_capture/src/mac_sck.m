@@ -1,3 +1,4 @@
+#import <Accelerate/Accelerate.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -145,16 +146,35 @@ API_AVAILABLE(macos(12.3))
         _stagingCapacity = needed;
     }
 
-    // Swizzle 32BGRA -> RGBA with opaque alpha.
-    for (size_t y = 0; y < h; y++) {
-        const uint8_t *row = srcBase + y * bpr;
-        uint8_t *dst = _staging + y * w * 4;
-        for (size_t x = 0; x < w; x++) {
-            size_t o = x * 4;
-            dst[o] = row[o + 2];
-            dst[o + 1] = row[o + 1];
-            dst[o + 2] = row[o];
-            dst[o + 3] = 255;
+    // Swizzle 32BGRA -> RGBA with opaque alpha via Accelerate vImage SIMD (fallback to scalar).
+    vImage_Buffer srcBuf = {
+        .data = (void *)srcBase,
+        .height = (vImagePixelCount)h,
+        .width = (vImagePixelCount)w,
+        .rowBytes = bpr,
+    };
+    vImage_Buffer dstBuf = {
+        .data = _staging,
+        .height = (vImagePixelCount)h,
+        .width = (vImagePixelCount)w,
+        .rowBytes = w * 4,
+    };
+    const uint8_t permuteMap[4] = { 2, 1, 0, 3 };
+    vImage_Error vErr = vImagePermuteChannels_ARGB8888(&srcBuf, &dstBuf, permuteMap, kvImageNoFlags);
+    if (vErr == kvImageNoError) {
+        vErr = vImageOverwriteChannelsWithScalar_ARGB8888(255, &dstBuf, &dstBuf, 0x1, kvImageNoFlags);
+    }
+    if (vErr != kvImageNoError) {
+        for (size_t y = 0; y < h; y++) {
+            const uint8_t *row = srcBase + y * bpr;
+            uint8_t *dst = _staging + y * w * 4;
+            for (size_t x = 0; x < w; x++) {
+                size_t o = x * 4;
+                dst[o] = row[o + 2];
+                dst[o + 1] = row[o + 1];
+                dst[o + 2] = row[o];
+                dst[o + 3] = 255;
+            }
         }
     }
 

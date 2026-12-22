@@ -16,6 +16,7 @@ import {
   linkGetConfig,
   linkPause,
   linkResume,
+  linkResyncFen,
   linkResyncVision,
   linkSetConfig,
   linkSetMode,
@@ -1379,6 +1380,28 @@ export function useLinkController({
   }, []);
 
   const liveTipPly = studyMoveTree.nodes[liveTipNodeId]?.ply ?? 0;
+  const toggleSideToMove = useCallback(async () => {
+    const fen = uiState.lastFen?.trim();
+    if (!uiState.active || !fen) return;
+    const parts = fen.split(/\s+/);
+    if (parts.length < 2 || (parts[1] !== 'w' && parts[1] !== 'b')) return;
+    const nextSide = parts[1] === 'w' ? 'b' : 'w';
+    parts[1] = nextSide;
+    const nextFen = parts.join(' ');
+    try {
+      await linkResyncFen(
+        nextFen,
+        uiState.ourSide ?? undefined,
+        uiState.lastOrientation ?? undefined,
+      );
+      setStatusMessage(
+        nextSide === 'w' ? '已切换为当前红方走棋' : '已切换为当前黑方走棋',
+      );
+    } catch (e) {
+      setStatusMessage(`切换走子方失败：${String(e)}`);
+    }
+  }, [uiState.active, uiState.lastFen, uiState.ourSide, uiState.lastOrientation, setStatusMessage]);
+
   const isDetachedFromLive =
     uiState.active &&
     liveTipNodeId !== MOVE_TREE_ROOT_ID &&
@@ -1401,6 +1424,7 @@ export function useLinkController({
       pauseSession,
       resumeSession,
       resyncSession,
+      toggleSideToMove,
       setOrientationPref,
       updateConfig,
       changeMode,
@@ -1424,6 +1448,7 @@ export function useLinkController({
       pauseSession,
       resumeSession,
       resyncSession,
+      toggleSideToMove,
       setOrientationPref,
       updateConfig,
       changeMode,

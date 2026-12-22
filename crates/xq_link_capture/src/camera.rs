@@ -608,7 +608,7 @@ impl FrameSource for CameraSource {
             height: f64::from(frame.height),
         };
         Ok(CapturedFrame {
-            frame,
+            frame: std::sync::Arc::new(frame),
             ts_ms: now_ms(),
             screen_rect: rect,
             dpi_scale: 1.0,

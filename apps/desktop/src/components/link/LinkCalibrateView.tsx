@@ -524,12 +524,22 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       if (res.recognizedFen) {
         setFenInput(res.recognizedFen);
       }
-      setEditingSquare(null);
+      const nextProb = !res.piecesReady
+        ? res.diagnosis?.problemSquares?.find((p) => p.square !== square)
+        : undefined;
+      if (nextProb) {
+        setShowPiecesOverlay(true);
+        setEditingSquare({ square: nextProb.square, reason: nextProb.reason });
+      } else {
+        setEditingSquare(null);
+      }
       setNotice(
         'ok',
         res.piecesReady
           ? `已修正 ${square}，识别已就绪（当前皮肤已自动记住）`
-          : `已记录 ${square} 样本${res.diagnosis?.stageMessage ? ` · ${res.diagnosis.stageMessage}` : ''}`,
+          : nextProb
+            ? `已修正 ${square}，已自动跳至下一个待修格 ${nextProb.square}`
+            : `已记录 ${square} 样本${res.diagnosis?.stageMessage ? ` · ${res.diagnosis.stageMessage}` : ''}`,
       );
     } catch (e) {
       setNotice('err', `应用棋子修正失败：${String(e)}`);
@@ -1142,6 +1152,34 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                     ? `尚未学习该棋盘皮肤：请在开局时点「${uiState.active ? '重新识别' : '刷新预览'}」，或点击画布棋子修正`
                     : `棋子识别置信度不足，请确认棋盘无遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`)}
               </div>
+              {diagnosis?.problemSquares && diagnosis.problemSquares.length > 0 && gridLocked && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="opacity-80">快捷纠偏：</span>
+                  {diagnosis.problemSquares.slice(0, 6).map((p) => {
+                    const active = editingSquare?.square === p.square;
+                    return (
+                      <button
+                        key={p.square}
+                        type="button"
+                        disabled={busy}
+                        title={`${p.square}：${p.reason}（点击立即修正）`}
+                        onClick={() => {
+                          setAdjustingGrid(false);
+                          setShowPiecesOverlay(true);
+                          setEditingSquare({ square: p.square, reason: p.reason });
+                        }}
+                        className={`px-1.5 py-0.5 rounded border text-[0.68rem] font-mono-tabular cursor-pointer transition-colors disabled:opacity-45 ${
+                          active
+                            ? 'xq-btn-option-active font-semibold'
+                            : 'bg-[var(--xq-bg-surface)]/90 xq-border xq-text-primary hover:bg-[var(--xq-bg-canvas)]'
+                        }`}
+                      >
+                        {p.square} · {p.confPct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {diagnosis?.captureSuspended && targetWindowId != null && (
                 <button
                   type="button"

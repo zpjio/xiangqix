@@ -1,7 +1,7 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xq_link_vision::RgbaFrame;
@@ -427,7 +427,7 @@ pub struct MacWindowSource {
     last_meta_check_ms: u64,
     sck: Option<SckStream>,
     sck_bounds: (u32, u32),
-    last_sck_frame: Option<RgbaFrame>,
+    last_sck_frame: Option<Arc<RgbaFrame>>,
     grab_count: u32,
 }
 
@@ -551,16 +551,17 @@ impl FrameSource for MacWindowSource {
             };
         }
 
-        let mut sck_frame: Option<RgbaFrame> = None;
+        let mut sck_frame: Option<Arc<RgbaFrame>> = None;
         if let Some(sck) = self.sck.as_mut() {
             match sck.grab() {
                 SckGrab::Frame(f) if !frame_looks_blank(&f) => {
                     self.last_info.backend = "screencapturekit".to_string();
-                    self.last_sck_frame = Some(f.clone());
-                    sck_frame = Some(f);
+                    let arc = Arc::new(f);
+                    self.last_sck_frame = Some(Arc::clone(&arc));
+                    sck_frame = Some(arc);
                 }
                 SckGrab::Unchanged => {
-                    if let Some(cached) = self.last_sck_frame.clone() {
+                    if let Some(cached) = self.last_sck_frame.as_ref().map(Arc::clone) {
                         self.last_info.backend = "screencapturekit".to_string();
                         sck_frame = Some(cached);
                     }
@@ -575,14 +576,14 @@ impl FrameSource for MacWindowSource {
         }
         let mut frame = match sck_frame {
             Some(f) => f,
-            None => capture_window_cgimage(self.window_id)?,
+            None => Arc::new(capture_window_cgimage(self.window_id)?),
         };
         if frame_looks_blank(&frame) {
             // CGWindowListCreateImage often returns black for occluded windows when
             // TCC is incomplete; screencapture -l can still succeed after permission.
             if let Ok(cli_frame) = capture_window_screencapture_cli(self.window_id) {
                 if !frame_looks_blank(&cli_frame) {
-                    frame = cli_frame;
+                    frame = Arc::new(cli_frame);
                 }
             }
         }
@@ -623,7 +624,7 @@ pub struct MacMonitorSource {
     display_id: u32,
     last_info: SourceInfo,
     sck: Option<SckStream>,
-    last_sck_frame: Option<RgbaFrame>,
+    last_sck_frame: Option<Arc<RgbaFrame>>,
     grab_count: u32,
 }
 
@@ -686,16 +687,17 @@ impl FrameSource for MacMonitorSource {
                 "coregraphics".to_string()
             };
         }
-        let mut sck_frame: Option<RgbaFrame> = None;
+        let mut sck_frame: Option<Arc<RgbaFrame>> = None;
         if let Some(sck) = self.sck.as_mut() {
             match sck.grab() {
                 SckGrab::Frame(f) if !frame_looks_blank(&f) => {
                     self.last_info.backend = "screencapturekit".to_string();
-                    self.last_sck_frame = Some(f.clone());
-                    sck_frame = Some(f);
+                    let arc = Arc::new(f);
+                    self.last_sck_frame = Some(Arc::clone(&arc));
+                    sck_frame = Some(arc);
                 }
                 SckGrab::Unchanged => {
-                    if let Some(cached) = self.last_sck_frame.clone() {
+                    if let Some(cached) = self.last_sck_frame.as_ref().map(Arc::clone) {
                         self.last_info.backend = "screencapturekit".to_string();
                         sck_frame = Some(cached);
                     }
@@ -715,7 +717,7 @@ impl FrameSource for MacMonitorSource {
                 if img.0.is_null() {
                     return Err(CaptureError::SourceUnavailable("无法截取显示器图像".into()));
                 }
-                cg_image_to_rgba(img.0)?
+                Arc::new(cg_image_to_rgba(img.0)?)
             }
         };
         let bounds = unsafe { CGDisplayBounds(self.display_id) };

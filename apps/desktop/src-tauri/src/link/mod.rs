@@ -1082,7 +1082,7 @@ fn spawn_vision_thread(
                                 .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
                                 .or_else(|| {
                                     slot.take_wait(&stop_flag, Duration::from_millis(400))
-                                        .map(|(cf, map)| (Arc::new(cf.frame), map))
+                                        .map(|(cf, map)| (cf.frame, map))
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
@@ -1175,7 +1175,7 @@ fn spawn_vision_thread(
                                 .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
                                 .or_else(|| {
                                     slot.take_wait(&stop_flag, Duration::from_millis(400))
-                                        .map(|(cf, map)| (Arc::new(cf.frame), map))
+                                        .map(|(cf, map)| (cf.frame, map))
                                 });
                             let res = match latest {
                                 Some((frame, screen_map)) => {
@@ -1341,7 +1341,7 @@ fn spawn_vision_thread(
                     record_vision_snapshot(
                         &last_snapshot,
                         &mut snapshot_seq,
-                        Arc::new(cf.frame),
+                        cf.frame,
                         map,
                         None,
                         has_templates,
@@ -1354,7 +1354,7 @@ fn spawn_vision_thread(
                     continue;
                 }
 
-                let frame = Arc::new(cf.frame);
+                let frame = cf.frame;
                 let mut obs_res = recognizer.process_frame(&frame, cf.ts_ms);
                 if let Ok(ref obs) = obs_res {
                     if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {

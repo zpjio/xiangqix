@@ -1049,7 +1049,45 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       {/* 主体工作区：各页签独立自适应视口 */}
       <div className="flex-1 min-h-0 overflow-hidden p-5">
         {tab === 'setup' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+          <div className="flex flex-col gap-3 h-full min-h-0">
+            {!uiState.active && (
+              <div className="flex items-center gap-2 text-[0.72rem] px-3 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]/70 shrink-0">
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    selectedSpec ? 'text-[var(--xq-accent-jade)] font-medium' : 'xq-text-primary font-semibold'
+                  }`}
+                >
+                  <span>{selectedSpec ? '✓' : '1.'}</span>
+                  <span>选棋盘窗口</span>
+                </span>
+                <span className="xq-text-muted">→</span>
+                <button
+                  type="button"
+                  disabled={!selectedSpec}
+                  onClick={() => setTab('calibrate')}
+                  className={`inline-flex items-center gap-1 cursor-pointer disabled:cursor-default ${
+                    miniReady
+                      ? 'text-[var(--xq-accent-jade)] font-medium'
+                      : selectedSpec && activeMiniPreview
+                        ? 'text-[var(--xq-accent-amber)] font-semibold hover:underline'
+                        : 'xq-text-muted'
+                  }`}
+                >
+                  <span>{miniReady ? '✓' : '2.'}</span>
+                  <span>{miniReady ? '识别就绪' : selectedSpec && activeMiniPreview ? '去校准错子' : '自动识别棋盘'}</span>
+                </button>
+                <span className="xq-text-muted">→</span>
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    selectedSpec && !needsScreenPerm ? 'xq-text-primary font-semibold' : 'xq-text-muted'
+                  }`}
+                >
+                  <span>3.</span>
+                  <span>开始连线</span>
+                </span>
+              </div>
+            )}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0">
             {/* 左栏：模式选择 + 弹性高度目标窗口列表 */}
             <div className="lg:col-span-7 flex flex-col gap-3.5 min-h-0">
               <LinkModePicker
@@ -1222,6 +1260,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 onStatus={onStatus}
               />
             </div>
+          </div>
           </div>
         )}
 

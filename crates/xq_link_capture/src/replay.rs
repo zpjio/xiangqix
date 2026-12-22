@@ -97,7 +97,7 @@ impl FrameSource for ReplaySource {
             input_map,
             health: CaptureHealth::Healthy,
             ts_ms,
-            frame,
+            frame: std::sync::Arc::new(frame),
         })
     }
 }

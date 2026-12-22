@@ -135,7 +135,7 @@ impl SourceSpec {
 
 #[derive(Clone, Debug)]
 pub struct CapturedFrame {
-    pub frame: RgbaFrame,
+    pub frame: std::sync::Arc<RgbaFrame>,
     pub ts_ms: u64,
     pub screen_rect: ScreenRect,
     pub dpi_scale: f64,

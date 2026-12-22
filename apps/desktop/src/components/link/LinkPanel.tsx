@@ -157,6 +157,7 @@ export interface LinkSessionBarProps {
   onPause: () => void;
   onResume: () => void;
   onQuickResync?: () => void;
+  onToggleSideToMove?: () => void;
   onOpenModal: (tab?: 'setup' | 'calibrate') => void;
   onDisconnect: () => void;
   onReturnToStudy?: () => void;
@@ -190,6 +191,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   onPause,
   onResume,
   onQuickResync,
+  onToggleSideToMove,
   onOpenModal,
   onDisconnect,
   onReturnToStudy,
@@ -213,6 +215,18 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   const hotkeyTooltip = uiState.registeredHotkey
     ? `外部窗口获焦时按 ${hotkeyLabel}，或将鼠标快速甩至屏幕左上角即可急停`
     : `已启用底层按键轮询：按 ${hotkeyLabel} 或将鼠标快速甩至屏幕左上角均可急停`;
+  const sideToMoveToken = uiState.lastFen?.trim().split(/\s+/)[1];
+  const sideToMove =
+    sideToMoveToken === 'w' ? 'red' : sideToMoveToken === 'b' ? 'black' : null;
+  const pauseHint = (() => {
+    if (!p.isPaused) return null;
+    const raw = uiState.lastWarning?.trim() ?? '';
+    if (!raw) return null;
+    if (/急停|热键|左上角/.test(raw)) return '已急停暂停，准备好后点右侧继续';
+    if (/人工|接管|鼠标/.test(raw)) return '检测到人工接管鼠标，已暂停';
+    if (/窗口|遮挡|最小化|桌面|丢失/.test(raw)) return '目标窗口被遮挡或丢失，请切回外部窗口后继续';
+    return raw;
+  })();
 
   return (
     <div
@@ -320,6 +334,21 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </span>
         )}
 
+        {!p.isPaused && sideToMove && onToggleSideToMove && (
+          <button
+            type="button"
+            onClick={onToggleSideToMove}
+            title={`当前轮到${sideToMove === 'red' ? '红方' : '黑方'}走棋；中途连线若走子方有误，点击一键切换`}
+            className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded border text-[0.7rem] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              sideToMove === 'red'
+                ? 'border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/18'
+                : 'border-[var(--xq-border-strong)] bg-[var(--xq-bg-surface)]/90 xq-text-primary hover:bg-[var(--xq-bg-canvas)]'
+            }`}
+          >
+            {sideToMove === 'red' ? '红走' : '黑走'}
+          </button>
+        )}
+
         <span className="font-medium xq-text-primary truncate min-w-0" title={targetTitle}>
           {targetTitle}
         </span>
@@ -345,12 +374,12 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           </span>
         )}
 
-        {!p.needsResync && uiState.lastWarning && (
+        {!p.needsResync && (pauseHint || uiState.lastWarning) && (
           <span
             className="text-[var(--xq-accent-amber)] font-medium truncate min-w-0"
-            title={uiState.lastWarning}
+            title={uiState.lastWarning ?? pauseHint ?? undefined}
           >
-            · {uiState.lastWarning}
+            · {pauseHint ?? uiState.lastWarning}
           </span>
         )}
 

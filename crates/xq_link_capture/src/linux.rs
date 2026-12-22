@@ -490,7 +490,7 @@ impl FrameSource for X11CaptureSource {
         };
         let input_map = screen_map_for_rect(screen_rect, frame.width, frame.height);
         Ok(CapturedFrame {
-            frame,
+            frame: std::sync::Arc::new(frame),
             ts_ms: now_ms(),
             screen_rect,
             dpi_scale: 1.0,

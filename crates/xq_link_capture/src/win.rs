@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xq_link_vision::RgbaFrame;
@@ -187,6 +188,8 @@ struct WinGdiScratch {
     bmp: isize,
     width: i32,
     height: i32,
+    dib_buf: Vec<u8>,
+    last_frame: Option<Arc<RgbaFrame>>,
 }
 
 // SAFETY: GDI handles are exclusively owned and accessed by the single capture
@@ -205,6 +208,7 @@ impl WinGdiScratch {
         }
         self.width = 0;
         self.height = 0;
+        self.last_frame = None;
     }
 
     fn ensure(&mut self, ref_dc: isize, w: i32, h: i32) -> bool {
@@ -231,8 +235,79 @@ impl WinGdiScratch {
         true
     }
 
-    fn read_rgba(&self) -> Result<RgbaFrame, CaptureError> {
-        read_bitmap_rgba(self.mem_dc, self.bmp, self.width, self.height)
+    fn read_dib_into_scratch(&mut self) -> Result<(), CaptureError> {
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmi_header.bi_size = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmi_header.bi_width = self.width;
+        bmi.bmi_header.bi_height = -self.height; // top-down
+        bmi.bmi_header.bi_planes = 1;
+        bmi.bmi_header.bi_bit_count = 32;
+        bmi.bmi_header.bi_compression = BI_RGB;
+
+        let needed = (self.width as usize) * (self.height as usize) * 4;
+        if self.dib_buf.len() != needed {
+            self.dib_buf.resize(needed, 0);
+        }
+        let lines = unsafe {
+            GetDIBits(
+                self.mem_dc,
+                self.bmp,
+                0,
+                self.height as u32,
+                self.dib_buf.as_mut_ptr().cast(),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines == 0 {
+            return Err(CaptureError::Platform("GetDIBits failed".into()));
+        }
+        Ok(())
+    }
+
+    fn read_rgba(&mut self) -> Result<RgbaFrame, CaptureError> {
+        self.read_dib_into_scratch()?;
+        let mut out = vec![0u8; self.dib_buf.len()];
+        for (dst, src) in out.chunks_exact_mut(4).zip(self.dib_buf.chunks_exact(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        RgbaFrame::new(self.width as u32, self.height as u32, out)
+            .map_err(|e| CaptureError::Platform(e.to_string()))
+    }
+
+    /// Reads the bitmap into the reusable scratch buffer and compares losslessly
+    /// against `last_frame`. On static frames, returns `Arc::clone` with zero heap
+    /// allocation.
+    fn read_rgba_arc(&mut self) -> Result<Arc<RgbaFrame>, CaptureError> {
+        self.read_dib_into_scratch()?;
+        let w = self.width as u32;
+        let h = self.height as u32;
+        if let Some(prev) = self.last_frame.as_ref() {
+            if prev.width == w && prev.height == h && prev.data.len() == self.dib_buf.len() {
+                let identical = prev
+                    .data
+                    .chunks_exact(4)
+                    .zip(self.dib_buf.chunks_exact(4))
+                    .all(|(p, s)| p[0] == s[2] && p[1] == s[1] && p[2] == s[0]);
+                if identical {
+                    return Ok(Arc::clone(prev));
+                }
+            }
+        }
+        let mut out = vec![0u8; self.dib_buf.len()];
+        for (dst, src) in out.chunks_exact_mut(4).zip(self.dib_buf.chunks_exact(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        let arc =
+            Arc::new(RgbaFrame::new(w, h, out).map_err(|e| CaptureError::Platform(e.to_string()))?);
+        self.last_frame = Some(Arc::clone(&arc));
+        Ok(arc)
     }
 }
 
@@ -668,7 +743,7 @@ impl FrameSource for WinWindowSource {
             height: cli_h as f64,
         };
 
-        let mut frame_opt: Option<RgbaFrame> = None;
+        let mut frame_opt: Option<Arc<RgbaFrame>> = None;
         let mut used_screen_bitblt = false;
 
         // Path A: Foreground & unoccluded fast path using desktop DC BitBlt.
@@ -694,7 +769,7 @@ impl FrameSource for WinWindowSource {
                 };
                 unsafe { SelectObject(self.desktop_scratch.mem_dc, old) };
                 if blt_ok != 0 {
-                    if let Ok(f) = self.desktop_scratch.read_rgba() {
+                    if let Ok(f) = self.desktop_scratch.read_rgba_arc() {
                         if !frame_looks_blank(&f) {
                             frame_opt = Some(f);
                             used_screen_bitblt = true;
@@ -778,7 +853,7 @@ impl FrameSource for WinWindowSource {
                         .into(),
                 ));
             }
-            final_frame
+            Arc::new(final_frame)
         };
 
         let _ = used_screen_bitblt;
@@ -922,7 +997,7 @@ impl FrameSource for WinMonitorSource {
         unsafe { BitBlt(self.scratch.mem_dc, 0, 0, mw, mh, scr_dc.1, mx, my, SRCCOPY) };
         unsafe { SelectObject(self.scratch.mem_dc, old) };
 
-        let frame = self.scratch.read_rgba()?;
+        let frame = self.scratch.read_rgba_arc()?;
         let dpi_scale = monitor_dpi_scale(self.hmonitor);
         self.last_info.width = frame.width;
         self.last_info.height = frame.height;
@@ -943,37 +1018,6 @@ impl FrameSource for WinMonitorSource {
             health: CaptureHealth::Healthy,
         })
     }
-}
-
-fn read_bitmap_rgba(hdc: isize, hbm: isize, w: i32, h: i32) -> Result<RgbaFrame, CaptureError> {
-    let mut bmi = BITMAPINFO::default();
-    bmi.bmi_header.bi_size = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmi_header.bi_width = w;
-    bmi.bmi_header.bi_height = -h; // top-down
-    bmi.bmi_header.bi_planes = 1;
-    bmi.bmi_header.bi_bit_count = 32;
-    bmi.bmi_header.bi_compression = BI_RGB;
-
-    let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
-    let lines = unsafe {
-        GetDIBits(
-            hdc,
-            hbm,
-            0,
-            h as u32,
-            buf.as_mut_ptr().cast(),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        )
-    };
-    if lines == 0 {
-        return Err(CaptureError::Platform("GetDIBits failed".into()));
-    }
-    for px in buf.chunks_exact_mut(4) {
-        px.swap(0, 2); // BGRA -> RGBA
-        px[3] = 255;
-    }
-    RgbaFrame::new(w as u32, h as u32, buf).map_err(|e| CaptureError::Platform(e.to_string()))
 }
 
 fn now_ms() -> u64 {
