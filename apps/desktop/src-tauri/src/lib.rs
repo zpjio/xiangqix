@@ -101,6 +101,11 @@ fn apply_window_icons(app: &AppHandle) {
     }
 }
 
+#[tauri::command]
+fn window_set_link_mini_mode(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    window_state::set_link_mini_mode(&app, enabled)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -379,6 +384,7 @@ pub fn run() {
             link_correct_preview_squares,
             link_start,
             link_stop,
+            window_set_link_mini_mode,
             link_pause,
             link_resume,
             link_set_mode,

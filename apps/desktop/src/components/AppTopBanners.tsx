@@ -29,6 +29,7 @@ export interface AppTopBannersProps {
   onToggleLinkSideToMove?: () => void;
   onActivateLinkTargetWindow?: () => void;
   onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
+  onEnterLinkMiniMode?: () => void;
   onDisconnectLink?: () => void;
   onReturnToStudy?: () => void;
   showUpdateBanner?: boolean;
@@ -101,6 +102,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onToggleLinkSideToMove,
   onActivateLinkTargetWindow,
   onOpenLinkModal,
+  onEnterLinkMiniMode,
   onDisconnectLink,
   onReturnToStudy,
   showUpdateBanner = false,
@@ -282,6 +284,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         onToggleSideToMove={onToggleLinkSideToMove}
         onActivateTargetWindow={onActivateLinkTargetWindow}
         onOpenModal={(tab) => onOpenLinkModal?.(tab)}
+        onEnterMiniMode={onEnterLinkMiniMode}
         onDisconnect={() => onDisconnectLink?.()}
         onReturnToStudy={onReturnToStudy}
       />

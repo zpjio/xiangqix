@@ -5,6 +5,8 @@
 
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopBanners } from './components/AppTopBanners';
+import { LinkMiniHud } from './components/link/LinkMiniHud';
+import { linkSetMiniWindowMode } from './linkBridge';
 import { StatusBar } from './components/StatusBar';
 import { ActivityRail } from './components/ActivityRail';
 import { Titlebar } from './components/Titlebar';
@@ -719,6 +721,19 @@ export default function App() {
   const cloudCanUseLiveBroadcast = canUseLiveBroadcast(cloud.status);
 
   // 5. 组合动作与衍生视图值
+  const [linkMiniMode, setLinkMiniMode] = useState(false);
+
+  const handleSetLinkMiniMode = useCallback((enabled: boolean) => {
+    setLinkMiniMode(enabled);
+    void linkSetMiniWindowMode(enabled).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!link.uiState.active && linkMiniMode) {
+      handleSetLinkMiniMode(false);
+    }
+  }, [link.uiState.active, linkMiniMode, handleSetLinkMiniMode]);
+
   const handleOpenModal = useCallback(
     (
       id: ActiveModalId,
@@ -734,6 +749,9 @@ export default function App() {
         requirePro?: boolean;
       },
     ) => {
+      if (linkMiniMode) {
+        handleSetLinkMiniMode(false);
+      }
       if (id === 'library') {
         setInitialLibrarySearch(opts?.libraryCategory ? `category:${opts.libraryCategory}` : null);
         setLibraryPositionSearchActive(false);
@@ -768,7 +786,7 @@ export default function App() {
       }
       setActiveModal(id);
     },
-    [cloudSignedIn, cloudIsPro, cloudCanLinkCamera, cloudCanLinkAutoPlay],
+    [cloudSignedIn, cloudIsPro, cloudCanLinkCamera, cloudCanLinkAutoPlay, linkMiniMode, handleSetLinkMiniMode],
   );
 
   openAccountGateRef.current = (opts) => {
@@ -1337,6 +1355,64 @@ export default function App() {
   const centerStageProps = buildCenterStageProps(workspacePropsArg);
   const rightSidebarProps = buildRightSidebarProps(workspacePropsArg);
 
+  if (linkMiniMode && link.uiState.active) {
+    return (
+      <LinkMiniHud
+        uiState={link.uiState}
+        emergencyHotkey={link.config.advanced.emergencyHotkey}
+        canLinkAutoPlay={cloudCanLinkAutoPlay}
+        modeSwitching={link.modeSwitching}
+        resyncing={link.resyncing}
+        lastMoveNotation={lastMove?.notation ?? null}
+        engineEval={currentEngineEval}
+        engineDepth={eng.analysisFresh ? (eng.multiPvData.lines[0]?.depth ?? null) : null}
+        onExpand={() => handleSetLinkMiniMode(false)}
+        onPause={() => {
+          void link.pauseSession();
+        }}
+        onResume={() => {
+          void link.resumeSession().then((ok) => {
+            if (!ok) {
+              handleSetLinkMiniMode(false);
+              handleOpenModal('link', { linkTab: 'calibrate' });
+            }
+          });
+        }}
+        onSwitchMode={(mode) => {
+          void link.switchMode(mode);
+        }}
+        onRequireAutoPlayAccount={() => {
+          handleSetLinkMiniMode(false);
+          setStatusMessage(
+            cloud.status?.signedIn
+              ? '自动走棋为付费会员功能，请升级会员后启用'
+              : '自动走棋需登录并升级付费会员',
+          );
+          handleOpenModal('account', { returnTo: 'close', requirePro: true });
+        }}
+        onActivateTargetWindow={() => {
+          void link.activateTargetWindow({ resumeAfter: true });
+        }}
+        onQuickResync={() => {
+          void link.resyncSession().then((ok) => {
+            if (!ok) {
+              handleSetLinkMiniMode(false);
+              handleOpenModal('link', { linkTab: 'calibrate' });
+            }
+          });
+        }}
+        onOpenCalibrate={() => {
+          handleSetLinkMiniMode(false);
+          handleOpenModal('link', { linkTab: 'calibrate' });
+        }}
+        onDisconnect={() => {
+          handleSetLinkMiniMode(false);
+          void link.stopSession();
+        }}
+      />
+    );
+  }
+
   return (
     <div
       onDragEnter={lib.handleRootFileDragEnter}
@@ -1416,6 +1492,7 @@ export default function App() {
           void link.activateTargetWindow({ resumeAfter: true });
         }}
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
+        onEnterLinkMiniMode={() => handleSetLinkMiniMode(true)}
         onDisconnectLink={() => {
           void link.stopSession();
         }}

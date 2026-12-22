@@ -530,3 +530,10 @@ export function formatHotkeyLabel(raw: string, isMac?: boolean): string {
   });
   return mapped.join(' + ');
 }
+
+export async function linkSetMiniWindowMode(enabled: boolean): Promise<boolean> {
+  if (!inTauri()) {
+    return enabled;
+  }
+  return invoke<boolean>('window_set_link_mini_mode', { enabled });
+}

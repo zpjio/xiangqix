@@ -6,6 +6,7 @@ import {
   Lock,
   Zap,
   Pause,
+  PictureInPicture2,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -187,6 +188,7 @@ export interface LinkSessionBarProps {
   onToggleSideToMove?: () => void;
   onActivateTargetWindow?: () => void;
   onOpenModal: (tab?: 'setup' | 'calibrate') => void;
+  onEnterMiniMode?: () => void;
   onDisconnect: () => void;
   onReturnToStudy?: () => void;
 }
@@ -222,6 +224,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   onToggleSideToMove,
   onActivateTargetWindow,
   onOpenModal,
+  onEnterMiniMode,
   onDisconnect,
   onReturnToStudy,
 }) => {
@@ -518,6 +521,18 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           >
             <Crosshair className="w-3 h-3 shrink-0" />
             <span>{p.calibrateLabel}</span>
+          </button>
+        )}
+
+        {onEnterMiniMode && (
+          <button
+            type="button"
+            onClick={onEnterMiniMode}
+            aria-label="进入迷你置顶浮窗"
+            title="收起为迷你置顶浮窗（轻模式，不遮挡外部棋盘）"
+            className="w-6 h-6 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5" />
           </button>
         )}
 

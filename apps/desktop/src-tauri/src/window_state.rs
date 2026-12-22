@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, Window};
 
@@ -7,6 +8,11 @@ pub const DEFAULT_WIDTH: f64 = 1200.0;
 pub const DEFAULT_HEIGHT: f64 = 760.0;
 pub const MIN_WIDTH: f64 = 900.0;
 pub const MIN_HEIGHT: f64 = 640.0;
+pub const MINI_WIDTH: f64 = 368.0;
+pub const MINI_HEIGHT: f64 = 148.0;
+pub const MINI_MIN_WIDTH: f64 = 328.0;
+pub const MINI_MIN_HEIGHT: f64 = 128.0;
+const MINI_DOCK_MARGIN_LOGICAL: f64 = 18.0;
 const TITLEBAR_RESERVE_LOGICAL: f64 = 36.0;
 const WINDOW_STATE_FILENAME: &str = "window_state.json";
 
@@ -40,6 +46,14 @@ pub struct ResolvedWindowPlacement {
 #[derive(Default)]
 pub struct WindowStateStore {
     inner: Mutex<Option<SavedWindowState>>,
+    mini_mode: AtomicBool,
+    mini_pos: Mutex<Option<(i32, i32)>>,
+}
+
+impl WindowStateStore {
+    pub fn is_mini_mode(&self) -> bool {
+        self.mini_mode.load(Ordering::SeqCst)
+    }
 }
 
 fn sanitize_dimension(val: f64, fallback: f64, min_val: f64) -> f64 {
@@ -234,6 +248,15 @@ pub fn record_window_geometry(window: &Window, store: &WindowStateStore) {
         return;
     }
 
+    if store.is_mini_mode() {
+        if let Ok(pos) = window.outer_position() {
+            if let Ok(mut guard) = store.mini_pos.lock() {
+                *guard = Some((pos.x, pos.y));
+            }
+        }
+        return;
+    }
+
     if window.is_maximized().unwrap_or(false) {
         if let Ok(mut guard) = store.inner.lock() {
             match guard.as_mut() {
@@ -272,6 +295,128 @@ pub fn record_window_geometry(window: &Window, store: &WindowStateStore) {
             maximized: false,
         });
     }
+}
+
+fn resolve_mini_position(
+    saved_pos: Option<(i32, i32)>,
+    monitors: &[WorkAreaRect],
+) -> Option<(i32, i32)> {
+    if let Some((x, y)) = saved_pos {
+        if let Some(m) = pick_best_monitor(x, y, MINI_WIDTH, MINI_HEIGHT, monitors) {
+            let scale = m.scale_factor.max(0.5);
+            let w_phys = (MINI_WIDTH * scale).round() as i32;
+            let h_phys = ((MINI_HEIGHT + TITLEBAR_RESERVE_LOGICAL) * scale).round() as i32;
+            let max_x = (m.x + m.width as i32 - w_phys).max(m.x);
+            let max_y = (m.y + m.height as i32 - h_phys).max(m.y);
+            return Some((x.clamp(m.x, max_x), y.clamp(m.y, max_y)));
+        }
+    }
+    let m = monitors.first()?;
+    let scale = m.scale_factor.max(0.5);
+    let w_phys = (MINI_WIDTH * scale).round() as i32;
+    let margin = (MINI_DOCK_MARGIN_LOGICAL * scale).round() as i32;
+    let x = (m.x + m.width as i32 - w_phys - margin).max(m.x);
+    let y = m.y + margin;
+    Some((x, y))
+}
+
+pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不可用".to_string())?;
+    let store = app.state::<WindowStateStore>();
+
+    if enabled {
+        if store.is_mini_mode() {
+            let _ = window.set_always_on_top(true);
+            return Ok(true);
+        }
+
+        if window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(false);
+        }
+        if window.is_maximized().unwrap_or(false) {
+            if let Ok(mut guard) = store.inner.lock() {
+                match guard.as_mut() {
+                    Some(s) => s.maximized = true,
+                    None => {
+                        *guard = Some(SavedWindowState {
+                            width: DEFAULT_WIDTH,
+                            height: DEFAULT_HEIGHT,
+                            x: None,
+                            y: None,
+                            maximized: true,
+                        });
+                    }
+                }
+            }
+            let _ = window.unmaximize();
+        } else if let Ok(inner) = window.inner_size() {
+            if inner.width >= 100 && inner.height >= 100 {
+                let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                let logical_w = (f64::from(inner.width) / scale).round();
+                let logical_h = (f64::from(inner.height) / scale).round();
+                let pos = window.outer_position().ok();
+                if let Ok(mut guard) = store.inner.lock() {
+                    *guard = Some(SavedWindowState {
+                        width: logical_w.max(MIN_WIDTH),
+                        height: logical_h.max(MIN_HEIGHT),
+                        x: pos.map(|p| p.x),
+                        y: pos.map(|p| p.y),
+                        maximized: false,
+                    });
+                }
+            }
+        }
+
+        store.mini_mode.store(true, Ordering::SeqCst);
+
+        let _ = window.set_min_size(Some(LogicalSize::new(MINI_MIN_WIDTH, MINI_MIN_HEIGHT)));
+        if let Err(err) = window.set_size(LogicalSize::new(MINI_WIDTH, MINI_HEIGHT)) {
+            eprintln!("window_state mini set_size failed: {err}");
+        }
+        let _ = window.set_always_on_top(true);
+
+        let monitors = collect_monitors(&window);
+        let saved_mini = store.mini_pos.lock().ok().and_then(|g| *g);
+        if let Some((x, y)) = resolve_mini_position(saved_mini, &monitors) {
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+
+        return Ok(true);
+    }
+
+    if !store.is_mini_mode() {
+        return Ok(false);
+    }
+
+    if let Ok(pos) = window.outer_position() {
+        if let Ok(mut guard) = store.mini_pos.lock() {
+            *guard = Some((pos.x, pos.y));
+        }
+    }
+
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_min_size(Some(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT)));
+
+    let saved = store.inner.lock().ok().and_then(|g| g.clone());
+    let monitors = collect_monitors(&window);
+    let placement = resolve_window_placement(saved.as_ref(), &monitors);
+
+    if let Err(err) = window.set_size(LogicalSize::new(placement.width, placement.height)) {
+        eprintln!("window_state restore set_size failed: {err}");
+    }
+    if let Some((x, y)) = placement.position {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = window.center();
+    }
+    if placement.maximized {
+        let _ = window.maximize();
+    }
+
+    store.mini_mode.store(false, Ordering::SeqCst);
+    Ok(false)
 }
 
 pub fn save_window_state(app: &AppHandle) {
@@ -416,5 +561,27 @@ mod tests {
         assert_eq!(res.height, 820.0);
         assert_eq!(res.position, Some((120, 60)));
         assert!(res.maximized);
+    }
+
+    #[test]
+    fn mini_position_docks_top_right_by_default_and_clamps_saved() {
+        let monitors = [WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+            scale_factor: 1.0,
+        }];
+        let docked = resolve_mini_position(None, &monitors).expect("docked pos");
+        assert_eq!(
+            docked,
+            (
+                1440 - MINI_WIDTH as i32 - MINI_DOCK_MARGIN_LOGICAL as i32,
+                MINI_DOCK_MARGIN_LOGICAL as i32
+            )
+        );
+
+        let restored = resolve_mini_position(Some((200, 120)), &monitors).expect("restored pos");
+        assert_eq!(restored, (200, 120));
     }
 }
