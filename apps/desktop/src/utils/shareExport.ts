@@ -17,6 +17,7 @@ import {
   Piece,
   PieceCraftStyle,
 } from '../types/xiangqi';
+import { cloudCreateShareSnapshot } from '../cloudBridge';
 import { gamesSaveBinaryFile, isTauriRuntime } from '../engineBridge';
 import { getXiangqiTheme } from '../themes/xiangqiThemes';
 import {
@@ -195,11 +196,11 @@ export function buildPositionShareCopy(params: {
     : `【象棋X 局面分享】${plyLabel}`;
   const cta = params.isWeappDirect
     ? params.currentPly > 0
-      ? `微信点开直达小程序，从第 ${params.currentPly} 手互动续拆：`
-      : '微信点开直达小程序，查看并互动续拆此局面：'
+      ? `点开直达小程序，从第 ${params.currentPly} 手继续拆棋：`
+      : '点开直达小程序，查看并继续拆棋：'
     : params.currentPly > 0
-      ? `点开链接可直接从第 ${params.currentPly} 手互动续拆 / 引擎分析：`
-      : '点开链接可直接查看并互动续拆此局面：';
+      ? `点开链接从第 ${params.currentPly} 手继续拆棋：`
+      : '点开链接查看并继续拆棋：';
   return `${header}\n${cta}\n${params.shareUrl}`;
 }
 
@@ -233,14 +234,30 @@ export interface WeappShareUrlLinkResult {
   code: string;
   scene: string;
   urlLink: string | null;
+  shortUrl: string;
 }
 
 /**
- * 向云端创建短期分享快照并申请微信小程序直达 URL Link（https://wxaurl.cn/...）。
- * 网络不可用或未配置小程序凭据时静默返回 null，调用方可无感降级为通用网页链接。
+ * 向云端创建短期分享快照并申请微信小程序直达 URL Link（https://wxaurl.cn/...）及短链（https://api.xiangqix.com/s/<code>）。
+ * 桌面端通过 Tauri Rust 通道发起请求，彻底规避 WebView CORS 拦截；网页端走 fetch。
+ * 网络不可用时静默返回 null，调用方可无感降级。
  */
 const WEAPP_URLLINK_CACHE = new Map<string, WeappShareUrlLinkResult>();
 const WEAPP_URLLINK_CACHE_MAX = 32;
+
+function cacheWeappResult(cacheKey: string, result: WeappShareUrlLinkResult): WeappShareUrlLinkResult {
+  if (WEAPP_URLLINK_CACHE.size >= WEAPP_URLLINK_CACHE_MAX) {
+    const firstKey = WEAPP_URLLINK_CACHE.keys().next().value;
+    if (firstKey !== undefined) WEAPP_URLLINK_CACHE.delete(firstKey);
+  }
+  WEAPP_URLLINK_CACHE.set(cacheKey, result);
+  return result;
+}
+
+function buildSnapshotShortUrl(apiBase: string, code: string, referralCode: string): string {
+  const base = `${apiBase}/s/${encodeURIComponent(code)}`;
+  return referralCode ? `${base}?ref=${encodeURIComponent(referralCode)}` : base;
+}
 
 export async function createWeappShareUrlLink(params: {
   shareToken: string;
@@ -249,7 +266,7 @@ export async function createWeappShareUrlLink(params: {
   timeoutMs?: number;
 }): Promise<WeappShareUrlLinkResult | null> {
   const token = params.shareToken.trim();
-  if (!token || typeof fetch !== 'function') return null;
+  if (!token) return null;
   const cleanRef = (params.referralCode || '').trim();
   const apiBase = (
     params.apiBaseUrl ||
@@ -261,6 +278,36 @@ export async function createWeappShareUrlLink(params: {
   const cacheKey = `${apiBase}::${token}::${cleanRef}`;
   const cached = WEAPP_URLLINK_CACHE.get(cacheKey);
   if (cached) return cached;
+
+  // Tauri 桌面端走 Rust 原生 HTTP 通道，绕开 WebView Origin CORS 限制
+  if (isTauriRuntime() && !params.apiBaseUrl) {
+    try {
+      const data = await cloudCreateShareSnapshot({
+        token,
+        withUrlLink: true,
+        referralCode: cleanRef || null,
+      });
+      if (data?.code) {
+        const result: WeappShareUrlLinkResult = {
+          code: data.code,
+          scene: data.scene || `s_${data.code}`,
+          urlLink:
+            typeof data.urlLink === 'string' && data.urlLink.startsWith('https://')
+              ? data.urlLink
+              : null,
+          shortUrl:
+            typeof data.shortUrl === 'string' && data.shortUrl.startsWith('http')
+              ? data.shortUrl
+              : buildSnapshotShortUrl(apiBase, data.code, cleanRef),
+        };
+        return cacheWeappResult(cacheKey, result);
+      }
+    } catch {
+      // Fall through to fetch attempt below in case dev proxy is active
+    }
+  }
+
+  if (typeof fetch !== 'function') return null;
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId =
@@ -284,16 +331,13 @@ export async function createWeappShareUrlLink(params: {
     const result: WeappShareUrlLinkResult = {
       code: data.code,
       scene: data.scene || `s_${data.code}`,
-      urlLink: typeof data.urlLink === 'string' && data.urlLink.startsWith('https://') ? data.urlLink : null,
+      urlLink:
+        typeof data.urlLink === 'string' && data.urlLink.startsWith('https://')
+          ? data.urlLink
+          : null,
+      shortUrl: buildSnapshotShortUrl(apiBase, data.code, cleanRef),
     };
-    if (result.urlLink) {
-      if (WEAPP_URLLINK_CACHE.size >= WEAPP_URLLINK_CACHE_MAX) {
-        const firstKey = WEAPP_URLLINK_CACHE.keys().next().value;
-        if (firstKey !== undefined) WEAPP_URLLINK_CACHE.delete(firstKey);
-      }
-      WEAPP_URLLINK_CACHE.set(cacheKey, result);
-    }
-    return result;
+    return cacheWeappResult(cacheKey, result);
   } catch {
     return null;
   } finally {

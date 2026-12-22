@@ -152,8 +152,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
-  const [copiedShareCopy, setCopiedShareCopy] = useState<'idle' | 'loading' | 'copied_weapp' | 'copied_web' | 'failed'>('idle');
-  const [prefetchedWeappUrl, setPrefetchedWeappUrl] = useState<string | null>(null);
+  const [copiedShareCopy, setCopiedShareCopy] = useState<'idle' | 'loading' | 'copied' | 'failed'>('idle');
+  const [prefetchedShare, setPrefetchedShare] = useState<{ urlLink: string | null; shortUrl: string } | null>(null);
   const [pngCopyStatus, setPngCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
   const [pngSaveStatus, setPngSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [pgnSaveStatus, setPgnSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -379,23 +379,25 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   // 仅当存在公网 http(s) 直链时展示直链分享区块，避免桌面端向终端用户暴露开发环境变量说明
   const hasPublicShareUrl = Boolean(shareDirectUrl) && !shareDirectUrl.startsWith('#');
 
-  // 切到导出页签时后台静默预热微信小程序直达链接，点击复制时可 0ms 同步完成，避免 WKWebView 异步手势过期
+  // 切到导出页签时后台静默预热短链与微信小程序直达链接，点击复制时可 0ms 同步完成
   useEffect(() => {
     if (ioPage !== 'export' || !shareToken) {
-      setPrefetchedWeappUrl(null);
+      setPrefetchedShare(null);
       return;
     }
     let cancelled = false;
-    setPrefetchedWeappUrl(null);
+    setPrefetchedShare(null);
     void createWeappShareUrlLink({ shareToken, referralCode }).then((res) => {
-      if (!cancelled) {
-        setPrefetchedWeappUrl(res?.urlLink ?? null);
+      if (!cancelled && res) {
+        setPrefetchedShare({ urlLink: res.urlLink, shortUrl: res.shortUrl });
       }
     });
     return () => {
       cancelled = true;
     };
   }, [ioPage, shareToken, referralCode]);
+
+  const preferredShareUrl = prefetchedShare?.urlLink || prefetchedShare?.shortUrl || shareDirectUrl;
 
   const battlePosterOptions = useMemo(() => {
     if (ioPage !== 'export' || !exportCurrentPieces) return null;
@@ -547,7 +549,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
               ? '支持粘贴局面码 / 棋谱文本、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
-              : `一键复制微信直达小程序续拆文案，或导出第 ${effectiveExportPly} 手局面图、FEN 与棋谱`}
+              : `分享第 ${effectiveExportPly} 手局面，或导出局面图、FEN 与棋谱`}
           </p>
         </div>
         <button
@@ -567,97 +569,100 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="font-semibold xq-text-primary flex items-center gap-1.5">
                   <Share2 className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>互动续拆分享（第 {effectiveExportPly} 手）</span>
+                  <span>分享给好友（第 {effectiveExportPly} 手）</span>
                 </span>
                 {referralCode && (
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)]">
-                    已附带邀请码 · 好友绑定各得 7 天 Pro
+                    已带邀请码 · 双方各得 7 天 Pro
                   </span>
                 )}
               </div>
 
-              <p className="text-xs xq-text-muted leading-relaxed">
-                发到微信群或好友，点击即可直达小程序（或网页版）从当前手数继续拆棋复盘。
-              </p>
-
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={copiedShareCopy === 'loading'}
                   onClick={async () => {
-                    if (prefetchedWeappUrl) {
+                    if (copiedShareCopy === 'loading') return;
+                    if (prefetchedShare) {
+                      const targetUrl = prefetchedShare.urlLink || prefetchedShare.shortUrl;
                       const copyText = buildPositionShareCopy({
-                        shareUrl: prefetchedWeappUrl,
+                        shareUrl: targetUrl,
                         currentPly: effectiveExportPly,
                         totalPlies: activeExportMoves.length,
                         metadata,
-                        isWeappDirect: true,
+                        isWeappDirect: Boolean(prefetchedShare.urlLink),
                       });
                       const ok = await copyShareTextToClipboard(copyText);
-                      setCopiedShareCopy(ok ? 'copied_weapp' : 'failed');
-                      if (ok) onStatus?.('已复制微信小程序直达分享文案');
-                      scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2200);
+                      setCopiedShareCopy(ok ? 'copied' : 'failed');
+                      scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2000);
                       return;
                     }
                     setCopiedShareCopy('loading');
-                    let resolvedIsWeapp = false;
                     try {
                       const ok = await copyAsyncShareTextToClipboard(async () => {
                         const weapp = await createWeappShareUrlLink({
                           shareToken,
                           referralCode,
                         });
-                        resolvedIsWeapp = Boolean(weapp?.urlLink);
-                        if (weapp?.urlLink) setPrefetchedWeappUrl(weapp.urlLink);
+                        if (weapp) {
+                          setPrefetchedShare({ urlLink: weapp.urlLink, shortUrl: weapp.shortUrl });
+                        }
+                        const targetUrl = weapp?.urlLink || weapp?.shortUrl || shareDirectUrl;
                         return buildPositionShareCopy({
-                          shareUrl: weapp?.urlLink || shareDirectUrl,
+                          shareUrl: targetUrl,
                           currentPly: effectiveExportPly,
                           totalPlies: activeExportMoves.length,
                           metadata,
-                          isWeappDirect: resolvedIsWeapp,
+                          isWeappDirect: Boolean(weapp?.urlLink),
                         });
                       });
-                      if (ok) {
-                        setCopiedShareCopy(resolvedIsWeapp ? 'copied_weapp' : 'copied_web');
-                        onStatus?.(
-                          resolvedIsWeapp
-                            ? '已复制微信小程序直达分享文案'
-                            : '已复制互动续拆分享文案',
-                        );
-                      } else {
-                        setCopiedShareCopy('failed');
-                      }
+                      setCopiedShareCopy(ok ? 'copied' : 'failed');
                     } catch {
                       setCopiedShareCopy('failed');
                     }
-                    scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2200);
+                    scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2000);
                   }}
-                  className="px-3.5 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  className="min-w-[6.75rem] justify-center px-3.5 py-1.5 rounded-md xq-btn-primary flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   {copiedShareCopy === 'loading' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : copiedShareCopy === 'copied_weapp' || copiedShareCopy === 'copied_web' ? (
+                  ) : copiedShareCopy === 'copied' ? (
                     <Check className="w-3.5 h-3.5" />
                   ) : (
                     <Share2 className="w-3.5 h-3.5" />
                   )}
                   <span>
                     {copiedShareCopy === 'loading'
-                      ? '正在生成微信直达链接…'
-                      : copiedShareCopy === 'copied_weapp'
-                        ? '已复制（微信直达小程序）'
-                        : copiedShareCopy === 'copied_web'
-                          ? '已复制分享文案'
-                          : copiedShareCopy === 'failed'
-                            ? '复制失败'
-                            : '复制微信直达文案（小程序）'}
+                      ? '生成中…'
+                      : copiedShareCopy === 'copied'
+                        ? '已复制'
+                        : copiedShareCopy === 'failed'
+                          ? '复制失败'
+                          : '复制分享文案'}
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={async () => {
-                    const ok = await copyShareTextToClipboard(shareDirectUrl);
+                    if (prefetchedShare) {
+                      const ok = await copyShareTextToClipboard(
+                        prefetchedShare.urlLink || prefetchedShare.shortUrl,
+                      );
+                      setCopiedShareUrl(ok ? 'copied' : 'failed');
+                      scheduleFeedbackReset(() => setCopiedShareUrl('idle'), 1600);
+                      return;
+                    }
+                    const ok = await copyAsyncShareTextToClipboard(async () => {
+                      const weapp = await createWeappShareUrlLink({
+                        shareToken,
+                        referralCode,
+                      });
+                      if (weapp) {
+                        setPrefetchedShare({ urlLink: weapp.urlLink, shortUrl: weapp.shortUrl });
+                      }
+                      return weapp?.urlLink || weapp?.shortUrl || shareDirectUrl;
+                    });
                     setCopiedShareUrl(ok ? 'copied' : 'failed');
                     scheduleFeedbackReset(() => setCopiedShareUrl('idle'), 1600);
                   }}
@@ -673,7 +678,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       ? '已复制链接'
                       : copiedShareUrl === 'failed'
                         ? '复制失败'
-                        : '仅复制网页链接'}
+                        : '仅复制链接'}
                   </span>
                 </button>
               </div>
@@ -681,7 +686,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <input
                 type="text"
                 readOnly
-                value={shareDirectUrl}
+                value={preferredShareUrl}
                 onFocus={(e) => e.currentTarget.select()}
                 className="w-full px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular text-xs xq-text-muted"
               />

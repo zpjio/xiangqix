@@ -68,7 +68,7 @@ describe('shareExport growth & organic sharing helpers', () => {
       isWeappDirect: true,
     });
     expect(copy).toContain('【象棋X 局面分享】屏风马平炮兑车 · 第 18 手');
-    expect(copy).toContain('微信点开直达小程序');
+    expect(copy).toContain('点开直达小程序，从第 18 手继续拆棋');
     expect(copy).toContain(shareUrl);
     expect(parseShareUrlFromText(copy)).not.toBeNull();
   });

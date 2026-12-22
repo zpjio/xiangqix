@@ -509,3 +509,19 @@ export async function cloudSubmitVisionFeedback(
 ): Promise<VisionFeedbackResponse> {
   return await invoke<VisionFeedbackResponse>('cloud_submit_vision_feedback', { input });
 }
+
+export interface CloudShareSnapshotResult {
+  code: string;
+  scene: string;
+  urlLink?: string | null;
+  shortUrl?: string | null;
+}
+
+export async function cloudCreateShareSnapshot(input: {
+  token: string;
+  withUrlLink?: boolean;
+  referralCode?: string | null;
+}): Promise<CloudShareSnapshotResult | null> {
+  if (!isCloudDesktopRuntime()) return null;
+  return await invoke<CloudShareSnapshotResult>('cloud_create_share_snapshot', { input });
+}

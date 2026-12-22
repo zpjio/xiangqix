@@ -407,7 +407,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
         });
         isWeappDirect = Boolean(weapp?.urlLink);
         return buildReviewShareCopy({
-          shareUrl: weapp?.urlLink || fallbackUrl,
+          shareUrl: weapp?.urlLink || weapp?.shortUrl || fallbackUrl,
           totalPlies: a.sess.mainMoves.length,
           accuracyRed,
           accuracyBlack,

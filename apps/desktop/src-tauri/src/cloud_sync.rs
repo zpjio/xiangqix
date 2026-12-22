@@ -1278,6 +1278,64 @@ pub async fn cloud_get_status(
     .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCreateShareSnapshotInput {
+    pub token: String,
+    #[serde(default)]
+    pub with_url_link: bool,
+    #[serde(default)]
+    pub referral_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudShareSnapshotResponse {
+    pub code: String,
+    pub scene: String,
+    #[serde(default)]
+    pub url_link: Option<String>,
+    #[serde(default)]
+    pub short_url: Option<String>,
+}
+
+#[tauri::command]
+pub async fn cloud_create_share_snapshot(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+    input: CloudCreateShareSnapshotInput,
+) -> Result<CloudShareSnapshotResponse, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let url = format!("{api_base}/v1/share/snapshots");
+        let clean_ref = input
+            .referral_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let body = serde_json::json!({
+            "token": input.token.trim(),
+            "withUrlLink": input.with_url_link,
+            "referralCode": clean_ref,
+        });
+        let mut resp: CloudShareSnapshotResponse =
+            send_json_request(&cloud_state.http, Method::POST, &url, None, Some(&body))
+                .map_err(|e| e.message)?;
+        let short_url = match clean_ref.as_deref() {
+            Some(r) => format!("{api_base}/s/{}?ref={r}", resp.code),
+            None => format!("{api_base}/s/{}", resp.code),
+        };
+        resp.short_url = Some(short_url);
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
 #[tauri::command]
 pub async fn cloud_fetch_meta(
     app: AppHandle,
