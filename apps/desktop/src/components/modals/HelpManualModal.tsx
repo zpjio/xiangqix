@@ -1121,8 +1121,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                   <strong className="xq-text-primary font-medium">错题本盲走特训</strong>：把复盘发现的漏招存入错题本，随时盲测重练。
                 </li>
                 <li>
-                  <strong className="xq-text-primary font-medium">局面图与棋谱分享</strong>：「分享与导出」可保存{' '}
-                  <code className="font-mono-tabular text-xs">1080×1400</code> 局面图、复制分享链接、微信纯中文棋谱、标准 PGN 与 FEN。
+                  <strong className="xq-text-primary font-medium">棋谱与局面分享</strong>：「分享与导出」可复制分享链接、微信纯中文棋谱、标准 PGN 与 FEN。
                 </li>
               </ul>
             </div>

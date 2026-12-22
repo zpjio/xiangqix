@@ -40,11 +40,9 @@ import {
   buildPositionShareCopy,
   buildShareToken,
   buildShareUrl,
-  copyBattleReportPngToClipboard,
   copyAsyncShareTextToClipboard,
   copyShareTextToClipboard,
   createWeappShareUrlLink,
-  downloadBattleReportPng,
   parseShareUrlFromText,
 } from '../../utils/shareExport';
 import {
@@ -116,20 +114,13 @@ export interface ImportExportModalProps {
 export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   importTab = 'fen-pgn',
   ioTab = 'import',
-  appTheme,
-  boardTheme,
-  useTraditionalChar,
-  showBoardCoordinates,
   currentFen,
   currentPgn,
   exportBaseFen,
   exportMoves,
   exportMoveTree,
-  exportCurrentPieces,
-  exportCurrentTurn = 'red',
   exportCurrentPly,
   exportFlipped = false,
-  exportAnnotations,
   cloudStatus = null,
   onOpenAccount,
   metadata,
@@ -150,14 +141,11 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [fenError, setFenError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
-  const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
   const [copiedShareCopy, setCopiedShareCopy] = useState<'idle' | 'loading' | 'copied' | 'failed'>('idle');
   const [prefetchedShare, setPrefetchedShare] = useState<{ urlLink: string | null; shortUrl: string } | null>(null);
-  const [pngCopyStatus, setPngCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
-  const [pngSaveStatus, setPngSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [pgnSaveStatus, setPgnSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [exportFormat, setExportFormat] = useState<'pgn' | 'wechat'>('pgn');
+  const [exportFormat, setExportFormat] = useState<'pgn' | 'fen' | 'wechat'>('pgn');
   const [copiedExportText, setCopiedExportText] = useState<CopyFeedbackState>('idle');
   const [annotateExport, setAnnotateExport] = useState(false);
   const [exportIncludeVariations, setExportIncludeVariations] = useState<boolean>(true);
@@ -283,10 +271,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const activeExportMoves = exportMoves ?? moves;
   const effectiveExportBaseFen = exportBaseFen || baseFen || currentFen || INITIAL_FEN;
   const effectiveExportPly = exportCurrentPly ?? activeExportMoves.length;
-  const effectiveAnnotations = useMemo<BoardAnnotationSnapshot>(
-    () => exportAnnotations || { arrows: [], circles: [] },
-    [exportAnnotations],
-  );
 
   const exportTreeVariationCount = useMemo(
     () => (exportMoveTree ? countTreeVariations(exportMoveTree) : 0),
@@ -294,6 +278,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   );
 
   const exportPreviewText = useMemo(() => {
+    if (exportFormat === 'fen') {
+      return currentFen;
+    }
     if (exportFormat === 'wechat') {
       return formatGameToWechatText(
         metadata,
@@ -319,6 +306,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     );
   }, [
     exportFormat,
+    currentFen,
     metadata,
     activeExportMoves,
     exportMoveTree,
@@ -398,39 +386,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   }, [ioPage, shareToken, referralCode]);
 
   const preferredShareUrl = prefetchedShare?.urlLink || prefetchedShare?.shortUrl || shareDirectUrl;
-
-  const battlePosterOptions = useMemo(() => {
-    if (ioPage !== 'export' || !exportCurrentPieces) return null;
-    const lastMoveAtPly =
-      effectiveExportPly > 0 ? activeExportMoves[effectiveExportPly - 1] || null : null;
-    return {
-      pieces: exportCurrentPieces,
-      turn: exportCurrentTurn,
-      lastMove: lastMoveAtPly,
-      currentPly: effectiveExportPly,
-      totalPlies: activeExportMoves.length,
-      metadata,
-      boardTheme,
-      appTheme,
-      useTraditionalChar,
-      showCoordinates: showBoardCoordinates,
-      flipped: exportFlipped,
-      annotations: effectiveAnnotations,
-    };
-  }, [
-    ioPage,
-    exportCurrentPieces,
-    exportCurrentTurn,
-    effectiveExportPly,
-    activeExportMoves,
-    metadata,
-    boardTheme,
-    appTheme,
-    useTraditionalChar,
-    showBoardCoordinates,
-    exportFlipped,
-    effectiveAnnotations,
-  ]);
 
   const handleSubmitImport = async () => {
     if (isImporting) return;
@@ -549,7 +504,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
               ? '支持粘贴局面码 / 棋谱文本、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
-              : `分享第 ${effectiveExportPly} 手局面，或导出局面图、FEN 与棋谱`}
+              : `分享第 ${effectiveExportPly} 手局面，或导出 FEN 与棋谱`}
           </p>
         </div>
         <button
@@ -693,203 +648,100 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
             </div>
           )}
 
-          <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <div className="font-semibold xq-text-primary flex items-center gap-1.5 text-xs">
-                <ImageIcon className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                <span>当前局面图 (.png)</span>
-              </div>
-              <div className="text-[11px] xq-text-muted mt-0.5">
-                {effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length > 0
-                  ? `含 ${effectiveAnnotations.arrows.length + effectiveAnnotations.circles.length} 处手绘标注、坐标与对局信息`
-                  : '含当前盘面、坐标与对局信息，可直接粘贴到聊天窗口'}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={!battlePosterOptions || pngCopyStatus === 'copying'}
-                onClick={async () => {
-                  if (!battlePosterOptions) return;
-                  setPngCopyStatus('copying');
-                  try {
-                    const ok = await copyBattleReportPngToClipboard(battlePosterOptions);
-                    setPngCopyStatus(ok ? 'copied' : 'failed');
-                    if (ok) onStatus?.('局面图已复制到剪贴板');
-                  } catch {
-                    setPngCopyStatus('failed');
-                  }
-                  scheduleFeedbackReset(() => setPngCopyStatus('idle'), 1800);
-                }}
-                className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
-              >
-                {pngCopyStatus === 'copying' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : pngCopyStatus === 'copied' ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {pngCopyStatus === 'copying'
-                    ? '复制中…'
-                    : pngCopyStatus === 'copied'
-                      ? '已复制图片'
-                      : pngCopyStatus === 'failed'
-                        ? '当前环境不支持'
-                        : '复制局面图'}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={!battlePosterOptions || pngSaveStatus === 'saving'}
-                onClick={async () => {
-                  if (!battlePosterOptions) return;
-                  setPngSaveStatus('saving');
-                  try {
-                    const saved = await downloadBattleReportPng(battlePosterOptions);
-                    if (saved) {
-                      setPngSaveStatus('saved');
-                      onStatus?.('局面图已保存');
-                      scheduleFeedbackReset(() => setPngSaveStatus('idle'), 1800);
-                    } else {
-                      setPngSaveStatus('idle');
-                    }
-                  } catch {
-                    setPngSaveStatus('idle');
-                  }
-                }}
-                className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap disabled:opacity-45"
-              >
-                {pngSaveStatus === 'saving' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : pngSaveStatus === 'saved' ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {pngSaveStatus === 'saving'
-                    ? '正在保存…'
-                    : pngSaveStatus === 'saved'
-                      ? '已保存'
-                      : '保存图片'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-3.5">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="font-semibold xq-text-secondary">当前局面 FEN</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={currentFen}
-                    onFocus={(e) => e.currentTarget.select()}
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs xq-text-primary"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await copyShareTextToClipboard(currentFen);
-                      setCopiedFen(ok ? 'copied' : 'failed');
-                      scheduleFeedbackReset(() => setCopiedFen('idle'), 1600);
-                    }}
-                    className="px-3 py-1.5 rounded-md xq-btn-secondary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    {copiedFen === 'copied' ? (
-                      <Check className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {copiedFen === 'copied'
-                        ? '已复制'
-                        : copiedFen === 'failed'
-                          ? '复制失败'
-                          : '复制 FEN'}
-                    </span>
-                  </button>
-                </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFormat('pgn');
+                    setCopiedExportText('idle');
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                    exportFormat === 'pgn' ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  标准 PGN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFormat('fen');
+                    setCopiedExportText('idle');
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                    exportFormat === 'fen' ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  当前 FEN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportFormat('wechat');
+                    setCopiedExportText('idle');
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                    exportFormat === 'wechat' ? 'xq-btn-option-active' : 'xq-btn-option'
+                  }`}
+                >
+                  微信纯中文
+                </button>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setExportFormat('pgn')}
-                      className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
-                        exportFormat === 'pgn' ? 'xq-btn-option-active' : 'xq-btn-option'
-                      }`}
-                    >
-                      标准 PGN
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExportFormat('wechat')}
-                      className={`px-2.5 py-1 rounded-md cursor-pointer whitespace-nowrap ${
-                        exportFormat === 'wechat' ? 'xq-btn-option-active' : 'xq-btn-option'
-                      }`}
-                    >
-                      微信纯中文
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-3 flex-wrap">
-                    {exportFormat === 'pgn' && exportTreeVariationCount > 0 && (
-                      <label className="flex items-center gap-1.5 cursor-pointer xq-text-secondary select-none text-xs">
-                        <input
-                          type="checkbox"
-                          checked={exportIncludeVariations}
-                          onChange={(e) => setExportIncludeVariations(e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
-                        />
-                        <span>保留变着树 ({exportTreeVariationCount}变)</span>
-                      </label>
-                    )}
+              {exportFormat !== 'fen' && (
+                <div className="flex items-center gap-3 flex-wrap">
+                  {exportFormat === 'pgn' && exportTreeVariationCount > 0 && (
                     <label className="flex items-center gap-1.5 cursor-pointer xq-text-secondary select-none text-xs">
                       <input
                         type="checkbox"
-                        checked={annotateExport}
-                        onChange={(e) => setAnnotateExport(e.target.checked)}
+                        checked={exportIncludeVariations}
+                        onChange={(e) => setExportIncludeVariations(e.target.checked)}
                         className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
                       />
-                      <span>
-                        {exportFormat === 'pgn'
-                          ? '附带引擎评分（手写批注/画线默认保留）'
-                          : '附带引擎评分与着法评语'}
-                      </span>
+                      <span>保留变着树 ({exportTreeVariationCount}变)</span>
                     </label>
-                  </div>
+                  )}
+                  <label className="flex items-center gap-1.5 cursor-pointer xq-text-secondary select-none text-xs">
+                    <input
+                      type="checkbox"
+                      checked={annotateExport}
+                      onChange={(e) => setAnnotateExport(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[var(--xq-accent-primary)] cursor-pointer"
+                    />
+                    <span>
+                      {exportFormat === 'pgn'
+                        ? '附带引擎评分（手写批注/画线默认保留）'
+                        : '附带引擎评分与着法评语'}
+                    </span>
+                  </label>
                 </div>
+              )}
+            </div>
 
-                <textarea
-                  rows={hasPublicShareUrl ? 5 : 8}
-                  readOnly
-                  value={exportPreviewText}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
-                />
+            <textarea
+              rows={exportFormat === 'fen' ? 2 : hasPublicShareUrl ? 5 : 8}
+              readOnly
+              value={exportPreviewText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
+            />
 
-                <div className="text-xs xq-text-muted font-mono-tabular">
-                  {exportFormat === 'wechat'
-                    ? activeExportMoves.length > 0
-                      ? `已生成微信纯中文棋谱 · 共 ${activeExportMoves.length} 手，可直接粘贴至微信`
-                      : '当前尚无实走着法，导出仅含对局信息与当前局面码'
-                    : activeExportMoves.length > 0
-                      ? `已包含起始局面、主线 ${activeExportMoves.length} 手${
-                          exportTreeVariationCount > 0 && exportIncludeVariations
-                            ? ` 及 ${exportTreeVariationCount} 条变着分支`
-                            : ''
-                        } · 可无损重导`
-                      : '当前尚无实走着法，导出仅含对局信息与起始局面'}
-                </div>
-              </div>
+            <div className="text-xs xq-text-muted font-mono-tabular">
+              {exportFormat === 'fen'
+                ? `第 ${effectiveExportPly} 手当前盘面码 · 可直接粘贴至其他引擎或打谱软件`
+                : exportFormat === 'wechat'
+                  ? activeExportMoves.length > 0
+                    ? `已生成微信纯中文棋谱 · 共 ${activeExportMoves.length} 手，可直接粘贴至微信`
+                    : '当前尚无实走着法，导出仅含对局信息与当前局面码'
+                  : activeExportMoves.length > 0
+                    ? `已包含起始局面、主线 ${activeExportMoves.length} 手${
+                        exportTreeVariationCount > 0 && exportIncludeVariations
+                          ? ` 及 ${exportTreeVariationCount} 条变着分支`
+                          : ''
+                      } · 可无损重导`
+                    : '当前尚无实走着法，导出仅含对局信息与起始局面'}
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t xq-border">
@@ -956,7 +808,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     ? '复制失败'
                     : exportFormat === 'pgn'
                       ? '复制 PGN'
-                      : '复制微信棋谱'}
+                      : exportFormat === 'fen'
+                        ? '复制 FEN'
+                        : '复制微信棋谱'}
               </span>
             </button>
           </div>

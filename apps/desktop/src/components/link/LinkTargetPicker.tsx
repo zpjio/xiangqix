@@ -100,6 +100,10 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   const renderWindowRow = ({ window: w, boardScore, requiresElevation }: WindowCandidate) => {
     const active = isSelected('window', w.id);
     const isRec = targets?.recommendedWindowId === w.id;
+    const boardScorePct =
+      boardScore != null && Number.isFinite(boardScore)
+        ? Math.max(0, Math.min(99, Math.round(boardScore * 100)))
+        : null;
     return (
       <button
         key={`win-${w.id}`}
@@ -138,8 +142,8 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               <span>
                 {isRec
                   ? '推荐'
-                  : boardScore != null
-                    ? `疑似 ${Math.round(boardScore * 100)}%`
+                  : boardScorePct != null
+                    ? `疑似 ${boardScorePct}%`
                     : ''}
               </span>
             </span>

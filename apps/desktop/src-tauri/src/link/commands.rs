@@ -326,6 +326,27 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
 }
 
 const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
+const LOCATOR_RAW_SCORE_FLOOR: f32 = 22.0;
+const LOCATOR_RAW_SCORE_SCALE: f32 = 42.0;
+const MAX_NORMALIZED_BOARD_SCORE: f32 = 0.99;
+
+/// Normalize raw `BoardLocator::locate` grid-contrast energy (`>= 22.0`, unbounded)
+/// into a `[0.0, 0.99]` confidence score so candidate filtering (`>= 0.35`),
+/// keyword prior bonuses (`+0.03`/`+0.08`), recommendation margins (`+0.12`),
+/// and frontend percentage badges all share a consistent `0..1` scale.
+fn normalize_board_probe_score(raw_score: f32) -> f32 {
+    if !raw_score.is_finite() || raw_score <= 0.0 {
+        return 0.0;
+    }
+    if raw_score < LOCATOR_RAW_SCORE_FLOOR {
+        return (raw_score / LOCATOR_RAW_SCORE_FLOOR) * MIN_BOARD_CANDIDATE_SCORE;
+    }
+    let excess = raw_score - LOCATOR_RAW_SCORE_FLOOR;
+    let span = MAX_NORMALIZED_BOARD_SCORE - MIN_BOARD_CANDIDATE_SCORE;
+    let normalized =
+        MIN_BOARD_CANDIDATE_SCORE + span * (1.0 - (-excess / LOCATOR_RAW_SCORE_SCALE).exp());
+    normalized.clamp(0.0, MAX_NORMALIZED_BOARD_SCORE)
+}
 
 /// Heuristic priority for un-probed or low-score windows so chess apps and emulators
 /// surface ahead of unrelated desktop windows instead of arbitrary alphabetical order.
@@ -515,7 +536,7 @@ pub async fn link_list_targets(
 fn probe_window_board_score(window_id: u64) -> Option<f32> {
     let mut src = open_source(&SourceSpec::Window(window_id)).ok()?;
     let cf = src.grab().ok()?;
-    BoardLocator::locate(&cf.frame).map(|loc| loc.score)
+    BoardLocator::locate(&cf.frame).map(|loc| normalize_board_probe_score(loc.score))
 }
 
 #[tauri::command]
@@ -1740,7 +1761,8 @@ pub fn link_set_preview_enabled(link_state: State<'_, LinkState>, enabled: bool)
 mod tests {
     use super::{
         chess_window_keyword_rank, effective_board_rank_score, is_excluded_non_board_window,
-        recommend_board_window,
+        normalize_board_probe_score, recommend_board_window, MAX_NORMALIZED_BOARD_SCORE,
+        MIN_BOARD_CANDIDATE_SCORE,
     };
 
     #[test]
@@ -1825,5 +1847,19 @@ mod tests {
         let a_eff = effective_board_rank_score(0.78, "天天象棋 - 房间1", "WeChat");
         let b_eff = effective_board_rank_score(0.75, "天天象棋 - 房间2", "WeChat");
         assert_eq!(recommend_board_window(&[(1, a_eff), (2, b_eff)]), None);
+    }
+
+    #[test]
+    fn normalize_board_probe_score_maps_raw_energy_to_unit_confidence() {
+        assert_eq!(normalize_board_probe_score(f32::NAN), 0.0);
+        assert_eq!(normalize_board_probe_score(-5.0), 0.0);
+        assert!(normalize_board_probe_score(10.0) < MIN_BOARD_CANDIDATE_SCORE);
+        assert!((normalize_board_probe_score(22.0) - MIN_BOARD_CANDIDATE_SCORE).abs() < 1e-5);
+        let mid = normalize_board_probe_score(40.26);
+        assert!(mid > 0.50 && mid < 0.65, "unexpected mid score: {mid}");
+        let strong = normalize_board_probe_score(80.0);
+        let extreme = normalize_board_probe_score(500.0);
+        assert!(strong > mid && strong < 0.90);
+        assert!(extreme > strong && extreme <= MAX_NORMALIZED_BOARD_SCORE);
     }
 }
