@@ -1,6 +1,13 @@
 import type { CloudAccountStatus } from '../cloudBridge';
 
-export type DailyQuotaFeature = 'gameReview' | 'visionRecognize' | 'aiCoach';
+export type DailyQuotaFeature =
+  | 'gameReview'
+  | 'visionRecognize'
+  | 'aiCoach'
+  | 'aiCoachByok'
+  | 'aiCoachCloud';
+
+export type AiCoachChannel = 'byok' | 'cloud';
 
 export interface DailyFeatureQuotaResult {
   allowed: boolean;
@@ -24,7 +31,10 @@ export const GUEST_DAILY_GAME_REVIEW_LIMIT = 1;
 export const FREE_DAILY_GAME_REVIEW_LIMIT = 3;
 export const GUEST_DAILY_VISION_LIMIT = 2;
 export const FREE_DAILY_VISION_FALLBACK_LIMIT = 5;
-export const FREE_DAILY_AI_COACH_TRIAL_LIMIT = 3;
+export const FREE_DAILY_AI_COACH_CLOUD_LIMIT = 3;
+export const FREE_DAILY_AI_COACH_BYOK_LIMIT = 10;
+/** Backward-compatible alias for cloud hosted AI coach trial limit. */
+export const FREE_DAILY_AI_COACH_TRIAL_LIMIT = FREE_DAILY_AI_COACH_CLOUD_LIMIT;
 
 export function isProAccount(status: CloudAccountStatus | null | undefined): boolean {
   if (!status?.signedIn) return false;
@@ -234,9 +244,12 @@ export function getMaxMultiPv(status: CloudAccountStatus | null | undefined): 2 
 
 export function getAiCoachQuota(
   status: CloudAccountStatus | null | undefined,
-  usedToday: number = getDailyUsageCount('aiCoach'),
+  usedToday?: number,
+  channel: AiCoachChannel = 'byok',
 ): DailyFeatureQuotaResult {
-  const used = Math.max(0, Math.floor(usedToday));
+  const featureKey: DailyQuotaFeature = channel === 'cloud' ? 'aiCoachCloud' : 'aiCoachByok';
+  const rawUsed = usedToday ?? getDailyUsageCount(featureKey);
+  const used = Math.max(0, Math.floor(rawUsed));
   if (isProAccount(status) || status?.entitlements?.features?.aiCoach === true) {
     return {
       allowed: true,
@@ -247,8 +260,12 @@ export function getAiCoachQuota(
     };
   }
   if (status?.signedIn) {
-    const limit = FREE_DAILY_AI_COACH_TRIAL_LIMIT;
+    const limit =
+      channel === 'cloud'
+        ? FREE_DAILY_AI_COACH_CLOUD_LIMIT
+        : FREE_DAILY_AI_COACH_BYOK_LIMIT;
     const remaining = Math.max(0, limit - used);
+    const channelLabel = channel === 'cloud' ? '官方云端 AI 教练' : '自配 Key / 本地模型 AI 教练';
     return {
       allowed: used < limit,
       usedToday: used,
@@ -257,7 +274,7 @@ export function getAiCoachQuota(
       tier: 'free',
       reason:
         used >= limit
-          ? `今日免费体验 AI 教练次数（${limit} 次）已用完，升级 Pro 会员解锁不限次讲棋与整盘复盘`
+          ? `今日${channelLabel}免费体验次数（${limit} 次）已用完，升级 Pro 会员解锁不限次讲棋与整盘复盘`
           : undefined,
     };
   }
@@ -267,7 +284,7 @@ export function getAiCoachQuota(
     limit: 0,
     remaining: 0,
     tier: 'guest',
-    reason: `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次 AI 教练讲棋（Pro 会员不限次）`,
+    reason: `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_BYOK_LIMIT} 次自配 Key / 本地模型讲棋（官方云端 ${FREE_DAILY_AI_COACH_CLOUD_LIMIT} 次，Pro 会员不限次）`,
   };
 }
 
