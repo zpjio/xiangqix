@@ -145,11 +145,51 @@ export function buildReferralInviteCopy(referralCode: string): string {
   const code = referralCode.trim();
   const url = buildReferralInviteUrl(code);
   return [
-    '我在用「象棋X」拆棋复盘，支持引擎深度分析、错题本重练和拍照识盘。',
-    '用我的邀请链接注册/绑定，双方各得 7 天 Pro 会员：',
+    '棋逢知己，切磋方长。我在用「象棋X」拆棋复盘，引擎算路、错题重练都很趁手。',
+    '点此链接注册或绑定，你我各得 7 天 Pro 会员：',
     url,
     `（邀请码：${code}）`,
   ].join('\n');
+}
+
+const GENERIC_SHARE_EVENT_TITLES = new Set([
+  '导入 PGN 棋谱',
+  '导入PGN棋谱',
+  '桌面端导入',
+  '自建棋局',
+  '分享续拆棋局',
+  '本地对局',
+  '未命名对局',
+  '桌面打谱',
+  '新建对局',
+]);
+
+const OPENING_SHARE_QUOTES = [
+  '棋逢妙处，落子如飞。',
+  '开局定势，一着见功底。',
+  '布阵已成，此着当如何应手？',
+];
+
+const MIDDLEGAME_SHARE_QUOTES = [
+  '楚河汉界风云起，这一手大有玄机。',
+  '纹枰方寸，暗藏杀机，邀君共拆此局。',
+  '中局缠斗正酣，这一步你看怎么走？',
+  '一着不慎满盘皆输，此处正值胜负手。',
+];
+
+const ENDGAME_SHARE_QUOTES = [
+  '残局见真章，一子定输赢。',
+  '山重水复疑无路，此局可有妙手回春？',
+  '方寸之间藏千变，这一盘请你来破局。',
+  '棋至收官，一步之差便是云泥。',
+];
+
+function pickDeterministicQuote(quotes: readonly string[], seedText: string): string {
+  let hash = 0;
+  for (let i = 0; i < seedText.length; i++) {
+    hash = (hash * 31 + seedText.charCodeAt(i)) >>> 0;
+  }
+  return quotes[hash % quotes.length];
 }
 
 function buildGameDisplayTitle(metadata: GameMetadata, openingName?: string | null): string {
@@ -158,12 +198,12 @@ function buildGameDisplayTitle(metadata: GameMetadata, openingName?: string | nu
     (metadata.opening && metadata.opening !== DEFAULT_STUDY_METADATA.opening
       ? metadata.opening.trim()
       : '');
-  if (opening) return opening;
+  if (opening && !GENERIC_SHARE_EVENT_TITLES.has(opening)) return opening;
   const event =
     metadata.event && metadata.event !== DEFAULT_STUDY_METADATA.event
       ? metadata.event.trim()
       : '';
-  if (event) return event;
+  if (event && !GENERIC_SHARE_EVENT_TITLES.has(event)) return event;
   const red = metadata.redPlayer?.trim();
   const black = metadata.blackPlayer?.trim();
   if (
@@ -191,17 +231,21 @@ export function buildPositionShareCopy(params: {
       : params.totalPlies > 0
         ? `共 ${params.totalPlies} 手`
         : '当前局面';
-  const header = title
-    ? `【象棋X 局面分享】${title} · ${plyLabel}`
-    : `【象棋X 局面分享】${plyLabel}`;
-  const cta = params.isWeappDirect
-    ? params.currentPly > 0
-      ? `点开直达小程序，从第 ${params.currentPly} 手继续拆棋：`
-      : '点开直达小程序，查看并继续拆棋：'
-    : params.currentPly > 0
-      ? `点开链接从第 ${params.currentPly} 手继续拆棋：`
-      : '点开链接查看并继续拆棋：';
-  return `${header}\n${cta}\n${params.shareUrl}`;
+  const quotePool =
+    params.currentPly > 0 && params.currentPly <= 16
+      ? OPENING_SHARE_QUOTES
+      : params.currentPly > 16 && params.currentPly <= 50
+        ? MIDDLEGAME_SHARE_QUOTES
+        : ENDGAME_SHARE_QUOTES;
+  const quote = pickDeterministicQuote(
+    quotePool,
+    `${title}|${params.currentPly}|${params.totalPlies}`,
+  );
+  const contextTag = title ? `${title} · ${plyLabel}` : plyLabel;
+  const action = params.isWeappDirect
+    ? '点开直达「象棋X练棋助手」续拆：'
+    : '点开直达棋盘续拆：';
+  return `${quote}\n${contextTag}｜${action}\n${params.shareUrl}`;
 }
 
 export function buildReviewShareCopy(params: {
@@ -215,17 +259,25 @@ export function buildReviewShareCopy(params: {
   isWeappDirect?: boolean;
 }): string {
   const title = buildGameDisplayTitle(params.metadata, params.openingName);
+  const bestAcc = Math.max(params.accuracyRed ?? 0, params.accuracyBlack ?? 0);
+  const quote =
+    params.brilliantCount >= 2 || bestAcc >= 88
+      ? '妙手频出，一局尽显棋艺风骨。'
+      : params.brilliantCount === 1
+        ? '一着妙手定乾坤，好棋当与棋友共赏。'
+        : '落子无悔，复盘方知得失。';
   const header = title
-    ? `【象棋X 整局复盘】${title}（共 ${params.totalPlies} 手）`
-    : `【象棋X 整局复盘】共 ${params.totalPlies} 手`;
+    ? `${title}（共 ${params.totalPlies} 手）`
+    : `整局复盘（共 ${params.totalPlies} 手）`;
   const metrics: string[] = [];
   if (typeof params.accuracyRed === 'number') metrics.push(`红方精准度 ${params.accuracyRed}%`);
   if (typeof params.accuracyBlack === 'number') metrics.push(`黑方精准度 ${params.accuracyBlack}%`);
-  if (params.brilliantCount > 0) metrics.push(`全场 ${params.brilliantCount} 步妙手`);
+  if (params.brilliantCount > 0) metrics.push(`${params.brilliantCount} 步妙手`);
+  const summaryLine = metrics.length > 0 ? `${header}｜${metrics.join(' · ')}` : header;
   const cta = params.isWeappDirect
-    ? '微信点开直达小程序，查看整局复盘并继续拆招：'
-    : '点开链接可在线复盘、查看失误解析并继续拆棋：';
-  return [header, ...(metrics.length > 0 ? [metrics.join(' · ')] : []), cta, params.shareUrl].join('\n');
+    ? '点开直达「象棋X练棋助手」看完整复盘：'
+    : '点开查看完整复盘与变化拆解：';
+  return `${quote}\n${summaryLine}\n${cta}\n${params.shareUrl}`;
 }
 
 export const DEFAULT_CLOUD_API_BASE_URL = 'https://api.xiangqix.com';

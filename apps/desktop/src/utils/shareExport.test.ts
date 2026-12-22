@@ -67,8 +67,8 @@ describe('shareExport growth & organic sharing helpers', () => {
       metadata: { ...DEFAULT_STUDY_METADATA, opening: '屏风马平炮兑车' },
       isWeappDirect: true,
     });
-    expect(copy).toContain('【象棋X 局面分享】屏风马平炮兑车 · 第 18 手');
-    expect(copy).toContain('点开直达小程序，从第 18 手继续拆棋');
+    expect(copy).toContain('屏风马平炮兑车 · 第 18 手');
+    expect(copy).toContain('点开直达「象棋X练棋助手」续拆');
     expect(copy).toContain(shareUrl);
     expect(parseShareUrlFromText(copy)).not.toBeNull();
   });
@@ -84,8 +84,8 @@ describe('shareExport growth & organic sharing helpers', () => {
       openingName: '中炮进七兵对屏风马',
       isWeappDirect: true,
     });
-    expect(copy).toContain('【象棋X 整局复盘】中炮进七兵对屏风马（共 64 手）');
-    expect(copy).toContain('红方精准度 92% · 黑方精准度 81% · 全场 2 步妙手');
+    expect(copy).toContain('妙手频出，一局尽显棋艺风骨。');
+    expect(copy).toContain('中炮进七兵对屏风马（共 64 手）｜红方精准度 92% · 黑方精准度 81% · 2 步妙手');
     expect(copy).toContain('https://wxaurl.cn/demo123');
   });
 
