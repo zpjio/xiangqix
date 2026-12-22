@@ -743,6 +743,7 @@ export default function App() {
       link.uiState.active &&
       link.uiState.mode === 'auto_play' &&
       link.config.autoMiniOnAutoPlay &&
+      !link.uiState.resyncPrompt &&
       !linkMiniMode
     ) {
       if (activeModal === 'link') {
@@ -753,6 +754,7 @@ export default function App() {
   }, [
     link.uiState.active,
     link.uiState.mode,
+    link.uiState.resyncPrompt,
     link.config.autoMiniOnAutoPlay,
     linkMiniMode,
     activeModal,
