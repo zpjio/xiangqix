@@ -3,8 +3,6 @@ import {
   CheckCircle2,
   Download,
   Eye,
-  FileArchive,
-  Layers,
   Lock,
   RefreshCw,
   Sliders,
@@ -12,8 +10,6 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  linkExportProfileZip,
-  linkImportProfileZip,
   modelInstall,
   modelSetActive,
 } from '../../linkBridge';
@@ -395,14 +391,14 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   config,
   models,
   books: _books,
-  profiles,
-  selectedProfileId,
-  onSelectProfileId,
+  profiles: _profiles,
+  selectedProfileId: _selectedProfileId,
+  onSelectProfileId: _onSelectProfileId,
   modelProgressMap,
   onChangeConfig,
   onRefreshModels,
   onRefreshBooks: _onRefreshBooks,
-  onRefreshProfiles,
+  onRefreshProfiles: _onRefreshProfiles,
   onStatus,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -410,22 +406,10 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   const [batchModelBusy, setBatchModelBusy] = useState<null | 'install' | 'enable'>(null);
   const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
   const [bookMaxPlyDraft, setBookMaxPlyDraft] = useState(String(config.advanced.bookMaxPly));
-  const [baseSecDraft, setBaseSecDraft] = useState(
-    String(Math.round(config.advanced.timeControl.baseMs / 1000)),
-  );
-  const [incSecDraft, setIncSecDraft] = useState(
-    String(Math.round(config.advanced.timeControl.incrementMs / 1000)),
-  );
 
   useEffect(() => {
     setBookMaxPlyDraft(String(config.advanced.bookMaxPly));
   }, [config.advanced.bookMaxPly]);
-  useEffect(() => {
-    setBaseSecDraft(String(Math.round(config.advanced.timeControl.baseMs / 1000)));
-  }, [config.advanced.timeControl.baseMs]);
-  useEffect(() => {
-    setIncSecDraft(String(Math.round(config.advanced.timeControl.incrementMs / 1000)));
-  }, [config.advanced.timeControl.incrementMs]);
 
   const isAutoPlay = config.mode === 'auto_play';
 
@@ -455,27 +439,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
     }
   };
 
-  const commitBaseSec = () => {
-    const parsed = Number(baseSecDraft.trim());
-    const nextMs = (Number.isFinite(parsed) && parsed >= 10 ? Math.round(parsed) : 600) * 1000;
-    setBaseSecDraft(String(Math.round(nextMs / 1000)));
-    if (nextMs !== config.advanced.timeControl.baseMs) {
-      patchAdvanced({
-        timeControl: { ...config.advanced.timeControl, baseMs: nextMs },
-      });
-    }
-  };
 
-  const commitIncSec = () => {
-    const parsed = Number(incSecDraft.trim());
-    const nextMs = (Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0) * 1000;
-    setIncSecDraft(String(Math.round(nextMs / 1000)));
-    if (nextMs !== config.advanced.timeControl.incrementMs) {
-      patchAdvanced({
-        timeControl: { ...config.advanced.timeControl, incrementMs: nextMs },
-      });
-    }
-  };
 
   const recOptions: { id: RecognitionMode; label: string }[] = [
     { id: 'auto', label: '自动（推荐）' },
@@ -560,23 +524,98 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
 
   return (
     <div className="space-y-4 text-xs">
-      {/* 卡片 A：棋盘视觉识别 */}
-      <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 space-y-3">
+      {/* 卡片 A：棋盘视觉识别（单卡两行紧凑布局） */}
+      <section
+        className={`rounded-xl border bg-[var(--xq-bg-surface)] p-4 space-y-3 ${
+          needsAiPackWarning ? 'border-[var(--xq-accent-gold)]/55' : 'xq-border'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <h3 className="text-xs font-semibold xq-text-primary">棋盘视觉识别</h3>
-            <FieldHint text="开箱即用，AI 视觉包自动后台就绪，兼容深色皮肤、异形棋子与中局直连。" />
+            <FieldHint text="开箱即用，AI 视觉模型自动后台就绪，兼容深色皮肤、异形棋子与中局直连。" />
+            {totalModels === 0 ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--xq-bg-canvas)] border xq-border text-[0.68rem] xq-text-muted">
+                内置模板
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--xq-bg-canvas)] border xq-border text-[0.68rem]">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    allModelsReady
+                      ? 'bg-[var(--xq-accent-jade)]'
+                      : allModelsInstalled || needsAiPackWarning
+                        ? 'bg-[var(--xq-accent-gold)]'
+                        : 'bg-[var(--xq-text-muted)]/50'
+                  }`}
+                />
+                <span className="xq-text-secondary font-mono-tabular">AI {visionPackVersion}</span>
+                <span
+                  className={
+                    allModelsReady
+                      ? 'text-[var(--xq-accent-jade)] font-medium'
+                      : 'text-[var(--xq-accent-gold)] font-medium'
+                  }
+                >
+                  {allModelsReady
+                    ? `已就绪 · ${formatModelSize(totalModelSize)}`
+                    : allModelsInstalled
+                      ? '未启用'
+                      : installedModels.length > 0
+                        ? '待补全'
+                        : '未安装'}
+                </span>
+              </span>
+            )}
+            {config.recognition === 'template_only' && allModelsReady && (
+              <span className="text-[0.65rem] xq-text-muted">仅模板模式未调用</span>
+            )}
+            {needsAiPackWarning && (
+              <span className="text-[0.65rem] text-[var(--xq-accent-gold)]">AI 增强需先就绪</span>
+            )}
           </div>
-          <button
-            type="button"
-            disabled={checkingModels}
-            onClick={() => void handleCheckModelUpdates()}
-            className="px-2 py-1 rounded-md text-[0.7rem] xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 ${checkingModels ? 'animate-spin' : ''}`} />
-            <span>{checkingModels ? '检查中…' : '检查更新'}</span>
-          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {missingModels.length > 0 && (
+              <button
+                type="button"
+                disabled={anyModelBusy}
+                onClick={() => void handleInstallAllMissing()}
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3 h-3" />
+                <span className="font-mono-tabular">
+                  {batchModelBusy === 'install'
+                    ? activeDownloadState?.pct != null
+                      ? `${batchProgressText ?? '安装中'} ${activeDownloadState.pct}%`
+                      : (batchProgressText ?? '安装中…')
+                    : installedModels.length > 0
+                      ? '补全安装'
+                      : '一键安装'}
+                </span>
+              </button>
+            )}
+            {missingModels.length === 0 && inactiveInstalledModels.length > 0 && (
+              <button
+                type="button"
+                disabled={anyModelBusy}
+                onClick={() => void handleEnableAllInstalled()}
+                className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] cursor-pointer disabled:opacity-50"
+              >
+                {batchModelBusy === 'enable' ? '启用中…' : '一键启用'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={checkingModels}
+              onClick={() => void handleCheckModelUpdates()}
+              className="px-2 py-1 rounded-md text-[0.7rem] xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingModels ? 'animate-spin' : ''}`} />
+              <span>{checkingModels ? '检查中…' : '检查更新'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t xq-border">
@@ -599,131 +638,35 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
           </div>
         </div>
 
-        {totalModels === 0 ? (
-          <div className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)] px-3 py-2.5 text-[0.7rem] xq-text-muted">
-            当前使用内置模板识别；如需应对深色皮肤、异形棋子或中局直连，请点右上角「检查更新」获取 AI 视觉识别包。
-          </div>
-        ) : (
-          <div
-            className={`rounded-lg border bg-[var(--xq-bg-canvas)] px-3 py-2.5 space-y-2 ${
-              needsAiPackWarning ? 'border-[var(--xq-accent-gold)]/55' : 'xq-border'
-            }`}
-          >
-            {/* 统一展示单一「AI 视觉识别模型」状态行，隐藏内部多模型拆分与删除入口 */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    allModelsReady
-                      ? 'bg-[var(--xq-accent-jade)]'
-                      : allModelsInstalled || needsAiPackWarning
-                        ? 'bg-[var(--xq-accent-gold)]'
-                        : 'bg-[var(--xq-text-muted)]/50'
-                  }`}
-                />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-medium xq-text-primary">AI 视觉识别模型</span>
-                    <span className="text-[0.65rem] px-1.5 py-0.2 rounded bg-[var(--xq-bg-surface)] xq-text-secondary font-mono-tabular">
-                      {visionPackVersion}
-                    </span>
-                    {config.recognition === 'template_only' && allModelsReady && (
-                      <span className="text-[0.65rem] px-1.5 py-0.2 rounded bg-[var(--xq-bg-surface)] xq-text-muted">
-                        仅模板模式未调用
-                      </span>
-                    )}
-                    {needsAiPackWarning && (
-                      <span className="text-[0.65rem] text-[var(--xq-accent-gold)]">
-                        AI 增强需先就绪
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[0.68rem] xq-text-muted">
-                    {allModelsReady ? (
-                      <>
-                        <span className="text-[var(--xq-accent-jade)] font-medium">已就绪</span> ·{' '}
-                        {formatModelSize(totalModelSize)}
-                      </>
-                    ) : allModelsInstalled ? (
-                      <>
-                        <span className="text-[var(--xq-accent-gold)] font-medium">未启用</span> ·{' '}
-                        {formatModelSize(totalModelSize)}
-                      </>
-                    ) : installedModels.length > 0 ? (
-                      <>待补全 · 共 {formatModelSize(totalModelSize)}</>
-                    ) : (
-                      <>未安装 · 约 {formatModelSize(totalModelSize)} · 支持暗色皮肤与中局直连</>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {(missingModels.length > 0 || inactiveInstalledModels.length > 0) && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {missingModels.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={anyModelBusy}
-                      onClick={() => void handleInstallAllMissing()}
-                      className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span className="font-mono-tabular">
-                        {batchModelBusy === 'install'
-                          ? activeDownloadState?.pct != null
-                            ? `${batchProgressText ?? '安装中'} ${activeDownloadState.pct}%`
-                            : (batchProgressText ?? '安装中…')
-                          : installedModels.length > 0
-                            ? '补全安装'
-                            : '一键安装'}
-                      </span>
-                    </button>
-                  )}
-                  {missingModels.length === 0 && inactiveInstalledModels.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={anyModelBusy}
-                      onClick={() => void handleEnableAllInstalled()}
-                      className="px-2.5 py-1 rounded-md xq-btn-primary text-[0.7rem] cursor-pointer disabled:opacity-50"
-                    >
-                      {batchModelBusy === 'enable' ? '启用中…' : '一键启用'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {activeDownloadState?.busy && (
-              <div className="space-y-1">
-                {activeDownloadProgress?.message && (
-                  <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
-                    {activeDownloadProgress.message}
-                  </div>
-                )}
-                <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-surface)]">
-                  <div
-                    className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
-                      activeDownloadState.pct === null ? 'w-1/3 animate-pulse' : ''
-                    }`}
-                    style={
-                      activeDownloadState.pct !== null
-                        ? { width: `${activeDownloadState.pct}%` }
-                        : undefined
-                    }
-                  />
-                </div>
+        {activeDownloadState?.busy && (
+          <div className="space-y-1 pt-1">
+            {activeDownloadProgress?.message && (
+              <div className="text-[0.68rem] text-[var(--xq-accent-gold)] truncate">
+                {activeDownloadProgress.message}
               </div>
             )}
+            <div className="h-1.5 w-full rounded-full overflow-hidden bg-[var(--xq-bg-canvas)]">
+              <div
+                className={`h-full bg-[var(--xq-accent-gold)] transition-all duration-150 ${
+                  activeDownloadState.pct === null ? 'w-1/3 animate-pulse' : ''
+                }`}
+                style={
+                  activeDownloadState.pct !== null
+                    ? { width: `${activeDownloadState.pct}%` }
+                    : undefined
+                }
+              />
+            </div>
           </div>
         )}
       </section>
 
-      {/* 卡片 B：自动走棋策略与时钟参数 */}
+      {/* 卡片 B：自动走棋偏好 */}
       <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-            <h3 className="text-xs font-semibold xq-text-primary">自动走棋策略与时钟</h3>
+            <h3 className="text-xs font-semibold xq-text-primary">自动走棋偏好</h3>
           </div>
           {!isAutoPlay && (
             <span className="text-[0.68rem] px-2 py-0.5 rounded bg-[var(--xq-bg-canvas)] xq-text-muted">
@@ -748,7 +691,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
             />
           </div>
           <label className="space-y-1">
-            <FieldLabel hint="前多少手优先查开局库，常见 16～24；填 0 表示不使用">
+            <FieldLabel hint="前多少手优先查本地开局库，常见 16～24；填 0 表示不使用">
               开局库手数
             </FieldLabel>
             <input
@@ -764,134 +707,16 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
               className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
             />
           </label>
-          <label className="space-y-1">
-            <FieldLabel>对局总时间（秒）</FieldLabel>
-            <input
-              type="number"
-              min={10}
-              value={baseSecDraft}
-              onChange={(e) => setBaseSecDraft(e.target.value)}
-              onBlur={commitBaseSec}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-            />
-          </label>
-          <label className="space-y-1">
-            <FieldLabel>每步加时（秒）</FieldLabel>
-            <input
-              type="number"
-              min={0}
-              value={incSecDraft}
-              onChange={(e) => setIncSecDraft(e.target.value)}
-              onBlur={commitIncSec}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-            />
-          </label>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
-            <span className="xq-text-primary inline-flex items-center gap-1">
-              <span>云端开局库</span>
-              <FieldHint text="本地库未命中时，最多等约 1.8 秒查网络开局库" />
-            </span>
-            <ToggleSwitch
-              checked={config.advanced.useCloudBook}
-              ariaLabel="云端开局库"
-              onChange={(checked) => patchAdvanced({ useCloudBook: checked })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
-            <span className="xq-text-primary">落子后鼠标归位</span>
-            <ToggleSwitch
-              checked={config.advanced.restoreCursor}
-              ariaLabel="落子后鼠标归位"
-              onChange={(checked) => patchAdvanced({ restoreCursor: checked })}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* 卡片 C：棋盘皮肤方案管理 */}
-      <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
-            <h3 className="text-xs font-semibold xq-text-primary">棋盘皮肤方案</h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void linkImportProfileZip()
-                .then((p) => {
-                  if (p) {
-                    onStatus(`已导入方案「${p.name}」`);
-                    return onRefreshProfiles();
-                  }
-                })
-                .catch((e) => onStatus(`导入方案失败：${String(e)}`));
-            }}
-            className="px-2.5 py-1 rounded-md xq-btn-secondary text-[0.7rem] flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <FileArchive className="w-3 h-3" />
-            <span>导入方案包</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t xq-border">
-          <span className="xq-text-secondary">当前使用方案</span>
-          <ThemeSelect
-            value={selectedProfileId ?? ''}
-            options={[
-              { value: '', label: '自动匹配（推荐）' },
-              ...profiles.map((p) => ({ value: p.id, label: p.name })),
-            ]}
-            onChange={(next) => onSelectProfileId(next || null)}
-            ariaLabel="当前皮肤方案"
-            menuAlign="right"
-            triggerClassName="px-2.5 py-1 text-xs bg-[var(--xq-bg-canvas)]"
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
+          <span className="xq-text-primary">落子后鼠标归位</span>
+          <ToggleSwitch
+            checked={config.advanced.restoreCursor}
+            ariaLabel="落子后鼠标归位"
+            onChange={(checked) => patchAdvanced({ restoreCursor: checked })}
           />
         </div>
-
-        {profiles.length === 0 ? (
-          <div className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)] px-3 py-2 text-[0.7rem] xq-text-muted">
-            暂无已保存的自定义皮肤方案；在「校准与纠错」采样或导入方案包后会显示于此。
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {profiles.map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] text-[0.72rem]"
-              >
-                <span className="truncate xq-text-primary">
-                  {p.name}
-                  {p.hasTemplates ? (
-                    <span className="ml-1.5 text-[0.65rem] text-[var(--xq-accent-jade)]">· 含模板</span>
-                  ) : null}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void linkExportProfileZip(p.id)
-                      .then((out) => {
-                        if (out) onStatus(`已导出至 ${out}`);
-                      })
-                      .catch((e) => onStatus(`导出失败：${String(e)}`));
-                  }}
-                  className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer shrink-0"
-                >
-                  导出
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
     </div>
   );

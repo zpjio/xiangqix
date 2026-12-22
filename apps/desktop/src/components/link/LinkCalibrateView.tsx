@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Crosshair,
-  Database,
   Eye,
   EyeOff,
   RefreshCw,
@@ -17,7 +16,6 @@ import {
   linkActivateTargetWindow,
   linkCaptureTemplatesFromFen,
   linkCorrectPreviewSquares,
-  linkExportDataset,
   linkPreviewTarget,
   linkResyncFen,
   linkResyncVision,
@@ -164,7 +162,7 @@ const PIECE_PICK_OPTIONS: { code: string | null; label: string; camp: 'empty' | 
 
 export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   uiState,
-  profiles,
+  profiles: _profiles,
   selectedProfileId,
   selectedSpec,
   selectedLabel,
@@ -181,17 +179,12 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 }) => {
   const showOurSideSelector = linkMode === 'auto_play' || uiState.mode === 'auto_play';
 
-  const [fenInput, setFenInput] = useState(
-    uiState.resyncPrompt?.fen ?? uiState.lastFen ?? INITIAL_FEN,
-  );
   const [fallbackOrientMode, setFallbackOrientMode] = useState<OrientationMode>(
     uiState.orientationMode,
   );
   const [fallbackOurSide, setFallbackOurSide] = useState<OurSideChoice>(uiState.ourSideChoice);
   const orientMode = onChangeOrientationPref ? uiState.orientationMode : fallbackOrientMode;
   const ourSideChoice = onChangeOrientationPref ? uiState.ourSideChoice : fallbackOurSide;
-
-  const [profileName, setProfileName] = useState(selectedProfileId ?? 'default');
   const [busy, setBusy] = useState(false);
   const [showPiecesOverlay, setShowPiecesOverlay] = useState(false);
   const autoOpenedOverlayRef = useRef(false);
@@ -233,15 +226,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (uiState.resyncPrompt?.fen) {
-      setFenInput(uiState.resyncPrompt.fen);
-    }
-  }, [uiState.resyncPrompt?.fen]);
 
-  useEffect(() => {
-    setProfileName(selectedProfileId ?? 'default');
-  }, [selectedProfileId]);
 
   const fetchStaticPreview = useCallback(async () => {
     if (uiState.active || !selectedSpec) return;
@@ -521,9 +506,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       if (!uiState.active) {
         setStaticPreview(res);
       }
-      if (res.recognizedFen) {
-        setFenInput(res.recognizedFen);
-      }
+
       const nextProb = !res.piecesReady
         ? res.diagnosis?.problemSquares?.find((p) => p.square !== square)
         : undefined;
@@ -638,7 +621,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         orientMode === 'auto' ? null : orientMode,
         resetTemplates,
       );
-      setFenInput(res.fen);
+
       const orientText = res.orientation === 'black_bottom' ? '黑方在下' : '红方在下';
       setNotice(
         'ok',
@@ -677,7 +660,6 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     setBusy(true);
     setFeedback(null);
     try {
-      setFenInput(fen);
       await linkResyncFen(fen, showOurSideSelector ? effectiveOurSide : undefined, liveOrientation);
       setNotice('ok', `${label}：已对齐跟踪局面`);
       onSynced?.();
@@ -688,32 +670,22 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
     }
   };
 
-  const sampleTemplates = async (fen: string) => {
+  const calibrateFromStandardOpening = async () => {
     setBusy(true);
     setFeedback(null);
     try {
-      const pid = profileName.trim() || 'default';
-      const useFen = fen.trim() || INITIAL_FEN;
-      setFenInput(useFen);
-      await linkCaptureTemplatesFromFen(pid, useFen, liveOrientation);
+      const pid = selectedProfileId?.trim() || 'default';
+      await linkCaptureTemplatesFromFen(pid, INITIAL_FEN, liveOrientation);
+      await linkResyncFen(
+        INITIAL_FEN,
+        showOurSideSelector ? effectiveOurSide : undefined,
+        liveOrientation,
+      );
       await onRefreshProfiles?.();
-      setNotice('ok', `已从当前画面采样并保存模板至方案「${pid}」`);
+      setNotice('ok', '已按标准开局完成模板学习并同步局面');
+      onSynced?.();
     } catch (e) {
-      setNotice('err', `采样模板失败：${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const doExportDataset = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const fen = uiState.lastFen ?? fenInput.trim();
-      const outPath = await linkExportDataset(fen, liveOrientation);
-      setNotice('ok', `已导出本机标注样本：${outPath}`);
-    } catch (e) {
-      setNotice('err', `导出标注样本失败：${String(e)}`);
+      setNotice('err', `按标准开局校准失败：${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -1337,80 +1309,41 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </div>
         )}
 
-        {/* 4. 高级纠错（折叠） */}
+        {/* 4. 快捷校准与重置（折叠） */}
         <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
             className="w-full flex items-center justify-between gap-2 text-xs font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
           >
-            <span>手动修复</span>
+            <span>快捷校准与重置</span>
             <ChevronDown
               className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
             />
           </button>
 
           {showAdvanced && (
-            <div className="space-y-2 pt-2 border-t xq-border">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[0.7rem] xq-text-muted">局面码（高级）</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setFenInput(INITIAL_FEN)}
-                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
-                  >
-                    开局
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFenInput(currentBoardFen)}
-                    className="px-2 py-0.5 rounded xq-btn-secondary text-[0.68rem] cursor-pointer"
-                  >
-                    当前盘面
-                  </button>
-                </div>
-              </div>
-              <input
-                type="text"
-                value={fenInput}
-                onChange={(e) => setFenInput(e.target.value)}
-                placeholder="FEN"
-                className="w-full px-2.5 py-1.5 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs font-mono-tabular xq-text-primary focus:outline-none"
-              />
-              <label className="space-y-1 block">
-                <span className="text-[0.7rem] xq-text-muted block">保存至方案名</span>
-                <input
-                  type="text"
-                  list="xq-link-profiles"
-                  value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
-                  className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] text-xs xq-text-primary"
-                />
-                <datalist id="xq-link-profiles">
-                  {profiles.map((p) => (
-                    <option key={p.id} value={p.id} />
-                  ))}
-                </datalist>
-              </label>
+            <div className="space-y-1.5 pt-2 border-t xq-border">
+              <button
+                type="button"
+                disabled={!uiState.active || busy}
+                onClick={() => void calibrateFromStandardOpening()}
+                title="当外部棋盘处于标准开局时，一键学习全部棋子样式并同步局面"
+                className="w-full px-2.5 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                <Crosshair className="w-3 h-3" />
+                <span>按标准开局校准</span>
+              </button>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   disabled={!uiState.active || busy}
-                  onClick={() => void syncWithFen(fenInput.trim(), '已按手动局面码同步')}
+                  onClick={() => void syncWithFen(currentBoardFen, '已用主棋盘局面同步')}
+                  title="将象棋X主棋盘当前摆好的局面同步为外部跟踪基准"
                   className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>按局面码同步</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!uiState.active || busy}
-                  onClick={() => void sampleTemplates(fenInput)}
-                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
-                >
-                  <Crosshair className="w-3 h-3" />
-                  <span>采样模板</span>
+                  <span>用主棋盘同步</span>
                 </button>
                 <button
                   type="button"
@@ -1421,15 +1354,6 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>重置学习</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!uiState.active || busy}
-                  onClick={() => void doExportDataset()}
-                  className="px-2 py-1.5 rounded-md xq-btn-secondary text-[0.7rem] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
-                >
-                  <Database className="w-3 h-3" />
-                  <span>导出样本</span>
                 </button>
               </div>
             </div>

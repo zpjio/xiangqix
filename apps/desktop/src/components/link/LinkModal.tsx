@@ -608,6 +608,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     [setSelection],
   );
 
+  const handleClearTarget = useCallback(() => {
+    userPickedRef.current = true;
+    miniPreviewReqIdRef.current += 1;
+    setSelection(null, '');
+    setMiniPreview(null);
+    setMiniPreviewError(null);
+    setProbeHint('已取消选择，请点选棋盘窗口');
+  }, [setSelection]);
+
   const handleOneClickStart = async () => {
     if (!canLinkObserve) {
       requireAccount('连线需登录后使用（免费账号即可观棋）');
@@ -851,8 +860,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const miniConf = uiState.active
     ? uiState.confidencePct
     : (miniPreview?.confidencePct ?? null);
+  const miniProblemCount = uiState.active
+    ? (uiState.diagnostics?.diagnosis?.problemSquares?.length ?? 0)
+    : (miniPreview?.diagnosis?.problemSquares?.length ?? 0);
+  const miniStepReady =
+    miniReady && miniProblemCount === 0 && (miniConf === null || miniConf >= 85);
   const needsCalibrateAttention = Boolean(
-    uiState.resyncPrompt || (activeMiniPreview && !miniReady),
+    uiState.resyncPrompt || (activeMiniPreview && !miniStepReady),
   );
   const hasActiveModel = models.some((m) => m.active);
   const hotkeyText = formatHotkeyLabel(linkConfig.advanced.emergencyHotkey);
@@ -1066,15 +1080,27 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   disabled={!selectedSpec}
                   onClick={() => setTab('calibrate')}
                   className={`inline-flex items-center gap-1 cursor-pointer disabled:cursor-default ${
-                    miniReady
+                    miniStepReady
                       ? 'text-[var(--xq-accent-jade)] font-medium'
                       : selectedSpec && activeMiniPreview
                         ? 'text-[var(--xq-accent-amber)] font-semibold hover:underline'
                         : 'xq-text-muted'
                   }`}
                 >
-                  <span>{miniReady ? '✓' : '2.'}</span>
-                  <span>{miniReady ? '识别就绪' : selectedSpec && activeMiniPreview ? '去校准错子' : '自动识别棋盘'}</span>
+                  <span>{miniStepReady ? '✓' : '2.'}</span>
+                  <span>
+                    {miniStepReady
+                      ? miniConf !== null
+                        ? `识别就绪 (${miniConf}%)`
+                        : '识别就绪'
+                      : selectedSpec && activeMiniPreview
+                        ? miniReady && miniConf !== null && miniConf < 85
+                          ? `识别偏低 ${miniConf}% · 去核对`
+                          : miniProblemCount > 0
+                            ? `待核对 ${miniProblemCount} 格`
+                            : '去校准错子'
+                        : '自动识别棋盘'}
+                  </span>
                 </button>
                 <span className="xq-text-muted">→</span>
                 <span
@@ -1111,9 +1137,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   targets={targets}
                   loading={loadingTargets}
                   selectedSpec={selectedSpec}
+                  stickyTargetLabel={loadStickyTarget()?.label ?? null}
                   probeHint={probeHint}
                   showAllWindows={showAllWindows}
                   onSelect={handleSelectTarget}
+                  onClearSelection={handleClearTarget}
                   onRefresh={() => void refreshTargets()}
                   onToggleShowAllWindows={() => {
                     const next = !showAllWindows;

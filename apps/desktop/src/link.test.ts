@@ -1233,4 +1233,8 @@ describe('Phase 3 link banner turnPhase, pause guidance & targetWindowId', () =>
     const stopped = linkReducer(started, { type: 'session_stopped' });
     expect(stopped.targetWindowId).toBeNull();
   });
+
+  it('defaults useCloudBook to false in defaultLinkConfig', () => {
+    expect(defaultLinkConfig().advanced.useCloudBook).toBe(false);
+  });
 });

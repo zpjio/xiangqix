@@ -327,6 +327,27 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
 
 const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
 
+/// Heuristic priority for un-probed or low-score windows so chess apps and emulators
+/// surface ahead of unrelated desktop windows instead of arbitrary alphabetical order.
+fn chess_window_keyword_rank(title: &str, app_name: &str) -> u8 {
+    let hay = format!("{} {}", title.to_lowercase(), app_name.to_lowercase());
+    const CHESS_KEYWORDS: &[&str] = &[
+        "象棋", "天天", "弈天", "棋社", "棋院", "巫师", "残局", "棋盘",
+        "xiangqi", "playok", "chess", "qqgame", "jj比赛", "同城游",
+    ];
+    if CHESS_KEYWORDS.iter().any(|k| hay.contains(k)) {
+        return 2;
+    }
+    const CONTAINER_KEYWORDS: &[&str] = &[
+        "mumu", "雷电", "ldplayer", "夜神", "nox", "bluestacks", "蓝叠",
+        "模拟器", "逍遥", "腾讯手游", "wechat", "微信",
+    ];
+    if CONTAINER_KEYWORDS.iter().any(|k| hay.contains(k)) {
+        return 1;
+    }
+    0
+}
+
 /// Prefer a single clear board hit; if several look similar, leave recommendation empty
 /// so the UI asks the user to confirm.
 fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
@@ -401,12 +422,25 @@ pub async fn link_list_targets(
             });
         }
 
-        // Scored windows first (highest board confidence), then the rest.
+        // Scored windows first (highest board confidence), then chess/emulator keyword hits,
+        // then larger visible windows, with title as final tie-breaker.
         candidates.sort_by(|a, b| match (a.board_score, b.board_score) {
             (Some(sa), Some(sb)) => sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.window.title.cmp(&b.window.title),
+            (None, None) => {
+                let ra = chess_window_keyword_rank(&a.window.title, &a.window.app_name);
+                let rb = chess_window_keyword_rank(&b.window.title, &b.window.app_name);
+                rb.cmp(&ra)
+                    .then_with(|| {
+                        let area_a = (a.window.bounds.width * a.window.bounds.height).max(0.0);
+                        let area_b = (b.window.bounds.width * b.window.bounds.height).max(0.0);
+                        area_b
+                            .partial_cmp(&area_a)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| a.window.title.cmp(&b.window.title))
+            }
         });
 
         let recommended_window_id = if do_probe {
@@ -1708,5 +1742,13 @@ mod tests {
             800.0,
             600.0
         ));
+    }
+
+    #[test]
+    fn chess_window_keyword_rank_prioritizes_chess_then_emulators() {
+        assert_eq!(chess_window_keyword_rank("天天象棋 - 对局中", "WeChat"), 2);
+        assert_eq!(chess_window_keyword_rank("PlayOK Xiangqi", "Chrome"), 2);
+        assert_eq!(chess_window_keyword_rank("MuMu模拟器12", "MuMuPlayer"), 1);
+        assert_eq!(chess_window_keyword_rank("收件箱", "Mail"), 0);
     }
 }

@@ -19,9 +19,11 @@ export interface LinkTargetPickerProps {
   targets: TargetsListDto | null;
   loading: boolean;
   selectedSpec: SourceSpecDto | null;
+  stickyTargetLabel?: string | null;
   probeHint: string | null;
   showAllWindows: boolean;
   onSelect: (spec: SourceSpecDto, label: string) => void;
+  onClearSelection?: () => void;
   onRefresh: () => void;
   onToggleShowAllWindows: () => void;
   onOpenCameraPermission?: () => void;
@@ -33,9 +35,11 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   targets,
   loading,
   selectedSpec,
+  stickyTargetLabel = null,
   probeHint,
   showAllWindows,
   onSelect,
+  onClearSelection,
   onRefresh,
   onToggleShowAllWindows,
   onOpenCameraPermission,
@@ -83,8 +87,15 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
       if (b.window.id === targets.recommendedWindowId) return 1;
       return (b.boardScore ?? 0) - (a.boardScore ?? 0);
     });
+    if (stickyTargetLabel) {
+      const stickyIdx = rest.findIndex((item) => item.window.title === stickyTargetLabel);
+      if (stickyIdx > 0) {
+        const [stickyItem] = rest.splice(stickyIdx, 1);
+        rest.unshift(stickyItem!);
+      }
+    }
     return { recommendedWindows: rec, otherWindows: rest };
-  }, [targets]);
+  }, [targets, stickyTargetLabel]);
 
   const renderWindowRow = ({ window: w, boardScore, requiresElevation }: WindowCandidate) => {
     const active = isSelected('window', w.id);
@@ -222,7 +233,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               className={`w-3.5 h-3.5 transition-transform ${monitorsOpen ? 'rotate-90' : ''}`}
             />
             <Monitor className="w-3 h-3" />
-            <span>全屏采集（找不到窗口时作为后备）</span>
+            <span>全屏采集（仅观棋 · 找不到窗口时后备）</span>
           </button>
           {monitorsOpen && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -232,7 +243,14 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                   <button
                     key={`mon-${m.id}`}
                     type="button"
-                    onClick={() => onSelect({ kind: 'monitor', value: m.id }, `全屏：${m.name}`)}
+                    onClick={() => {
+                      if (active && onClearSelection) {
+                        onClearSelection();
+                      } else {
+                        onSelect({ kind: 'monitor', value: m.id }, `全屏：${m.name}`);
+                      }
+                    }}
+                    title={active ? '再次点击取消选择' : undefined}
                     className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
                       active ? 'xq-btn-option-active' : 'xq-btn-option'
                     }`}
@@ -314,15 +332,20 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                     <button
                       key={`cam-${cam.deviceIndex}`}
                       type="button"
-                      onClick={() =>
-                        onSelect(
-                          {
-                            kind: 'camera',
-                            value: { deviceIndex: cam.deviceIndex, width: 1280, height: 720 },
-                          },
-                          `摄像头：${cam.name}`,
-                        )
-                      }
+                      onClick={() => {
+                        if (active && onClearSelection) {
+                          onClearSelection();
+                        } else {
+                          onSelect(
+                            {
+                              kind: 'camera',
+                              value: { deviceIndex: cam.deviceIndex, width: 1280, height: 720 },
+                            },
+                            `摄像头：${cam.name}`,
+                          );
+                        }
+                      }}
+                      title={active ? '再次点击取消连接摄像头' : undefined}
                       className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
                         active ? 'xq-btn-option-active' : 'xq-btn-option'
                       }`}

@@ -99,7 +99,7 @@ impl Default for AdvancedConfig {
     fn default() -> Self {
         Self {
             time_control: TimeControl::default(),
-            use_cloud_book: true,
+            use_cloud_book: false,
             cloud_book_endpoint: None,
             cloud_timeout_ms: 1800,
             book_max_ply: 20,

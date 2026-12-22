@@ -79,7 +79,7 @@ export function defaultLinkConfig(): LinkConfig {
         perMoveMs: null,
         byoyomiMs: null,
       },
-      useCloudBook: true,
+      useCloudBook: false,
       cloudBookEndpoint: null,
       cloudTimeoutMs: 1800,
       bookMaxPly: 20,
