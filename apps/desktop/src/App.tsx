@@ -1413,7 +1413,7 @@ export default function App() {
           void link.toggleSideToMove();
         }}
         onActivateLinkTargetWindow={() => {
-          void link.activateTargetWindow();
+          void link.activateTargetWindow({ resumeAfter: true });
         }}
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
         onDisconnectLink={() => {

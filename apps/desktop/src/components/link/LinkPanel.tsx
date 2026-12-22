@@ -362,7 +362,7 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
             disabled={resyncing}
             onClick={onToggleSideToMove}
             title={`当前轮到${sideToMove === 'red' ? '红方' : '黑方'}走棋；中途连线若走子方有误，点击一键切换`}
-            className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded border text-[0.7rem] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait transition-colors ${
+            className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border text-[0.7rem] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait transition-colors ${
               sideToMove === 'red'
                 ? 'border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/10 text-[var(--xq-accent-crimson)] hover:bg-[var(--xq-accent-crimson)]/18'
                 : 'border-[var(--xq-border-strong)] bg-[var(--xq-bg-surface)]/90 xq-text-primary hover:bg-[var(--xq-bg-canvas)]'
@@ -446,11 +446,12 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           onActivateTargetWindow && (
             <button
               type="button"
+              disabled={resyncing}
               onClick={onActivateTargetWindow}
-              title="将外部棋盘窗口切回前台"
-              className="h-6 px-2 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              title="将外部棋盘窗口切回前台，并自动重新识别后继续"
+              className="h-6 px-2 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap shrink-0"
             >
-              <span>切回窗口</span>
+              <span>切回并继续</span>
             </button>
           )}
 

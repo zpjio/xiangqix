@@ -1412,15 +1412,31 @@ export function useLinkController({
     }
   }, [uiState.active, uiState.lastFen, uiState.ourSide, uiState.lastOrientation, setStatusMessage]);
 
-  const activateTargetWindow = useCallback(async () => {
-    const wid = uiState.targetWindowId;
-    if (!uiState.active || wid == null) return;
-    try {
-      await linkActivateTargetWindow(wid);
-    } catch (e) {
-      setStatusMessage(`切回目标窗口失败：${String(e)}`);
-    }
-  }, [uiState.active, uiState.targetWindowId, setStatusMessage]);
+  const windowWakeInFlightRef = useRef(false);
+  const activateTargetWindow = useCallback(
+    async (options?: { resumeAfter?: boolean }): Promise<boolean> => {
+      if (windowWakeInFlightRef.current || resyncingRef.current) return true;
+      const wid = uiState.targetWindowId;
+      if (!uiState.active || wid == null) return false;
+      windowWakeInFlightRef.current = true;
+      try {
+        await linkActivateTargetWindow(wid);
+        if (!options?.resumeAfter) return true;
+        // Brief settle so OS window manager raises the target window before resync captures.
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 180);
+        });
+        if (!activeRef.current) return false;
+        return await resyncSession({ resumeAfter: true });
+      } catch (e) {
+        setStatusMessage(`切回目标窗口失败：${String(e)}`);
+        return false;
+      } finally {
+        windowWakeInFlightRef.current = false;
+      }
+    },
+    [uiState.active, uiState.targetWindowId, resyncSession, setStatusMessage],
+  );
 
   const isDetachedFromLive =
     uiState.active &&
