@@ -515,13 +515,25 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       {/* 多引擎库管理（UCI + UCCI 协议自适应 · 支持双擎并行对比） */}
       <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
-          <span className="font-semibold text-[0.8125rem] xq-text-primary inline-flex items-center gap-1.5">
-            <span>多引擎管理</span>
-            <FieldHint
-              align="left"
-              text="支持导入本地 UCI / UCCI 引擎（.7z/.zip 或可执行文件），自动识别协议与同目录权重；第三方引擎许可归原项目所有。"
-            />
-          </span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-[0.8125rem] xq-text-primary inline-flex items-center gap-1.5">
+              <span>多引擎管理</span>
+              <FieldHint
+                align="left"
+                text="支持加载本地 UCI / UCCI 引擎（.7z/.zip 或可执行文件），自动识别协议与同目录权重；第三方引擎许可归原项目所有。"
+              />
+            </span>
+            {onOpenEngineGuidePage && engineStatus === 'ready' && (
+              <button
+                type="button"
+                onClick={() => onOpenEngineGuidePage()}
+                className="text-xs xq-text-muted hover:text-[var(--xq-accent-gold)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>外部引擎指南</span>
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-1.5">
             {onSavePrimaryProfile && engineStatus === 'ready' && !engineIsBuiltin && (
               <button
@@ -631,16 +643,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                       <Upload className="w-3 h-3" />
                       <span>更换本地引擎</span>
                     </button>
-                    {onOpenEngineGuidePage && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenEngineGuidePage()}
-                        className="px-2 py-0.5 rounded text-xs xq-btn-secondary flex items-center gap-1 cursor-pointer"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>外部引擎指南</span>
-                      </button>
-                    )}
                     {!engineIsBuiltin && onUseBuiltinEngine && (
                       <button
                         type="button"
@@ -726,11 +728,12 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 {secondaryEnginePath && secondaryStarted ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-azure)] shrink-0" />
+                ) : secondaryError ? (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-crimson)]" />
                 ) : (
-                  <AlertTriangle
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      secondaryError ? 'text-[var(--xq-accent-crimson)]' : 'text-[var(--xq-accent-gold)]'
-                    }`}
+                  <span
+                    className="w-2.5 h-2.5 mx-0.5 rounded-full border border-[var(--xq-border-strong)] bg-transparent shrink-0"
+                    aria-hidden="true"
                   />
                 )}
                 <span className="font-semibold truncate" title={secondaryEnginePath || '未指定可执行文件'}>

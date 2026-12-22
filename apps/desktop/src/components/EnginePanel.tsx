@@ -355,7 +355,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 onInsertMultiPVLine(line);
               }}
               title="将该条推荐变例完整写入当前节点变着树"
-              className="px-1.5 py-0.5 rounded text-[11.5px] xq-text-muted opacity-75 group-hover:opacity-100 hover:text-[var(--xq-accent-gold)] hover:bg-[var(--xq-bg-active)] transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-1.5 py-0.5 rounded text-[11.5px] xq-text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--xq-accent-gold)] hover:bg-[var(--xq-bg-active)] transition-opacity inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <GitBranchPlus className="w-3 h-3" />
               <span>存变着</span>
@@ -604,7 +604,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 className="py-1.5 px-3 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5 opacity-85" />
-                <span>导入本地引擎</span>
+                <span>加载本地引擎</span>
               </button>
 
               <button
@@ -753,27 +753,21 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           /* ==================== 单引擎标准模式（无套娃扁平列表） ==================== */
           <div>
             <div
-              title={`深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatLineScore(primaryLine)}`}
-              className="px-3 py-1.5 bg-[var(--xq-bg-canvas)]/55 border-b xq-border flex items-center justify-between gap-2 text-xs"
+              title={`${engineFullName || engineLabel} · 深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatLineScore(primaryLine)}`}
+              className="px-3 py-1 bg-[var(--xq-bg-canvas)]/55 border-b xq-border flex items-center justify-between gap-2 text-xs"
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0"
-                  aria-hidden="true"
-                />
-                <span
-                  className="font-medium xq-text-secondary shrink-0"
-                  title={engineFullName || engineLabel}
-                >
-                  {engineLabel}
+                <span className="font-medium xq-text-primary truncate">
+                  {primaryLine.summaryText || engineLabel}
                 </span>
                 {primaryLine.summaryText && (
-                  <span className="xq-text-muted truncate">· {primaryLine.summaryText}</span>
+                  <span className="text-[11px] xq-text-muted truncate shrink-0">
+                    · {engineLabel}
+                  </span>
                 )}
               </div>
               <span className="text-[11px] font-mono-tabular xq-text-muted shrink-0">
                 d={primaryLine.depth}
-                {primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}
               </span>
             </div>
 
@@ -912,7 +906,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                       className="py-1 px-2.5 rounded-md xq-btn-secondary text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Upload className="w-3 h-3" />
-                      <span>导入本地引擎</span>
+                      <span>加载本地引擎</span>
                     </button>
                   </div>
                 </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
   Compass,
   CornerDownLeft,
   Eye,
@@ -125,6 +126,11 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [externalUploadNote, setExternalUploadNote] = useState<string | null>(null);
+  const [presetsExpanded, setPresetsExpanded] = useState<boolean>(() => currentPly === 0);
+
+  useEffect(() => {
+    setPresetsExpanded(currentPly === 0);
+  }, [currentPly === 0]);
 
   const effectiveSourceMode: OpeningSourceMode =
     sourceMode === 'cloud' || (sourceMode === 'external' && externalBooks.length === 0)
@@ -340,7 +346,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
             {(
               [
                 { id: 'builtin' as const, label: '内置库' },
-                { id: 'personal' as const, label: '私人树' },
+                { id: 'personal' as const, label: '我的谱库' },
                 ...(externalBooks.length > 0
                   ? [{ id: 'external' as const, label: `外挂 (${externalBooks.length})` }]
                   : []),
@@ -433,25 +439,41 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                     ? `已步入自由中盘较量（本谱最后命中定式：${lastMatchedInfo.openingName} · 第 ${lastMatchedInfo.ply} 手）。`
                     : '当前盘面非标准开局或已超出预设开局深度，可回退定式节点或载入下方主流定式骨架。'}
                 </p>
-                {lastMatchedInfo && (
+                {(lastMatchedInfo || onOpenPositionSearch) && (
                   <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => onJumpToPly(lastMatchedInfo.ply)}
-                      className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <CornerDownLeft className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                      <span>
-                        退回「{lastMatchedInfo.openingName}」（第 {lastMatchedInfo.ply} 手）
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenMatchingLibrary(lastMatchedInfo.matchKeyword)}
-                      className="text-xs text-[var(--xq-accent-gold)] hover:underline cursor-pointer whitespace-nowrap"
-                    >
-                      查棋谱库同体系 ({matchedLibraryCount}) →
-                    </button>
+                    {lastMatchedInfo && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToPly(lastMatchedInfo.ply)}
+                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <CornerDownLeft className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                        <span>
+                          退回「{lastMatchedInfo.openingName}」（第 {lastMatchedInfo.ply} 手）
+                        </span>
+                      </button>
+                    )}
+                    {onOpenPositionSearch && (
+                      <button
+                        type="button"
+                        onClick={onOpenPositionSearch}
+                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Search className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                        <span>
+                          搜同形局{positionHitsCount > 0 ? ` (${positionHitsCount})` : ''}
+                        </span>
+                      </button>
+                    )}
+                    {lastMatchedInfo && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMatchingLibrary(lastMatchedInfo.matchKeyword)}
+                        className="text-xs text-[var(--xq-accent-gold)] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        查同体系名局 ({matchedLibraryCount}) →
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -473,18 +495,29 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
               </div>
             ) : null}
 
-            {/* 经典开局定式骨架 */}
+            {/* 经典开局定式骨架（初始盘面展开，走子后默认折叠防误触覆盖） */}
             <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/40">
-              <div className="flex items-center justify-between text-[0.8125rem] font-medium xq-text-secondary">
+              <button
+                type="button"
+                onClick={() => setPresetsExpanded((prev) => !prev)}
+                className="w-full flex items-center justify-between text-[0.8125rem] font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
+              >
                 <span className="flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
                   <span>经典开局定式骨架</span>
                 </span>
-                <span className="text-xs font-mono-tabular xq-text-muted">
-                  {filteredPresets.length} / {OPENING_PRESETS.length} 套
+                <span className="flex items-center gap-1.5 text-xs font-mono-tabular xq-text-muted">
+                  <span>{filteredPresets.length} / {OPENING_PRESETS.length} 套</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      presetsExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
                 </span>
-              </div>
+              </button>
 
+              {presetsExpanded && (
+                <>
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
@@ -539,6 +572,8 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                   </div>
                 ))}
               </div>
+                </>
+              )}
             </div>
           </div>
         </>

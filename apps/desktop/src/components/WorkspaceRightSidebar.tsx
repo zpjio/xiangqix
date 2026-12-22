@@ -1107,6 +1107,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}
               onOpenExportModal={() => props.onOpenModal('fen-pgn', { ioTab: 'export' })}
               onOpenLibraryModal={() => props.onOpenModal('library')}
+              onAnalyzeThisGame={props.onAnalyzeThisGame}
+              hasCompletedReview={props.reviewRuntime?.status === 'done'}
             />
           ) : (
             <React.Suspense fallback={PANEL_LOADING_FALLBACK}>

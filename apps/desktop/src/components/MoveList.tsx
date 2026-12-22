@@ -81,6 +81,8 @@ interface MoveListProps {
   onOpenExportModal?: () => void;
   onOpenLibraryModal: () => void;
   onMirrorMoveTree?: () => void;
+  onAnalyzeThisGame?: () => void;
+  hasCompletedReview?: boolean;
 }
 
 function getQualityBadgeStyle(q?: MoveQuality): string {
@@ -114,6 +116,7 @@ interface MoveRoundRowProps {
   isRedOnActivePath: boolean;
   isBlackOnActivePath: boolean;
   maskDetails?: boolean;
+  showEvalColumn?: boolean;
   activeRowRef?: React.RefObject<HTMLDivElement | null>;
   onSelectPly: (ply: number, useVariation?: boolean) => void;
   onSelectNode?: (nodeId: string) => void;
@@ -134,6 +137,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
     isRedOnActivePath,
     isBlackOnActivePath,
     maskDetails = false,
+    showEvalColumn = true,
     activeRowRef,
     onSelectPly,
     onSelectNode,
@@ -173,7 +177,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                   : 'opacity-75 hover:opacity-100 hover:bg-[var(--xq-bg-hover)]'
               }`}
             >
-              <span className="font-serif-sc font-bold text-sm text-[var(--xq-accent-crimson)] whitespace-nowrap flex items-center gap-0.5 min-w-0">
+              <span className="font-semibold text-[0.875rem] tracking-tight text-[var(--xq-accent-crimson)] whitespace-nowrap flex items-center gap-0.5 min-w-0">
                 <span className="truncate">{redMove.notation}</span>
                 {!maskDetails && redMove.nag && (
                   <span className="font-mono-tabular text-xs font-bold text-[var(--xq-accent-gold)] shrink-0">
@@ -201,26 +205,28 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                   />
                 )}
               </span>
-              <div className="flex items-center gap-1 shrink-0">
-                {!maskDetails && redMove.quality && (
-                  <span
-                    className={`px-1 py-0.5 text-xs leading-none rounded border ${getQualityBadgeStyle(
-                      redMove.quality
-                    )}`}
-                  >
-                    {redMove.quality}
+              {showEvalColumn && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {!maskDetails && redMove.quality && (
+                    <span
+                      className={`px-1 py-0.5 text-xs leading-none rounded border ${getQualityBadgeStyle(
+                        redMove.quality
+                      )}`}
+                    >
+                      {redMove.quality}
+                    </span>
+                  )}
+                  <span className="font-mono-tabular text-xs xq-text-secondary min-w-[2.4rem] text-right">
+                    {maskDetails
+                      ? '?'
+                      : typeof redMove.evalScore !== 'number'
+                      ? '—'
+                      : redMove.evalScore >= 0
+                      ? `+${redMove.evalScore.toFixed(1)}`
+                      : redMove.evalScore.toFixed(1)}
                   </span>
-                )}
-                <span className="font-mono-tabular text-xs xq-text-secondary min-w-[2.4rem] text-right">
-                  {maskDetails
-                    ? '?'
-                    : typeof redMove.evalScore !== 'number'
-                    ? '—'
-                    : redMove.evalScore >= 0
-                    ? `+${redMove.evalScore.toFixed(1)}`
-                    : redMove.evalScore.toFixed(1)}
-                </span>
-              </div>
+                </div>
+              )}
             </button>
           )}
         </div>
@@ -245,7 +251,7 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                   : 'opacity-75 hover:opacity-100 hover:bg-[var(--xq-bg-hover)]'
               }`}
             >
-              <span className="font-serif-sc font-bold text-sm xq-text-primary whitespace-nowrap flex items-center gap-0.5 min-w-0">
+              <span className="font-semibold text-[0.875rem] tracking-tight xq-text-primary whitespace-nowrap flex items-center gap-0.5 min-w-0">
                 <span className="truncate">{blackMove.notation}</span>
                 {!maskDetails && blackMove.nag && (
                   <span className="font-mono-tabular text-xs font-bold text-[var(--xq-accent-gold)] shrink-0">
@@ -273,26 +279,28 @@ const MoveRoundRow: React.FC<MoveRoundRowProps> = React.memo(
                   />
                 )}
               </span>
-              <div className="flex items-center gap-1 shrink-0">
-                {!maskDetails && blackMove.quality && (
-                  <span
-                    className={`px-1 py-0.5 text-xs leading-none rounded border ${getQualityBadgeStyle(
-                      blackMove.quality
-                    )}`}
-                  >
-                    {blackMove.quality}
+              {showEvalColumn && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {!maskDetails && blackMove.quality && (
+                    <span
+                      className={`px-1 py-0.5 text-xs leading-none rounded border ${getQualityBadgeStyle(
+                        blackMove.quality
+                      )}`}
+                    >
+                      {blackMove.quality}
+                    </span>
+                  )}
+                  <span className="font-mono-tabular text-xs xq-text-secondary min-w-[2.4rem] text-right">
+                    {maskDetails
+                      ? '?'
+                      : typeof blackMove.evalScore !== 'number'
+                      ? '—'
+                      : blackMove.evalScore >= 0
+                      ? `+${blackMove.evalScore.toFixed(1)}`
+                      : blackMove.evalScore.toFixed(1)}
                   </span>
-                )}
-                <span className="font-mono-tabular text-xs xq-text-secondary min-w-[2.4rem] text-right">
-                  {maskDetails
-                    ? '?'
-                    : typeof blackMove.evalScore !== 'number'
-                    ? '—'
-                    : blackMove.evalScore >= 0
-                    ? `+${blackMove.evalScore.toFixed(1)}`
-                    : blackMove.evalScore.toFixed(1)}
-                </span>
-              </div>
+                </div>
+              )}
             </button>
           ) : (
             <div className="px-2 py-1 text-xs xq-text-muted">—</div>
@@ -588,6 +596,8 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
     onOpenExportModal,
     onOpenLibraryModal,
     onMirrorMoveTree,
+    onAnalyzeThisGame,
+    hasCompletedReview = false,
   }) => {
     const [savedNotice, setSavedNotice] = useState(false);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -832,6 +842,16 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
       return (ann?.arrows?.length || 0) + (ann?.circles?.length || 0);
     }, [activeNode, activeMoveRecord]);
 
+    const hasAnyEvalOrQuality = useMemo(
+      () => mainMoves.some((m) => typeof m.evalScore === 'number' || Boolean(m.quality)),
+      [mainMoves],
+    );
+    const showEvalColumn = hasAnyEvalOrQuality || isFutureMasked;
+    const displayOpeningLabel =
+      metadata.opening && !/^导入\s*(PGN|FEN|XQF)/i.test(metadata.opening.trim())
+        ? metadata.opening.trim()
+        : '';
+
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* 对局信息条：红方 vs 黑方 · 讲棋遮罩 · 存局 · 收藏 · 分享 */}
@@ -849,8 +869,12 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
               </span>
               <span className="xq-text-muted mx-1.5">vs</span>
               <span className="font-semibold">{metadata.blackPlayer}</span>
-              <span className="xq-text-muted mx-1.5">·</span>
-              <span className="text-xs xq-text-secondary">{metadata.opening}</span>
+              {displayOpeningLabel && (
+                <>
+                  <span className="xq-text-muted mx-1.5">·</span>
+                  <span className="text-xs xq-text-secondary">{displayOpeningLabel}</span>
+                </>
+              )}
             </span>
             {totalVariationCount > 0 && !isFutureMasked && (
               <span
@@ -941,32 +965,17 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
               </button>
             )}
 
-            {onToggleLectureSpoilerMask && (
+            {onToggleLectureSpoilerMask && lectureSpoilerMask && (
               <button
                 type="button"
                 onClick={onToggleLectureSpoilerMask}
-                aria-label={
-                  lectureSpoilerMask
-                    ? '关闭讲棋防剧透遮罩并展开谱面'
-                    : '开启讲棋防剧透遮罩'
-                }
-                aria-pressed={lectureSpoilerMask}
-                title={
-                  lectureSpoilerMask
-                    ? '讲棋模式已开启：点击或按 G 退出遮罩并展开全部谱面与引擎提示'
-                    : '讲棋模式 / 防剧透遮罩 (快捷键 G)：隐去后续着法、引擎分值与画线，棋盘可自由试走'
-                }
-                className={`w-6 h-6 rounded-md flex items-center justify-center text-xs shrink-0 cursor-pointer transition-colors ${
-                  lectureSpoilerMask
-                    ? 'xq-btn-option-active'
-                    : 'xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                }`}
+                aria-label="关闭讲棋防剧透遮罩并展开谱面"
+                aria-pressed={true}
+                title="讲棋防剧透已开启：点击或按 G 退出遮罩"
+                className="h-6 px-1.5 rounded-md xq-btn-option-active flex items-center gap-1 text-[11px] leading-none shrink-0 cursor-pointer whitespace-nowrap"
               >
-                {lectureSpoilerMask ? (
-                  <EyeOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                )}
+                <EyeOff className="w-3 h-3" />
+                <span>防剧透</span>
               </button>
             )}
 
@@ -991,6 +1000,27 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   aria-label="棋谱操作"
                   className="absolute right-0 top-7 w-44 p-1 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)] shadow-xl z-40 space-y-0.5 text-xs"
                 >
+                  {onToggleLectureSpoilerMask && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onToggleLectureSpoilerMask();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {lectureSpoilerMask ? (
+                          <EyeOff className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        )}
+                        <span>{lectureSpoilerMask ? '退出防剧透' : '讲棋防剧透'}</span>
+                      </span>
+                      <kbd className="font-mono-tabular text-[10px] xq-text-muted">G</kbd>
+                    </button>
+                  )}
                   {onMirrorMoveTree && (
                     <button
                       type="button"
@@ -1156,11 +1186,11 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
             <div className="col-span-2 text-center">回合</div>
             <div className="col-span-5 px-2 flex items-center justify-between">
               <span>红方着法</span>
-              <span>评估</span>
+              {showEvalColumn && <span>评估</span>}
             </div>
             <div className="col-span-5 px-2 flex items-center justify-between">
               <span>黑方着法</span>
-              <span>评估</span>
+              {showEvalColumn && <span>评估</span>}
             </div>
           </div>
         )}
@@ -1296,6 +1326,7 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                   isRedOnActivePath={isRedOnActivePath}
                   isBlackOnActivePath={isBlackOnActivePath}
                   maskDetails={isFutureMasked}
+                  showEvalColumn={showEvalColumn}
                   activeRowRef={
                     isRedSelected || isBlackSelected ? activeRowRef : undefined
                   }
@@ -1468,44 +1499,58 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
                       </span>
                     )}
                   </div>
-                  {!isFutureMasked && onUpdateMoveAnnotation && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftNag(activeMoveRecord.nag);
-                        setDraftComment(activeMoveRecord.comment || '');
-                        setEditingNote(true);
-                      }}
-                      title="编辑当前手文字批注与棋评符号"
-                      className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      <Pencil className="w-3 h-3 opacity-80" />
-                      <span>
-                        {activeMoveRecord.comment || activeMoveRecord.nag
-                          ? '改批注'
-                          : '加批注'}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isFutureMasked && onAnalyzeThisGame && mainMoves.length >= 6 && !hasCompletedReview && (
+                      <button
+                        type="button"
+                        onClick={onAnalyzeThisGame}
+                        title="对当前全盘执行引擎复盘，生成精准度、走势图与关键失误报告"
+                        className="px-2 py-0.5 rounded xq-btn-option-active text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>整局复盘</span>
+                      </button>
+                    )}
+                    {!isFutureMasked && onUpdateMoveAnnotation && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftNag(activeMoveRecord.nag);
+                          setDraftComment(activeMoveRecord.comment || '');
+                          setEditingNote(true);
+                        }}
+                        title="编辑当前手文字批注与棋评符号（右键盘面画线标圈将随节点自动保存）"
+                        className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Pencil className="w-3 h-3 opacity-80" />
+                        <span>
+                          {activeMoveRecord.comment || activeMoveRecord.nag
+                            ? '改批注'
+                            : '加批注'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p
-                  onClick={() => {
-                    if (isFutureMasked || !onUpdateMoveAnnotation) return;
-                    setDraftNag(activeMoveRecord.nag);
-                    setDraftComment(activeMoveRecord.comment || '');
-                    setEditingNote(true);
-                  }}
-                  className={`text-xs xq-text-secondary leading-snug line-clamp-2 ${
-                    !isFutureMasked && onUpdateMoveAnnotation
-                      ? 'cursor-pointer hover:text-[var(--xq-text-primary)]'
-                      : ''
-                  }`}
-                >
-                  {isFutureMasked
-                    ? '讲棋防剧透遮罩已开启 · 已隐去文字批注、推荐正着与画线标注（棋盘可自由试走与临时画线）。'
-                    : activeMoveRecord.comment ||
-                      '暂无文字批注，点击「加批注」记录拆棋心得；盘面右键画线标圈将随当前节点自动保存。'}
-                </p>
+                {(isFutureMasked || activeMoveRecord.comment) && (
+                  <p
+                    onClick={() => {
+                      if (isFutureMasked || !onUpdateMoveAnnotation) return;
+                      setDraftNag(activeMoveRecord.nag);
+                      setDraftComment(activeMoveRecord.comment || '');
+                      setEditingNote(true);
+                    }}
+                    className={`text-xs xq-text-secondary leading-snug line-clamp-2 ${
+                      !isFutureMasked && onUpdateMoveAnnotation
+                        ? 'cursor-pointer hover:text-[var(--xq-text-primary)]'
+                        : ''
+                    }`}
+                  >
+                    {isFutureMasked
+                      ? '讲棋防剧透遮罩已开启 · 已隐去文字批注、推荐正着与画线标注（棋盘可自由试走与临时画线）。'
+                      : activeMoveRecord.comment}
+                  </p>
+                )}
               </div>
             )
           ) : (

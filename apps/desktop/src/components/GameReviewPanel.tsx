@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   BookmarkPlus,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   EyeOff,
   FileCode2,
@@ -108,6 +110,10 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
     () => (reviewed ? moves.filter((m) => m.quality === '缓' || m.quality === '败') : []),
     [reviewed, moves]
   );
+  const brilliantMoves = useMemo(
+    () => (reviewed ? moves.filter((m) => m.quality === '妙') : []),
+    [reviewed, moves]
+  );
   const redMistakeCount = useMemo(
     () => criticalMistakes.filter((m) => m.piece.camp === 'red').length,
     [criticalMistakes]
@@ -120,6 +126,24 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
     if (mistakeCampFilter === 'all') return criticalMistakes;
     return criticalMistakes.filter((m) => m.piece.camp === mistakeCampFilter);
   }, [criticalMistakes, mistakeCampFilter]);
+  const currentMistakeIdx = useMemo(
+    () => filteredMistakes.findIndex((m) => m.ply === currentPly),
+    [filteredMistakes, currentPly]
+  );
+  const prevMistake = useMemo(() => {
+    if (filteredMistakes.length === 0) return null;
+    for (let i = filteredMistakes.length - 1; i >= 0; i -= 1) {
+      if (filteredMistakes[i].ply < currentPly) return filteredMistakes[i];
+    }
+    return null;
+  }, [filteredMistakes, currentPly]);
+  const nextMistake = useMemo(() => {
+    if (filteredMistakes.length === 0) return null;
+    for (let i = 0; i < filteredMistakes.length; i += 1) {
+      if (filteredMistakes[i].ply > currentPly) return filteredMistakes[i];
+    }
+    return null;
+  }, [filteredMistakes, currentPly]);
   const engineUnavailable = reviewStatus === 'unavailable';
 
   const collectableUnsavedMistakes = useMemo(
@@ -419,6 +443,71 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
         startScore={startEvalScore}
       />
 
+      {/* 2.5 关键失误步进导航条 */}
+      {reviewed && filteredMistakes.length > 0 && (
+        <div className="px-2.5 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            disabled={!prevMistake}
+            onClick={() => prevMistake && onJumpPly(prevMistake.ply)}
+            className="px-2 py-0.5 rounded xq-btn-secondary inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>上一失误</span>
+          </button>
+          <span className="font-mono-tabular xq-text-secondary truncate">
+            {currentMistakeIdx >= 0
+              ? `失误 ${currentMistakeIdx + 1} / ${filteredMistakes.length} · 第 ${currentPly} 手`
+              : `共 ${filteredMistakes.length} 处关键失误`}
+          </span>
+          <button
+            type="button"
+            disabled={!nextMistake}
+            onClick={() => nextMistake && onJumpPly(nextMistake.ply)}
+            className="px-2 py-0.5 rounded xq-btn-secondary inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <span>下一失误</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 2.6 本局妙手亮点 */}
+      {reviewed && brilliantMoves.length > 0 && (
+        <div className="p-2.5 rounded-lg border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--xq-accent-jade)] flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>本局妙手亮点 ({brilliantMoves.length})</span>
+            </span>
+            <span className="text-[11px] xq-text-muted">点击直达局面</span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {brilliantMoves.map((m) => (
+              <button
+                key={`brilliant-${m.ply}`}
+                type="button"
+                onClick={() => onJumpPly(m.ply)}
+                className={`px-2 py-0.5 rounded text-xs inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  currentPly === m.ply
+                    ? 'xq-btn-option-active'
+                    : 'xq-btn-secondary hover:border-[var(--xq-accent-jade)]'
+                }`}
+              >
+                <span className="font-mono-tabular xq-text-muted">第{m.ply}手</span>
+                <span
+                  className={`font-semibold ${
+                    m.piece.camp === 'red' ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-primary'
+                  }`}
+                >
+                  {m.notation}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 3. 失误重练实时反馈横幅 */}
       {retryFeedback && (
         <div className="p-2.5 rounded-lg border border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/15 text-xs space-y-2">
@@ -518,6 +607,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
             const isRed = m.piece.camp === 'red';
             const hasBestRef = Boolean(m.bestFrom && m.bestTo && m.bestAlternative);
             const alreadySaved = Boolean(isMistakeSaved && isMistakeSaved(m));
+            const prevEval =
+              m.ply === 1 ? startEvalScore : moves[m.ply - 2]?.evalScore;
+            const scoreLoss =
+              typeof prevEval === 'number' && typeof m.evalScore === 'number'
+                ? isRed
+                  ? prevEval - m.evalScore
+                  : m.evalScore - prevEval
+                : null;
             return (
               <div
                 key={`mistake-card-${m.ply}`}
@@ -563,12 +660,20 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     >
                       {m.notation}
                     </span>
+                    {typeof scoreLoss === 'number' && scoreLoss >= 0.4 && (
+                      <span
+                        title="相较走前引擎评估的局势亏损分值"
+                        className="px-1.5 py-0.5 rounded text-[11px] font-mono-tabular font-semibold bg-[var(--xq-badge-blunder)]/12 text-[var(--xq-badge-blunder)] leading-none shrink-0"
+                      >
+                        亏 {scoreLoss.toFixed(1)}
+                      </span>
+                    )}
                     {typeof m.evalScore === 'number' && (
                       <span
                         title="走后局面分（正值红优，负值黑优）"
                         className="font-mono-tabular text-xs xq-text-secondary"
                       >
-                        (评分 {m.evalScore >= 0 ? '+' : ''}
+                        ({m.evalScore >= 0 ? '+' : ''}
                         {m.evalScore.toFixed(2)})
                       </span>
                     )}

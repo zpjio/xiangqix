@@ -657,10 +657,10 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
           type="button"
           disabled={mainMoves.length < 1}
           onClick={onAnalyzeThisGame}
-          title={mainMoves.length < 1 ? '至少需要一着棋' : '携带当前对局转入拆棋并启动全盘棋谱分析'}
+          title={mainMoves.length < 1 ? '至少需要一着棋' : '携带当前对局转入拆棋并自动生成全盘复盘分析报告'}
           className="w-full py-2 rounded-md xq-btn-primary text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed font-medium"
         >
-          分析本局
+          {effectiveTerminal ? '一键复盘本局（生成分析报告）' : '分析本局'}
         </button>
         <button
           type="button"
@@ -669,7 +669,11 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
         >
           <ArrowRightCircle className="w-3.5 h-3.5" />
           <span>
-            {mainMoves.length > 0 ? `携带 ${mainMoves.length} 手实战转入拆棋复盘` : '转入拆棋复盘'}
+            {mainMoves.length > 0
+              ? effectiveTerminal
+                ? `仅转入拆棋（${mainMoves.length} 手）`
+                : `携带 ${mainMoves.length} 手实战转入拆棋复盘`
+              : '转入拆棋复盘'}
           </span>
         </button>
       </div>
