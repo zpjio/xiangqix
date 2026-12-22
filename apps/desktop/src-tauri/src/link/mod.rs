@@ -1577,7 +1577,10 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 };
 
                 let now = now_ms();
-                if let Input::Observation { ref obs, cursor, .. } = input {
+                if let Input::Observation {
+                    ref obs, cursor, ..
+                } = input
+                {
                     if let Some(c) = cursor {
                         last_cursor_px = Some(c);
                     }
@@ -1743,11 +1746,23 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                     .vision_tx
                                     .send(VisionControlMsg::ExpectedBoard(Some(fen.clone())));
                                 if sess.config.advanced.export_dataset_opt_in
-                                    && export_in_flight
-                                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                                            (n < 2).then_some(n + 1)
-                                        })
-                                        .is_ok()
+                                    && (|| {
+                                        let mut cur = export_in_flight.load(Ordering::Acquire);
+                                        loop {
+                                            if cur >= 2 {
+                                                return false;
+                                            }
+                                            match export_in_flight.compare_exchange_weak(
+                                                cur,
+                                                cur + 1,
+                                                Ordering::AcqRel,
+                                                Ordering::Acquire,
+                                            ) {
+                                                Ok(_) => return true,
+                                                Err(actual) => cur = actual,
+                                            }
+                                        }
+                                    })()
                                 {
                                     let frame_opt = args
                                         .last_snapshot

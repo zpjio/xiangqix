@@ -332,15 +332,37 @@ const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
 fn chess_window_keyword_rank(title: &str, app_name: &str) -> u8 {
     let hay = format!("{} {}", title.to_lowercase(), app_name.to_lowercase());
     const CHESS_KEYWORDS: &[&str] = &[
-        "象棋", "天天", "弈天", "棋社", "棋院", "巫师", "残局", "棋盘",
-        "xiangqi", "playok", "chess", "qqgame", "jj比赛", "同城游",
+        "象棋",
+        "天天",
+        "弈天",
+        "棋社",
+        "棋院",
+        "巫师",
+        "残局",
+        "棋盘",
+        "xiangqi",
+        "playok",
+        "chess",
+        "qqgame",
+        "jj比赛",
+        "同城游",
     ];
     if CHESS_KEYWORDS.iter().any(|k| hay.contains(k)) {
         return 2;
     }
     const CONTAINER_KEYWORDS: &[&str] = &[
-        "mumu", "雷电", "ldplayer", "夜神", "nox", "bluestacks", "蓝叠",
-        "模拟器", "逍遥", "腾讯手游", "wechat", "微信",
+        "mumu",
+        "雷电",
+        "ldplayer",
+        "夜神",
+        "nox",
+        "bluestacks",
+        "蓝叠",
+        "模拟器",
+        "逍遥",
+        "腾讯手游",
+        "wechat",
+        "微信",
     ];
     if CONTAINER_KEYWORDS.iter().any(|k| hay.contains(k)) {
         return 1;
@@ -1695,7 +1717,7 @@ pub fn link_set_preview_enabled(link_state: State<'_, LinkState>, enabled: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::is_excluded_non_board_window;
+    use super::{chess_window_keyword_rank, is_excluded_non_board_window};
 
     #[test]
     fn excludes_os_and_dev_windows_while_keeping_browsers_and_chess_clients() {

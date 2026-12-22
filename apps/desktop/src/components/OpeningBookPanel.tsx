@@ -1,8 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Cloud,
-  CloudOff,
   Compass,
   CornerDownLeft,
   Eye,
@@ -10,7 +8,6 @@ import {
   FolderTree,
   GitFork,
   HardDrive,
-  RefreshCw,
   Search,
   Sparkles,
   Upload,
@@ -108,15 +105,15 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
   externalMatchedBookNames = [],
   onMountExternalBookFiles,
   onRemoveExternalBook,
-  cloudBookEnabled = false,
-  cloudBookChannel,
-  onEnableCloudBook,
-  onOpenAccount,
-  cloudBookStatus = 'disabled',
-  cloudBookMoves = [],
-  cloudBookMessage = null,
-  onRefreshCloudBook,
-  onOpenSettingsModal,
+  cloudBookEnabled: _cloudBookEnabled = false,
+  cloudBookChannel: _cloudBookChannel,
+  onEnableCloudBook: _onEnableCloudBook,
+  onOpenAccount: _onOpenAccount,
+  cloudBookStatus: _cloudBookStatus = 'disabled',
+  cloudBookMoves: _cloudBookMoves = [],
+  cloudBookMessage: _cloudBookMessage = null,
+  onRefreshCloudBook: _onRefreshCloudBook,
+  onOpenSettingsModal: _onOpenSettingsModal,
   onSelectOpeningMove,
   onHoverOpeningMove,
   onJumpToPly,
@@ -128,6 +125,17 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [externalUploadNote, setExternalUploadNote] = useState<string | null>(null);
+
+  const effectiveSourceMode: OpeningSourceMode =
+    sourceMode === 'cloud' || (sourceMode === 'external' && externalBooks.length === 0)
+      ? 'builtin'
+      : sourceMode;
+
+  useEffect(() => {
+    if (effectiveSourceMode !== sourceMode && onChangeSourceMode) {
+      onChangeSourceMode('builtin');
+    }
+  }, [effectiveSourceMode, sourceMode, onChangeSourceMode]);
 
   const filteredPresets = useMemo(() => {
     if (categoryFilter === 'all') return OPENING_PRESETS;
@@ -325,44 +333,35 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-[0.8125rem]">
-      {/* 单行顶栏：数据源切换（内置库 | 私人树 | 外挂库 | 云库） */}
+      {/* 单行顶栏：数据源切换（内置库 | 私人树；已挂载外挂库时显示外挂） */}
       {onChangeSourceMode && (
         <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--xq-bg-surface)] border xq-border text-xs">
             {(
               [
-                { id: 'builtin', label: '内置库', activeDot: false },
-                { id: 'personal', label: '私人树', activeDot: false },
-                {
-                  id: 'external',
-                  label: externalBooks.length > 0 ? `外挂 (${externalBooks.length})` : '外挂库',
-                  activeDot: false,
-                },
-                { id: 'cloud', label: '云库', activeDot: cloudBookEnabled },
-              ] as const
+                { id: 'builtin' as const, label: '内置库' },
+                { id: 'personal' as const, label: '私人树' },
+                ...(externalBooks.length > 0
+                  ? [{ id: 'external' as const, label: `外挂 (${externalBooks.length})` }]
+                  : []),
+              ]
             ).map((src) => (
               <button
                 key={src.id}
                 type="button"
                 onClick={() => onChangeSourceMode(src.id)}
                 className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors inline-flex items-center gap-1 ${
-                  sourceMode === src.id
+                  effectiveSourceMode === src.id
                     ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
                 <span>{src.label}</span>
-                {src.activeDot && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
               </button>
             ))}
           </div>
 
-          {sourceMode === 'personal' && onChangePrivateTreeFolderId && (
+          {effectiveSourceMode === 'personal' && onChangePrivateTreeFolderId && (
             <div className="w-[7.5rem] shrink-0">
               <ThemeSelect
                 ariaLabel="选择聚合棋谱范围"
@@ -379,7 +378,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
       )}
 
       {/* ==================== 视图 1：内置开局定式库 ==================== */}
-      {sourceMode === 'builtin' && (
+      {effectiveSourceMode === 'builtin' && (
         <>
           <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1.5 shrink-0">
             {matchedNode ? (
@@ -546,7 +545,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
       )}
 
       {/* ==================== 视图 2：私人专题开局聚合树 ==================== */}
-      {sourceMode === 'personal' && (
+      {effectiveSourceMode === 'personal' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1 shrink-0">
             <div className="flex items-center justify-between gap-2">
@@ -586,7 +585,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
       )}
 
       {/* ==================== 视图 3：本地外挂开局库 (.bin / .obk) ==================== */}
-      {sourceMode === 'external' && (
+      {effectiveSourceMode === 'external' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -669,108 +668,6 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                   ? '当前外挂库招法不适用于此局面。'
                   : '当前外挂库未收录此局面。',
                 'external'
-              )
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ==================== 视图 4：可选云库查询（默认关闭） ==================== */}
-      {sourceMode === 'cloud' && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1.5 shrink-0">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-sm xq-text-primary flex items-center gap-1.5">
-                {cloudBookEnabled && cloudBookChannel !== 'locked' ? (
-                  <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
-                ) : (
-                  <CloudOff className="w-3.5 h-3.5 xq-text-muted" />
-                )}
-                <span>云开局库只读参考</span>
-                {cloudBookChannel === 'pro' && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
-                    Pro 通道
-                  </span>
-                )}
-                {cloudBookChannel === 'free' && cloudBookEnabled && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--xq-bg-hover)] xq-text-secondary">
-                    基础通道
-                  </span>
-                )}
-              </span>
-              {cloudBookEnabled && onRefreshCloudBook && (
-                <button
-                  type="button"
-                  onClick={onRefreshCloudBook}
-                  disabled={cloudBookStatus === 'loading'}
-                  className="px-2 py-0.5 rounded xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 ${cloudBookStatus === 'loading' ? 'animate-spin' : ''}`}
-                  />
-                  <span>{cloudBookStatus === 'loading' ? '查询中…' : '刷新'}</span>
-                </button>
-              )}
-            </div>
-            <p className="text-xs xq-text-muted leading-relaxed">
-              {cloudBookMessage ||
-                (cloudBookEnabled
-                  ? '已开启按需云库查询，断网时自动降级回本地库。'
-                  : '为保护隐私与离线稳定性，公开云库默认关闭（断网下本地内置库、私人树与外挂库 100% 可用）。')}
-            </p>
-          </div>
-
-          <div className="flex-1 overflow-y-auto xq-scrollbar divide-y divide-[var(--xq-border-subtle)]">
-            {cloudBookChannel === 'locked' ? (
-              <div className="p-5 flex flex-col items-center justify-center text-center space-y-3 text-xs">
-                <p className="xq-text-secondary leading-relaxed max-w-[18rem]">
-                  登录账号后即可开启云开局库查询，升级 Pro 会员可享 Pro 深度通道（本地内置库、私人树与外挂库免登录 100% 可用）。
-                </p>
-                {onOpenAccount && (
-                  <button
-                    type="button"
-                    onClick={onOpenAccount}
-                    className="px-3 py-1.5 rounded-md xq-btn-primary cursor-pointer whitespace-nowrap"
-                  >
-                    登录账号开启云库
-                  </button>
-                )}
-              </div>
-            ) : !cloudBookEnabled ? (
-              <div className="p-5 flex flex-col items-center justify-center text-center space-y-3 text-xs">
-                <p className="xq-text-secondary leading-relaxed max-w-[18rem]">
-                  开启后仅在您停留在「云库」参考面板时发送当前局面 FEN 进行只读查询。
-                </p>
-                <div className="flex items-center gap-2 flex-wrap justify-center">
-                  {onEnableCloudBook && (
-                    <button
-                      type="button"
-                      onClick={onEnableCloudBook}
-                      className="px-3 py-1.5 rounded-md xq-btn-primary cursor-pointer whitespace-nowrap"
-                    >
-                      开启公开云库查询
-                    </button>
-                  )}
-                  {onOpenSettingsModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenSettingsModal}
-                      className="px-3 py-1.5 rounded-md xq-btn-secondary cursor-pointer whitespace-nowrap"
-                    >
-                      前往设置配置端点
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : cloudBookStatus === 'loading' ? (
-              <div className="p-6 text-center text-xs xq-text-muted">
-                正在向云库请求当前局面的推荐着法与分值…
-              </div>
-            ) : (
-              renderMoveStatList(
-                cloudBookMoves,
-                cloudBookMessage || '云库暂未返回当前局面招法。',
-                'cloud'
               )
             )}
           </div>

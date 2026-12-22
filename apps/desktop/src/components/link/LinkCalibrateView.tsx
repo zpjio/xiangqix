@@ -197,7 +197,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   >(null);
   const draggingCornerRef = useRef<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(true);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [staticPreview, setStaticPreviewState] = useState<TargetPreviewDto | null>(
@@ -519,10 +519,10 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
       setNotice(
         'ok',
         res.piecesReady
-          ? `已修正 ${square}，识别已就绪（当前皮肤已自动记住）`
+          ? '已修正选中棋子，识别已就绪（当前皮肤已自动记住）'
           : nextProb
-            ? `已修正 ${square}，已自动跳至下一个待修格 ${nextProb.square}`
-            : `已记录 ${square} 样本${res.diagnosis?.stageMessage ? ` · ${res.diagnosis.stageMessage}` : ''}`,
+            ? '已修正当前棋子，已自动定位下一处待核对棋子'
+            : `已记录该棋子样本${res.diagnosis?.stageMessage ? ` · ${res.diagnosis.stageMessage}` : ''}`,
       );
     } catch (e) {
       setNotice('err', `应用棋子修正失败：${String(e)}`);
@@ -1057,7 +1057,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           </span>
           <span className="xq-text-muted truncate">
             {showPiecesOverlay && !adjustingGrid
-              ? '点击画布交点可在右侧单格纠错'
+              ? '点画布高亮棋子可直接修正并记住皮肤'
               : `状态：${statusShort}`}
           </span>
         </div>
@@ -1125,31 +1125,26 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
                     : `棋子识别置信度不足，请确认棋盘无遮挡后点「${uiState.active ? '重新识别' : '刷新预览'}」`)}
               </div>
               {diagnosis?.problemSquares && diagnosis.problemSquares.length > 0 && gridLocked && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span className="opacity-80">快捷纠偏：</span>
-                  {diagnosis.problemSquares.slice(0, 6).map((p) => {
-                    const active = editingSquare?.square === p.square;
-                    return (
-                      <button
-                        key={p.square}
-                        type="button"
-                        disabled={busy}
-                        title={`${p.square}：${p.reason}（点击立即修正）`}
-                        onClick={() => {
-                          setAdjustingGrid(false);
-                          setShowPiecesOverlay(true);
-                          setEditingSquare({ square: p.square, reason: p.reason });
-                        }}
-                        className={`px-1.5 py-0.5 rounded border text-[0.68rem] font-mono-tabular cursor-pointer transition-colors disabled:opacity-45 ${
-                          active
-                            ? 'xq-btn-option-active font-semibold'
-                            : 'bg-[var(--xq-bg-surface)]/90 xq-border xq-text-primary hover:bg-[var(--xq-bg-canvas)]'
-                        }`}
-                      >
-                        {p.square} · {p.confPct}%
-                      </button>
-                    );
-                  })}
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const list = diagnosis.problemSquares;
+                      const curIdx = editingSquare
+                        ? list.findIndex((p) => p.square === editingSquare.square)
+                        : -1;
+                      const target = list[(curIdx + 1) % list.length]!;
+                      setAdjustingGrid(false);
+                      setShowPiecesOverlay(true);
+                      setEditingSquare({ square: target.square, reason: target.reason });
+                    }}
+                    className="px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] xq-text-primary hover:bg-[var(--xq-bg-canvas)] text-[0.7rem] cursor-pointer disabled:opacity-45"
+                  >
+                    {editingSquare
+                      ? `定位下一处待核对棋子（共 ${diagnosis.problemSquares.length} 处）`
+                      : `定位待核对棋子（${diagnosis.problemSquares.length} 处）`}
+                  </button>
                 </div>
               )}
               {diagnosis?.captureSuspended && targetWindowId != null && (
@@ -1249,51 +1244,41 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           )}
         </div>
 
-        {/* 3. 固定单格纠错槽（右侧锚定，零画布抖动） */}
-        {showPiecesOverlay && !adjustingGrid && (
+        {/* 3. 选中棋子纠错器（仅点选画布棋子或定位待核对棋子时出现） */}
+        {showPiecesOverlay && !adjustingGrid && editingSquare && (
           <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold xq-text-primary">
-                {editingSquare
-                  ? `修正交点 ${editingSquare.square}${editingSquare.reason ? ` · ${editingSquare.reason}` : ''}`
-                  : '单格纠错'}
+              <span className="font-semibold xq-text-primary truncate">
+                {`修正选中棋子${editingSquare.reason ? ` · ${editingSquare.reason}` : ''}`}
               </span>
-              {editingSquare && (
-                <button
-                  type="button"
-                  onClick={() => setEditingSquare(null)}
-                  className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
-                  aria-label="取消单格选中"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setEditingSquare(null)}
+                className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0"
+                aria-label="取消选中"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            {editingSquare ? (
-              <div className="grid grid-cols-5 gap-1">
-                {PIECE_PICK_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.code ?? 'empty'}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
-                    className={`py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
-                      opt.camp === 'red'
-                        ? 'text-[var(--xq-accent-crimson)] font-semibold'
-                        : opt.camp === 'black'
-                          ? 'xq-text-primary font-semibold'
-                          : 'xq-text-muted'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="text-[0.7rem] xq-text-muted leading-snug">
-                在左侧画布点击任意交叉点（优先红/黄高亮格），即可在此指定正确棋子并自动记住当前皮肤。
-              </div>
-            )}
+            <div className="grid grid-cols-5 gap-1">
+              {PIECE_PICK_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code ?? 'empty'}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
+                  className={`py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
+                    opt.camp === 'red'
+                      ? 'text-[var(--xq-accent-crimson)] font-semibold'
+                      : opt.camp === 'black'
+                        ? 'xq-text-primary font-semibold'
+                        : 'xq-text-muted'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

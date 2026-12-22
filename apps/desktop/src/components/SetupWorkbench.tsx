@@ -419,12 +419,10 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
           )}
         </div>
 
-        {/* 实时 FEN 预览与快捷载入 */}
-        <div className="p-2 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2">
+        {/* 局面码快捷操作（折叠长串编码，按需展开粘贴） */}
+        <div className="px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <code className="font-mono-tabular text-xs xq-text-secondary truncate">
-              {currentFen}
-            </code>
+            <span className="text-xs xq-text-muted">局面码（可选）</span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -432,16 +430,17 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                   setShowFenInput((prev) => !prev);
                   setFenDraftError(null);
                 }}
+                aria-expanded={showFenInput}
                 className={`px-2 py-1 rounded text-xs cursor-pointer whitespace-nowrap ${
                   showFenInput ? 'xq-btn-option-active' : 'xq-btn-secondary'
                 }`}
               >
-                载入 FEN
+                粘贴局面码
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopyFen()}
-                title="复制当前摆子 FEN"
+                title="复制当前摆子局面码（FEN）"
                 className="px-2 py-1 rounded text-xs xq-btn-secondary flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
               >
                 {copiedFen === 'copied' ? (
@@ -454,7 +453,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                 ) : (
                   <>
                     <Copy className="w-3 h-3 opacity-80" />
-                    <span>复制</span>
+                    <span>复制局面码</span>
                   </>
                 )}
               </button>
@@ -462,7 +461,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
           </div>
 
           {showFenInput && (
-            <div className="space-y-1.5 pt-1 border-t xq-border">
+            <div className="space-y-1.5 pt-1.5 border-t xq-border">
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
@@ -477,7 +476,7 @@ export const SetupWorkbench: React.FC<SetupWorkbenchProps> = React.memo(({
                       handleLoadFenSubmit();
                     }
                   }}
-                  placeholder="粘贴 FEN 编码并回车上盘编辑…"
+                  placeholder="粘贴局面码（FEN）并回车上盘编辑…"
                   className="flex-1 min-w-0 px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] font-mono-tabular text-xs xq-text-primary focus:outline-none focus:border-[var(--xq-accent-gold)]"
                 />
                 <button

@@ -15,7 +15,7 @@ pub struct TimeControl {
 impl Default for TimeControl {
     fn default() -> Self {
         Self {
-            base_ms: 600_000,
+            base_ms: 1_800_000,
             increment_ms: 5_000,
             per_move_ms: None,
             byoyomi_ms: None,

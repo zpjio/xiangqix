@@ -1361,12 +1361,11 @@ fn template_bank_fingerprint(bank: &TemplateBank, same_orientation: bool) -> u64
     h
 }
 
-fn cached_prepared_bank(
-    bank: &TemplateBank,
-    same_orientation: bool,
-) -> std::sync::Arc<(PreparedBank, Option<CampPrototypes>)> {
+type PreparedBankBundle = std::sync::Arc<(PreparedBank, Option<CampPrototypes>)>;
+
+fn cached_prepared_bank(bank: &TemplateBank, same_orientation: bool) -> PreparedBankBundle {
     thread_local! {
-        static CACHE: std::cell::RefCell<Option<(u64, std::sync::Arc<(PreparedBank, Option<CampPrototypes>)>)>> =
+        static CACHE: std::cell::RefCell<Option<(u64, PreparedBankBundle)>> =
             const { std::cell::RefCell::new(None) };
     }
     let key = template_bank_fingerprint(bank, same_orientation);

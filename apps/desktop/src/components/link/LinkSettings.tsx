@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -405,11 +405,6 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   const [checkingModels, setCheckingModels] = useState(false);
   const [batchModelBusy, setBatchModelBusy] = useState<null | 'install' | 'enable'>(null);
   const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
-  const [bookMaxPlyDraft, setBookMaxPlyDraft] = useState(String(config.advanced.bookMaxPly));
-
-  useEffect(() => {
-    setBookMaxPlyDraft(String(config.advanced.bookMaxPly));
-  }, [config.advanced.bookMaxPly]);
 
   const isAutoPlay = config.mode === 'auto_play';
 
@@ -426,17 +421,6 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
     }).catch((e) => {
       onStatus(`保存高级设置失败：${String(e)}`);
     });
-  };
-
-  const commitBookMaxPly = () => {
-    const parsed = Number(bookMaxPlyDraft.trim());
-    const next = Number.isFinite(parsed)
-      ? Math.max(0, Math.min(60, Math.round(parsed)))
-      : config.advanced.bookMaxPly;
-    setBookMaxPlyDraft(String(next));
-    if (next !== config.advanced.bookMaxPly) {
-      patchAdvanced({ bookMaxPly: next });
-    }
   };
 
 
@@ -675,7 +659,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t xq-border">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t xq-border items-end">
           <div className="space-y-1">
             <FieldLabel>鼠标方式</FieldLabel>
             <ThemeSelect<MoveGesture>
@@ -690,32 +674,14 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
               triggerClassName="px-2.5 py-1.5 text-xs bg-[var(--xq-bg-canvas)]"
             />
           </div>
-          <label className="space-y-1">
-            <FieldLabel hint="前多少手优先查本地开局库，常见 16～24；填 0 表示不使用">
-              开局库手数
-            </FieldLabel>
-            <input
-              type="number"
-              min={0}
-              max={60}
-              value={bookMaxPlyDraft}
-              onChange={(e) => setBookMaxPlyDraft(e.target.value)}
-              onBlur={commitBookMaxPly}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
+            <span className="xq-text-primary">落子后鼠标归位</span>
+            <ToggleSwitch
+              checked={config.advanced.restoreCursor}
+              ariaLabel="落子后鼠标归位"
+              onChange={(checked) => patchAdvanced({ restoreCursor: checked })}
             />
-          </label>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
-          <span className="xq-text-primary">落子后鼠标归位</span>
-          <ToggleSwitch
-            checked={config.advanced.restoreCursor}
-            ariaLabel="落子后鼠标归位"
-            onChange={(checked) => patchAdvanced({ restoreCursor: checked })}
-          />
+          </div>
         </div>
       </section>
     </div>

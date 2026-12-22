@@ -3,8 +3,8 @@ import {
   AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
+  ChevronDown,
   CircleHelp,
-  Cloud,
   Cpu,
   Download,
   ExternalLink,
@@ -41,7 +41,6 @@ import type {
   FontScheme,
   SettingsTabId,
 } from '../../types/xiangqi';
-import { DEFAULT_CLOUD_BOOK_ENDPOINT } from '../../utils/openingSources';
 import { FONT_SCHEMES, XIANGQI_THEME_LIST } from '../../themes/xiangqiThemes';
 import { FieldHint } from '../FieldHint';
 import { AiCoachSettingsSection } from './AiCoachSettingsSection';
@@ -196,8 +195,8 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   splitDualResources = true,
   engineProfiles = [],
   externalBooks = [],
-  cloudBookEnabled = false,
-  cloudBookEndpoint = DEFAULT_CLOUD_BOOK_ENDPOINT,
+  cloudBookEnabled: _cloudBookEnabled = false,
+  cloudBookEndpoint: _cloudBookEndpoint = '',
   appVersion = '1.0.0',
   websiteUrl = '',
   updateInfo = null,
@@ -243,10 +242,11 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
   onRemoveProfile,
   onMountExternalBookFiles,
   onRemoveExternalBook,
-  onChangeCloudBookEnabled,
-  onChangeCloudBookEndpoint,
+  onChangeCloudBookEnabled: _onChangeCloudBookEnabled,
+  onChangeCloudBookEndpoint: _onChangeCloudBookEndpoint,
 }) => {
   const [extBookUploadNotice, setExtBookUploadNotice] = useState<string | null>(null);
+  const [showComputeAdvanced, setShowComputeAdvanced] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(settingsTab);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -894,41 +894,6 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           <p className="text-xs xq-text-muted">尚未挂载本地开局库</p>
         )}
 
-        {onChangeCloudBookEnabled && (
-          <div className="pt-2 border-t xq-border space-y-2">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <div className="flex items-center gap-2 min-w-0">
-                <Cloud className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                <div className="font-semibold text-xs xq-text-primary inline-flex items-center gap-1.5">
-                  <span>公开云库只读参考</span>
-                  <FieldHint
-                    align="left"
-                    text="默认关闭。开启后仅在打开「定式参考 → 云库」时按需查询，不影响离线使用。"
-                  />
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={cloudBookEnabled}
-                onChange={(e) => onChangeCloudBookEnabled(e.target.checked)}
-                className="w-4 h-4 accent-[var(--xq-accent-primary)] shrink-0"
-              />
-            </label>
-
-            {cloudBookEnabled && onChangeCloudBookEndpoint && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="xq-text-muted shrink-0">云库端点：</span>
-                <input
-                  type="url"
-                  value={cloudBookEndpoint}
-                  onChange={(e) => onChangeCloudBookEndpoint(e.target.value)}
-                  placeholder={DEFAULT_CLOUD_BOOK_ENDPOINT}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] text-xs font-mono-tabular focus:outline-none"
-                />
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* 官方棋力资源（默认就绪收成单行 · 有新资源或未就绪时自动展开） */}
@@ -1377,92 +1342,112 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
           </div>
         </div>
 
-        <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="rounded-lg border xq-border bg-[var(--xq-bg-canvas)]">
+          <button
+            type="button"
+            onClick={() => setShowComputeAdvanced((v) => !v)}
+            aria-expanded={showComputeAdvanced}
+            className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left hover:bg-[var(--xq-bg-hover)]/50 transition-colors cursor-pointer"
+          >
             <span className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5">
-              <span>引擎算力分配</span>
+              <span>高级算力参数</span>
               <FieldHint text="保持「自动」即可，系统会按本机硬件自动平衡棋力与发热；双引擎对比时会自动均分算力。" />
             </span>
-          </div>
-          <div className="space-y-1.5">
-            <div>
-              <div className="text-[11px] xq-text-muted mb-1">CPU 线程</div>
-              <div className="grid grid-cols-4 gap-1">
-                {(() => {
-                  const maxCpus =
-                    typeof navigator !== 'undefined' && navigator.hardwareConcurrency
-                      ? navigator.hardwareConcurrency
-                      : 8;
-                  const baseOpts: Array<{ value: string; label: string; disabled?: boolean }> = [
-                    { value: '', label: effectiveThreads ? `自动 (${effectiveThreads})` : '自动' },
-                    { value: '2', label: '2', disabled: maxCpus < 2 },
-                    { value: '4', label: '4', disabled: maxCpus < 4 },
-                    { value: '8', label: '8', disabled: maxCpus < 8 },
-                  ];
-                  const custom =
-                    threads && !['', '2', '4', '8'].includes(threads)
-                      ? [{ value: threads, label: threads, disabled: false }]
-                      : [];
-                  return baseOpts.concat(custom).map((opt) => (
-                    <button
-                      key={`threads-${opt.value || 'auto'}`}
-                      type="button"
-                      disabled={opt.disabled && threads !== opt.value}
-                      onClick={() => onChangeThreads?.(opt.value)}
-                      className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ));
-                })()}
+            <span className="inline-flex items-center gap-1.5 text-[11px] xq-text-muted font-mono-tabular shrink-0">
+              <span>
+                {threads ? `${threads} 线程` : `自动 (${effectiveThreads || '默认'})`} ·{' '}
+                {hashMb
+                  ? hashMb === '1024'
+                    ? '1G'
+                    : `${hashMb}M`
+                  : `自动 (${effectiveHashMb || 128}M)`}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showComputeAdvanced ? 'rotate-180' : ''}`}
+              />
+            </span>
+          </button>
+          {showComputeAdvanced && (
+            <div className="px-2.5 pb-2.5 pt-1.5 border-t xq-border space-y-1.5">
+              <div>
+                <div className="text-[11px] xq-text-muted mb-1">CPU 线程</div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(() => {
+                    const maxCpus =
+                      typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+                        ? navigator.hardwareConcurrency
+                        : 8;
+                    const baseOpts: Array<{ value: string; label: string; disabled?: boolean }> = [
+                      { value: '', label: effectiveThreads ? `自动 (${effectiveThreads})` : '自动' },
+                      { value: '2', label: '2', disabled: maxCpus < 2 },
+                      { value: '4', label: '4', disabled: maxCpus < 4 },
+                      { value: '8', label: '8', disabled: maxCpus < 8 },
+                    ];
+                    const custom =
+                      threads && !['', '2', '4', '8'].includes(threads)
+                        ? [{ value: threads, label: threads, disabled: false }]
+                        : [];
+                    return baseOpts.concat(custom).map((opt) => (
+                      <button
+                        key={`threads-${opt.value || 'auto'}`}
+                        type="button"
+                        disabled={opt.disabled && threads !== opt.value}
+                        onClick={() => onChangeThreads?.(opt.value)}
+                        className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          threads === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ));
+                  })()}
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="flex items-center gap-1 text-[11px] xq-text-muted mb-1">
-                <span>内存缓存</span>
-                <FieldHint
-                  align="left"
-                  text="引擎用来记住已算过局面的内存空间（即 Hash 置换表）。适当调大可减少重复计算、提升长考棋力，日常保持「自动」即可。"
-                />
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    {
-                      value: '',
-                      label: effectiveHashMb ? `自动 (${effectiveHashMb}M)` : '自动 (128M)',
-                    },
-                    { value: '128', label: '128M' },
-                    { value: '256', label: '256M' },
-                    { value: '512', label: '512M' },
-                  ] as Array<{ value: string; label: string }>
-                )
-                  .concat(
-                    hashMb && !['', '128', '256', '512'].includes(hashMb)
-                      ? [{ value: hashMb, label: hashMb === '1024' ? '1G' : `${hashMb}M` }]
-                      : [],
+              <div>
+                <div className="flex items-center gap-1 text-[11px] xq-text-muted mb-1">
+                  <span>内存缓存</span>
+                  <FieldHint
+                    align="left"
+                    text="引擎用来记住已算过局面的内存空间（即 Hash 置换表）。适当调大可减少重复计算、提升长考棋力，日常保持「自动」即可。"
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      {
+                        value: '',
+                        label: effectiveHashMb ? `自动 (${effectiveHashMb}M)` : '自动 (128M)',
+                      },
+                      { value: '128', label: '128M' },
+                      { value: '256', label: '256M' },
+                      { value: '512', label: '512M' },
+                    ] as Array<{ value: string; label: string }>
                   )
-                  .map((opt) => (
-                    <button
-                      key={`hash-${opt.value || 'auto'}`}
-                      type="button"
-                      onClick={() => onChangeHashMb?.(opt.value)}
-                      className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
-                        hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                    .concat(
+                      hashMb && !['', '128', '256', '512'].includes(hashMb)
+                        ? [{ value: hashMb, label: hashMb === '1024' ? '1G' : `${hashMb}M` }]
+                        : [],
+                    )
+                    .map((opt) => (
+                      <button
+                        key={`hash-${opt.value || 'auto'}`}
+                        type="button"
+                        onClick={() => onChangeHashMb?.(opt.value)}
+                        className={`py-1 rounded-md text-xs font-mono-tabular cursor-pointer ${
+                          hashMb === opt.value ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                </div>
               </div>
-            </div>
-          </div>
-          {quotaPreview.isSplit && (
-            <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
-              双引擎并行中：已自动均分算力，每引擎 {quotaPreview.threadsPerSlot} 线程 /{' '}
-              {quotaPreview.hashMbPerSlot} MB 内存
+              {quotaPreview.isSplit && (
+                <div className="text-[11px] text-[var(--xq-accent-gold)] font-mono-tabular">
+                  双引擎并行中：已自动均分算力，每引擎 {quotaPreview.threadsPerSlot} 线程 /{' '}
+                  {quotaPreview.hashMbPerSlot} MB 内存
+                </div>
+              )}
             </div>
           )}
         </div>

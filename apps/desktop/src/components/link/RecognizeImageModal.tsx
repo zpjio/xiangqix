@@ -4,8 +4,6 @@ import {
   AlertTriangle,
   ArrowUpDown,
   Check,
-  ChevronDown,
-  ChevronUp,
   Clipboard,
   Copy,
   Crop,
@@ -24,17 +22,14 @@ import { getVisionQuota, recordDailyUsage } from '../../utils/featureGate';
 import { parseFenToPieces } from '../../utils/xiangqiRules';
 import {
   bytesToBase64,
-  linkListProfiles,
   linkRecognizeImage,
 } from '../../linkBridge';
 import type {
   BoardGeometryDto,
-  ProfileSummaryDto,
   StaticRecognitionResultDto,
 } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
 import { MiniBoardPreview } from '../MiniBoardPreview';
-import { ThemeSelect } from '../ThemeSelect';
 import { projectBoardPoint } from './LinkCalibrateView';
 
 const MAX_RECOGNIZE_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -119,8 +114,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   onStatus,
   onClose,
 }) => {
-  const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
-  const [profileId, setProfileId] = useState('');
   const [sideToMove, setSideToMove] = useState<'red' | 'black'>('red');
   const [imgLabel, setImgLabel] = useState<string | null>(null);
   const imgBase64Ref = useRef<string | null>(null);
@@ -137,7 +130,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [res, setRes] = useState<StaticRecognitionResultDto | null>(null);
   const [editableFen, setEditableFen] = useState('');
   const [previewFlipped, setPreviewFlipped] = useState(false);
-  const [showFenEditor, setShowFenEditor] = useState(false);
   const [fenCopied, setFenCopied] = useState(false);
   const [usageTick, setUsageTick] = useState(0);
   const visionQuota = getVisionQuota(cloudStatus);
@@ -149,10 +141,8 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const croppedUrlRef = useRef<string | null>(null);
   const recognizeSeqRef = useRef(0);
   const sideToMoveRef = useRef(sideToMove);
-  const profileIdRef = useRef(profileId);
   const cloudStatusRef = useRef(cloudStatus);
   sideToMoveRef.current = sideToMove;
-  profileIdRef.current = profileId;
   cloudStatusRef.current = cloudStatus;
   const tauriAvailable = isTauriRuntime();
 
@@ -183,14 +173,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         croppedUrlRef.current = null;
       }
     };
-  }, []);
-
-  useEffect(() => {
-    void linkListProfiles()
-      .then((list) => {
-        setProfiles(list);
-      })
-      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -270,12 +252,10 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       const seq = ++recognizeSeqRef.current;
       setBusy(true);
       setErr(null);
-      setShowFenEditor(false);
       setFenCopied(false);
       try {
         const out = await linkRecognizeImage({
           base64Bytes: targetBase64,
-          profileId: profileIdRef.current || undefined,
           sideToMove: sideToMoveRef.current,
         });
         if (seq !== recognizeSeqRef.current) return;
@@ -325,7 +305,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         setRes(null);
         setEditableFen('');
         setPreviewFlipped(false);
-        setShowFenEditor(false);
         setFenCopied(false);
         if (tauriAvailable && getVisionQuota(cloudStatusRef.current).allowed) {
           void runRecognizeWithBase64(b64);
@@ -550,19 +529,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
                 <span>{busy ? '识别中…' : '开始识别'}</span>
               </button>
             )}
-            {profiles.length > 0 && (
-              <ThemeSelect
-                value={profileId}
-                options={[
-                  { value: '', label: '方案：自动识别' },
-                  ...profiles.map((p) => ({ value: p.id, label: `方案：${p.name}` })),
-                ]}
-                onChange={setProfileId}
-                ariaLabel="参考模板方案"
-                containerClassName="w-auto min-w-[136px]"
-                triggerClassName="px-2.5 py-1.5 text-xs"
-              />
-            )}
           </div>
           <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap justify-center">
             <span>{quotaLabel}</span>
@@ -607,19 +573,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {profiles.length > 0 && (
-              <ThemeSelect
-                value={profileId}
-                options={[
-                  { value: '', label: '自动方案' },
-                  ...profiles.map((p) => ({ value: p.id, label: p.name })),
-                ]}
-                onChange={setProfileId}
-                ariaLabel="参考模板方案"
-                containerClassName="w-auto min-w-[110px]"
-                triggerClassName="px-2 py-1 text-xs"
-              />
-            )}
             <button
               type="button"
               disabled={busy}
@@ -760,7 +713,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
                   />
                 ) : (
                   <div className="text-center xq-text-muted px-3 leading-relaxed">
-                    当前 FEN 编码无效，请展开检查或重新识别
+                    局面识别异常，请重新识别或点击下方「摆棋微调」修正
                   </div>
                 )}
               </div>
@@ -798,40 +751,9 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{fenCopied ? '已复制 FEN' : '复制 FEN'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFenEditor((v) => !v)}
-              aria-expanded={showFenEditor}
-              className="inline-flex items-center gap-1 xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
-            >
-              <span>{showFenEditor ? '收起 FEN' : '编辑 FEN'}</span>
-              {showFenEditor ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
+              <span>{fenCopied ? '已复制局面码' : '复制局面码'}</span>
             </button>
           </div>
-
-          {showFenEditor && (
-            <input
-              type="text"
-              value={editableFen}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                setEditableFen(nextVal);
-                setErr(null);
-                const parsed = parseFenToPieces(nextVal);
-                if (parsed) {
-                  setSideToMove(parsed.turn);
-                }
-              }}
-              aria-label="识别出的 FEN 编码"
-              className="w-full font-mono-tabular text-[0.75rem] p-2 rounded border xq-border bg-[var(--xq-bg-canvas)] xq-text-primary"
-            />
-          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t xq-border">
             <div className="flex items-center gap-2">

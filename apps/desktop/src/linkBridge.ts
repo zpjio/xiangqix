@@ -74,7 +74,7 @@ export function defaultLinkConfig(): LinkConfig {
     autoplayRiskAck: { status: 'none' },
     advanced: {
       timeControl: {
-        baseMs: 600_000,
+        baseMs: 1_800_000,
         incrementMs: 5_000,
         perMoveMs: null,
         byoyomiMs: null,

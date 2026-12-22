@@ -549,8 +549,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           </div>
           <p className="text-xs xq-text-muted">
             {ioPage === 'import'
-              ? '支持粘贴 FEN / PGN 棋谱、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
-              : `保存当前第 ${effectiveExportPly} 手局面图，或复制分享链接、FEN 与棋谱`}
+              ? '支持粘贴局面码 / 棋谱文本、拖入本地文件或截图识盘，导入后自动进入「拆棋复盘」'
+              : `保存当前第 ${effectiveExportPly} 手局面图，或复制分享链接、局面码与棋谱`}
           </p>
         </div>
         <button
@@ -778,14 +778,14 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   {exportFormat === 'wechat'
                     ? activeExportMoves.length > 0
                       ? `已生成微信纯中文棋谱 · 共 ${activeExportMoves.length} 手，可直接粘贴至微信`
-                      : '当前尚无实走着法，导出仅含对局信息与当前局面 FEN'
+                      : '当前尚无实走着法，导出仅含对局信息与当前局面码'
                     : activeExportMoves.length > 0
-                      ? `已包含起始基准 [FEN]、主线 ${activeExportMoves.length} 手${
+                      ? `已包含起始局面、主线 ${activeExportMoves.length} 手${
                           exportTreeVariationCount > 0 && exportIncludeVariations
-                            ? ` 及 ${exportTreeVariationCount} 条嵌套括号变着`
+                            ? ` 及 ${exportTreeVariationCount} 条变着分支`
                             : ''
                         } · 可无损重导`
-                      : '当前尚无实走着法，导出仅含对局信息与起始 [FEN]'}
+                      : '当前尚无实走着法，导出仅含对局信息与起始局面'}
                 </div>
               </div>
             </div>
@@ -933,7 +933,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                       拖入或点击上传 .pgn / .xqf / .fen / .json 或棋盘截图
                     </div>
                     <div className="text-xs xq-text-muted truncate">
-                      自动识别 UTF-8 / GB18030 编码，支持 XQF 变着树直读；拖入图片将自动切换至识局
+                      自动识别文件编码，支持 XQF 变着树直读；拖入图片将自动切换至识局
                     </div>
                   </div>
                 </div>
@@ -1042,7 +1042,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="font-semibold xq-text-secondary">
-                    粘贴 FEN 局面或完整 PGN 棋谱（自动识别）
+                    粘贴局面码或完整棋谱文本（自动识别）
                   </span>
                   <div className="flex items-center gap-2 text-xs xq-text-secondary flex-wrap">
                     <button
@@ -1108,7 +1108,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     setFenError(null);
                   }}
                   placeholder={
-                    '直接粘贴 FEN 编码（如 rnbakabnr/9/... w - - 0 1）\n、完整 PGN 文本（支持中文纵线、ICCS 坐标、嵌套变着 ( ... ) 与 [FEN]）或续拆 #share= 链接'
+                    '直接粘贴局面码（FEN）、中文或英文棋谱文本（支持变着分支），或象棋X 分享链接'
                   }
                   className="w-full p-2.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-xs leading-relaxed"
                 />
