@@ -345,6 +345,10 @@ export async function copyShareTextToClipboard(text: string): Promise<boolean> {
 export async function copyAsyncShareTextToClipboard(
   resolveText: () => Promise<string>,
 ): Promise<boolean> {
+  const textPromise = Promise.resolve().then(() => resolveText());
+  // Prevent unhandled rejection if ClipboardItem throws synchronously before awaiting
+  textPromise.catch(() => {});
+
   if (
     typeof navigator !== 'undefined' &&
     typeof navigator.clipboard?.write === 'function' &&
@@ -352,22 +356,20 @@ export async function copyAsyncShareTextToClipboard(
     typeof Blob !== 'undefined'
   ) {
     let resolved = '';
-    const blobPromise = resolveText().then((text) => {
+    const blobPromise = textPromise.then((text) => {
       resolved = text;
       return new Blob([text], { type: 'text/plain' });
     });
+    blobPromise.catch(() => {});
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blobPromise })]);
       return Boolean(resolved);
     } catch {
-      if (resolved) {
-        return copyShareTextToClipboard(resolved);
-      }
-      // Fall through to standard resolve + fallback copy
+      // Fall through to standard clipboard / execCommand fallback using the same textPromise
     }
   }
   try {
-    const text = await resolveText();
+    const text = await textPromise;
     return copyShareTextToClipboard(text);
   } catch {
     return false;
