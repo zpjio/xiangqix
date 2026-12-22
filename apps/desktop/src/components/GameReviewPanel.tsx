@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -108,6 +108,14 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
 }) => {
   const [mistakeCampFilter, setMistakeCampFilter] = useState<MistakeCampFilter>('all');
   const [shareState, setShareState] = useState<'idle' | 'loading' | 'copied_weapp' | 'copied_web' | 'failed'>('idle');
+  const shareTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+    };
+  }, []);
 
   const redMoves = moves.filter((m) => m.piece.camp === 'red');
   const blackMoves = moves.filter((m) => m.piece.camp === 'black');
@@ -303,7 +311,13 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = React.memo(({
                     } catch {
                       setShareState('failed');
                     }
-                    window.setTimeout(() => setShareState('idle'), 2000);
+                    if (shareTimerRef.current !== null) {
+                      window.clearTimeout(shareTimerRef.current);
+                    }
+                    shareTimerRef.current = window.setTimeout(() => {
+                      shareTimerRef.current = null;
+                      setShareState('idle');
+                    }, 2000);
                   }}
                   title="复制复盘亮点与微信小程序直达续拆链接"
                   className={`px-2.5 py-1 rounded-md text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${

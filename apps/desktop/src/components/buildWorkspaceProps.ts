@@ -36,7 +36,7 @@ import {
   buildReviewShareCopy,
   buildShareToken,
   buildShareUrl,
-  copyShareTextToClipboard,
+  copyAsyncShareTextToClipboard,
   createWeappShareUrlLink,
 } from '../utils/shareExport';
 import { piecesToFen, type MaterialStats } from '../utils/xiangqiRules';
@@ -399,22 +399,24 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
       };
       const shareToken = buildShareToken(baseParams);
       const fallbackUrl = buildShareUrl({ ...baseParams, referralCode: a.referralCode });
-      const weapp = await createWeappShareUrlLink({
-        shareToken,
-        referralCode: a.referralCode,
+      let isWeappDirect = false;
+      const ok = await copyAsyncShareTextToClipboard(async () => {
+        const weapp = await createWeappShareUrlLink({
+          shareToken,
+          referralCode: a.referralCode,
+        });
+        isWeappDirect = Boolean(weapp?.urlLink);
+        return buildReviewShareCopy({
+          shareUrl: weapp?.urlLink || fallbackUrl,
+          totalPlies: a.sess.mainMoves.length,
+          accuracyRed,
+          accuracyBlack,
+          brilliantCount,
+          metadata: a.exportMetadata,
+          openingName,
+          isWeappDirect,
+        });
       });
-      const isWeappDirect = Boolean(weapp?.urlLink);
-      const copyText = buildReviewShareCopy({
-        shareUrl: weapp?.urlLink || fallbackUrl,
-        totalPlies: a.sess.mainMoves.length,
-        accuracyRed,
-        accuracyBlack,
-        brilliantCount,
-        metadata: a.exportMetadata,
-        openingName,
-        isWeappDirect,
-      });
-      const ok = await copyShareTextToClipboard(copyText);
       if (!ok) return false;
       return isWeappDirect ? 'weapp' : 'web';
     },

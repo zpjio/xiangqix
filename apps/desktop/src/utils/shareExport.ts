@@ -239,6 +239,9 @@ export interface WeappShareUrlLinkResult {
  * 向云端创建短期分享快照并申请微信小程序直达 URL Link（https://wxaurl.cn/...）。
  * 网络不可用或未配置小程序凭据时静默返回 null，调用方可无感降级为通用网页链接。
  */
+const WEAPP_URLLINK_CACHE = new Map<string, WeappShareUrlLinkResult>();
+const WEAPP_URLLINK_CACHE_MAX = 32;
+
 export async function createWeappShareUrlLink(params: {
   shareToken: string;
   referralCode?: string | null;
@@ -247,6 +250,7 @@ export async function createWeappShareUrlLink(params: {
 }): Promise<WeappShareUrlLinkResult | null> {
   const token = params.shareToken.trim();
   if (!token || typeof fetch !== 'function') return null;
+  const cleanRef = (params.referralCode || '').trim();
   const apiBase = (
     params.apiBaseUrl ||
     (import.meta.env.VITE_CLOUD_API_BASE_URL as string | undefined) ||
@@ -254,6 +258,10 @@ export async function createWeappShareUrlLink(params: {
   )
     .trim()
     .replace(/\/+$/, '');
+  const cacheKey = `${apiBase}::${token}::${cleanRef}`;
+  const cached = WEAPP_URLLINK_CACHE.get(cacheKey);
+  if (cached) return cached;
+
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId =
     controller && typeof window !== 'undefined'
@@ -266,18 +274,26 @@ export async function createWeappShareUrlLink(params: {
       body: JSON.stringify({
         token,
         withUrlLink: true,
-        ...(params.referralCode?.trim() ? { referralCode: params.referralCode.trim() } : {}),
+        ...(cleanRef ? { referralCode: cleanRef } : {}),
       }),
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!resp.ok) return null;
     const data = (await resp.json()) as Partial<WeappShareUrlLinkResult>;
     if (!data?.code) return null;
-    return {
+    const result: WeappShareUrlLinkResult = {
       code: data.code,
       scene: data.scene || `s_${data.code}`,
       urlLink: typeof data.urlLink === 'string' && data.urlLink.startsWith('https://') ? data.urlLink : null,
     };
+    if (result.urlLink) {
+      if (WEAPP_URLLINK_CACHE.size >= WEAPP_URLLINK_CACHE_MAX) {
+        const firstKey = WEAPP_URLLINK_CACHE.keys().next().value;
+        if (firstKey !== undefined) WEAPP_URLLINK_CACHE.delete(firstKey);
+      }
+      WEAPP_URLLINK_CACHE.set(cacheKey, result);
+    }
+    return result;
   } catch {
     return null;
   } finally {
@@ -298,18 +314,61 @@ export async function copyShareTextToClipboard(text: string): Promise<boolean> {
     }
   }
   if (typeof document === 'undefined') return false;
+  const el = document.createElement('textarea');
   try {
-    const el = document.createElement('textarea');
     el.value = text;
     el.setAttribute('readonly', 'true');
     el.style.position = 'fixed';
+    el.style.top = '-9999px';
+    el.style.left = '-9999px';
     el.style.opacity = '0';
     el.style.pointerEvents = 'none';
     document.body.appendChild(el);
+    el.focus();
     el.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(el);
-    return ok;
+    el.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  }
+}
+
+/**
+ * 面向异步生成文本（如先请求小程序 URL Link）的剪贴板写入器。
+ * 在 macOS WKWebView / Safari 下，利用 ClipboardItem Promise 在点击同步栈内占位，
+ * 避免跨过 await fetch 后用户手势失效导致复制被浏览器拦截。
+ */
+export async function copyAsyncShareTextToClipboard(
+  resolveText: () => Promise<string>,
+): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.write === 'function' &&
+    typeof ClipboardItem !== 'undefined' &&
+    typeof Blob !== 'undefined'
+  ) {
+    let resolved = '';
+    const blobPromise = resolveText().then((text) => {
+      resolved = text;
+      return new Blob([text], { type: 'text/plain' });
+    });
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blobPromise })]);
+      return Boolean(resolved);
+    } catch {
+      if (resolved) {
+        return copyShareTextToClipboard(resolved);
+      }
+      // Fall through to standard resolve + fallback copy
+    }
+  }
+  try {
+    const text = await resolveText();
+    return copyShareTextToClipboard(text);
   } catch {
     return false;
   }

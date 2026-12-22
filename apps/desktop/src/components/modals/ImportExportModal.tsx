@@ -41,6 +41,7 @@ import {
   buildShareToken,
   buildShareUrl,
   copyBattleReportPngToClipboard,
+  copyAsyncShareTextToClipboard,
   copyShareTextToClipboard,
   createWeappShareUrlLink,
   downloadBattleReportPng,
@@ -152,6 +153,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const [copiedFen, setCopiedFen] = useState<CopyFeedbackState>('idle');
   const [copiedShareUrl, setCopiedShareUrl] = useState<CopyFeedbackState>('idle');
   const [copiedShareCopy, setCopiedShareCopy] = useState<'idle' | 'loading' | 'copied_weapp' | 'copied_web' | 'failed'>('idle');
+  const [prefetchedWeappUrl, setPrefetchedWeappUrl] = useState<string | null>(null);
   const [pngCopyStatus, setPngCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
   const [pngSaveStatus, setPngSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [pgnSaveStatus, setPgnSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -377,6 +379,24 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   // 仅当存在公网 http(s) 直链时展示直链分享区块，避免桌面端向终端用户暴露开发环境变量说明
   const hasPublicShareUrl = Boolean(shareDirectUrl) && !shareDirectUrl.startsWith('#');
 
+  // 切到导出页签时后台静默预热微信小程序直达链接，点击复制时可 0ms 同步完成，避免 WKWebView 异步手势过期
+  useEffect(() => {
+    if (ioPage !== 'export' || !shareToken) {
+      setPrefetchedWeappUrl(null);
+      return;
+    }
+    let cancelled = false;
+    setPrefetchedWeappUrl(null);
+    void createWeappShareUrlLink({ shareToken, referralCode }).then((res) => {
+      if (!cancelled) {
+        setPrefetchedWeappUrl(res?.urlLink ?? null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ioPage, shareToken, referralCode]);
+
   const battlePosterOptions = useMemo(() => {
     if (ioPage !== 'export' || !exportCurrentPieces) return null;
     const lastMoveAtPly =
@@ -565,26 +585,42 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   type="button"
                   disabled={copiedShareCopy === 'loading'}
                   onClick={async () => {
-                    setCopiedShareCopy('loading');
-                    try {
-                      const weapp = await createWeappShareUrlLink({
-                        shareToken,
-                        referralCode,
-                      });
-                      const isWeappDirect = Boolean(weapp?.urlLink);
-                      const finalUrl = weapp?.urlLink || shareDirectUrl;
+                    if (prefetchedWeappUrl) {
                       const copyText = buildPositionShareCopy({
-                        shareUrl: finalUrl,
+                        shareUrl: prefetchedWeappUrl,
                         currentPly: effectiveExportPly,
                         totalPlies: activeExportMoves.length,
                         metadata,
-                        isWeappDirect,
+                        isWeappDirect: true,
                       });
                       const ok = await copyShareTextToClipboard(copyText);
+                      setCopiedShareCopy(ok ? 'copied_weapp' : 'failed');
+                      if (ok) onStatus?.('已复制微信小程序直达分享文案');
+                      scheduleFeedbackReset(() => setCopiedShareCopy('idle'), 2200);
+                      return;
+                    }
+                    setCopiedShareCopy('loading');
+                    let resolvedIsWeapp = false;
+                    try {
+                      const ok = await copyAsyncShareTextToClipboard(async () => {
+                        const weapp = await createWeappShareUrlLink({
+                          shareToken,
+                          referralCode,
+                        });
+                        resolvedIsWeapp = Boolean(weapp?.urlLink);
+                        if (weapp?.urlLink) setPrefetchedWeappUrl(weapp.urlLink);
+                        return buildPositionShareCopy({
+                          shareUrl: weapp?.urlLink || shareDirectUrl,
+                          currentPly: effectiveExportPly,
+                          totalPlies: activeExportMoves.length,
+                          metadata,
+                          isWeappDirect: resolvedIsWeapp,
+                        });
+                      });
                       if (ok) {
-                        setCopiedShareCopy(isWeappDirect ? 'copied_weapp' : 'copied_web');
+                        setCopiedShareCopy(resolvedIsWeapp ? 'copied_weapp' : 'copied_web');
                         onStatus?.(
-                          isWeappDirect
+                          resolvedIsWeapp
                             ? '已复制微信小程序直达分享文案'
                             : '已复制互动续拆分享文案',
                         );
