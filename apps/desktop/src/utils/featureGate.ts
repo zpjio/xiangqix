@@ -1,6 +1,6 @@
 import type { CloudAccountStatus } from '../cloudBridge';
 
-export type DailyQuotaFeature = 'gameReview' | 'visionRecognize';
+export type DailyQuotaFeature = 'gameReview' | 'visionRecognize' | 'aiCoach';
 
 export interface DailyFeatureQuotaResult {
   allowed: boolean;
@@ -24,6 +24,7 @@ export const GUEST_DAILY_GAME_REVIEW_LIMIT = 1;
 export const FREE_DAILY_GAME_REVIEW_LIMIT = 3;
 export const GUEST_DAILY_VISION_LIMIT = 2;
 export const FREE_DAILY_VISION_FALLBACK_LIMIT = 5;
+export const FREE_DAILY_AI_COACH_TRIAL_LIMIT = 3;
 
 export function isProAccount(status: CloudAccountStatus | null | undefined): boolean {
   if (!status?.signedIn) return false;
@@ -229,4 +230,49 @@ export function canUseCompareMode(status: CloudAccountStatus | null | undefined)
 
 export function getMaxMultiPv(status: CloudAccountStatus | null | undefined): 2 | 3 {
   return isProAccount(status) ? 3 : 2;
+}
+
+export function getAiCoachQuota(
+  status: CloudAccountStatus | null | undefined,
+  usedToday: number = getDailyUsageCount('aiCoach'),
+): DailyFeatureQuotaResult {
+  const used = Math.max(0, Math.floor(usedToday));
+  if (isProAccount(status) || status?.entitlements?.features?.aiCoach === true) {
+    return {
+      allowed: true,
+      usedToday: used,
+      limit: null,
+      remaining: null,
+      tier: 'pro',
+    };
+  }
+  if (status?.signedIn) {
+    const limit = FREE_DAILY_AI_COACH_TRIAL_LIMIT;
+    const remaining = Math.max(0, limit - used);
+    return {
+      allowed: used < limit,
+      usedToday: used,
+      limit,
+      remaining,
+      tier: 'free',
+      reason:
+        used >= limit
+          ? `今日免费体验 AI 教练次数（${limit} 次）已用完，升级 Pro 会员解锁不限次讲棋与整盘复盘`
+          : undefined,
+    };
+  }
+  return {
+    allowed: false,
+    usedToday: used,
+    limit: 0,
+    remaining: 0,
+    tier: 'guest',
+    reason: `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次 AI 教练讲棋（Pro 会员不限次）`,
+  };
+}
+
+export function canCustomizeBattlePoster(
+  status: CloudAccountStatus | null | undefined,
+): boolean {
+  return isProAccount(status);
 }

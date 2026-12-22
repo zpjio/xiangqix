@@ -34,6 +34,11 @@ import {
   type MoveComparisonInput,
 } from '../coachBridge';
 import type { LiveCoachBroadcastState } from '../hooks/useLiveCoachBroadcast';
+import {
+  FREE_DAILY_AI_COACH_TRIAL_LIMIT,
+  getDailyUsageCount,
+  recordDailyUsage,
+} from '../utils/featureGate';
 import { ThemeSelect } from './ThemeSelect';
 
 export interface CoachPendingAction {
@@ -194,6 +199,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const [commentaryFromCache, setCommentaryFromCache] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [trialUsedToday, setTrialUsedToday] = useState<number>(() => getDailyUsageCount('aiCoach'));
+  const isTrialUser = !canUseAiCoach && cloudSignedIn;
+  const trialRemaining = Math.max(0, FREE_DAILY_AI_COACH_TRIAL_LIMIT - trialUsedToday);
+  const hasCoachAccess = canUseAiCoach || (isTrialUser && trialRemaining > 0);
 
   const activeRequestIdRef = useRef<string | null>(null);
   const providerSigRef = useRef<string>('');
@@ -327,7 +336,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
   const handleExplainPosition = useCallback(
     async (opts?: { overrideQuestion?: string; bypassCache?: boolean }) => {
-      if (!canUseAiCoach) {
+      if (!hasCoachAccess) {
         onOpenMembership?.();
         return;
       }
@@ -392,6 +401,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         setCommentaryPly(currentPly);
         setCommentaryQuestion(effectiveQuestion || null);
         setCommentaryFromCache(false);
+        if (isTrialUser) {
+          setTrialUsedToday(recordDailyUsage('aiCoach'));
+        }
         putCache(cacheKey, {
           commentary: resp.commentary,
           meta,
@@ -429,14 +441,15 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       movesUci,
       openingNameZh,
       putCache,
-      canUseAiCoach,
+      hasCoachAccess,
+      isTrialUser,
       onOpenMembership,
       liveBroadcast,
     ],
   );
 
   const handleExplainReview = useCallback(async () => {
-    if (!canUseAiCoach) {
+    if (!hasCoachAccess) {
       onOpenMembership?.();
       return;
     }
@@ -478,6 +491,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       setCommentaryMeta(
         `整盘复盘 · ${resp.evidence.totalPlies} 手 · ${resp.evidence.turningPoints.length} 个转折点 · ${resp.model} · ${secs}s`,
       );
+      if (isTrialUser) {
+        setTrialUsedToday(recordDailyUsage('aiCoach'));
+      }
     } catch (e) {
       if (activeRequestIdRef.current !== requestId) return;
       const msg = String(e);
@@ -508,7 +524,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     reviewJson,
     question,
     style,
-    canUseAiCoach,
+    hasCoachAccess,
+    isTrialUser,
     onOpenMembership,
     liveBroadcast,
   ]);
@@ -520,7 +537,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     if (!config) return; // Wait until config loads
     consumedNonceRef.current = pendingAction.nonce;
     onConsumePendingAction?.();
-    if (!canUseAiCoach || !configured) return; // Let user see lock/onboarding card cleanly
+    if (!hasCoachAccess || !configured) return; // Let user see lock/onboarding card cleanly
     if (pendingAction.type === 'review') {
       void handleExplainReview();
     } else {
@@ -529,7 +546,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   }, [
     pendingAction,
     config,
-    canUseAiCoach,
+    hasCoachAccess,
     configured,
     onConsumePendingAction,
     handleExplainPosition,
@@ -636,7 +653,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             options={STYLE_OPTIONS}
           />
 
-          {canUseAiCoach ? (
+          {hasCoachAccess ? (
             (() => {
               const providerLabel = config
                 ? getCoachProviderPreset(config.provider)?.label || '自定义模型'
@@ -797,7 +814,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       {/* 2. 中部滚动主舞台：首次引导 / 就绪快捷卡 / 流式讲解区 */}
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar px-3.5 py-3 space-y-2.5">
         {/* 盘面步数变化提示条（无干扰 1 键刷新） */}
-        {canUseAiCoach && isStalePly && (
+        {hasCoachAccess && isStalePly && (
           <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 text-xs">
             <span className="xq-text-secondary truncate">
               盘面已切至第 <strong className="xq-text-primary">{currentPly}</strong> 手（下方为第{' '}
@@ -832,8 +849,27 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
         )}
 
-        {/* 状态 0：非 Pro 会员 -> 会员升级引导卡 */}
-        {!canUseAiCoach ? (
+        {isTrialUser && trialRemaining > 0 && (
+          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/30 bg-[var(--xq-accent-gold)]/8 flex items-center justify-between gap-2 text-[11px]">
+            <span className="xq-text-secondary">
+              免费体验 · 今日剩余{' '}
+              <strong className="xq-text-primary font-mono-tabular">
+                {trialRemaining}/{FREE_DAILY_AI_COACH_TRIAL_LIMIT}
+              </strong>{' '}
+              次
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenMembership?.()}
+              className="text-[var(--xq-accent-gold)] hover:underline font-medium cursor-pointer shrink-0"
+            >
+              升级 Pro 不限次
+            </button>
+          </div>
+        )}
+
+        {/* 状态 0：游客或今日免费体验次数已用完 -> 引导登录 / 升级 */}
+        {!hasCoachAccess ? (
           <div className="p-4 rounded-xl border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-bg-canvas)] space-y-3">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] flex items-center justify-center shrink-0">
@@ -841,10 +877,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               </div>
               <div className="space-y-0.5">
                 <div className="text-[13px] font-semibold xq-text-primary">
-                  AI 教练讲棋 · 会员专享
+                  {cloudSignedIn ? '今日免费体验已用完' : 'AI 教练讲棋 · 登录免费体验'}
                 </div>
                 <p className="text-xs xq-text-secondary leading-relaxed">
-                  结合引擎主变与中文棋理校验，提供单步攻防讲解、自由追问与整盘复盘总结。
+                  {cloudSignedIn
+                    ? `免费账号每日可体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次讲棋，升级 Pro 会员即可畅享不限次单步攻防讲解与整盘复盘总结。`
+                    : `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次 AI 教练讲棋（Pro 会员不限次），结合引擎主变与中文棋理校验。`}
                 </p>
               </div>
             </div>
@@ -854,7 +892,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               onClick={() => onOpenMembership?.()}
               className="w-full py-2 px-3 rounded-lg xq-btn-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <span>{cloudSignedIn ? '升级 Pro 会员解锁' : '登录 / 升级会员解锁'}</span>
+              <span>{cloudSignedIn ? '升级 Pro 会员解锁不限次' : '登录免费体验 / 升级 Pro'}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 
@@ -1028,7 +1066,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
       {/* 3. 底部固定对话输入坞（快捷芯片 + 圆角输入框 + 发送/停止内嵌按钮） */}
       <div className="px-3.5 py-2.5 border-t xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
-        {canUseAiCoach && configured && loadingMode === null && (
+        {hasCoachAccess && configured && loadingMode === null && (
           <div className="flex flex-wrap gap-1">
             {commentary !== null && (
               <>
@@ -1071,10 +1109,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <input
             type="text"
             value={question}
-            disabled={!canUseAiCoach || !configured}
+            disabled={!hasCoachAccess || !configured}
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && loadingMode === null && canUseAiCoach && configured) {
+              if (e.key === 'Enter' && !e.shiftKey && loadingMode === null && hasCoachAccess && configured) {
                 e.preventDefault();
                 void handleExplainPosition();
               }
@@ -1101,7 +1139,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           ) : (
             <button
               type="button"
-              disabled={!canUseAiCoach || !configured}
+              disabled={!hasCoachAccess || !configured}
               onClick={() => handleExplainPosition()}
               title="发送给 AI 教练"
               className="absolute right-1.5 w-7 h-7 rounded-md xq-btn-primary flex items-center justify-center cursor-pointer disabled:opacity-40"

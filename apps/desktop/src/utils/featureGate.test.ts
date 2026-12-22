@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudAccountStatus } from '../cloudBridge';
 import {
+  canCustomizeBattlePoster,
   canUseCompareMode,
+  FREE_DAILY_AI_COACH_TRIAL_LIMIT,
   FREE_DAILY_GAME_REVIEW_LIMIT,
   FREE_DAILY_VISION_FALLBACK_LIMIT,
+  getAiCoachQuota,
   getCloudBookAccess,
   getGameReviewQuota,
   getLocalDayKey,
@@ -132,6 +135,34 @@ describe('featureGate', () => {
     expect(getMaxMultiPv(null)).toBe(2);
     expect(getMaxMultiPv(makeStatus(true, 'free'))).toBe(2);
     expect(getMaxMultiPv(makeStatus(true, 'member'))).toBe(3);
+  });
+
+  it('enforces AI coach daily trial quotas for guest, free, and Pro', () => {
+    const guest = getAiCoachQuota(null, 0);
+    expect(guest.allowed).toBe(false);
+    expect(guest.tier).toBe('guest');
+    expect(guest.reason).toContain('登录');
+
+    const free2 = getAiCoachQuota(makeStatus(true, 'free'), 2);
+    expect(free2.allowed).toBe(true);
+    expect(free2.limit).toBe(FREE_DAILY_AI_COACH_TRIAL_LIMIT);
+    expect(free2.remaining).toBe(1);
+
+    const free3 = getAiCoachQuota(makeStatus(true, 'free'), 3);
+    expect(free3.allowed).toBe(false);
+    expect(free3.remaining).toBe(0);
+    expect(free3.reason).toContain('Pro');
+
+    const pro = getAiCoachQuota(makeStatus(true, 'member'), 50);
+    expect(pro.allowed).toBe(true);
+    expect(pro.limit).toBeNull();
+    expect(pro.tier).toBe('pro');
+  });
+
+  it('gates custom battle poster watermark and signature to Pro accounts', () => {
+    expect(canCustomizeBattlePoster(null)).toBe(false);
+    expect(canCustomizeBattlePoster(makeStatus(true, 'free'))).toBe(false);
+    expect(canCustomizeBattlePoster(makeStatus(true, 'member'))).toBe(true);
   });
 
   it('formats local day key deterministically', () => {
