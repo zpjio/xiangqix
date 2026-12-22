@@ -447,22 +447,49 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     TopmostCheck::TopmostUnfocused
 }
 
+thread_local! {
+    static FOCUSED_PID_CACHE: std::cell::RefCell<Option<(std::time::Instant, Option<i32>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn invalidate_focused_app_pid_cache() {
+    FOCUSED_PID_CACHE.with(|c| {
+        *c.borrow_mut() = None;
+    });
+}
+
 fn focused_app_pid() -> Option<i32> {
+    const CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(35);
+    let now = std::time::Instant::now();
+    if let Some(pid) = FOCUSED_PID_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(ts, _)| now.saturating_duration_since(*ts) < CACHE_TTL)
+            .map(|(_, pid)| *pid)
+    }) {
+        return pid;
+    }
     let keys = cf_keys();
-    unsafe {
+    let result = unsafe {
         let sys = CfGuard(AXUIElementCreateSystemWide());
         if sys.0.is_null() {
-            return None;
-        }
-        let _ = AXUIElementSetMessagingTimeout(sys.0, 0.15);
-        let app = ax_copy_attr_key(sys.0, keys.ax_focused_app)?;
-        let mut pid: i32 = 0;
-        if AXUIElementGetPid(app.0, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
-            Some(pid)
-        } else {
             None
+        } else {
+            let _ = AXUIElementSetMessagingTimeout(sys.0, 0.15);
+            ax_copy_attr_key(sys.0, keys.ax_focused_app).and_then(|app| {
+                let mut pid: i32 = 0;
+                if AXUIElementGetPid(app.0, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
+                    Some(pid)
+                } else {
+                    None
+                }
+            })
         }
-    }
+    };
+    FOCUSED_PID_CACHE.with(|c| {
+        *c.borrow_mut() = Some((now, result));
+    });
+    result
 }
 
 fn lookup_window_pid_and_bounds(expected_wid: u64) -> Option<(i32, CGRect)> {
@@ -732,6 +759,7 @@ impl PlatformBackend for MacBackend {
             return Err(InputError::TargetNotForeground);
         };
         try_raise_ax_window(pid, bounds);
+        invalidate_focused_app_pid_cache();
         Ok(())
     }
 

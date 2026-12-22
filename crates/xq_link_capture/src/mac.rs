@@ -294,6 +294,7 @@ impl WindowEnumerator for MacEnumerator {
 #[cfg_attr(not(xq_has_sck), allow(dead_code))]
 enum SckGrab {
     Frame(RgbaFrame),
+    Unchanged,
     NotReady,
     Stopped,
 }
@@ -387,6 +388,8 @@ impl SckStream {
                 Ok(frame) => SckGrab::Frame(frame),
                 Err(_) => SckGrab::Stopped,
             }
+        } else if rc == 2 {
+            SckGrab::Unchanged
         } else if rc == 0 {
             SckGrab::NotReady
         } else {
@@ -424,6 +427,7 @@ pub struct MacWindowSource {
     last_meta_check_ms: u64,
     sck: Option<SckStream>,
     sck_bounds: (u32, u32),
+    last_sck_frame: Option<RgbaFrame>,
     grab_count: u32,
 }
 
@@ -468,6 +472,7 @@ impl MacWindowSource {
             last_meta_check_ms: 0,
             sck: None,
             sck_bounds,
+            last_sck_frame: None,
             grab_count: 0,
         })
     }
@@ -534,6 +539,7 @@ impl FrameSource for MacWindowSource {
                 || cur_dims.1.abs_diff(self.sck_bounds.1) > 2)
         {
             self.sck = None;
+            self.last_sck_frame = None;
             if cur_dims.0 > 0 && cur_dims.1 > 0 {
                 self.sck = SckStream::open_window(self.window_id as u32);
                 self.sck_bounds = cur_dims;
@@ -550,11 +556,19 @@ impl FrameSource for MacWindowSource {
             match sck.grab() {
                 SckGrab::Frame(f) if !frame_looks_blank(&f) => {
                     self.last_info.backend = "screencapturekit".to_string();
+                    self.last_sck_frame = Some(f.clone());
                     sck_frame = Some(f);
+                }
+                SckGrab::Unchanged => {
+                    if let Some(cached) = self.last_sck_frame.clone() {
+                        self.last_info.backend = "screencapturekit".to_string();
+                        sck_frame = Some(cached);
+                    }
                 }
                 SckGrab::Frame(_) | SckGrab::NotReady => {}
                 SckGrab::Stopped => {
                     self.sck = None;
+                    self.last_sck_frame = None;
                     self.last_info.backend = "coregraphics".to_string();
                 }
             }
@@ -609,6 +623,7 @@ pub struct MacMonitorSource {
     display_id: u32,
     last_info: SourceInfo,
     sck: Option<SckStream>,
+    last_sck_frame: Option<RgbaFrame>,
     grab_count: u32,
 }
 
@@ -645,6 +660,7 @@ impl MacMonitorSource {
                 backend: "coregraphics".to_string(),
             },
             sck: None,
+            last_sck_frame: None,
             grab_count: 0,
         })
     }
@@ -675,11 +691,19 @@ impl FrameSource for MacMonitorSource {
             match sck.grab() {
                 SckGrab::Frame(f) if !frame_looks_blank(&f) => {
                     self.last_info.backend = "screencapturekit".to_string();
+                    self.last_sck_frame = Some(f.clone());
                     sck_frame = Some(f);
+                }
+                SckGrab::Unchanged => {
+                    if let Some(cached) = self.last_sck_frame.clone() {
+                        self.last_info.backend = "screencapturekit".to_string();
+                        sck_frame = Some(cached);
+                    }
                 }
                 SckGrab::Frame(_) | SckGrab::NotReady => {}
                 SckGrab::Stopped => {
                     self.sck = None;
+                    self.last_sck_frame = None;
                     self.last_info.backend = "coregraphics".to_string();
                 }
             }

@@ -1352,6 +1352,11 @@ fn template_bank_fingerprint(bank: &TemplateBank, same_orientation: bool) -> u64
         if let Some(last) = e.patch.last() {
             mix(&mut h, u64::from(last.to_bits()));
         }
+        mix(&mut h, u64::from(e.chroma.red_ratio.to_bits()));
+        mix(&mut h, u64::from(e.chroma.ink_ratio.to_bits()));
+        mix(&mut h, u64::from(e.chroma.mean_sat.to_bits()));
+        mix(&mut h, u64::from(e.chroma.mean_val.to_bits()));
+        mix(&mut h, u64::from(e.chroma.contrast_std.to_bits()));
     }
     h
 }

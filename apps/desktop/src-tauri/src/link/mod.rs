@@ -221,6 +221,7 @@ pub enum VisionControlMsg {
 struct RunningSession {
     stop_flag: Arc<AtomicBool>,
     abort_act_flag: Arc<AtomicBool>,
+    emergency_hotkey: Arc<Mutex<Option<xq_link_input::ParsedHotkey>>>,
     input_tx: Sender<Input>,
     vision_tx: Sender<VisionControlMsg>,
     book_tx: Sender<BookWorkerMsg>,
@@ -310,6 +311,9 @@ impl LinkState {
 
         if let Ok(g) = self.runtime.lock() {
             if let Some(rt) = g.as_ref() {
+                if let Ok(mut hk) = rt.emergency_hotkey.lock() {
+                    *hk = xq_link_input::parse_hotkey(&validated.advanced.emergency_hotkey);
+                }
                 let _ = rt.vision_tx.send(VisionControlMsg::Strategy(
                     validated.derived_recognition_strategy(),
                 ));
@@ -550,12 +554,13 @@ impl LinkState {
                 return Err(e);
             }
         };
-        let parsed_emergency_hotkey =
-            xq_link_input::parse_hotkey(&config.advanced.emergency_hotkey);
+        let shared_emergency_hotkey = Arc::new(Mutex::new(xq_link_input::parse_hotkey(
+            &config.advanced.emergency_hotkey,
+        )));
         let (act_tx, act_handle) = match spawn_actuator_worker(
             abort_act_flag.clone(),
             act_gen.clone(),
-            parsed_emergency_hotkey,
+            shared_emergency_hotkey.clone(),
             input_tx.clone(),
         ) {
             Ok(v) => v,
@@ -661,6 +666,7 @@ impl LinkState {
             config: config.clone(),
             stop_flag: stop_flag.clone(),
             abort_act_flag: abort_act_flag.clone(),
+            emergency_hotkey: shared_emergency_hotkey.clone(),
             act_gen: act_gen.clone(),
             target_fps,
             max_fps: if is_camera { 4 } else { 15 },
@@ -729,6 +735,7 @@ impl LinkState {
         *rt_guard = Some(RunningSession {
             stop_flag,
             abort_act_flag,
+            emergency_hotkey: shared_emergency_hotkey,
             input_tx,
             vision_tx,
             book_tx,
@@ -1412,10 +1419,12 @@ fn spawn_preview_thread(
         .spawn(move || {
             let mut last_seq = 0u64;
             let mut last_frame_sig: Option<(u32, u32, u64)> = None;
+            let mut last_geom: Option<BoardGeometry> = None;
             while !stop_flag.load(Ordering::Relaxed) {
                 if !preview_enabled.load(Ordering::Relaxed) {
                     last_seq = 0;
                     last_frame_sig = None;
+                    last_geom = None;
                     thread::sleep(Duration::from_millis(150));
                     continue;
                 }
@@ -1431,17 +1440,19 @@ fn spawn_preview_thread(
                 if let Some((seq, frame, geometry)) = pending {
                     last_seq = seq;
                     let sig = preview_frame_signature(&frame);
-                    let unchanged = last_frame_sig == Some(sig);
+                    let frame_unchanged = last_frame_sig == Some(sig);
+                    let geom_unchanged = last_geom == geometry;
                     last_frame_sig = Some(sig);
-                    if !unchanged {
+                    if !frame_unchanged || !geom_unchanged {
+                        last_geom = geometry.clone();
                         if let Ok(jpeg) = frame.encode_jpeg_bytes(420) {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                        let _ = channel.send(LinkEvent::Preview {
-                            jpeg_base64: b64,
-                            width: frame.width,
-                            height: frame.height,
-                            geometry,
-                        });
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                            let _ = channel.send(LinkEvent::Preview {
+                                jpeg_base64: b64,
+                                width: frame.width,
+                                height: frame.height,
+                                geometry,
+                            });
                         }
                     }
                 }
@@ -1463,6 +1474,7 @@ struct ActorArgs {
     config: LinkConfig,
     stop_flag: Arc<AtomicBool>,
     abort_act_flag: Arc<AtomicBool>,
+    emergency_hotkey: Arc<Mutex<Option<xq_link_input::ParsedHotkey>>>,
     act_gen: Arc<AtomicU64>,
     target_fps: Arc<AtomicU8>,
     max_fps: u8,
@@ -1484,8 +1496,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
         .name("xq-link-actor".to_string())
         .spawn(move || {
-            let parsed_emergency_hotkey =
-                xq_link_input::parse_hotkey(&args.config.advanced.emergency_hotkey);
+            let cursor_driver = default_driver();
             let mut last_cursor_px: Option<xq_link_input::ScreenPx> = None;
             let mut corner_failsafe_armed = false;
             let mut sess = Session::new(args.config, now_ms());
@@ -1599,6 +1610,11 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                 let autoplay_running = sess.can_act() && sess.state != SessionState::Paused;
                 let mut emergency_triggered = false;
                 if autoplay_running {
+                    if !matches!(input, Input::Observation { .. }) {
+                        if let Some(c) = cursor_driver.cursor() {
+                            last_cursor_px = Some(c);
+                        }
+                    }
                     if let Some(c) = last_cursor_px {
                         let in_corner = xq_link_input::is_cursor_in_failsafe_corner(
                             c,
@@ -1611,9 +1627,12 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                         }
                     }
                     if !emergency_triggered
-                        && parsed_emergency_hotkey
-                            .as_ref()
-                            .is_some_and(xq_link_input::is_hotkey_pressed)
+                        && args
+                            .emergency_hotkey
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(xq_link_input::is_hotkey_pressed))
+                            .unwrap_or(false)
                     {
                         emergency_triggered = true;
                     }
@@ -2059,7 +2078,7 @@ fn build_chain(books_dir: &Path, cfg: &LinkConfig) -> BookChain {
 fn spawn_actuator_worker(
     abort_flag: Arc<AtomicBool>,
     act_gen: Arc<AtomicU64>,
-    emergency_hotkey: Option<xq_link_input::ParsedHotkey>,
+    emergency_hotkey: Arc<Mutex<Option<xq_link_input::ParsedHotkey>>>,
     input_tx: Sender<Input>,
 ) -> Result<(Sender<ActuatorMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<ActuatorMsg>();
@@ -2093,8 +2112,10 @@ fn spawn_actuator_worker(
                                 break;
                             }
                             let hotkey_hit = emergency_hotkey
-                                .as_ref()
-                                .is_some_and(xq_link_input::is_hotkey_pressed);
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.as_ref().map(xq_link_input::is_hotkey_pressed))
+                                .unwrap_or(false);
                             let corner_hit = !origin_in_corner
                                 && driver.cursor().is_some_and(|c| {
                                     xq_link_input::is_cursor_in_failsafe_corner(

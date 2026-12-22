@@ -54,6 +54,8 @@ API_AVAILABLE(macos(12.3))
     size_t _stagingCapacity;
     uint32_t _width;
     uint32_t _height;
+    uint64_t _frameSeq;
+    uint64_t _lastGrabbedSeq;
     BOOL _hasFrame;
     BOOL _stoppedWithError;
 }
@@ -73,6 +75,8 @@ API_AVAILABLE(macos(12.3))
         _stagingCapacity = 0;
         _width = 0;
         _height = 0;
+        _frameSeq = 0;
+        _lastGrabbedSeq = 0;
         _hasFrame = NO;
         _stoppedWithError = NO;
         _sampleQueue = dispatch_queue_create("io.zpj.xiangqix.sck.sample", DISPATCH_QUEUE_SERIAL);
@@ -164,6 +168,7 @@ API_AVAILABLE(macos(12.3))
     _stagingCapacity = prevCap;
     _width = (uint32_t)w;
     _height = (uint32_t)h;
+    _frameSeq += 1;
     _hasFrame = YES;
     os_unfair_lock_unlock(&_lock);
 
@@ -343,6 +348,10 @@ static int32_t xq_sck_grab_internal(
             os_unfair_lock_unlock(&holder->_lock);
             return 0;
         }
+        if (holder->_frameSeq != 0 && holder->_frameSeq == holder->_lastGrabbedSeq) {
+            os_unfair_lock_unlock(&holder->_lock);
+            return 2;
+        }
         size_t len = (size_t)holder->_width * (size_t)holder->_height * 4;
         uint8_t *copy = (uint8_t *)malloc(len);
         if (copy == NULL) {
@@ -350,6 +359,7 @@ static int32_t xq_sck_grab_internal(
             return -1;
         }
         memcpy(copy, holder->_rgba, len);
+        holder->_lastGrabbedSeq = holder->_frameSeq;
         *out_rgba = copy;
         *out_w = holder->_width;
         *out_h = holder->_height;
