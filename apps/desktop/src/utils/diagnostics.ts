@@ -311,11 +311,38 @@ export async function buildDiagnosticReport(
 }
 
 export async function copyDiagnosticReport(text: string): Promise<boolean> {
+  if (!text) return false;
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return true;
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // macOS WKWebView may reject async clipboard writes after user-gesture expiry;
+      // fall through to the hidden textarea + execCommand('copy') fallback below.
+    }
   }
-  return false;
+  if (typeof document === 'undefined') return false;
+  const el = document.createElement('textarea');
+  try {
+    el.value = text;
+    el.setAttribute('readonly', 'true');
+    el.style.position = 'fixed';
+    el.style.top = '-9999px';
+    el.style.left = '-9999px';
+    el.style.opacity = '0';
+    el.style.pointerEvents = 'none';
+    document.body.appendChild(el);
+    el.focus();
+    el.select();
+    el.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  }
 }
 
 export async function exportDiagnosticReport(

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -329,6 +329,15 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     summary: '记不住快捷键按 Ctrl/Cmd + K 搜中文即可；←/→ 步进，↑/↓ 切分支，A 开关分析，Space 走最佳着，C 双擎，H 支招，F 翻盘，N 坐标。',
     keywords: '快捷键 命令面板 ctrl+k cmd+k f1 步进 翻转 坐标 鼠标 右键 c h g x',
   },
+  {
+    id: 's-about-diagnostics',
+    tab: 'about',
+    tabLabel: '关于与更新',
+    title: '问题排查与脱敏诊断（一键复制 / 导出）',
+    summary:
+      '遇到卡顿、连线或识别异常时，可在「关于与更新」一键复制、导出或预览脱敏诊断信息（含版本、系统环境、权限/模型状态与脱敏异常，不含棋谱和账号敏感信息）。',
+    keywords: '诊断 日志 报错 异常 排查 反馈 导出 复制 环境 脱敏 bug',
+  },
   ...FAQ_ITEMS.map((item) => ({
     id: `s-${item.id}`,
     tab: 'faq' as HelpManualTab,
@@ -385,6 +394,36 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
   const [diagPreviewOpen, setDiagPreviewOpen] = useState(false);
   const [diagPreviewText, setDiagPreviewText] = useState<string | null>(null);
   const [diagNotice, setDiagNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+  const diagCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (diagCopiedTimerRef.current !== null) {
+        window.clearTimeout(diagCopiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'about') return;
+    let cancelled = false;
+    void buildDiagnosticReport({
+      appVersion,
+      engineStatus,
+      engineLabel,
+      updateStatus: updateInfo?.status ?? null,
+      latestVersion: updateInfo?.latest ?? null,
+    })
+      .then((text) => {
+        if (!cancelled) setDiagPreviewText(text);
+      })
+      .catch(() => {
+        // Ignore pre-warm failure; clicking copy/export/preview will retry on demand.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, appVersion, engineStatus, engineLabel, updateInfo?.status, updateInfo?.latest]);
 
   useEffect(() => {
     setActiveTab(initialHelpTab);
@@ -479,19 +518,37 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
     if (diagBusy) return;
     setDiagBusy(true);
     setDiagNotice(null);
+    let generated = Boolean(diagPreviewText);
     try {
-      const text = await generateDiagnosticText();
+      // Use pre-warmed snapshot when available so clipboard.writeText runs
+      // within the active click gesture on macOS WKWebView, then refresh in background.
+      const text = diagPreviewText ?? (await generateDiagnosticText());
+      generated = true;
       const ok = await copyDiagnosticReport(text);
+      if (diagPreviewText) {
+        void generateDiagnosticText().catch(() => {});
+      }
       if (ok) {
         setDiagCopied(true);
         setDiagNotice({ tone: 'ok', text: '已复制脱敏诊断信息，可直接粘贴发给开发者或支持渠道。' });
-        window.setTimeout(() => setDiagCopied(false), 2000);
+        if (diagCopiedTimerRef.current !== null) {
+          window.clearTimeout(diagCopiedTimerRef.current);
+        }
+        diagCopiedTimerRef.current = window.setTimeout(() => {
+          setDiagCopied(false);
+          diagCopiedTimerRef.current = null;
+        }, 2000);
       } else {
         setDiagPreviewOpen(true);
         setDiagNotice({ tone: 'warn', text: '当前环境不支持自动复制，已在下方展开预览供手动复制。' });
       }
     } catch {
-      setDiagNotice({ tone: 'warn', text: '生成或复制诊断信息失败，请稍后重试。' });
+      if (generated) {
+        setDiagPreviewOpen(true);
+        setDiagNotice({ tone: 'warn', text: '自动复制失败，已在下方展开预览供手动全选复制。' });
+      } else {
+        setDiagNotice({ tone: 'warn', text: '生成诊断信息失败，请稍后重试。' });
+      }
     } finally {
       setDiagBusy(false);
     }
