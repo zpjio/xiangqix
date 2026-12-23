@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   Lock,
@@ -231,6 +232,9 @@ export interface LinkQuickSettingsProps {
   onStatus: (msg: string) => void;
 }
 
+const QUICK_SETTINGS_OPEN_KEY = 'xq_link_quick_settings_open';
+const AUTO_MINI_USER_PREF_KEY = 'xq_link_auto_mini_user_pref';
+
 export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   config,
   observeOnly = false,
@@ -239,6 +243,24 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   onChangeSyncStudyStrength,
   onStatus,
 }) => {
+  const [expanded, setExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(QUICK_SETTINGS_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleExpanded = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(QUICK_SETTINGS_OPEN_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const showAutoPlayStyle = !observeOnly && config.mode === 'auto_play';
   const effectiveStudyAnalysis =
     config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play');
@@ -272,10 +294,39 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
     { id: 'deep', label: '深度' },
   ];
 
+  const activeStyleLabel =
+    styleOptions.find((opt) => opt.id === config.style)?.label ?? '适中';
+  const collapsedSummary = [
+    showAutoPlayStyle ? `走子${activeStyleLabel}` : null,
+    config.syncBoard ? '同步主棋盘' : null,
+    showAutoPlayStyle && config.autoMiniOnAutoPlay ? '自动迷你窗' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="rounded-lg border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2.5 text-xs">
-      <div className="text-xs font-semibold xq-text-primary">常用选项</div>
+      <button
+        type="button"
+        onClick={toggleExpanded}
+        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+        aria-expanded={expanded}
+      >
+        <span className="text-xs font-semibold xq-text-primary shrink-0">更多连线选项</span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          {!expanded && collapsedSummary && (
+            <span className="text-[0.68rem] xq-text-muted truncate">{collapsedSummary}</span>
+          )}
+          <ChevronDown
+            className={`w-3.5 h-3.5 xq-text-muted shrink-0 transition-transform ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
+        </div>
+      </button>
 
+      {expanded && (
+        <div className="space-y-2.5 pt-1 border-t xq-border">
       {showAutoPlayStyle && (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
@@ -365,12 +416,19 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span className="xq-text-primary inline-flex items-center gap-1">
                 <span>开始时自动切迷你浮窗</span>
-                <FieldHint text="默认关闭。开启后启动自动走棋时自动收起为置顶迷你浮窗，断开或需要校准时自动展开。" />
+                <FieldHint text="自动走棋时自动收起为置顶迷你浮窗，避免遮挡外部棋盘；断开或需要校准时自动展开。" />
               </span>
               <ToggleSwitch
                 checked={config.autoMiniOnAutoPlay}
                 ariaLabel="开始时自动切迷你浮窗"
-                onChange={(checked) => patchConfig({ autoMiniOnAutoPlay: checked })}
+                onChange={(checked) => {
+                  try {
+                    localStorage.setItem(AUTO_MINI_USER_PREF_KEY, 'explicit');
+                  } catch {
+                    // ignore storage errors
+                  }
+                  patchConfig({ autoMiniOnAutoPlay: checked });
+                }}
               />
             </div>
 
@@ -388,6 +446,8 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
           </>
         )}
       </div>
+        </div>
+      )}
     </div>
   );
 };

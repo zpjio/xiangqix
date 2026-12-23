@@ -431,7 +431,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           }
         }
         if (scored.length > 1) {
-          setProbeHint(`找到 ${scored.length} 个疑似棋盘，请点选`);
+          setProbeHint(`找到 ${scored.length} 个棋盘窗口，请点选`);
         } else if (scored.length === 1 && !userPickedRef.current) {
           const only = scored[0]!;
           setSelection({ kind: 'window', value: only.window.id }, only.window.title);
@@ -439,7 +439,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         } else if (scored.length === 0) {
           setProbeHint(
             res.windows.length > 0
-              ? '未自动识别到棋盘，请手动点选'
+              ? '暂未检测到对局棋盘，可直接点选目标窗口'
               : '未发现可用窗口，请先打开象棋软件',
           );
         } else {
@@ -734,6 +734,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setPendingAutoPlayConfirm(false);
     try {
       const latest = uiStateRef.current;
+      let nextConfig: LinkConfig | null = null;
       if (latest.active && onSwitchLinkMode) {
         await onSwitchLinkMode('auto_play');
       } else {
@@ -741,7 +742,21 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         if (latest.active) {
           await onConfirmAutoplaySession(true);
         }
-        await onChangeLinkMode('auto_play');
+        nextConfig = await onChangeLinkMode('auto_play');
+      }
+      let hasExplicitAutoMiniPref = false;
+      try {
+        hasExplicitAutoMiniPref = localStorage.getItem('xq_link_auto_mini_user_pref') === 'explicit';
+      } catch {
+        hasExplicitAutoMiniPref = false;
+      }
+      const effectiveConfig = nextConfig ?? linkConfig;
+      if (!effectiveConfig.autoMiniOnAutoPlay && !hasExplicitAutoMiniPref) {
+        void onUpdateLinkConfig({
+          ...effectiveConfig,
+          mode: 'auto_play',
+          autoMiniOnAutoPlay: true,
+        }).catch(() => {});
       }
       if (latest.active) {
         if (isLinkRecognitionReady(uiStateRef.current)) {
@@ -902,8 +917,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const miniStepReady =
     miniReady && miniProblemCount === 0 && (miniConf === null || miniConf >= 85);
   const needsCalibrateAttention = Boolean(
-    uiState.resyncPrompt || (activeMiniPreview && !miniStepReady),
+    uiState.resyncPrompt || (uiState.active && activeMiniPreview && !miniStepReady),
   );
+  const instantPreviewBase64 =
+    activeMiniPreview?.jpegBase64 ?? selectedWindowCandidate?.thumbnailBase64 ?? null;
   const hasActiveModel = models.some((m) => m.active);
   const hotkeyText = formatHotkeyLabel(linkConfig.advanced.emergencyHotkey);
   const isCameraTarget = selectedSpec?.kind === 'camera';
@@ -1100,55 +1117,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       <div className="flex-1 min-h-0 overflow-hidden p-5">
         {tab === 'setup' && (
           <div className="flex flex-col gap-3 h-full min-h-0">
-            {!uiState.active && (
-              <div className="flex items-center gap-2 text-[0.72rem] px-3 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]/70 shrink-0">
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    selectedSpec ? 'text-[var(--xq-accent-jade)] font-medium' : 'xq-text-primary font-semibold'
-                  }`}
-                >
-                  <span>{selectedSpec ? '✓' : '1.'}</span>
-                  <span>选棋盘窗口</span>
-                </span>
-                <span className="xq-text-muted">→</span>
-                <button
-                  type="button"
-                  disabled={!selectedSpec}
-                  onClick={() => setTab('calibrate')}
-                  className={`inline-flex items-center gap-1 cursor-pointer disabled:cursor-default ${
-                    miniStepReady
-                      ? 'text-[var(--xq-accent-jade)] font-medium'
-                      : selectedSpec && activeMiniPreview
-                        ? 'text-[var(--xq-accent-amber)] font-semibold hover:underline'
-                        : 'xq-text-muted'
-                  }`}
-                >
-                  <span>{miniStepReady ? '✓' : '2.'}</span>
-                  <span>
-                    {miniStepReady
-                      ? miniConf !== null
-                        ? `识别就绪 (${miniConf}%)`
-                        : '识别就绪'
-                      : selectedSpec && activeMiniPreview
-                        ? miniReady && miniConf !== null && miniConf < 85
-                          ? `识别偏低 ${miniConf}% · 去核对`
-                          : miniProblemCount > 0
-                            ? `待核对 ${miniProblemCount} 格`
-                            : '去校准错子'
-                        : '自动识别棋盘'}
-                  </span>
-                </button>
-                <span className="xq-text-muted">→</span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    selectedSpec && !needsScreenPerm ? 'xq-text-primary font-semibold' : 'xq-text-muted'
-                  }`}
-                >
-                  <span>3.</span>
-                  <span>开始连线</span>
-                </span>
-              </div>
-            )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0">
             {/* 左栏：模式选择 + 弹性高度目标窗口列表 */}
             <div className="lg:col-span-7 flex flex-col gap-3.5 min-h-0">
@@ -1203,23 +1172,30 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-2.5 space-y-2 shrink-0">
                 <div className="flex items-center justify-between gap-2 text-[0.7rem]">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-semibold xq-text-primary shrink-0">画面预览</span>
-                    {activeMiniPreview && (
+                    <span className="font-semibold xq-text-primary shrink-0">已选窗口画面</span>
+                    {activeMiniPreview ? (
                       <span
                         className={`px-1.5 py-0.5 rounded text-[0.65rem] font-medium shrink-0 ${
                           miniReady
                             ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
                             : activeMiniPreview.geometry
                               ? 'bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]'
-                              : 'bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
+                              : 'bg-[var(--xq-bg-surface)] xq-text-secondary border xq-border'
                         }`}
                       >
                         {miniReady
-                          ? `就绪${miniConf != null ? ` ${miniConf}%` : ''}`
+                          ? '✓ 已识别棋盘'
                           : activeMiniPreview.geometry
-                            ? '已定位 · 待核对'
-                            : '未检测到棋盘'}
+                            ? '已定位棋盘'
+                            : '暂未看到棋盘'}
                       </span>
+                    ) : (
+                      instantPreviewBase64 &&
+                      miniPreviewLoading && (
+                        <span className="px-1.5 py-0.5 rounded text-[0.65rem] bg-[var(--xq-bg-surface)] xq-text-muted shrink-0">
+                          检测棋盘中…
+                        </span>
+                      )
                     )}
                   </div>
                   {!selectedCameraLocked && (
@@ -1239,17 +1215,19 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                         type="button"
                         onClick={() => setTab('calibrate')}
                         className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-1 cursor-pointer ${
-                          cameraNeedsCornerCalibration ? 'xq-btn-primary' : 'xq-btn-secondary'
+                          cameraNeedsCornerCalibration
+                            ? 'xq-btn-primary'
+                            : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
                         }`}
                       >
-                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '精细校准'}</span>
+                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '微调'}</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
                     </div>
                   )}
                 </div>
 
-                <div className="h-44 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/50 flex items-center justify-center overflow-hidden relative">
+                <div className="h-48 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/50 flex items-center justify-center overflow-hidden relative">
                   {selectedCameraLocked ? (
                     <div className="text-center px-4 space-y-2">
                       <Lock className="w-5 h-5 mx-auto text-[var(--xq-accent-gold)]" />
@@ -1274,8 +1252,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     <div className="relative inline-block max-w-full max-h-full">
                       <img
                         src={`data:image/jpeg;base64,${activeMiniPreview.jpegBase64}`}
-                        alt="所选棋盘预览"
-                        className="max-h-42 max-w-full w-auto rounded block select-none object-contain"
+                        alt="所选窗口实时画面"
+                        className="max-h-46 max-w-full w-auto rounded block select-none object-contain"
                         draggable={false}
                       />
                       {miniGridLines.length > 0 && (
@@ -1298,15 +1276,24 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                         </svg>
                       )}
                     </div>
+                  ) : instantPreviewBase64 ? (
+                    <div className="relative inline-block max-w-full max-h-full">
+                      <img
+                        src={`data:image/jpeg;base64,${instantPreviewBase64}`}
+                        alt="所选窗口预览"
+                        className="max-h-46 max-w-full w-auto rounded block select-none object-contain"
+                        draggable={false}
+                      />
+                    </div>
                   ) : !selectedSpec ? (
                     <div className="text-[0.72rem] xq-text-muted text-center px-4 space-y-1">
                       <Camera className="w-5 h-5 mx-auto opacity-55" />
-                      <div>在左侧点选窗口或摄像头后预览画面</div>
+                      <div>在左侧点选窗口后，这里会直接同步窗口画面</div>
                     </div>
                   ) : miniPreviewLoading ? (
                     <div className="text-[0.72rem] xq-text-muted text-center space-y-1">
                       <RefreshCw className="w-4 h-4 mx-auto opacity-70 animate-spin" />
-                      <div>正在获取画面预览…</div>
+                      <div>正在同步窗口画面…</div>
                     </div>
                   ) : miniPreviewError ? (
                     <div className="text-[0.7rem] text-[var(--xq-accent-gold)] text-center px-3">
@@ -1319,6 +1306,17 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {!selectedCameraLocked &&
+                  !uiState.active &&
+                  selectedSpec &&
+                  activeMiniPreview &&
+                  !activeMiniPreview.geometry &&
+                  !cameraNeedsCornerCalibration && (
+                    <div className="text-[0.69rem] xq-text-muted leading-snug px-0.5">
+                      当前画面暂未出现棋盘（如在大厅页），可直接点「开始连线」，进入对局后将自动识别。
+                    </div>
+                  )}
               </div>
 
               <LinkQuickSettings

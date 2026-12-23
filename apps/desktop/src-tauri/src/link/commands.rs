@@ -98,6 +98,8 @@ pub struct TargetCandidateWindowDto {
     pub window: WindowInfo,
     pub board_score: Option<f32>,
     pub requires_elevation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_base64: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -326,6 +328,8 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
 }
 
 const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
+const MIN_AI_BOARD_PROBE_SCORE: f32 = 0.55;
+const WINDOW_THUMBNAIL_MAX_DIM: u32 = 280;
 const LOCATOR_RAW_SCORE_FLOOR: f32 = 22.0;
 const LOCATOR_RAW_SCORE_SCALE: f32 = 42.0;
 const MAX_NORMALIZED_BOARD_SCORE: f32 = 0.99;
@@ -432,6 +436,7 @@ fn recommend_board_window(scored: &[(u64, f32)]) -> Option<u64> {
 
 #[tauri::command]
 pub async fn link_list_targets(
+    app: AppHandle,
     detect_boards: Option<bool>,
     include_all: Option<bool>,
 ) -> Result<TargetsListDto, String> {
@@ -445,6 +450,15 @@ pub async fn link_list_targets(
         let camera_unavailable_reason = camera_unavailable_reason();
         let permissions = LinkState::permissions_status();
         let caps = xq_link_input::default_driver().capabilities();
+
+        // Load installed AI board corner locator once for all candidate windows so we
+        // identify real chessboards directly instead of relying on classical grid energy.
+        let mut ai_board_locator = if do_probe {
+            let (active_models, _) = load_active_ai_models_report(&app);
+            active_models.board_locator
+        } else {
+            None
+        };
 
         let mut candidates = Vec::with_capacity(windows.len());
         let mut scored_hits: Vec<(u64, f32)> = Vec::new();
@@ -464,10 +478,10 @@ pub async fn link_list_targets(
                 hidden_window_count = hidden_window_count.saturating_add(1);
                 continue;
             }
-            let score = if do_probe {
-                probe_window_board_score(w.id).filter(|s| *s >= MIN_BOARD_CANDIDATE_SCORE)
+            let (score, thumbnail_base64) = if do_probe {
+                probe_window_target(w.id, ai_board_locator.as_mut())
             } else {
-                None
+                (None, None)
             };
             if let Some(s) = score {
                 scored_hits.push((w.id, effective_board_rank_score(s, &w.title, &w.app_name)));
@@ -477,6 +491,7 @@ pub async fn link_list_targets(
                 window: w,
                 board_score: score,
                 requires_elevation,
+                thumbnail_base64,
             });
         }
 
@@ -533,10 +548,38 @@ pub async fn link_list_targets(
     .map_err(|e| e.to_string())?
 }
 
-fn probe_window_board_score(window_id: u64) -> Option<f32> {
-    let mut src = open_source(&SourceSpec::Window(window_id)).ok()?;
-    let cf = src.grab().ok()?;
-    BoardLocator::locate(&cf.frame).map(|loc| normalize_board_probe_score(loc.score))
+fn probe_window_target(
+    window_id: u64,
+    ai_board_locator: Option<&mut Box<dyn xq_link_vision::BoardCornerBackend>>,
+) -> (Option<f32>, Option<String>) {
+    let Ok(mut src) = open_source(&SourceSpec::Window(window_id)) else {
+        return (None, None);
+    };
+    let Ok(cf) = src.grab() else {
+        return (None, None);
+    };
+    if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
+        return (None, None);
+    }
+    let thumbnail_base64 = cf
+        .frame
+        .encode_jpeg_bytes(WINDOW_THUMBNAIL_MAX_DIM)
+        .ok()
+        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+    let board_score = if let Some(locator) = ai_board_locator {
+        locator.locate(&cf.frame).ok().and_then(|pred| {
+            if pred.geometry.is_some() && pred.board_score >= MIN_AI_BOARD_PROBE_SCORE {
+                Some(pred.board_score.clamp(0.0, 0.99))
+            } else {
+                None
+            }
+        })
+    } else {
+        BoardLocator::locate(&cf.frame)
+            .map(|loc| normalize_board_probe_score(loc.score))
+            .filter(|s| *s >= MIN_BOARD_CANDIDATE_SCORE)
+    };
+    (board_score, thumbnail_base64)
 }
 
 #[tauri::command]
@@ -577,6 +620,7 @@ pub async fn link_preview_target(
         let strategy = config.derived_recognition_strategy();
         let (active_models, _) = load_active_ai_models_report(&app);
         let has_detector = active_models.is_any();
+        let has_ai_board_locator = active_models.board_locator.is_some();
 
         let cache_key = resolve_source_cache_key(&spec, &source_info.title);
         let profile_templates = profile_id
@@ -655,6 +699,11 @@ pub async fn link_preview_target(
             Ok(_) | Err(_) => {
                 let geom = if diagnosis.capture_suspended {
                     None
+                } else if has_ai_board_locator {
+                    // When the AI board locator is installed and returned no board (e.g. game
+                    // lobby or non-chess window), do not fall back to classical grid-energy
+                    // heuristics that draw misleading grids over text/UI windows.
+                    report.geometry.clone()
                 } else {
                     report
                         .geometry

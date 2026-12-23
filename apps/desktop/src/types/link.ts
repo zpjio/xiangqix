@@ -139,6 +139,7 @@ export interface TargetCandidateWindowDto {
   window: TargetWindowDto;
   boardScore: number | null;
   requiresElevation?: boolean;
+  thumbnailBase64?: string | null;
 }
 
 export interface TargetMonitorDto {
