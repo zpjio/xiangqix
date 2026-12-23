@@ -487,6 +487,17 @@ export function isCoachConfigured(cfg: CoachConfigDto | null): boolean {
   return !cfg.hasApiKey;
 }
 
+/** Whether requests with this config will be routed through XiangqiX Cloud AI Coach. */
+export function isUsingCloudCoach(cfg: CoachConfigDto | null): boolean {
+  if (!cfg) return false;
+  const provider = (cfg.provider || '').trim().toLowerCase();
+  if (!provider || provider === 'cloud') return true;
+  if (provider === 'ollama') return false;
+  const url = (cfg.baseUrl || '').trim().toLowerCase();
+  const isLocal = url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost');
+  return !cfg.hasApiKey && !isLocal;
+}
+
 export interface CloudCoachQuotaDto {
   ok: boolean;
   planCode: string;

@@ -26,7 +26,8 @@ use xq_coach::{
 use xq_storage::GamesListFilter;
 
 use crate::cloud_sync::{
-    cloud_coach_explain_blocking, cloud_coach_summary_blocking, CloudSyncState,
+    cloud_coach_explain_blocking, cloud_coach_quota_blocking, cloud_coach_summary_blocking,
+    CloudSyncState,
 };
 use crate::coach_broadcast::{
     serve_sse_connection, BroadcastConfigFile, BroadcastDispatcher, BroadcastSseHub,
@@ -1709,25 +1710,70 @@ pub async fn coach_cancel_request(
 pub async fn coach_test_connection(
     app: AppHandle,
     state: State<'_, CoachState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     req: TestConnectionRequest,
 ) -> Result<TestConnectionResponse, String> {
     let saved_cfg = state.get_config(&app)?;
     let saved_key = state.get_api_key(&app);
-    let base_url = req
+    let req_base_url = req
         .base_url
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(saved_cfg.base_url);
-    let model = req
+        .filter(|s| !s.is_empty());
+    let req_model = req
         .model
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(saved_cfg.model);
-    let api_key = req
+        .filter(|s| !s.is_empty());
+    let req_api_key = req
         .api_key
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or(saved_key);
+        .filter(|s| !s.is_empty());
+    let api_key = req_api_key.clone().or(saved_key);
+    let is_cloud_test = req_model
+        .as_deref()
+        .map(|m| m.eq_ignore_ascii_case("cloud-auto"))
+        .unwrap_or(false)
+        || (req_base_url.is_none()
+            && req_api_key.is_none()
+            && should_use_cloud_coach(&saved_cfg, api_key.as_deref()));
+
+    if is_cloud_test {
+        let games_state = games.inner().clone();
+        let cloud_state = cloud.inner().clone();
+        let app_clone = app.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let t0 = Instant::now();
+            let q = cloud_coach_quota_blocking(&app_clone, &games_state, &cloud_state)?;
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            let speed_tier = if latency_ms < 800 {
+                "fast"
+            } else if latency_ms <= 2500 {
+                "normal"
+            } else {
+                "slow"
+            };
+            let message = if q.enabled {
+                format!(
+                    "云端 AI 教练连接正常（{latency_ms} ms · 今日剩余 {}/{} 次）",
+                    q.remaining_today, q.daily_limit
+                )
+            } else {
+                "云端 AI 教练暂未在服务端开启或绑定模型，请稍后再试".to_string()
+            };
+            Ok(TestConnectionResponse {
+                ok: q.enabled,
+                latency_ms,
+                speed_tier: speed_tier.to_string(),
+                model: "cloud-auto".to_string(),
+                message,
+            })
+        })
+        .await
+        .map_err(|e| format!("测试云端连接任务异常：{e}"))?;
+    }
+
+    let base_url = req_base_url.unwrap_or(saved_cfg.base_url);
+    let model = req_model.unwrap_or(saved_cfg.model);
 
     tauri::async_runtime::spawn_blocking(move || {
         let endpoint = build_chat_completions_url(&base_url)?;
@@ -2055,12 +2101,37 @@ pub async fn coach_explain_game_review(
         let style = req.style.unwrap_or(cfg.style);
         if should_use_cloud_coach(&cfg, api_key.as_deref()) {
             let total_moves = req.moves_uci.len().div_ceil(2).max(1) as u32;
+            let key_moments: Vec<Value> = evidence
+                .turning_points
+                .iter()
+                .take(8)
+                .map(|tp| {
+                    let played = if !tp.played_wxf.trim().is_empty() {
+                        tp.played_wxf.as_str()
+                    } else {
+                        tp.played_uci.as_str()
+                    };
+                    let best = tp
+                        .best_wxf
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| tp.best_uci.as_deref().filter(|s| !s.trim().is_empty()));
+                    json!({
+                        "moveNumber": tp.ply.div_ceil(2),
+                        "side": tp.side_zh,
+                        "played": played,
+                        "best": best,
+                        "evalSwingCp": -tp.loss_cp,
+                        "tag": tp.quality,
+                    })
+                })
+                .collect();
             let payload = json!({
                 "redPlayer": req.red_player.as_deref().unwrap_or("红方"),
                 "blackPlayer": req.black_player.as_deref().unwrap_or("黑方"),
                 "result": req.result.as_deref().unwrap_or(""),
                 "totalMoves": total_moves,
-                "keyMoments": [],
+                "keyMoments": key_moments,
                 "style": coach_style_str(style),
             });
             let reply =

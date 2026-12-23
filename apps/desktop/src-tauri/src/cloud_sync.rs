@@ -2924,6 +2924,23 @@ pub struct CloudCoachReplyDto {
     pub daily_limit: Option<u32>,
 }
 
+pub fn cloud_coach_quota_blocking(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+) -> Result<CloudCoachQuotaDto, String> {
+    let api_base = load_api_base(app, games_state)?;
+    let device_id = with_db(app, games_state, |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state,
+        cloud_state,
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    authorized_json::<(), CloudCoachQuotaDto>(ctx, Method::GET, "/v1/ai/coach/quota", None)
+}
+
 #[tauri::command]
 pub async fn cloud_coach_quota(
     app: AppHandle,
@@ -2933,16 +2950,7 @@ pub async fn cloud_coach_quota(
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let api_base = load_api_base(&app, &games_state)?;
-        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
-        let ctx = CloudCtx {
-            app: &app,
-            games_state: &games_state,
-            cloud_state: &cloud_state,
-            api_base: &api_base,
-            device_id: &device_id,
-        };
-        authorized_json::<(), CloudCoachQuotaDto>(ctx, Method::GET, "/v1/ai/coach/quota", None)
+        cloud_coach_quota_blocking(&app, &games_state, &cloud_state)
     })
     .await
     .map_err(|e| format!("读取云端 AI 教练额度失败：{e}"))?

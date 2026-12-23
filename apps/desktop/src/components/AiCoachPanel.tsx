@@ -20,14 +20,17 @@ import {
 import {
   buildPositionCacheKey,
   COACH_REQUEST_CANCELLED,
+  cloudCoachQuota,
   coachCancelRequest,
   coachExplainGameReview,
   coachExplainPosition,
   coachGetConfig,
   getCoachProviderPreset,
   isCoachConfigured,
+  isUsingCloudCoach,
   onCoachStreamChunk,
   subscribeCoachConfigChanged,
+  type CloudCoachQuotaDto,
   type CoachConfigDto,
   type CoachStyle,
   type EngineCandidateInput,
@@ -266,6 +269,24 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   }, []);
 
   const configured = isCoachConfigured(config);
+  const usingCloud = isUsingCloudCoach(config);
+  const [cloudQuota, setCloudQuota] = useState<CloudCoachQuotaDto | null>(null);
+
+  const refreshCloudQuota = useCallback(() => {
+    cloudCoachQuota()
+      .then((q) => {
+        if (q) setCloudQuota(q);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!usingCloud || !hasCoachAccess) {
+      setCloudQuota(null);
+      return;
+    }
+    refreshCloudQuota();
+  }, [usingCloud, hasCoachAccess, refreshCloudQuota]);
 
   const currentCacheKey = useMemo(
     () => buildPositionCacheKey(currentFen, style, '', candidates, moveComparison),
@@ -404,6 +425,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         if (isTrialUser) {
           setTrialUsedToday(recordDailyUsage('aiCoach'));
         }
+        if (usingCloud) {
+          refreshCloudQuota();
+        }
         putCache(cacheKey, {
           commentary: resp.commentary,
           meta,
@@ -443,6 +467,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       putCache,
       hasCoachAccess,
       isTrialUser,
+      usingCloud,
+      refreshCloudQuota,
       onOpenMembership,
       liveBroadcast,
     ],
@@ -494,6 +520,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       if (isTrialUser) {
         setTrialUsedToday(recordDailyUsage('aiCoach'));
       }
+      if (usingCloud) {
+        refreshCloudQuota();
+      }
     } catch (e) {
       if (activeRequestIdRef.current !== requestId) return;
       const msg = String(e);
@@ -526,6 +555,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     style,
     hasCoachAccess,
     isTrialUser,
+    usingCloud,
+    refreshCloudQuota,
     onOpenMembership,
     liveBroadcast,
   ]);
@@ -655,18 +686,30 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
 
           {hasCoachAccess ? (
             (() => {
-              const providerLabel = config
-                ? getCoachProviderPreset(config.provider)?.label || '自定义模型'
-                : '配置模型';
-              const settingsTitle = configured && config?.model
-                ? `${providerLabel} · ${config.model}（点击配置 AI 模型与直播推流）`
-                : '配置 AI 模型与直播推流';
+              const providerLabel = usingCloud
+                ? '象棋X 云端教练'
+                : config
+                  ? getCoachProviderPreset(config.provider)?.label || '自定义模型'
+                  : '配置模型';
+              const quotaSuffix =
+                usingCloud && cloudQuota && cloudQuota.dailyLimit > 0
+                  ? ` · 今日 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit}`
+                  : '';
+              const settingsTitle = usingCloud
+                ? cloudQuota && cloudQuota.dailyLimit > 0
+                  ? `象棋X 云端 AI 教练（今日剩余 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit} 次 · 点击切换或配置本地模型）`
+                  : '象棋X 云端 AI 教练（点击切换或配置本地模型）'
+                : configured && config?.model
+                  ? `${providerLabel} · ${config.model}（点击配置 AI 模型与直播推流）`
+                  : '配置 AI 模型与直播推流';
               return (
                 <button
                   type="button"
                   onClick={onOpenSettings}
                   title={settingsTitle}
-                  className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 max-w-[140px] ${
+                  className={`px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                    usingCloud ? 'max-w-[215px]' : 'max-w-[140px]'
+                  } ${
                     configured
                       ? 'xq-border bg-[var(--xq-bg-surface)] hover:border-[var(--xq-accent-gold)] xq-text-secondary hover:text-[var(--xq-text-primary)]'
                       : 'border-[var(--xq-accent-amber)]/50 bg-[var(--xq-accent-amber)]/10 text-[var(--xq-accent-amber)] hover:bg-[var(--xq-accent-amber)]/15'
@@ -678,7 +721,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     }`}
                   />
                   <span className="truncate">
-                    {configured ? providerLabel : '配置模型'}
+                    {configured ? `${providerLabel}${quotaSuffix}` : '配置模型'}
                   </span>
                   <Settings2 className="w-3 h-3 shrink-0 opacity-75" />
                 </button>
