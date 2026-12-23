@@ -586,3 +586,10 @@ export async function linkSetWindowAlwaysOnTop(enabled: boolean): Promise<boolea
   }
   return invoke<boolean>('window_set_always_on_top', { enabled });
 }
+
+export async function linkReleasePreviewCamera(): Promise<void> {
+  if (!inTauri()) {
+    return;
+  }
+  await invoke('link_release_preview_camera');
+}

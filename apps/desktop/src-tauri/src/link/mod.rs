@@ -233,6 +233,17 @@ struct RunningSession {
     _activity_guard: xq_link_input::ActivityGuard,
 }
 
+struct PreviewCameraEntry {
+    device_index: u32,
+    width: u32,
+    height: u32,
+    generation: u64,
+    last_used: Instant,
+    source: Box<dyn FrameSource>,
+}
+
+const PREVIEW_CAMERA_IDLE_TTL: Duration = Duration::from_secs(20);
+
 #[derive(Clone, Default)]
 pub struct LinkState {
     runtime: Arc<Mutex<Option<RunningSession>>>,
@@ -240,6 +251,8 @@ pub struct LinkState {
     status: Arc<Mutex<Option<LinkStatusSnapshot>>>,
     active_cache_key: Arc<Mutex<Option<String>>>,
     preview_enabled: Arc<AtomicBool>,
+    preview_camera: Arc<Mutex<Option<PreviewCameraEntry>>>,
+    preview_camera_gen: Arc<AtomicU64>,
 }
 
 impl LinkState {
@@ -273,6 +286,90 @@ impl LinkState {
 
     pub fn template_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
         Ok(Self::link_root(app)?.join("template_cache"))
+    }
+
+    /// Keep the selected camera session warm across preview refreshes so macOS
+    /// Continuity Camera (iPhone) does not chime and disconnect after a single frame.
+    pub fn grab_preview_camera(
+        &self,
+        spec: &SourceSpec,
+    ) -> Result<(xq_link_capture::SourceInfo, xq_link_capture::CapturedFrame), String> {
+        let SourceSpec::Camera(cam) = spec else {
+            return Err("非摄像头目标".to_string());
+        };
+        let norm = xq_link_capture::camera::normalize_camera_spec(cam.clone());
+        let mut entry = {
+            let mut g = self
+                .preview_camera
+                .lock()
+                .map_err(|_| "摄像头预览状态锁定失败".to_string())?;
+            g.take()
+        };
+
+        let reusable = entry.as_ref().is_some_and(|e| {
+            e.device_index == norm.device_index && e.width == norm.width && e.height == norm.height
+        });
+        if !reusable {
+            drop(entry.take());
+        }
+
+        let mut source = match entry {
+            Some(e) => e.source,
+            None => open_source(spec).map_err(|e| e.to_string())?,
+        };
+        let source_info = source.describe();
+        let cf = source.grab().map_err(|e| e.to_string())?;
+
+        let gen = self.preview_camera_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(mut g) = self.preview_camera.lock() {
+            *g = Some(PreviewCameraEntry {
+                device_index: norm.device_index,
+                width: norm.width,
+                height: norm.height,
+                generation: gen,
+                last_used: Instant::now(),
+                source,
+            });
+        }
+        let slot = Arc::clone(&self.preview_camera);
+        let _ = thread::Builder::new()
+            .name("xq-preview-cam-reaper".to_string())
+            .spawn(move || {
+                thread::sleep(PREVIEW_CAMERA_IDLE_TTL);
+                if let Ok(mut g) = slot.lock() {
+                    let should_drop = g.as_ref().is_some_and(|e| {
+                        e.generation == gen && e.last_used.elapsed() >= PREVIEW_CAMERA_IDLE_TTL
+                    });
+                    if should_drop {
+                        let _ = g.take();
+                    }
+                }
+            });
+        Ok((source_info, cf))
+    }
+
+    /// Hand off the live preview camera directly to a starting session, or drop any stale one.
+    pub fn take_preview_camera(&self, spec: &SourceSpec) -> Option<Box<dyn FrameSource>> {
+        let mut g = self.preview_camera.lock().ok()?;
+        let entry = g.take()?;
+        let SourceSpec::Camera(cam) = spec else {
+            return None;
+        };
+        let norm = xq_link_capture::camera::normalize_camera_spec(cam.clone());
+        if entry.device_index == norm.device_index
+            && entry.width == norm.width
+            && entry.height == norm.height
+        {
+            Some(entry.source)
+        } else {
+            None
+        }
+    }
+
+    pub fn release_preview_camera(&self) {
+        if let Ok(mut g) = self.preview_camera.lock() {
+            let _ = g.take();
+        }
     }
 
     pub fn save_active_cache_templates(&self, app: &AppHandle, bank: &TemplateBank) {
@@ -459,7 +556,10 @@ impl LinkState {
         );
 
         let config = self.get_config(&app)?;
-        let source = open_source(&spec).map_err(|e| e.to_string())?;
+        let source = match self.take_preview_camera(&spec) {
+            Some(live_cam) => live_cam,
+            None => open_source(&spec).map_err(|e| e.to_string())?,
+        };
         let source_info = source.describe();
         let cache_key = resolve_source_cache_key(&spec, &source_info.title);
         if let Ok(mut ck) = self.active_cache_key.lock() {

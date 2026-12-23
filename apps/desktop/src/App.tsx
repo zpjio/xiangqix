@@ -1458,9 +1458,6 @@ export default function App() {
     handleAnalyzeThisGame,
     handleLoadSample,
   };
-  const centerStageProps = buildCenterStageProps(workspacePropsArg);
-  const rightSidebarProps = buildRightSidebarProps(workspacePropsArg);
-
   if (linkMiniMode && link.uiState.active) {
     return (
       <LinkMiniHud
@@ -1525,6 +1522,9 @@ export default function App() {
       />
     );
   }
+
+  const centerStageProps = buildCenterStageProps(workspacePropsArg);
+  const rightSidebarProps = buildRightSidebarProps(workspacePropsArg);
 
   return (
     <div

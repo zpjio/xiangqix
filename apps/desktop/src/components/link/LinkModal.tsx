@@ -25,6 +25,7 @@ import {
   linkOpenPermissionSettings,
   linkPermissionsStatus,
   linkPreviewTarget,
+  linkReleasePreviewCamera,
   linkRelaunchApp,
   linkSetPreviewEnabled,
   markLinkReopenAfterRestart,
@@ -383,11 +384,21 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       setMiniPreview(null);
       setMiniPreviewError(null);
       setMiniPreviewLoading(false);
+      void linkReleasePreviewCamera().catch(() => {});
       return;
+    }
+    if (selectedSpec?.kind !== 'camera') {
+      void linkReleasePreviewCamera().catch(() => {});
     }
     if (tab !== 'setup' || uiState.active || !selectedSpec) return;
     void fetchMiniPreview();
   }, [tab, uiState.active, selectedSpec, selectedCameraLocked, fetchMiniPreview]);
+
+  useEffect(() => {
+    return () => {
+      void linkReleasePreviewCamera().catch(() => {});
+    };
+  }, []);
 
   const applyTargetList = useCallback(
     (res: TargetsListDto, probed: boolean) => {

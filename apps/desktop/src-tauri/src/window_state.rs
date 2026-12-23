@@ -350,10 +350,10 @@ pub fn record_window_geometry(window: &Window, store: &WindowStateStore) {
     }
 }
 
-fn clamp_mini_to_monitor(x: i32, y: i32, m: &WorkAreaRect) -> (i32, i32) {
+fn clamp_mini_to_monitor(x: i32, y: i32, mini_height: f64, m: &WorkAreaRect) -> (i32, i32) {
     let scale = m.scale_factor.max(0.5);
     let w_phys = (MINI_WIDTH * scale).round() as i32;
-    let h_phys = ((MINI_HEIGHT + TITLEBAR_RESERVE_LOGICAL) * scale).round() as i32;
+    let h_phys = ((mini_height + TITLEBAR_RESERVE_LOGICAL) * scale).round() as i32;
     let max_x = (m.x + m.width as i32 - w_phys).max(m.x);
     let max_y = (m.y + m.height as i32 - h_phys).max(m.y);
     (x.clamp(m.x, max_x), y.clamp(m.y, max_y))
@@ -362,11 +362,12 @@ fn clamp_mini_to_monitor(x: i32, y: i32, m: &WorkAreaRect) -> (i32, i32) {
 fn resolve_mini_position(
     saved_pos: Option<(i32, i32)>,
     anchor_window: Option<WindowRectPx>,
+    mini_height: f64,
     monitors: &[WorkAreaRect],
 ) -> Option<(i32, i32)> {
     if let Some((x, y)) = saved_pos {
-        if let Some(m) = pick_best_monitor(x, y, MINI_WIDTH, MINI_HEIGHT, monitors) {
-            return Some(clamp_mini_to_monitor(x, y, m));
+        if let Some(m) = pick_best_monitor(x, y, MINI_WIDTH, mini_height, monitors) {
+            return Some(clamp_mini_to_monitor(x, y, mini_height, m));
         }
     }
     if let Some(anchor) = anchor_window {
@@ -380,7 +381,7 @@ fn resolve_mini_position(
             } else {
                 anchor.y
             };
-            return Some(clamp_mini_to_monitor(centered_x, top_y, m));
+            return Some(clamp_mini_to_monitor(centered_x, top_y, mini_height, m));
         }
     }
     let m = monitors.first()?;
@@ -389,7 +390,7 @@ fn resolve_mini_position(
     let margin = (MINI_DOCK_MARGIN_LOGICAL * scale).round() as i32;
     let x = m.x + (m.width as i32 - w_phys) / 2;
     let y = m.y + margin;
-    Some(clamp_mini_to_monitor(x, y, m))
+    Some(clamp_mini_to_monitor(x, y, mini_height, m))
 }
 
 pub fn set_link_mini_mode(
@@ -412,6 +413,16 @@ pub fn set_link_mini_mode(
         if store.is_mini_mode() {
             if let Err(err) = window.set_size(LogicalSize::new(MINI_WIDTH, target_mini_height)) {
                 eprintln!("window_state mini resize failed: {err}");
+            }
+            if let Ok(pos) = window.outer_position() {
+                let monitors = collect_monitors(&window);
+                if let Some((cx, cy)) =
+                    resolve_mini_position(Some((pos.x, pos.y)), None, target_mini_height, &monitors)
+                {
+                    if cx != pos.x || cy != pos.y {
+                        let _ = window.set_position(PhysicalPosition::new(cx, cy));
+                    }
+                }
             }
             let _ = window.set_always_on_top(true);
             return Ok(true);
@@ -482,7 +493,9 @@ pub fn set_link_mini_mode(
         let _ = window.set_always_on_top(true);
 
         let monitors = collect_monitors(&window);
-        if let Some((x, y)) = resolve_mini_position(saved_mini, pre_mini_rect, &monitors) {
+        if let Some((x, y)) =
+            resolve_mini_position(saved_mini, pre_mini_rect, target_mini_height, &monitors)
+        {
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
 
@@ -717,7 +730,8 @@ mod tests {
             width: 1200,
             height: 760,
         };
-        let anchored = resolve_mini_position(None, Some(anchor), &monitors).expect("anchored pos");
+        let anchored = resolve_mini_position(None, Some(anchor), MINI_HEIGHT, &monitors)
+            .expect("anchored pos");
         assert_eq!(anchored, (120 + (1200 - MINI_WIDTH as i32) / 2, 80));
 
         // Maximized window on secondary monitor stays on secondary monitor's top-center
@@ -727,7 +741,8 @@ mod tests {
             width: 2560,
             height: 1400,
         };
-        let sec_pos = resolve_mini_position(None, Some(secondary_max), &monitors).expect("sec pos");
+        let sec_pos = resolve_mini_position(None, Some(secondary_max), MINI_HEIGHT, &monitors)
+            .expect("sec pos");
         assert_eq!(
             sec_pos,
             (
@@ -737,7 +752,8 @@ mod tests {
         );
 
         // Fallback without anchor centers near top of primary monitor instead of top-right corner
-        let fallback = resolve_mini_position(None, None, &monitors).expect("fallback pos");
+        let fallback =
+            resolve_mini_position(None, None, MINI_HEIGHT, &monitors).expect("fallback pos");
         assert_eq!(
             fallback,
             (
@@ -748,7 +764,8 @@ mod tests {
 
         // Previously dragged mini position takes priority and stays clamped to its monitor
         let restored =
-            resolve_mini_position(Some((200, 120)), Some(anchor), &monitors).expect("restored pos");
+            resolve_mini_position(Some((200, 120)), Some(anchor), MINI_HEIGHT, &monitors)
+                .expect("restored pos");
         assert_eq!(restored, (200, 120));
     }
 }

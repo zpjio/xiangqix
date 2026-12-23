@@ -45,7 +45,7 @@ function toXY(pos: Position, flipped: boolean): { x: number; y: number } {
   };
 }
 
-export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = ({
+export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = React.memo(({
   pieces,
   flipped = false,
   lastMove = null,
@@ -243,7 +243,14 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = ({
           const isRed = piece.camp === 'red';
           const label = PIECE_LABEL[piece.camp][piece.type];
           return (
-            <g key={piece.id} transform={`translate(${x}, ${y})`}>
+            <g
+              key={piece.id}
+              style={{
+                transform: `translate(${x}px, ${y}px)`,
+                transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                willChange: 'transform',
+              }}
+            >
               <circle
                 r={11.6}
                 fill={isRed ? '#fbf2e1' : '#f1ece2'}
@@ -305,4 +312,5 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = ({
       )}
     </div>
   );
-};
+});
+MiniXiangqiBoard.displayName = 'MiniXiangqiBoard';

@@ -73,9 +73,9 @@ use link::commands::{
     link_get_risk_notice, link_import_profile_zip, link_list_books, link_list_profiles,
     link_list_targets, link_open_permission_settings, link_pause, link_permissions_status,
     link_pick_board_image, link_preview_target, link_recent_diagnostics, link_recognize_image,
-    link_relaunch_app, link_resume, link_resync_fen, link_resync_vision, link_save_profile,
-    link_set_config, link_set_mode, link_set_orientation, link_set_preview_enabled, link_start,
-    link_status, link_stop, link_sync_our_turn,
+    link_relaunch_app, link_release_preview_camera, link_resume, link_resync_fen,
+    link_resync_vision, link_save_profile, link_set_config, link_set_mode, link_set_orientation,
+    link_set_preview_enabled, link_start, link_status, link_stop, link_sync_our_turn,
 };
 use link::LinkState;
 use model_install::{model_install, model_list_catalog, model_set_active, model_uninstall};
@@ -390,6 +390,7 @@ pub fn run() {
             sync_import_changeset_file,
             link_list_targets,
             link_preview_target,
+            link_release_preview_camera,
             link_activate_target_window,
             link_correct_preview_squares,
             link_start,

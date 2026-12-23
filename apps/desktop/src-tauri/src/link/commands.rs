@@ -721,9 +721,15 @@ pub async fn link_preview_target(
                 return Err(access::deny_camera_msg().to_string());
             }
         }
-        let mut src = open_source(&spec).map_err(|e| e.to_string())?;
-        let source_info = src.describe();
-        let cf = src.grab().map_err(|e| e.to_string())?;
+        let (source_info, cf) = if matches!(spec, SourceSpec::Camera(_)) {
+            link_state.grab_preview_camera(&spec)?
+        } else {
+            link_state.release_preview_camera();
+            let mut src = open_source(&spec).map_err(|e| e.to_string())?;
+            let info = src.describe();
+            let frame = src.grab().map_err(|e| e.to_string())?;
+            (info, frame)
+        };
         let jpeg = cf
             .frame
             .encode_jpeg_bytes(420)
@@ -1176,10 +1182,17 @@ pub async fn link_start(
 pub async fn link_stop(app: AppHandle, link_state: State<'_, LinkState>) -> Result<(), String> {
     let link_state = link_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        link_state.release_preview_camera();
         link_state.stop(&app);
     })
     .await
     .map_err(|e| format!("停止连线任务失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn link_release_preview_camera(link_state: State<'_, LinkState>) -> Result<(), String> {
+    link_state.release_preview_camera();
     Ok(())
 }
 

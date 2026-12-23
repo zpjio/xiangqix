@@ -24,6 +24,8 @@ pub const MAX_CAMERA_HEIGHT: u32 = 1080;
 /// Minimum interval between camera grabs (~5 fps ceiling) to keep CPU/vision load bounded.
 const MIN_CAMERA_GRAB_INTERVAL: Duration = Duration::from_millis(200);
 const CAMERA_GRAB_TIMEOUT_MS: u32 = 2500;
+/// Continuity Camera (wireless iPhone) often takes 3-5s to wake and deliver its first frame.
+const CAMERA_FIRST_GRAB_TIMEOUT_MS: u32 = 6500;
 
 /// Clamp requested camera dimensions into `[320..=1920] x [240..=1080]`,
 /// defaulting unset (`0`) dimensions to `1280x720`.
@@ -244,19 +246,12 @@ mod platform {
             &self.name
         }
 
-        pub fn grab(&mut self) -> Result<RgbaFrame, CaptureError> {
+        pub fn grab(&mut self, timeout_ms: u32) -> Result<RgbaFrame, CaptureError> {
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut w = 0u32;
             let mut h = 0u32;
-            let rc = unsafe {
-                xq_mac_camera_grab(
-                    self.handle,
-                    CAMERA_GRAB_TIMEOUT_MS,
-                    &mut ptr,
-                    &mut w,
-                    &mut h,
-                )
-            };
+            let rc =
+                unsafe { xq_mac_camera_grab(self.handle, timeout_ms, &mut ptr, &mut w, &mut h) };
             if rc != 0 || ptr.is_null() || w == 0 || h == 0 {
                 if !ptr.is_null() {
                     unsafe { xq_mac_camera_free_buf(ptr) };
@@ -408,19 +403,12 @@ mod platform {
             &self.name
         }
 
-        pub fn grab(&mut self) -> Result<RgbaFrame, CaptureError> {
+        pub fn grab(&mut self, timeout_ms: u32) -> Result<RgbaFrame, CaptureError> {
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut w = 0u32;
             let mut h = 0u32;
-            let rc = unsafe {
-                xq_win_camera_grab(
-                    self.handle,
-                    CAMERA_GRAB_TIMEOUT_MS,
-                    &mut ptr,
-                    &mut w,
-                    &mut h,
-                )
-            };
+            let rc =
+                unsafe { xq_win_camera_grab(self.handle, timeout_ms, &mut ptr, &mut w, &mut h) };
             if rc != 0 || ptr.is_null() || w == 0 || h == 0 {
                 if !ptr.is_null() {
                     unsafe { xq_win_camera_free_buf(ptr) };
@@ -483,8 +471,8 @@ mod platform {
             self.inner.name()
         }
 
-        pub fn grab(&mut self) -> Result<RgbaFrame, CaptureError> {
-            self.inner.grab(CAMERA_GRAB_TIMEOUT_MS as i32)
+        pub fn grab(&mut self, timeout_ms: u32) -> Result<RgbaFrame, CaptureError> {
+            self.inner.grab(timeout_ms as i32)
         }
     }
 }
@@ -520,7 +508,7 @@ mod platform {
             "Camera"
         }
 
-        pub fn grab(&mut self) -> Result<RgbaFrame, CaptureError> {
+        pub fn grab(&mut self, _timeout_ms: u32) -> Result<RgbaFrame, CaptureError> {
             Err(CaptureError::Unsupported(
                 "当前平台暂不支持原生摄像头采集".into(),
             ))
@@ -599,7 +587,12 @@ impl FrameSource for CameraSource {
                 std::thread::sleep(MIN_CAMERA_GRAB_INTERVAL - elapsed);
             }
         }
-        let frame = self.native.grab()?;
+        let timeout_ms = if self.last_grab.is_none() {
+            CAMERA_FIRST_GRAB_TIMEOUT_MS
+        } else {
+            CAMERA_GRAB_TIMEOUT_MS
+        };
+        let frame = self.native.grab(timeout_ms)?;
         self.last_grab = Some(Instant::now());
         let rect = ScreenRect {
             x: 0.0,
