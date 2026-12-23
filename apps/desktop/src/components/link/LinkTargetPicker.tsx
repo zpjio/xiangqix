@@ -167,8 +167,11 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
           <div className="truncate font-medium text-[0.76rem] leading-tight" title={w.title}>
             {w.title}
           </div>
-          <div className="text-[0.66rem] xq-text-muted truncate mt-0.5">
-            {w.appName} · {Math.round(w.bounds.width)}×{Math.round(w.bounds.height)}
+          <div
+            className="text-[0.66rem] xq-text-muted truncate mt-0.5"
+            title={`${w.appName} (${Math.round(w.bounds.width)}×${Math.round(w.bounds.height)})`}
+          >
+            {w.appName}
           </div>
         </div>
       </button>
@@ -181,10 +184,10 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
     <div className={`flex flex-col min-h-0 space-y-2 ${className}`}>
       <div className="flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold xq-text-primary shrink-0">棋盘窗口</span>
+          <span className="text-xs font-semibold xq-text-primary shrink-0">选择象棋窗口</span>
           {(probeHint || !selectedSpec) && (
             <span className="text-[0.7rem] xq-text-muted truncate" title={probeHint ?? undefined}>
-              · {probeHint || '点选棋盘窗口，或点「刷新」'}
+              · {probeHint || '点选要连线的窗口'}
             </span>
           )}
         </div>
@@ -196,7 +199,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               onClick={onToggleShowAllWindows}
               className="px-2 py-1 rounded-md xq-btn-secondary text-[0.7rem] cursor-pointer disabled:opacity-50"
             >
-              {showAllWindows ? '精简列表' : `全部 (+${hiddenCount})`}
+              {showAllWindows ? '收起其他窗口' : '显示更多窗口'}
             </button>
           )}
           <button
@@ -204,10 +207,10 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
             disabled={loading}
             onClick={onRefresh}
             className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            title="刷新并自动识别棋盘窗口"
+            title="重新扫描打开的窗口并识别棋盘"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-            <span>{loading ? '识别中…' : '刷新'}</span>
+            <span>{loading ? '扫描中…' : '重新扫描'}</span>
           </button>
         </div>
       </div>
@@ -263,7 +266,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               className={`w-3.5 h-3.5 transition-transform ${monitorsOpen ? 'rotate-90' : ''}`}
             />
             <Monitor className="w-3 h-3" />
-            <span>全屏采集（仅观棋 · 找不到窗口时后备）</span>
+            <span>找不到窗口？截取整个屏幕（仅观棋）</span>
           </button>
           {monitorsOpen && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -316,7 +319,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               className={`w-3.5 h-3.5 transition-transform ${camerasOpen ? 'rotate-90' : ''}`}
             />
             <Camera className="w-3 h-3" />
-            <span>摄像头（实验性）</span>
+            <span>用摄像头拍实体棋盘（仅观棋）</span>
             {cameras.length > 0 && (
               <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
             )}

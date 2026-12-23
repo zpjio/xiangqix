@@ -34,8 +34,8 @@ export interface LinkBannerPresentation {
 
 const STATE_LABEL: Record<SessionState, string> = {
   idle: '空闲',
-  acquiring: '寻窗中',
-  calibrating: '校准中',
+  acquiring: '等待进入对局…',
+  calibrating: '识别棋盘中…',
   syncing: '同步中',
   tracking: '跟踪中',
   reacquiring: '重连中',
@@ -61,6 +61,7 @@ const MODE_LABEL = {
 export function deriveLinkBannerPresentation(
   uiState: Pick<LinkUiState, 'sessionState' | 'mode' | 'autoplayActive' | 'resyncPrompt'> & {
     turnPhase?: LinkUiState['turnPhase'];
+    diagnostics?: LinkUiState['diagnostics'];
   },
 ): LinkBannerPresentation {
   const isPaused = uiState.sessionState === 'paused';
@@ -78,10 +79,15 @@ export function deriveLinkBannerPresentation(
           : 'observe';
 
   const modeLabel = MODE_LABEL[uiState.mode];
+  const waitingForBoard =
+    (uiState.sessionState === 'acquiring' || uiState.sessionState === 'calibrating') &&
+    uiState.diagnostics?.diagnosis?.stage === 'grid_not_found';
   const stateLabel =
     tone === 'autoplay' && uiState.sessionState === 'tracking'
       ? (uiState.turnPhase ? TURN_PHASE_LABEL[uiState.turnPhase] : '运行中')
-      : STATE_LABEL[uiState.sessionState];
+      : waitingForBoard
+        ? '等待进入对局…'
+        : STATE_LABEL[uiState.sessionState];
 
   return {
     isPaused,

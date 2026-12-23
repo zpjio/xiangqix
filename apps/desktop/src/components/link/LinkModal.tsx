@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   Camera,
-  CheckCircle2,
   Crosshair,
   Link2,
   Lock,
@@ -936,99 +936,90 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* 固定顶栏：标题 + 运行状态 + 三段页签 + 关闭 */}
+      {/* 固定顶栏：聚焦主任务，弱化二级设置入口 */}
       <header className="px-5 py-3 border-b xq-border flex items-center justify-between gap-3 shrink-0 bg-[var(--xq-bg-surface)]/60">
         <div className="flex items-center gap-2 min-w-0">
-          <Link2 className="w-4.5 h-4.5 text-[var(--xq-accent-gold)] shrink-0" />
-          <h2 className="font-serif-sc font-bold text-base xq-text-primary shrink-0">外部连线</h2>
-          {uiState.active && (
-            <span
-              className={`text-[0.68rem] px-1.5 py-0.5 rounded font-medium shrink-0 ${
-                uiState.sessionState === 'paused'
-                  ? 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
-                  : uiState.mode === 'auto_play'
-                    ? 'bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
-                    : 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
-              }`}
-            >
-              {uiState.sessionState === 'paused'
-                ? '已暂停'
-                : uiState.mode === 'auto_play'
-                  ? '自动走棋中'
-                  : '观棋中'}
-            </span>
-          )}
-          {targets?.isElevated && (
-            <span className="text-[0.65rem] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium shrink-0">
-              管理员
-            </span>
+          {tab !== 'setup' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setTab('setup')}
+                className="px-2 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>返回</span>
+              </button>
+              <h2 className="font-serif-sc font-bold text-base xq-text-primary shrink-0">
+                {tab === 'calibrate' ? '棋盘校准与纠错' : '识别与高级设置'}
+              </h2>
+            </>
+          ) : (
+            <>
+              <Link2 className="w-4.5 h-4.5 text-[var(--xq-accent-gold)] shrink-0" />
+              <h2 className="font-serif-sc font-bold text-base xq-text-primary shrink-0">外部连线</h2>
+              {uiState.active && (
+                <span
+                  className={`text-[0.68rem] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                    uiState.sessionState === 'paused'
+                      ? 'bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]'
+                      : uiState.mode === 'auto_play'
+                        ? 'bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
+                        : 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                  }`}
+                >
+                  {uiState.sessionState === 'paused'
+                    ? '已暂停'
+                    : uiState.mode === 'auto_play'
+                      ? '自动走棋中'
+                      : '观棋中'}
+                </span>
+              )}
+              {targets?.isElevated && (
+                <span className="text-[0.65rem] px-1.5 py-0.5 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] font-medium shrink-0">
+                  管理员
+                </span>
+              )}
+            </>
           )}
         </div>
 
-        <nav
-          aria-label="连线工作区页签"
-          className="inline-flex items-center rounded-lg border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5 shrink-0"
-        >
-          <button
-            type="button"
-            onClick={() => setTab('setup')}
-            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              tab === 'setup'
-                ? 'xq-btn-option-active shadow-xs'
-                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>快速连线</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('calibrate')}
-            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              tab === 'calibrate'
-                ? 'xq-btn-option-active shadow-xs'
-                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-            }`}
-          >
-            <Crosshair className="w-3.5 h-3.5" />
-            <span>校准与纠错</span>
-            {needsCalibrateAttention && (
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-gold)]"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('advanced')}
-            className={`px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              tab === 'advanced'
-                ? 'xq-btn-option-active shadow-xs'
-                : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>识别与高级</span>
-            {hasActiveModel && (
-              <span
-                className="text-[0.62rem] px-1 rounded bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]"
-                title="AI 视觉模型已启用"
+        <div className="flex items-center gap-1.5 shrink-0">
+          {tab === 'setup' && (
+            <>
+              {needsCalibrateAttention && (
+                <button
+                  type="button"
+                  onClick={() => setTab('calibrate')}
+                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Crosshair className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                  <span>校准纠错</span>
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-gold)]"
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTab('advanced')}
+                className="px-2.5 py-1 rounded-md xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title={hasActiveModel ? '高级设置（AI 视觉模型已启用）' : '高级设置'}
               >
-                AI
-              </span>
-            )}
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>高级设置</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="p-1.5 rounded-md xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
           </button>
-        </nav>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭"
-          className="p-1.5 rounded-md xq-text-muted hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        </div>
       </header>
 
       {/* 单条高优先级系统告警槽（避免多张权限/提权卡片堆叠占满首屏） */}
@@ -1116,63 +1107,41 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       {/* 主体工作区：各页签独立自适应视口 */}
       <div className="flex-1 min-h-0 overflow-hidden p-5">
         {tab === 'setup' && (
-          <div className="flex flex-col gap-3 h-full min-h-0">
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0">
-            {/* 左栏：模式选择 + 弹性高度目标窗口列表 */}
-            <div className="lg:col-span-7 flex flex-col gap-3.5 min-h-0">
-              <LinkModePicker
-                mode={linkConfig.mode}
-                canLinkObserve={canLinkObserve}
-                canLinkAutoPlay={canLinkAutoPlay}
-                autoPlayDisabledReason={autoPlayDisabledReason}
-                onSelectMode={handleModeSelect}
-                onRequireAccount={() =>
-                  requireAccount(
-                    canLinkObserve
-                      ? '自动走棋为付费会员功能，请升级会员后启用'
-                      : '连线需登录后使用（免费账号即可观棋）',
-                  )
-                }
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+            {/* 左栏：专心选窗口（大图缩略图 + 底部其他采集方式） */}
+            <div className="lg:col-span-7 flex flex-col min-h-0">
+              <LinkTargetPicker
+                className="flex-1 min-h-0"
+                targets={targets}
+                loading={loadingTargets}
+                selectedSpec={selectedSpec}
+                stickyTargetLabel={loadStickyTarget()?.label ?? null}
+                probeHint={probeHint}
+                showAllWindows={showAllWindows}
+                onSelect={handleSelectTarget}
+                onClearSelection={handleClearTarget}
+                onRefresh={() => void refreshTargets()}
+                onToggleShowAllWindows={() => {
+                  const next = !showAllWindows;
+                  setShowAllWindows(next);
+                  void refreshTargets(next);
+                }}
+                onOpenCameraPermission={() => void linkOpenPermissionSettings('camera')}
+                canLinkCamera={canLinkCamera}
               />
-
-              <div className="border-t xq-border pt-3 flex-1 min-h-0 flex flex-col">
-                <LinkTargetPicker
-                  className="flex-1 min-h-0"
-                  targets={targets}
-                  loading={loadingTargets}
-                  selectedSpec={selectedSpec}
-                  stickyTargetLabel={loadStickyTarget()?.label ?? null}
-                  probeHint={probeHint}
-                  showAllWindows={showAllWindows}
-                  onSelect={handleSelectTarget}
-                  onClearSelection={handleClearTarget}
-                  onRefresh={() => void refreshTargets()}
-                  onToggleShowAllWindows={() => {
-                    const next = !showAllWindows;
-                    setShowAllWindows(next);
-                    void refreshTargets(next);
-                  }}
-                  onOpenCameraPermission={() => void linkOpenPermissionSettings('camera')}
-                  canLinkCamera={canLinkCamera}
-                />
-              </div>
             </div>
 
-            {/* 右栏：目标画面即时预览卡 + 常用开关 */}
+            {/* 右栏：一体化“确认并开始”操作台（画面预览 → 状态引导 → 模式 → 主按钮 → 更多选项） */}
             <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto xq-scrollbar pr-0.5">
-              {isWeChatAutoPlayTarget && (
-                <div className="rounded-xl border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 px-3 py-2 text-[0.72rem] text-[var(--xq-accent-gold)] leading-relaxed flex items-start gap-2 shrink-0">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>
-                    微信桌面版 / 小程序可能限制自动鼠标操作并触发客户端退出，如遇异常建议改用「观棋模式」。
-                  </span>
-                </div>
-              )}
-              <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-2.5 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2 text-[0.7rem]">
+              <div className="rounded-xl border xq-border bg-[var(--xq-bg-canvas)] p-3 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-[0.72rem]">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-semibold xq-text-primary shrink-0">已选窗口画面</span>
+                    <span
+                      className="font-semibold xq-text-primary truncate"
+                      title={selectedLabel || '窗口画面预览'}
+                    >
+                      {selectedLabel || '窗口画面预览'}
+                    </span>
                     {activeMiniPreview ? (
                       <span
                         className={`px-1.5 py-0.5 rounded text-[0.65rem] font-medium shrink-0 ${
@@ -1198,14 +1167,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       )
                     )}
                   </div>
-                  {!selectedCameraLocked && (
+                  {!selectedCameraLocked && selectedSpec && (
                     <div className="flex items-center gap-1 shrink-0">
-                      {!uiState.active && selectedSpec && (
+                      {!uiState.active && (
                         <button
                           type="button"
                           disabled={miniPreviewLoading}
                           onClick={() => void fetchMiniPreview()}
-                          title="刷新预览画面"
+                          title="刷新当前窗口画面"
                           className="p-1 rounded xq-btn-secondary cursor-pointer disabled:opacity-45"
                         >
                           <RefreshCw className={`w-3 h-3 ${miniPreviewLoading ? 'animate-spin' : ''}`} />
@@ -1214,14 +1183,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setTab('calibrate')}
-                        className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-1 cursor-pointer ${
+                        className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-0.5 cursor-pointer ${
                           cameraNeedsCornerCalibration
                             ? 'xq-btn-primary'
                             : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
                         }`}
                       >
-                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '微调'}</span>
-                        <ArrowRight className="w-3 h-3" />
+                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '识别不准？校准'}</span>
+                        {cameraNeedsCornerCalibration && <ArrowRight className="w-3 h-3" />}
                       </button>
                     </div>
                   )}
@@ -1286,9 +1255,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       />
                     </div>
                   ) : !selectedSpec ? (
-                    <div className="text-[0.72rem] xq-text-muted text-center px-4 space-y-1">
+                    <div className="text-[0.74rem] xq-text-muted text-center px-4 space-y-1.5">
                       <Camera className="w-5 h-5 mx-auto opacity-55" />
-                      <div>在左侧点选窗口后，这里会直接同步窗口画面</div>
+                      <div>在左侧点一下你的象棋窗口</div>
+                      <div className="text-[0.68rem] opacity-80">选中后会在这里直接显示窗口画面</div>
                     </div>
                   ) : miniPreviewLoading ? (
                     <div className="text-[0.72rem] xq-text-muted text-center space-y-1">
@@ -1307,16 +1277,164 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   )}
                 </div>
 
-                {!selectedCameraLocked &&
-                  !uiState.active &&
-                  selectedSpec &&
-                  activeMiniPreview &&
-                  !activeMiniPreview.geometry &&
-                  !cameraNeedsCornerCalibration && (
-                    <div className="text-[0.69rem] xq-text-muted leading-snug px-0.5">
-                      当前画面暂未出现棋盘（如在大厅页），可直接点「开始连线」，进入对局后将自动识别。
-                    </div>
-                  )}
+                {/* 一句大白话状态引导 */}
+                {!selectedCameraLocked && selectedSpec && !uiState.active && (
+                  <div className="text-[0.7rem] leading-snug px-0.5 xq-text-secondary">
+                    {miniReady ? (
+                      <span className="text-[var(--xq-accent-jade)]">
+                        已识别到棋盘，点击下方即可直接开始。
+                      </span>
+                    ) : activeMiniPreview && !activeMiniPreview.geometry && !cameraNeedsCornerCalibration ? (
+                      <span className="xq-text-muted">
+                        当前画面暂未看到棋盘（如在大厅页），可直接开始，进入对局后会自动识别。
+                      </span>
+                    ) : activeMiniPreview?.geometry ? (
+                      <span className="xq-text-muted">
+                        已定位到棋盘区域，点击下方即可开始连线。
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              {isWeChatAutoPlayTarget && (
+                <div className="rounded-xl border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 px-3 py-2 text-[0.72rem] text-[var(--xq-accent-gold)] leading-relaxed flex items-start gap-2 shrink-0">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    微信桌面版 / 小程序可能限制自动鼠标操作并触发客户端退出，如遇异常建议改用「观棋分析」。
+                  </span>
+                </div>
+              )}
+
+              {/* 二选一模式切换 */}
+              <LinkModePicker
+                mode={linkConfig.mode}
+                canLinkObserve={canLinkObserve}
+                canLinkAutoPlay={canLinkAutoPlay}
+                autoPlayDisabledReason={autoPlayDisabledReason}
+                onSelectMode={handleModeSelect}
+                onRequireAccount={() =>
+                  requireAccount(
+                    canLinkObserve
+                      ? '自动走棋为付费会员功能，请升级会员后启用'
+                      : '连线需登录后使用（免费账号即可观棋）',
+                  )
+                }
+              />
+
+              {/* 首次开启自动走棋：就地内嵌确认，避免视线跳到底部 */}
+              {pendingAutoPlayConfirm && (
+                <div className="rounded-xl border border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/8 p-3 space-y-2 text-xs shrink-0">
+                  <div className="xq-text-primary leading-relaxed">
+                    首次开启自动走棋：将自动操控鼠标落子（请遵守平台规则）。随时把鼠标甩到屏幕左上角或按{' '}
+                    <kbd className="px-1 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem]">
+                      {hotkeyText}
+                    </kbd>{' '}
+                    即可立即暂停。
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPendingAutoPlayConfirm(false)}
+                      className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void applyAutoPlayMode()}
+                      className="px-3 py-1 rounded-md xq-btn-primary text-xs font-medium cursor-pointer"
+                    >
+                      了解并开启
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 全宽主操作按钮 + 紧贴按钮的急停安全感提示 */}
+              <div className="space-y-1.5 shrink-0">
+                {uiState.active ? (
+                  <div className="space-y-2">
+                    {isSwitchingTarget && (
+                      <button
+                        type="button"
+                        disabled={starting}
+                        onClick={() => void handleOneClickStart()}
+                        className="w-full py-2.5 px-4 rounded-xl xq-btn-primary text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {canLinkObserve && !selectedCameraLocked ? (
+                          <ArrowLeftRight className="w-4 h-4" />
+                        ) : (
+                          <Lock className="w-4 h-4" />
+                        )}
+                        <span>
+                          {starting
+                            ? '切换中…'
+                            : !canLinkObserve
+                              ? '登录后连线'
+                              : selectedCameraLocked
+                                ? '升级 Pro 解锁'
+                                : !isObserveOnlyTarget &&
+                                    canLinkAutoPlay &&
+                                    linkConfig.mode === 'auto_play'
+                                  ? '切换并开始自动走棋'
+                                  : '切换并开始观棋'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={starting}
+                      onClick={() => void onStopLink()}
+                      className={`w-full py-2 px-4 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                        isSwitchingTarget ? 'xq-btn-secondary' : 'xq-btn-danger py-2.5 text-sm'
+                      }`}
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>断开连线</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={starting || !selectedSpec}
+                    onClick={() => void handleOneClickStart()}
+                    className="w-full py-2.5 px-4 rounded-xl xq-btn-primary text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    {!selectedSpec ? null : canLinkObserve && !selectedCameraLocked ? (
+                      <Play className="w-4 h-4" />
+                    ) : (
+                      <Lock className="w-4 h-4" />
+                    )}
+                    <span>
+                      {starting
+                        ? switchingTarget
+                          ? '切换中…'
+                          : '启动中…'
+                        : !selectedSpec
+                          ? '请先在左侧选择象棋窗口'
+                          : !canLinkObserve
+                            ? '登录后连线'
+                            : selectedCameraLocked
+                              ? '升级 Pro 解锁'
+                              : !isObserveOnlyTarget &&
+                                  canLinkAutoPlay &&
+                                  linkConfig.mode === 'auto_play'
+                                ? '开始自动走棋'
+                                : '开始观棋'}
+                    </span>
+                  </button>
+                )}
+
+                {!isObserveOnlyTarget && linkConfig.mode === 'auto_play' && (
+                  <div className="text-[0.68rem] xq-text-muted text-center leading-snug">
+                    随时把鼠标甩到屏幕左上角，或按{' '}
+                    <kbd className="px-1 py-0.2 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.65rem] xq-text-secondary">
+                      {hotkeyText}
+                    </kbd>{' '}
+                    立即暂停
+                  </div>
+                )}
               </div>
 
               <LinkQuickSettings
@@ -1330,7 +1448,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 onStatus={onStatus}
               />
             </div>
-          </div>
           </div>
         )}
 
@@ -1378,140 +1495,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           </div>
         )}
       </div>
-
-      {pendingAutoPlayConfirm && (
-        <div className="px-5 py-2.5 border-t border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/8 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <span className="xq-text-primary leading-snug">
-            首次开启自动走棋：将自动操控鼠标落子（请遵守平台规则）。随时按{' '}
-            <kbd className="px-1 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem]">
-              {hotkeyText}
-            </kbd>{' '}
-            或将鼠标甩至屏幕左上角即可急停。
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPendingAutoPlayConfirm(false)}
-              className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => void applyAutoPlayMode()}
-              className="px-2.5 py-1 rounded-md xq-btn-primary text-xs cursor-pointer"
-            >
-              了解并开启
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 固定底栏：左侧急停与当前目标摘要 · 右侧主操作 CTA */}
-      <footer className="px-5 py-3 border-t xq-border bg-[var(--xq-bg-surface)]/80 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0 text-[0.72rem] xq-text-muted">
-          {!isObserveOnlyTarget && linkConfig.mode === 'auto_play' && (
-            <>
-              <span className="inline-flex items-center gap-1 shrink-0">
-                <span>急停</span>
-                <kbd className="px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.68rem] xq-text-primary">
-                  {hotkeyText}
-                </kbd>
-                <span className="hidden md:inline opacity-75">或鼠标甩至左上角</span>
-              </span>
-              <span className="hidden sm:inline opacity-40">·</span>
-            </>
-          )}
-          <span className="inline-flex items-center gap-1 truncate min-w-0">
-            {selectedLabel ? (
-              <>
-                {miniReady && (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
-                )}
-                <span className="truncate xq-text-secondary" title={selectedLabel}>
-                  {isSwitchingTarget ? '切换目标：' : '目标：'}
-                  {selectedLabel}
-                </span>
-              </>
-            ) : (
-              <span>未选择目标</span>
-            )}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {uiState.active ? (
-            <>
-              <button
-                type="button"
-                disabled={starting}
-                onClick={() => void onStopLink()}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                  isSwitchingTarget ? 'xq-btn-ghost' : 'xq-btn-danger px-4'
-                }`}
-              >
-                <Square className="w-3.5 h-3.5" />
-                <span>断开连线</span>
-              </button>
-              {isSwitchingTarget && (
-                <button
-                  type="button"
-                  disabled={starting}
-                  onClick={() => void handleOneClickStart()}
-                  className="px-4 py-1.5 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {canLinkObserve && !selectedCameraLocked ? (
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {starting
-                      ? '切换中…'
-                      : !canLinkObserve
-                        ? '登录后连线'
-                        : selectedCameraLocked
-                          ? '升级 Pro 解锁'
-                          : !isObserveOnlyTarget &&
-                              canLinkAutoPlay &&
-                              linkConfig.mode === 'auto_play'
-                            ? '切换并自动走棋'
-                            : '切换并连线'}
-                  </span>
-                </button>
-              )}
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={starting}
-              onClick={() => void handleOneClickStart()}
-              className="px-4 py-1.5 rounded-lg xq-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {canLinkObserve && !selectedCameraLocked ? (
-                <Play className="w-3.5 h-3.5" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {starting
-                  ? switchingTarget
-                    ? '切换中…'
-                    : '启动中…'
-                  : !canLinkObserve
-                    ? '登录后连线'
-                    : selectedCameraLocked
-                      ? '升级 Pro 解锁'
-                      : !isObserveOnlyTarget &&
-                          canLinkAutoPlay &&
-                          linkConfig.mode === 'auto_play'
-                        ? '连线并自动走棋'
-                        : '开始连线'}
-              </span>
-            </button>
-          )}
-        </div>
-      </footer>
     </div>
   );
 };

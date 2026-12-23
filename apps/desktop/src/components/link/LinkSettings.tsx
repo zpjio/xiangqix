@@ -152,7 +152,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
     {
       id: 'observe',
       label: '观棋分析',
-      desc: '同步棋谱与实时预算，不控鼠标',
+      desc: '只看棋并提示招法，不动鼠标',
       locked: !canLinkObserve,
       lockHint: '登录后可用',
       icon: <Eye className="w-3.5 h-3.5 shrink-0" />,
@@ -160,7 +160,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
     {
       id: 'auto_play',
       label: '自动走棋',
-      desc: '识别局面并自动替我方落子',
+      desc: '识别棋盘并自动替你走棋',
       locked: !canLinkAutoPlay,
       lockHint: canLinkObserve ? '付费会员可用' : '登录升级后可用',
       icon: <Zap className="w-3.5 h-3.5 shrink-0" />,
@@ -168,8 +168,7 @@ export const LinkModePicker: React.FC<LinkModePickerProps> = ({
   ];
 
   return (
-    <div className="space-y-1.5 shrink-0">
-      <div className="text-xs font-semibold xq-text-primary">连线模式</div>
+    <div className="shrink-0">
       <div className="grid grid-cols-2 gap-2">
         {modeOptions.map((opt) => {
           const disabledBySource = opt.id === 'auto_play' && Boolean(autoPlayDisabledReason);
