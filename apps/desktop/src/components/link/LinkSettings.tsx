@@ -260,7 +260,7 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
       return next;
     });
   };
-  const showAutoPlayStyle = !observeOnly && config.mode === 'auto_play';
+  const showAutoPlayStyle = !observeOnly;
   const effectiveStudyAnalysis =
     config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play');
 

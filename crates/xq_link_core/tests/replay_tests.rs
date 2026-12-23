@@ -1250,9 +1250,13 @@ fn user_intervened_pauses_immediately() {
         },
         1200,
     );
-    assert_eq!(sess.state, SessionState::Paused);
-    let later = sess.handle(Input::Tick, 1600);
-    assert!(!later.iter().any(|e| matches!(e, Effect::Act { .. })));
+    // Polite yield: stays Tracking during cooldown instead of hard-pausing immediately.
+    assert_eq!(sess.state, SessionState::Tracking);
+    let early = sess.handle(Input::Tick, 1600);
+    assert!(!early.iter().any(|e| matches!(e, Effect::Act { .. })));
+    // After the 2.5s mouse-stillness cooldown, auto-play retries automatically.
+    let resumed = sess.handle(Input::Tick, 3800);
+    assert!(resumed.iter().any(|e| matches!(e, Effect::Act { .. })));
 }
 
 /// A long `think_delay_ms` (>= 1200ms) must not exhaust the retry window before

@@ -2,19 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
-  ArrowLeftRight,
   ArrowRight,
   Camera,
   Crosshair,
+  Eye,
   Link2,
   Lock,
-  Play,
   RefreshCw,
   RotateCw,
   ShieldAlert,
   SlidersHorizontal,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   clearLinkReopenAfterRestart,
@@ -55,7 +55,6 @@ import {
 import { buildGridLines, LinkCalibrateView } from './LinkCalibrateView';
 import {
   LinkAdvancedSettings,
-  LinkModePicker,
   LinkQuickSettings,
 } from './LinkSettings';
 import { LinkTargetPicker } from './LinkTargetPicker';
@@ -245,6 +244,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [models, setModels] = useState<ModelCatalogItemDto[]>([]);
   const [pendingAutoPlayConfirm, setPendingAutoPlayConfirm] = useState(false);
+  const pendingAutoPlayStartRef = useRef(false);
+  const prevTabRef = useRef<LinkModalTab>(tab);
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [modelProgressMap, setModelProgressMap] = useState<Record<string, ModelInstallProgressDto>>({});
   const [starting, setStarting] = useState(false);
@@ -486,43 +487,56 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     [applyTargetList, onStatus, showAllWindows],
   );
 
-  // Auto-refresh targets on window focus (debounced) and via lightweight metadata-only
-  // polling when no target is selected yet so newly opened chess windows appear automatically.
+  // Auto-refresh targets & selected preview when the app regains focus/visibility,
+  // when returning from calibrate/advanced tabs, and via lightweight metadata-only polling.
   useEffect(() => {
-    if (tab !== 'setup' || uiState.active) return;
-    const onFocus = () => {
-      if (refreshInFlightRef.current) return;
-      if (Date.now() - lastRefreshAtRef.current < 2500) return;
-      void refreshTargets(undefined, true);
-    };
-    window.addEventListener('focus', onFocus);
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = tab;
+    if (tab !== 'setup') return;
 
-    let timer: ReturnType<typeof setInterval> | null = null;
-    if (!selectedSpec) {
-      timer = setInterval(() => {
-        if (
-          document.hidden ||
-          refreshInFlightRef.current ||
-          selectedSpecRef.current != null
-        ) {
-          return;
-        }
-        void linkListTargets(false, showAllWindows)
-          .then((quick) => {
-            if (!mountedRef.current || refreshInFlightRef.current) return;
-            if (windowListSignature(quick) !== lastWindowSigRef.current) {
-              void refreshTargets(undefined, true);
-            }
-          })
-          .catch(() => {});
-      }, 3500);
+    if (prevTab !== 'setup' && !uiState.active) {
+      void refreshTargets(undefined, true);
+      if (selectedSpecRef.current) {
+        void fetchMiniPreview();
+      }
     }
 
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      if (timer) clearInterval(timer);
+    if (uiState.active) return;
+
+    const triggerActiveRefresh = () => {
+      if (document.hidden || refreshInFlightRef.current) return;
+      if (Date.now() - lastRefreshAtRef.current < 1800) return;
+      void refreshTargets(undefined, true);
+      if (selectedSpecRef.current) {
+        void fetchMiniPreview();
+      }
     };
-  }, [tab, uiState.active, selectedSpec, showAllWindows, refreshTargets]);
+    const onVisibility = () => {
+      if (!document.hidden) triggerActiveRefresh();
+    };
+    window.addEventListener('focus', triggerActiveRefresh);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const timer = setInterval(() => {
+      if (document.hidden || refreshInFlightRef.current) {
+        return;
+      }
+      void linkListTargets(false, showAllWindows)
+        .then((quick) => {
+          if (!mountedRef.current || refreshInFlightRef.current) return;
+          if (windowListSignature(quick) !== lastWindowSigRef.current) {
+            void refreshTargets(undefined, true);
+          }
+        })
+        .catch(() => {});
+    }, 3500);
+
+    return () => {
+      window.removeEventListener('focus', triggerActiveRefresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(timer);
+    };
+  }, [tab, uiState.active, showAllWindows, refreshTargets, fetchMiniPreview]);
 
   const refreshModels = useCallback(async (remote: boolean) => {
     const reqId = ++modelRefreshReqIdRef.current;
@@ -648,7 +662,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setProbeHint('已取消选择，请点选棋盘窗口');
   }, [setSelection]);
 
-  const handleOneClickStart = async () => {
+  const handleOneClickStart = async (modeOverride?: LinkMode) => {
     if (!canLinkObserve) {
       requireAccount('连线需登录后使用（免费账号即可观棋）');
       return;
@@ -697,8 +711,32 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       }
       userPickedRef.current = true;
       saveStickyTarget(spec, label);
+      const requestedMode = modeOverride ?? linkConfig.mode;
+      if (requestedMode === 'auto_play' && spec.kind === 'window') {
+        if (!canLinkAutoPlay) {
+          requireAccount(
+            canLinkObserve
+              ? '自动走棋为付费会员功能，请升级会员后启用'
+              : '自动走棋需登录并升级付费会员',
+          );
+          return;
+        }
+        if (linkConfig.autoplayRiskAck?.status === 'none') {
+          pendingAutoPlayStartRef.current = true;
+          setPendingAutoPlayConfirm(true);
+          return;
+        }
+        if (linkConfig.mode !== 'auto_play') {
+          await applyAutoPlayMode();
+        }
+      } else if (
+        (requestedMode === 'observe' || requestedMode === 'assist') &&
+        linkConfig.mode === 'auto_play'
+      ) {
+        await onChangeLinkMode('observe');
+      }
       const wantAutoPlay =
-        canLinkAutoPlay && linkConfig.mode === 'auto_play' && spec.kind === 'window';
+        canLinkAutoPlay && requestedMode === 'auto_play' && spec.kind === 'window';
       if (wantAutoPlay && spec.kind === 'window' && latestTargets?.canRelaunchElevated) {
         const windowId = spec.value;
         const candidate = latestTargets.windows.find((w) => w.window.id === windowId);
@@ -767,43 +805,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           onStatus('已开启自动走棋，识别就绪后自动开始');
         }
       }
+      if (pendingAutoPlayStartRef.current && !latest.active) {
+        pendingAutoPlayStartRef.current = false;
+        void handleOneClickStart('auto_play');
+      }
     } catch (e) {
+      pendingAutoPlayStartRef.current = false;
       onStatus(`切换自动走棋失败：${String(e)}`);
     }
-  };
-
-  const handleModeSelect = async (mode: LinkMode) => {
-    if (mode === 'observe' || mode === 'assist') {
-      setPendingAutoPlayConfirm(false);
-      if (!canLinkObserve) {
-        requireAccount('连线需登录后使用（免费账号即可观棋）');
-        return;
-      }
-      try {
-        setCloseOnAutoplayReady(false);
-        if (uiStateRef.current.active && onSwitchLinkMode) {
-          await onSwitchLinkMode('observe');
-        } else {
-          await onChangeLinkMode('observe');
-        }
-      } catch (e) {
-        onStatus(`切换观棋模式失败：${String(e)}`);
-      }
-      return;
-    }
-    if (!canLinkAutoPlay) {
-      requireAccount(
-        canLinkObserve
-          ? '自动走棋为付费会员功能，请升级会员后启用'
-          : '自动走棋需登录并升级付费会员',
-      );
-      return;
-    }
-    if (linkConfig.autoplayRiskAck?.status === 'none') {
-      setPendingAutoPlayConfirm(true);
-      return;
-    }
-    await applyAutoPlayMode();
   };
 
   const perms = targets?.permissions;
@@ -1306,23 +1315,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 </div>
               )}
 
-              {/* 二选一模式切换 */}
-              <LinkModePicker
-                mode={linkConfig.mode}
-                canLinkObserve={canLinkObserve}
-                canLinkAutoPlay={canLinkAutoPlay}
-                autoPlayDisabledReason={autoPlayDisabledReason}
-                onSelectMode={handleModeSelect}
-                onRequireAccount={() =>
-                  requireAccount(
-                    canLinkObserve
-                      ? '自动走棋为付费会员功能，请升级会员后启用'
-                      : '连线需登录后使用（免费账号即可观棋）',
-                  )
-                }
-              />
-
-              {/* 首次开启自动走棋：就地内嵌确认，避免视线跳到底部 */}
+              {/* 首次开启自动走棋：就地内嵌确认，确认后直接启动 */}
               {pendingAutoPlayConfirm && (
                 <div className="rounded-xl border border-[var(--xq-accent-crimson)]/40 bg-[var(--xq-accent-crimson)]/8 p-3 space-y-2 text-xs shrink-0">
                   <div className="xq-text-primary leading-relaxed">
@@ -1335,7 +1328,10 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   <div className="flex items-center justify-end gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setPendingAutoPlayConfirm(false)}
+                      onClick={() => {
+                        pendingAutoPlayStartRef.current = false;
+                        setPendingAutoPlayConfirm(false);
+                      }}
                       className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs cursor-pointer"
                     >
                       取消
@@ -1345,42 +1341,55 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       onClick={() => void applyAutoPlayMode()}
                       className="px-3 py-1 rounded-md xq-btn-primary text-xs font-medium cursor-pointer"
                     >
-                      了解并开启
+                      了解并开始自动走棋
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* 全宽主操作按钮 + 紧贴按钮的急停安全感提示 */}
-              <div className="space-y-1.5 shrink-0">
+              {/* 直达双按钮：一步开始观棋或自动走棋，省去“先选模式再点开始” */}
+              <div className="space-y-2 shrink-0">
                 {uiState.active ? (
                   <div className="space-y-2">
                     {isSwitchingTarget && (
-                      <button
-                        type="button"
-                        disabled={starting}
-                        onClick={() => void handleOneClickStart()}
-                        className="w-full py-2.5 px-4 rounded-xl xq-btn-primary text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        {canLinkObserve && !selectedCameraLocked ? (
-                          <ArrowLeftRight className="w-4 h-4" />
-                        ) : (
-                          <Lock className="w-4 h-4" />
-                        )}
-                        <span>
-                          {starting
-                            ? '切换中…'
-                            : !canLinkObserve
-                              ? '登录后连线'
-                              : selectedCameraLocked
-                                ? '升级 Pro 解锁'
-                                : !isObserveOnlyTarget &&
-                                    canLinkAutoPlay &&
-                                    linkConfig.mode === 'auto_play'
-                                  ? '切换并开始自动走棋'
-                                  : '切换并开始观棋'}
-                        </span>
-                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={starting || selectedCameraLocked}
+                          onClick={() => void handleOneClickStart('observe')}
+                          className="py-2.5 px-3 rounded-xl xq-btn-secondary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>{starting ? '切换中…' : '切换并观棋'}</span>
+                          </span>
+                          <span className="text-[0.65rem] font-normal xq-text-muted">
+                            提示招法，不动鼠标
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={starting || isObserveOnlyTarget}
+                          onClick={() => void handleOneClickStart('auto_play')}
+                          className="py-2.5 px-3 rounded-xl xq-btn-primary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            {canLinkAutoPlay ? (
+                              <Zap className="w-3.5 h-3.5" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{starting ? '切换中…' : '切换并自动走棋'}</span>
+                          </span>
+                          <span className="text-[0.65rem] font-normal opacity-85">
+                            {isObserveOnlyTarget
+                              ? autoPlayDisabledReason
+                              : canLinkAutoPlay
+                                ? '识别并自动替你走'
+                                : '会员可用'}
+                          </span>
+                        </button>
+                      </div>
                     )}
                     <button
                       type="button"
@@ -1394,41 +1403,69 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       <span>断开连线</span>
                     </button>
                   </div>
+                ) : !selectedSpec ? (
+                  <div className="w-full py-2.5 px-4 rounded-xl border border-dashed xq-border text-xs xq-text-muted text-center">
+                    请先在左侧点一下你的象棋窗口
+                  </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={starting || !selectedSpec}
-                    onClick={() => void handleOneClickStart()}
-                    className="w-full py-2.5 px-4 rounded-xl xq-btn-primary text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {!selectedSpec ? null : canLinkObserve && !selectedCameraLocked ? (
-                      <Play className="w-4 h-4" />
-                    ) : (
-                      <Lock className="w-4 h-4" />
-                    )}
-                    <span>
-                      {starting
-                        ? switchingTarget
-                          ? '切换中…'
-                          : '启动中…'
-                        : !selectedSpec
-                          ? '请先在左侧选择象棋窗口'
-                          : !canLinkObserve
-                            ? '登录后连线'
-                            : selectedCameraLocked
-                              ? '升级 Pro 解锁'
-                              : !isObserveOnlyTarget &&
-                                  canLinkAutoPlay &&
-                                  linkConfig.mode === 'auto_play'
-                                ? '开始自动走棋'
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={starting || selectedCameraLocked}
+                      onClick={() => void handleOneClickStart('observe')}
+                      className="py-2.5 px-3 rounded-xl xq-btn-secondary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-[0.8rem]">
+                        {canLinkObserve && !selectedCameraLocked ? (
+                          <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                        )}
+                        <span>
+                          {starting && !switchingTarget
+                            ? '启动中…'
+                            : !canLinkObserve
+                              ? '登录后观棋'
+                              : selectedCameraLocked
+                                ? '升级解锁'
                                 : '开始观棋'}
-                    </span>
-                  </button>
+                        </span>
+                      </span>
+                      <span className="text-[0.65rem] font-normal xq-text-muted">
+                        提示招法，不动鼠标
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={starting || isObserveOnlyTarget}
+                      onClick={() => void handleOneClickStart('auto_play')}
+                      className="py-2.5 px-3 rounded-xl xq-btn-primary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-[0.8rem]">
+                        {canLinkAutoPlay && !isObserveOnlyTarget ? (
+                          <Zap className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>{starting && !switchingTarget ? '启动中…' : '开始自动走棋'}</span>
+                      </span>
+                      <span className="text-[0.65rem] font-normal opacity-85">
+                        {isObserveOnlyTarget
+                          ? autoPlayDisabledReason
+                          : canLinkAutoPlay
+                            ? '识别并自动替你走'
+                            : canLinkObserve
+                              ? '会员可用'
+                              : '登录升级可用'}
+                      </span>
+                    </button>
+                  </div>
                 )}
 
-                {!isObserveOnlyTarget && linkConfig.mode === 'auto_play' && (
+                {!isObserveOnlyTarget && canLinkAutoPlay && (
                   <div className="text-[0.68rem] xq-text-muted text-center leading-snug">
-                    随时把鼠标甩到屏幕左上角，或按{' '}
+                    自动走棋时，随时把鼠标甩到屏幕左上角或按{' '}
                     <kbd className="px-1 py-0.2 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.65rem] xq-text-secondary">
                       {hotkeyText}
                     </kbd>{' '}

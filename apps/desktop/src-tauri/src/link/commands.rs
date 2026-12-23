@@ -328,7 +328,11 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
 }
 
 const MIN_BOARD_CANDIDATE_SCORE: f32 = 0.35;
-const MIN_AI_BOARD_PROBE_SCORE: f32 = 0.55;
+const MIN_AI_BOARD_PROBE_SCORE: f32 = 0.65;
+const MIN_AI_BOARD_PROBE_SCORE_LOCATOR_ONLY: f32 = 0.80;
+const MIN_AI_CORNER_VIS_MEAN: f32 = 0.55;
+const MIN_STRICT_BOARD_PIECES: usize = 4;
+const MIN_STRICT_PIECE_MEAN_CONF: f32 = 0.68;
 const WINDOW_THUMBNAIL_MAX_DIM: u32 = 280;
 const LOCATOR_RAW_SCORE_FLOOR: f32 = 22.0;
 const LOCATOR_RAW_SCORE_SCALE: f32 = 42.0;
@@ -451,13 +455,13 @@ pub async fn link_list_targets(
         let permissions = LinkState::permissions_status();
         let caps = xq_link_input::default_driver().capabilities();
 
-        // Load installed AI board corner locator once for all candidate windows so we
-        // identify real chessboards directly instead of relying on classical grid energy.
-        let mut ai_board_locator = if do_probe {
+        // Load installed AI board locator + grid classifier once for all candidate windows
+        // so we strictly verify real chessboards with valid pieces instead of rectangular UIs.
+        let (mut ai_board_locator, mut ai_board_grid) = if do_probe {
             let (active_models, _) = load_active_ai_models_report(&app);
-            active_models.board_locator
+            (active_models.board_locator, active_models.board_grid)
         } else {
-            None
+            (None, None)
         };
 
         let mut candidates = Vec::with_capacity(windows.len());
@@ -479,7 +483,7 @@ pub async fn link_list_targets(
                 continue;
             }
             let (score, thumbnail_base64) = if do_probe {
-                probe_window_target(w.id, ai_board_locator.as_mut())
+                probe_window_target(w.id, ai_board_locator.as_mut(), ai_board_grid.as_mut())
             } else {
                 (None, None)
             };
@@ -548,9 +552,109 @@ pub async fn link_list_targets(
     .map_err(|e| e.to_string())?
 }
 
+fn is_plausible_board_prediction(
+    pred: &xq_link_vision::BoardCornerPrediction,
+    frame_w: u32,
+    frame_h: u32,
+) -> bool {
+    if pred.board_score < MIN_AI_BOARD_PROBE_SCORE {
+        return false;
+    }
+    let mean_vis = pred.corner_vis.iter().copied().sum::<f32>() / 8.0;
+    if !mean_vis.is_finite() || mean_vis < MIN_AI_CORNER_VIS_MEAN {
+        return false;
+    }
+    let Some(ref geom) = pred.geometry else {
+        return false;
+    };
+    let bounds = geom.outer_bounds(frame_w, frame_h);
+    if bounds.width < 100 || bounds.height < 100 {
+        return false;
+    }
+    let aspect = bounds.height as f32 / bounds.width.max(1) as f32;
+    (0.75..=1.55).contains(&aspect)
+}
+
+/// Strictly verify that 90 classified cells represent an actual Xiangqi game position
+/// (not an IDE, browser, or game lobby with 88 confident empty squares + 2 forced kings).
+fn strict_chessboard_piece_score_oriented(
+    cells: &[[xq_link_vision::CellDist; 9]; 10],
+    flipped: bool,
+) -> Option<f32> {
+    use xq_rules::{Color, PieceKind};
+    let mut red_kings = 0usize;
+    let mut black_kings = 0usize;
+    let mut piece_count = 0usize;
+    let mut piece_conf_sum = 0.0f32;
+    let mut rule_bad = 0usize;
+
+    for r in 0..10usize {
+        for f in 0..9usize {
+            let (sr, sf) = if flipped { (9 - r, 8 - f) } else { (r, f) };
+            let (top1, prob) = cells[sr][sf].argmax();
+            let Some(pc) = top1.to_piece() else {
+                continue;
+            };
+            piece_count += 1;
+            piece_conf_sum += prob;
+            match (pc.color, pc.kind) {
+                (Color::Red, PieceKind::King) => red_kings += 1,
+                (Color::Black, PieceKind::King) => black_kings += 1,
+                _ => {}
+            }
+            let bad = match pc.kind {
+                PieceKind::King => {
+                    !(3..=5).contains(&f)
+                        || !matches!((pc.color, r), (Color::Red, 0..=2) | (Color::Black, 7..=9))
+                }
+                PieceKind::Advisor => !matches!(
+                    (pc.color, f, r),
+                    (Color::Red, 3 | 5, 0 | 2)
+                        | (Color::Red, 4, 1)
+                        | (Color::Black, 3 | 5, 7 | 9)
+                        | (Color::Black, 4, 8)
+                ),
+                PieceKind::Elephant => !matches!(
+                    (pc.color, f, r),
+                    (Color::Red, 2 | 6, 0 | 4)
+                        | (Color::Red, 0 | 4 | 8, 2)
+                        | (Color::Black, 2 | 6, 5 | 9)
+                        | (Color::Black, 0 | 4 | 8, 7)
+                ),
+                PieceKind::Pawn => match pc.color {
+                    Color::Red => r < 3 || (r < 5 && f % 2 != 0),
+                    Color::Black => r > 6 || (r > 4 && f % 2 != 0),
+                },
+                _ => false,
+            };
+            if bad {
+                rule_bad += 1;
+            }
+        }
+    }
+
+    if red_kings != 1 || black_kings != 1 {
+        return None;
+    }
+    if !(MIN_STRICT_BOARD_PIECES..=32).contains(&piece_count) || rule_bad > 0 {
+        return None;
+    }
+    let mean_piece_conf = piece_conf_sum / piece_count as f32;
+    if !mean_piece_conf.is_finite() || mean_piece_conf < MIN_STRICT_PIECE_MEAN_CONF {
+        return None;
+    }
+    Some(mean_piece_conf.clamp(0.0, 0.99))
+}
+
+fn strict_chessboard_piece_score(cells: &[[xq_link_vision::CellDist; 9]; 10]) -> Option<f32> {
+    strict_chessboard_piece_score_oriented(cells, false)
+        .or_else(|| strict_chessboard_piece_score_oriented(cells, true))
+}
+
 fn probe_window_target(
     window_id: u64,
     ai_board_locator: Option<&mut Box<dyn xq_link_vision::BoardCornerBackend>>,
+    ai_board_grid: Option<&mut Box<dyn xq_link_vision::BoardGridBackend>>,
 ) -> (Option<f32>, Option<String>) {
     let Ok(mut src) = open_source(&SourceSpec::Window(window_id)) else {
         return (None, None);
@@ -568,7 +672,17 @@ fn probe_window_target(
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
     let board_score = if let Some(locator) = ai_board_locator {
         locator.locate(&cf.frame).ok().and_then(|pred| {
-            if pred.geometry.is_some() && pred.board_score >= MIN_AI_BOARD_PROBE_SCORE {
+            if !is_plausible_board_prediction(&pred, cf.frame.width, cf.frame.height) {
+                return None;
+            }
+            let geom = pred.geometry.as_ref()?;
+            if let Some(grid) = ai_board_grid {
+                // Stage 2 strict piece verification: rejects IDEs, browsers, and game lobbies.
+                let grid_pred = grid
+                    .recognize_board(&cf.frame, geom, Orientation::RedBottom)
+                    .ok()?;
+                strict_chessboard_piece_score(&grid_pred.cells)
+            } else if pred.board_score >= MIN_AI_BOARD_PROBE_SCORE_LOCATOR_ONLY {
                 Some(pred.board_score.clamp(0.0, 0.99))
             } else {
                 None
@@ -621,6 +735,7 @@ pub async fn link_preview_target(
         let (active_models, _) = load_active_ai_models_report(&app);
         let has_detector = active_models.is_any();
         let has_ai_board_locator = active_models.board_locator.is_some();
+        let has_ai_board_grid = active_models.board_grid.is_some();
 
         let cache_key = resolve_source_cache_key(&spec, &source_info.title);
         let profile_templates = profile_id
@@ -677,24 +792,32 @@ pub async fn link_preview_target(
             recognized_piece_count,
         ) = match obs_res {
             Ok(obs) if !diagnosis.capture_suspended => {
-                let fen = report.valid_fen.clone();
-                let ready = (report.stage == RecognitionStage::Ready
-                    || (obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05))
-                    && fen.is_some();
-                let conf_pct = if obs.mean_confidence > 0.0 {
-                    Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8)
+                let strict_piece_score = strict_chessboard_piece_score(&obs.cells);
+                if has_ai_board_locator && has_ai_board_grid && strict_piece_score.is_none() {
+                    // AI found a rectangular UI region (e.g. game lobby buttons) with no real
+                    // Xiangqi pieces; show the clean raw screen without a misleading green grid.
+                    (None, obs.orientation, false, None, None, None)
                 } else {
-                    None
-                };
-                let pcount = fen.as_deref().map(count_pieces_in_fen);
-                (
-                    Some(obs.geometry),
-                    obs.orientation,
-                    ready,
-                    conf_pct,
-                    fen,
-                    pcount,
-                )
+                    let fen = report.valid_fen.clone();
+                    let ready = strict_piece_score.is_some()
+                        && (report.stage == RecognitionStage::Ready
+                            || (obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05))
+                        && fen.is_some();
+                    let conf_pct = if obs.mean_confidence > 0.0 {
+                        Some((obs.mean_confidence * 100.0).round().clamp(0.0, 100.0) as u8)
+                    } else {
+                        None
+                    };
+                    let pcount = fen.as_deref().map(count_pieces_in_fen);
+                    (
+                        Some(obs.geometry),
+                        obs.orientation,
+                        ready,
+                        conf_pct,
+                        fen,
+                        pcount,
+                    )
+                }
             }
             Ok(_) | Err(_) => {
                 let geom = if diagnosis.capture_suspended {

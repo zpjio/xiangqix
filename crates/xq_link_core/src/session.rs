@@ -34,6 +34,7 @@ struct PendingActRetry {
     /// `think_delay_ms` does not consume the retry window before the first click).
     first_blocked_ms: Option<u64>,
     attempts: u32,
+    user_intervened: bool,
     plan: xq_link_input::InputPlan,
 }
 
@@ -43,6 +44,11 @@ struct PendingActRetry {
 const ACT_RETRY_INTERVAL_MS: u64 = 250;
 const ACT_RETRY_MAX_ATTEMPTS: u32 = 3;
 const ACT_RETRY_WINDOW_MS: u64 = 1_200;
+/// When the user nudges the mouse during auto-play, yield politely and retry once
+/// the cursor has been still instead of locking into permanent Paused state.
+const USER_INTERVENED_RETRY_DELAY_MS: u64 = 2_500;
+const USER_INTERVENED_RETRY_MAX_ATTEMPTS: u32 = 6;
+const USER_INTERVENED_RETRY_WINDOW_MS: u64 = 20_000;
 
 /// After a verify failure we don't hard-pause immediately. The click usually
 /// DID land; recognition just lagged (observed 1-2 fps, ~2s/frame). Hand the
@@ -686,8 +692,13 @@ impl Session {
                         self.emit_rate(&mut effects);
                     }
                     ActuatorEvent::UserIntervened => {
-                        self.pending_act_retry = None;
-                        self.pause_with_reason(PauseReason::UserIntervention, &mut effects);
+                        self.act_click_start_ms = None;
+                        effects.push(Effect::Emit(LinkEvent::Warning {
+                            message: "检测到鼠标移动，鼠标静止后将自动继续走棋".into(),
+                        }));
+                        if !self.schedule_act_retry_inner(epoch, now_ms, true) {
+                            self.pause_with_reason(PauseReason::UserIntervention, &mut effects);
+                        }
                     }
                     // Transient execution guard: the target window may briefly lose
                     // topmost (e.g. notification banner). Retry in place instead of
@@ -1762,6 +1773,7 @@ impl Session {
                             next_at_ms: 0,
                             first_blocked_ms: None,
                             attempts: 0,
+                            user_intervened: false,
                             plan: plan.clone(),
                         });
                         effects.push(Effect::Act {
@@ -1799,6 +1811,7 @@ impl Session {
                                 next_at_ms: 0,
                                 first_blocked_ms: None,
                                 attempts: 0,
+                                user_intervened: false,
                                 plan: plan.clone(),
                             });
                             effects.push(Effect::Act {
@@ -2452,6 +2465,10 @@ impl Session {
     /// Arm a retry after a blocked click. Returns false when retries are exhausted
     /// or no longer applicable, so the caller falls back to a hard pause.
     fn schedule_act_retry(&mut self, epoch: u64, now_ms: u64) -> bool {
+        self.schedule_act_retry_inner(epoch, now_ms, false)
+    }
+
+    fn schedule_act_retry_inner(&mut self, epoch: u64, now_ms: u64, user_intervened: bool) -> bool {
         if !self.can_act()
             || self.state != SessionState::Tracking
             || self.phase != Some(TurnPhase::Acting)
@@ -2462,14 +2479,32 @@ impl Session {
         let Some(mut retry) = self.pending_act_retry.take() else {
             return false;
         };
+        if user_intervened {
+            retry.user_intervened = true;
+            // Refresh verify timer so the polite 2.5s mouse cooldown does not trip verify_timeout.
+            self.tracker.on_action_retried(now_ms);
+        }
         let started_ms = *retry.first_blocked_ms.get_or_insert(now_ms);
+        let (interval_ms, max_attempts, max_window_ms) = if retry.user_intervened {
+            (
+                USER_INTERVENED_RETRY_DELAY_MS,
+                USER_INTERVENED_RETRY_MAX_ATTEMPTS,
+                USER_INTERVENED_RETRY_WINDOW_MS,
+            )
+        } else {
+            (
+                ACT_RETRY_INTERVAL_MS,
+                ACT_RETRY_MAX_ATTEMPTS,
+                ACT_RETRY_WINDOW_MS,
+            )
+        };
         if retry.epoch != epoch
-            || retry.attempts >= ACT_RETRY_MAX_ATTEMPTS
-            || now_ms.saturating_sub(started_ms) >= ACT_RETRY_WINDOW_MS
+            || retry.attempts >= max_attempts
+            || now_ms.saturating_sub(started_ms) >= max_window_ms
         {
             return false;
         }
-        retry.next_at_ms = now_ms.saturating_add(ACT_RETRY_INTERVAL_MS);
+        retry.next_at_ms = now_ms.saturating_add(interval_ms);
         self.pending_act_retry = Some(retry);
         true
     }
@@ -2507,14 +2542,24 @@ impl Session {
         }
         let attempts = retry.attempts.saturating_add(1);
         let started_ms = retry.first_blocked_ms.unwrap_or(now_ms);
-        if attempts > ACT_RETRY_MAX_ATTEMPTS
-            || now_ms.saturating_sub(started_ms) >= ACT_RETRY_WINDOW_MS
-        {
+        let (max_attempts, max_window_ms) = if retry.user_intervened {
+            (
+                USER_INTERVENED_RETRY_MAX_ATTEMPTS,
+                USER_INTERVENED_RETRY_WINDOW_MS,
+            )
+        } else {
+            (ACT_RETRY_MAX_ATTEMPTS, ACT_RETRY_WINDOW_MS)
+        };
+        if attempts > max_attempts || now_ms.saturating_sub(started_ms) >= max_window_ms {
             self.pending_act_retry = None;
-            effects.push(Effect::Emit(LinkEvent::Warning {
-                message: "多次尝试走子未成功，已暂停自动走棋；请确认目标窗口置顶后继续".into(),
-            }));
-            self.pause_with_reason(PauseReason::Manual, effects);
+            if retry.user_intervened {
+                self.pause_with_reason(PauseReason::UserIntervention, effects);
+            } else {
+                effects.push(Effect::Emit(LinkEvent::Warning {
+                    message: "多次尝试走子未成功，已暂停自动走棋；请确认目标窗口置顶后继续".into(),
+                }));
+                self.pause_with_reason(PauseReason::Manual, effects);
+            }
             return;
         }
         self.pending_act_retry = Some(PendingActRetry {
@@ -2787,6 +2832,7 @@ impl Session {
             next_at_ms: 0,
             first_blocked_ms: None,
             attempts: 0,
+            user_intervened: false,
             plan: plan.clone(),
         });
         effects.push(Effect::Act {
