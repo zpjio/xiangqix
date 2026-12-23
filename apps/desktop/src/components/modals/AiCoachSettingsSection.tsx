@@ -22,6 +22,7 @@ import {
 import {
   buildMcpClientSnippet,
   classifyCoachModel,
+  cloudCoachQuota,
   COACH_PROVIDER_PRESETS,
   coachClearApiKey,
   coachGetConfig,
@@ -31,7 +32,9 @@ import {
   coachTestConnection,
   getCoachProviderPreset,
   isCoachConfigured,
+  isUsingCloudCoach,
   pickAutoSelectedModel,
+  type CloudCoachQuotaDto,
   type CoachConfigDto,
   type CoachModelOption,
   type CoachProviderId,
@@ -88,6 +91,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
   const [mcpBusy, setMcpBusy] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [cloudQuota, setCloudQuota] = useState<CloudCoachQuotaDto | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -122,9 +126,27 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
 
   const currentPreset = getCoachProviderPreset(provider);
   const configured = isCoachConfigured(config);
-  const modelAdvisory = classifyCoachModel(model);
+  const isCloudPreset = provider === 'cloud' || provider.trim() === '';
+  const isSavedCloud = isUsingCloudCoach(config);
+  const modelAdvisory = isCloudPreset ? null : classifyCoachModel(model);
   const isLocalPreset = Boolean(currentPreset && !currentPreset.requiresKey);
-  const endpointAlwaysVisible = provider === 'custom' || provider === 'ollama';
+  const endpointAlwaysVisible = !isCloudPreset && (provider === 'custom' || provider === 'ollama');
+
+  useEffect(() => {
+    if (!isCloudPreset || !canUseAiCoach || !cloudSignedIn) {
+      setCloudQuota(null);
+      return;
+    }
+    let active = true;
+    cloudCoachQuota()
+      .then((q) => {
+        if (active && q) setCloudQuota(q);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isCloudPreset, canUseAiCoach, cloudSignedIn]);
 
   const hasUnsavedChanges =
     config != null &&
@@ -250,15 +272,22 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
     setErrorMsg(null);
     try {
       const resp = await coachTestConnection({
-        baseUrl: baseUrl.trim(),
-        model: model.trim(),
-        apiKey: apiKeyDraft.trim() ? apiKeyDraft.trim() : undefined,
+        baseUrl: isCloudPreset ? '' : baseUrl.trim(),
+        model: isCloudPreset ? 'cloud-auto' : model.trim(),
+        apiKey: isCloudPreset ? undefined : apiKeyDraft.trim() ? apiKeyDraft.trim() : undefined,
       });
       setTestResult({
-        ok: true,
-        slow: resp.speedTier === 'slow',
-        text: `${resp.message} · ${resp.model}`,
+        ok: resp.ok,
+        slow: resp.ok && resp.speedTier === 'slow',
+        text: isCloudPreset ? resp.message : `${resp.message} · ${resp.model}`,
       });
+      if (isCloudPreset && resp.ok) {
+        cloudCoachQuota()
+          .then((q) => {
+            if (q) setCloudQuota(q);
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       setTestResult({ ok: false, text: String(e) });
     } finally {
@@ -349,7 +378,9 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             ) : configured ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                 <CheckCircle2 className="w-3 h-3" />
-                <span className="font-mono-tabular truncate max-w-[180px]">{config?.model}</span>
+                <span className={isSavedCloud ? 'truncate max-w-[180px]' : 'font-mono-tabular truncate max-w-[180px]'}>
+                  {isSavedCloud ? '象棋X 云端教练' : config?.model}
+                </span>
               </span>
             ) : (
               <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-amber)]/15 text-[var(--xq-accent-amber)]">
@@ -408,7 +439,26 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           })}
         </div>
 
-        {/* 模型名称 + API Key */}
+        {/* 云端免配置说明 vs 本地/第三方模型与 API Key */}
+        {isCloudPreset ? (
+          <div className="px-3 py-2.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-medium xq-text-primary">
+                免配置 API Key，服务端自动分配高性价比中文模型
+              </span>
+              {cloudQuota && cloudQuota.dailyLimit > 0 && (
+                <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
+                  今日剩余 {cloudQuota.remainingToday}/{cloudQuota.dailyLimit} 次
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] leading-relaxed xq-text-muted">
+              {cloudSignedIn
+                ? 'Pro 会员附赠每日轻量云端额度；重度复盘或直播自动讲棋，可随时切换右侧服务商自带 API Key 或本地 Ollama 无限畅用。'
+                : '请先登录象棋X 账号即可使用每日免费云端体验额度；也可切换右侧服务商配置自有 API Key 或本地 Ollama。'}
+            </p>
+          </div>
+        ) : (
         <div className={`grid grid-cols-1 ${isLocalPreset ? '' : 'sm:grid-cols-2'} gap-2.5`}>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
@@ -502,6 +552,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* 拉取状态 / 可用模型选择列表 */}
         {fetchModelsNotice && (
@@ -642,7 +693,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             </div>
           </div>
 
-          {!endpointAlwaysVisible && (
+          {!isCloudPreset && !endpointAlwaysVisible && (
             <button
               type="button"
               onClick={() => setShowCustomEndpoint((v) => !v)}
@@ -658,7 +709,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           )}
         </div>
 
-        {(endpointAlwaysVisible || showCustomEndpoint) && (
+        {!isCloudPreset && (endpointAlwaysVisible || showCustomEndpoint) && (
           <div className="space-y-1">
             <label className="block text-[11px] font-semibold xq-text-secondary">
               接口地址 (Base URL)
@@ -681,19 +732,21 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
         {/* 保存与连通性测试 */}
         <div className="pt-2 border-t xq-border flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!canUseAiCoach || saving}
-              onClick={handleSave}
-              className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-              <span>{saving ? '保存中…' : hasUnsavedChanges ? '保存更改' : '保存配置'}</span>
-            </button>
+            {(!isCloudPreset || hasUnsavedChanges) && (
+              <button
+                type="button"
+                disabled={!canUseAiCoach || saving}
+                onClick={handleSave}
+                className="px-3.5 py-1.5 rounded-md xq-btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>{saving ? '保存中…' : hasUnsavedChanges ? '保存更改' : '保存配置'}</span>
+              </button>
+            )}
 
             <button
               type="button"
-              disabled={!canUseAiCoach || testing || !baseUrl.trim() || !model.trim()}
+              disabled={!canUseAiCoach || testing || (!isCloudPreset && (!baseUrl.trim() || !model.trim()))}
               onClick={handleTest}
               className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
