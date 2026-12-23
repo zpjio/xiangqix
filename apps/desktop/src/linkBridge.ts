@@ -576,3 +576,10 @@ export async function linkSetMiniWindowMode(enabled: boolean): Promise<boolean> 
   }
   return invoke<boolean>('window_set_link_mini_mode', { enabled });
 }
+
+export async function linkSetWindowAlwaysOnTop(enabled: boolean): Promise<boolean> {
+  if (!inTauri()) {
+    return enabled;
+  }
+  return invoke<boolean>('window_set_always_on_top', { enabled });
+}

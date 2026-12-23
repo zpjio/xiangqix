@@ -7,6 +7,7 @@ import {
   Zap,
   Pause,
   PictureInPicture2,
+  Pin,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -200,6 +201,8 @@ export interface LinkSessionBarProps {
   onToggleSideToMove?: () => void;
   onActivateTargetWindow?: () => void;
   onOpenModal: (tab?: 'setup' | 'calibrate') => void;
+  windowPinned?: boolean;
+  onToggleWindowPin?: () => void;
   onEnterMiniMode?: () => void;
   onDisconnect: () => void;
   onReturnToStudy?: () => void;
@@ -236,6 +239,8 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   onToggleSideToMove,
   onActivateTargetWindow,
   onOpenModal,
+  windowPinned = false,
+  onToggleWindowPin,
   onEnterMiniMode,
   onDisconnect,
   onReturnToStudy,
@@ -533,6 +538,27 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
           >
             <Crosshair className="w-3 h-3 shrink-0" />
             <span>{p.calibrateLabel}</span>
+          </button>
+        )}
+
+        {onToggleWindowPin && (
+          <button
+            type="button"
+            onClick={onToggleWindowPin}
+            aria-pressed={windowPinned}
+            aria-label={windowPinned ? '取消窗口置顶' : '窗口置顶'}
+            title={
+              windowPinned
+                ? '已置顶（点击取消窗口置顶）'
+                : '窗口置顶（边看外部棋盘边看分析，不被遮挡）'
+            }
+            className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+              windowPinned
+                ? 'bg-[var(--xq-accent-gold)]/20 text-[var(--xq-accent-gold)] border border-[var(--xq-accent-gold)]/45'
+                : 'xq-btn-secondary'
+            }`}
+          >
+            <Pin className={`w-3.5 h-3.5 ${windowPinned ? 'fill-current' : ''}`} />
           </button>
         )}
 

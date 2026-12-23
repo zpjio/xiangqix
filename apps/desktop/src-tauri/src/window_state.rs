@@ -508,6 +508,18 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
     Ok(false)
 }
 
+pub fn set_window_always_on_top(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Err("未找到主窗口".to_string());
+    };
+    let store = app.state::<WindowStateStore>();
+    let effective = enabled || store.is_mini_mode();
+    window
+        .set_always_on_top(effective)
+        .map_err(|err| format!("设置窗口置顶失败：{err}"))?;
+    Ok(effective)
+}
+
 pub fn save_window_state(app: &AppHandle) {
     let snapshot = {
         let store = app.state::<WindowStateStore>();

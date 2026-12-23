@@ -107,6 +107,11 @@ fn window_set_link_mini_mode(app: tauri::AppHandle, enabled: bool) -> Result<boo
     window_state::set_link_mini_mode(&app, enabled)
 }
 
+#[tauri::command]
+fn window_set_always_on_top(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    window_state::set_window_always_on_top(&app, enabled)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -386,6 +391,7 @@ pub fn run() {
             link_start,
             link_stop,
             window_set_link_mini_mode,
+            window_set_always_on_top,
             link_pause,
             link_resume,
             link_set_mode,

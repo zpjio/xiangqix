@@ -346,12 +346,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         ? 'monitor'
         : (selectedWindowCandidate?.window.appName ?? null);
   const activeVisionModelId = models.find((m) => m.active)?.id ?? null;
-  const isWeChatAutoPlayTarget =
-    linkConfig.mode === 'auto_play' &&
-    selectedSpec?.kind === 'window' &&
-    /微信|wechat|小程序/i.test(
-      `${selectedLabel} ${selectedWindowCandidate?.window.appName ?? ''}`,
-    );
   const isSwitchingTarget =
     uiState.active &&
     selectedSpec != null &&
@@ -427,21 +421,21 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           const hit = res.windows.find((w) => w.window.id === res.recommendedWindowId);
           if (hit) {
             setSelection({ kind: 'window', value: hit.window.id }, hit.window.title);
-            setProbeHint('已自动选中棋盘窗口');
+            setProbeHint('已自动选中');
             return;
           }
         }
         if (scored.length > 1) {
-          setProbeHint(`找到 ${scored.length} 个棋盘窗口，请点选`);
+          setProbeHint(`识别到 ${scored.length} 个棋盘`);
         } else if (scored.length === 1 && !userPickedRef.current) {
           const only = scored[0]!;
           setSelection({ kind: 'window', value: only.window.id }, only.window.title);
-          setProbeHint('已自动选中棋盘窗口');
+          setProbeHint('已自动选中');
         } else if (scored.length === 0) {
           setProbeHint(
             res.windows.length > 0
-              ? '暂未检测到对局棋盘，可直接点选目标窗口'
-              : '未发现可用窗口，请先打开象棋软件',
+              ? '未见棋盘，可直接点选'
+              : '未发现窗口，请先打开象棋',
           );
         } else {
           setProbeHint(null);
@@ -449,8 +443,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       } else if (!userPickedRef.current && !selectedSpecRef.current) {
         setProbeHint(
           res.windows.length > 0
-            ? '请点选棋盘窗口，或点「刷新」'
-            : '未发现可用窗口，请先打开象棋软件',
+            ? '请点选目标窗口'
+            : '未发现窗口，请先打开象棋',
         );
       }
     },
@@ -463,7 +457,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       refreshInFlightRef.current = true;
       if (!silent) {
         setLoadingTargets(true);
-        setProbeHint('正在探测窗口…');
+        setProbeHint('扫描中…');
       }
       try {
         const res = await linkListTargets(true, includeAllOverride ?? showAllWindows);
@@ -659,7 +653,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setSelection(null, '');
     setMiniPreview(null);
     setMiniPreviewError(null);
-    setProbeHint('已取消选择，请点选棋盘窗口');
+    setProbeHint('请点选目标窗口');
   }, [setSelection]);
 
   const handleOneClickStart = async (modeOverride?: LinkMode) => {
@@ -790,11 +784,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       }
       const effectiveConfig = nextConfig ?? linkConfig;
       if (!effectiveConfig.autoMiniOnAutoPlay && !hasExplicitAutoMiniPref) {
-        void onUpdateLinkConfig({
-          ...effectiveConfig,
-          mode: 'auto_play',
-          autoMiniOnAutoPlay: true,
-        }).catch(() => {});
+        try {
+          await onUpdateLinkConfig({
+            ...effectiveConfig,
+            mode: 'auto_play',
+            autoMiniOnAutoPlay: true,
+          });
+        } catch {
+          // ignore config persistence error
+        }
       }
       if (latest.active) {
         if (isLinkRecognitionReady(uiStateRef.current)) {
@@ -1305,15 +1303,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                   </div>
                 )}
               </div>
-
-              {isWeChatAutoPlayTarget && (
-                <div className="rounded-xl border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 px-3 py-2 text-[0.72rem] text-[var(--xq-accent-gold)] leading-relaxed flex items-start gap-2 shrink-0">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>
-                    微信桌面版 / 小程序可能限制自动鼠标操作并触发客户端退出，如遇异常建议改用「观棋分析」。
-                  </span>
-                </div>
-              )}
 
               {/* 首次开启自动走棋：就地内嵌确认，确认后直接启动 */}
               {pendingAutoPlayConfirm && (

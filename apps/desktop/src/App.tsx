@@ -6,7 +6,7 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopBanners } from './components/AppTopBanners';
 import { LinkMiniHud } from './components/link/LinkMiniHud';
-import { linkSetMiniWindowMode } from './linkBridge';
+import { linkSetMiniWindowMode, linkSetWindowAlwaysOnTop } from './linkBridge';
 import { StatusBar } from './components/StatusBar';
 import { ActivityRail } from './components/ActivityRail';
 import { Titlebar } from './components/Titlebar';
@@ -722,26 +722,72 @@ export default function App() {
 
   // 5. 组合动作与衍生视图值
   const [linkMiniMode, setLinkMiniMode] = useState(false);
+  const [linkWindowPinned, setLinkWindowPinned] = useState(false);
+  const linkWindowPinnedRef = useRef(false);
+  const autoActivateTimerRef = useRef<number | null>(null);
 
   const handleSetLinkMiniMode = useCallback((enabled: boolean) => {
     setLinkMiniMode(enabled);
-    void linkSetMiniWindowMode(enabled).catch(() => {});
+    void linkSetMiniWindowMode(enabled)
+      .then(() => {
+        if (!enabled && linkWindowPinnedRef.current) {
+          return linkSetWindowAlwaysOnTop(true);
+        }
+        return undefined;
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleLinkWindowPin = useCallback(() => {
+    const next = !linkWindowPinnedRef.current;
+    linkWindowPinnedRef.current = next;
+    setLinkWindowPinned(next);
+    void linkSetWindowAlwaysOnTop(next).catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!link.uiState.active && linkMiniMode) {
-      handleSetLinkMiniMode(false);
+    return () => {
+      if (autoActivateTimerRef.current !== null) {
+        window.clearTimeout(autoActivateTimerRef.current);
+        autoActivateTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!link.uiState.active) {
+      if (autoActivateTimerRef.current !== null) {
+        window.clearTimeout(autoActivateTimerRef.current);
+        autoActivateTimerRef.current = null;
+      }
+      if (linkWindowPinnedRef.current) {
+        linkWindowPinnedRef.current = false;
+        setLinkWindowPinned(false);
+        if (!linkMiniMode) {
+          void linkSetWindowAlwaysOnTop(false).catch(() => {});
+        }
+      }
+      if (linkMiniMode) {
+        handleSetLinkMiniMode(false);
+      }
     }
   }, [link.uiState.active, linkMiniMode, handleSetLinkMiniMode]);
 
   const prevLinkActiveRef = useRef(false);
+  const prevLinkModeRef = useRef(link.uiState.mode);
   useEffect(() => {
     const wasActive = prevLinkActiveRef.current;
+    const prevMode = prevLinkModeRef.current;
     prevLinkActiveRef.current = link.uiState.active;
-    if (
-      !wasActive &&
+    prevLinkModeRef.current = link.uiState.mode;
+    const justStarted = !wasActive && link.uiState.active;
+    const justSwitchedToAutoPlay =
+      wasActive &&
       link.uiState.active &&
-      link.uiState.mode === 'auto_play' &&
+      prevMode !== 'auto_play' &&
+      link.uiState.mode === 'auto_play';
+    if (
+      (justStarted || justSwitchedToAutoPlay) &&
       link.config.autoMiniOnAutoPlay &&
       !link.uiState.resyncPrompt &&
       !linkMiniMode
@@ -750,15 +796,29 @@ export default function App() {
         setActiveModal(null);
       }
       handleSetLinkMiniMode(true);
-      if (link.uiState.sourceKind === 'window' && link.uiState.targetWindowId != null) {
-        void link.activateTargetWindow({ resumeAfter: false });
+      if (
+        link.uiState.mode === 'auto_play' &&
+        link.uiState.sourceKind === 'window' &&
+        link.uiState.targetWindowId != null
+      ) {
+        if (autoActivateTimerRef.current !== null) {
+          window.clearTimeout(autoActivateTimerRef.current);
+        }
+        // 等待迷你窗口完成 resize 与 always_on_top 生效后再置前外部棋盘，避免 macOS 焦点竞态
+        autoActivateTimerRef.current = window.setTimeout(() => {
+          autoActivateTimerRef.current = null;
+          void link.activateTargetWindow({ resumeAfter: false });
+        }, 120);
       }
     }
   }, [
     link.uiState.active,
     link.uiState.mode,
     link.uiState.resyncPrompt,
+    link.uiState.sourceKind,
+    link.uiState.targetWindowId,
     link.config.autoMiniOnAutoPlay,
+    link.activateTargetWindow,
     linkMiniMode,
     activeModal,
     handleSetLinkMiniMode,
@@ -1432,6 +1492,8 @@ export default function App() {
           handleOpenModal('link', { linkTab: 'calibrate' });
         }}
         onDisconnect={() => {
+          linkWindowPinnedRef.current = false;
+          setLinkWindowPinned(false);
           handleSetLinkMiniMode(false);
           void link.stopSession();
         }}
@@ -1518,6 +1580,8 @@ export default function App() {
           void link.activateTargetWindow({ resumeAfter: true });
         }}
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
+        linkWindowPinned={linkWindowPinned}
+        onToggleLinkWindowPin={handleToggleLinkWindowPin}
         onEnterLinkMiniMode={() => handleSetLinkMiniMode(true)}
         onDisconnectLink={() => {
           void link.stopSession();
