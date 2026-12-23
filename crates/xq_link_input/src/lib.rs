@@ -103,6 +103,11 @@ pub trait PointerDriver: Send {
         expected_window_id: Option<u64>,
         abort_flag: &AtomicBool,
     ) -> Result<(), InputError>;
+    /// Optional platform-specific diagnostic note explaining the most recent failure
+    /// (e.g. which window covered the target on macOS).
+    fn last_diagnostic(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Deterministic no-op driver that records all plans for tests and previews.

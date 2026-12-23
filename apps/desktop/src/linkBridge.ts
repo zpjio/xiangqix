@@ -281,6 +281,41 @@ export async function linkPermissionsStatus(): Promise<LinkPermissionsDto> {
   return invoke<LinkPermissionsDto>('link_permissions_status');
 }
 
+export interface LinkDiagnosticsIssueDto {
+  tsMs: number;
+  kind: string;
+  message: string;
+  count: number;
+}
+
+export interface LinkDiagnosticsSummaryDto {
+  sessionId: string | null;
+  sessionCount: number;
+  totalEvents: number;
+  positionConfirmedCount: number;
+  actionPlannedCount: number;
+  actionExecutedCount: number;
+  warningCount: number;
+  lastState: string | null;
+  lastReason: string | null;
+  lastConfidencePct: number | null;
+  lastFps: number | null;
+  lastLatencyP95Ms: number | null;
+  lastRecognizer: string | null;
+  recentIssues: LinkDiagnosticsIssueDto[];
+}
+
+export async function linkRecentDiagnostics(
+  maxEvents = 25,
+): Promise<LinkDiagnosticsSummaryDto | null> {
+  if (!inTauri()) {
+    return null;
+  }
+  return invoke<LinkDiagnosticsSummaryDto>('link_recent_diagnostics', {
+    maxEvents,
+  });
+}
+
 export async function linkOpenPermissionSettings(kind: 'screen' | 'accessibility' | 'camera'): Promise<void> {
   requireTauri('打开系统设置');
   await invoke('link_open_permission_settings', { kind });

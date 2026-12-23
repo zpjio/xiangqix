@@ -2,6 +2,7 @@ import { gamesSaveTextFile, isTauriRuntime } from '../engineBridge';
 import {
   linkGetConfig,
   linkPermissionsStatus,
+  linkRecentDiagnostics,
   modelListCatalog,
 } from '../linkBridge';
 import type { EngineInstallStatus } from '../types/xiangqi';
@@ -11,7 +12,8 @@ export type DiagnosticSource =
   | 'window.error'
   | 'unhandledrejection'
   | 'console.error'
-  | 'console.warn';
+  | 'console.warn'
+  | 'link';
 
 export interface DiagnosticEntry {
   ts: string;
@@ -250,10 +252,11 @@ export async function buildDiagnosticReport(
   }
 
   if (tauri) {
-    const [permRes, cfgRes, modelsRes] = await Promise.allSettled([
+    const [permRes, cfgRes, modelsRes, linkDiagRes] = await Promise.allSettled([
       linkPermissionsStatus(),
       linkGetConfig(),
       modelListCatalog(false),
+      linkRecentDiagnostics(25),
     ]);
 
     lines.push('');
@@ -292,11 +295,53 @@ export async function buildDiagnosticReport(
     } else {
       lines.push('- 已装视觉模型: 获取失败');
     }
+
+    lines.push('');
+    lines.push('## 4. 最近连线会话摘要与告警（脱敏）');
+    if (linkDiagRes.status === 'fulfilled' && linkDiagRes.value) {
+      const d = linkDiagRes.value;
+      if (!d.sessionId) {
+        lines.push('- 最近会话: (暂无连线会话记录)');
+      } else {
+        lines.push(
+          `- 最近会话: ${sanitizeDiagnosticText(d.sessionId)} (历史保留 ${d.sessionCount} 份)`,
+        );
+        lines.push(
+          `- 事件统计: total=${d.totalEvents}, confirmed=${d.positionConfirmedCount}, planned=${d.actionPlannedCount}, executed=${d.actionExecutedCount}, warnings=${d.warningCount}`,
+        );
+        if (d.lastState) {
+          const reasonSuffix = d.lastReason
+            ? ` (${sanitizeDiagnosticText(d.lastReason)})`
+            : '';
+          lines.push(`- 最终状态: ${d.lastState}${reasonSuffix}`);
+        }
+        if (d.lastConfidencePct !== null || d.lastFps !== null) {
+          lines.push(
+            `- 视觉末帧: confidence=${d.lastConfidencePct ?? 'n/a'}%, fps=${d.lastFps ?? 'n/a'}, p95=${d.lastLatencyP95Ms ?? 'n/a'}ms, recognizer=${d.lastRecognizer ?? 'n/a'}`,
+          );
+        }
+        if (d.recentIssues.length === 0) {
+          lines.push('- 近期连线告警: (无)');
+        } else {
+          lines.push(`- 近期连线告警 (${d.recentIssues.length} 条去重后):`);
+          for (const issue of d.recentIssues) {
+            const tsText =
+              issue.tsMs > 0 ? new Date(issue.tsMs).toISOString() : 'unknown';
+            const repeat = issue.count > 1 ? ` (×${issue.count})` : '';
+            lines.push(
+              `  [${tsText}] [${issue.kind}] ${sanitizeDiagnosticText(issue.message)}${repeat}`,
+            );
+          }
+        }
+      }
+    } else {
+      lines.push('- 最近会话: 获取失败');
+    }
   }
 
   const entries = getDiagnosticEntries();
   lines.push('');
-  lines.push(`## ${tauri ? '4' : '3'}. 近期运行异常（脱敏，最多保留 ${MAX_DIAGNOSTIC_ENTRIES} 条）`);
+  lines.push(`## ${tauri ? '5' : '3'}. 近期运行异常（脱敏，最多保留 ${MAX_DIAGNOSTIC_ENTRIES} 条）`);
   if (entries.length === 0) {
     lines.push('(无近期异常记录)');
   } else {

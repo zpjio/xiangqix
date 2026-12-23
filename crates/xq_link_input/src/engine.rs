@@ -60,6 +60,10 @@ pub trait PlatformBackend: Send {
     fn activate_window(&mut self, window_id: u64) -> Result<(), InputError>;
     fn move_pointer(&mut self, pos: ScreenPx, dragging: bool) -> Result<(), InputError>;
     fn button(&mut self, pos: ScreenPx, btn: MouseButton, down: bool) -> Result<(), InputError>;
+    /// Optional platform-specific diagnostic explaining the most recent check_topmost failure.
+    fn last_diagnostic(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct ActuatorEngine<B: PlatformBackend> {
@@ -210,6 +214,10 @@ impl<B: PlatformBackend> PointerDriver for ActuatorEngine<B> {
 
     fn cursor(&self) -> Option<ScreenPx> {
         self.backend.cursor()
+    }
+
+    fn last_diagnostic(&self) -> Option<String> {
+        self.backend.last_diagnostic()
     }
 
     fn execute(

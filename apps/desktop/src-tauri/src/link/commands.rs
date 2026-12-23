@@ -1297,6 +1297,227 @@ pub fn link_permissions_status() -> Result<CapturePermissions, String> {
     Ok(LinkState::permissions_status())
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkDiagnosticsIssueDto {
+    pub ts_ms: u64,
+    pub kind: String,
+    pub message: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkDiagnosticsSummaryDto {
+    pub session_id: Option<String>,
+    pub session_count: usize,
+    pub total_events: usize,
+    pub position_confirmed_count: usize,
+    pub action_planned_count: usize,
+    pub action_executed_count: usize,
+    pub warning_count: usize,
+    pub last_state: Option<String>,
+    pub last_reason: Option<String>,
+    pub last_confidence_pct: Option<u8>,
+    pub last_fps: Option<u32>,
+    pub last_latency_p95_ms: Option<u32>,
+    pub last_recognizer: Option<String>,
+    pub recent_issues: Vec<LinkDiagnosticsIssueDto>,
+}
+
+fn push_dedup_issue(
+    issues: &mut Vec<LinkDiagnosticsIssueDto>,
+    ts_ms: u64,
+    kind: &str,
+    message: String,
+    max_events: usize,
+) {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(last) = issues.last_mut() {
+        if last.kind == kind && last.message == trimmed {
+            last.ts_ms = ts_ms;
+            last.count = last.count.saturating_add(1);
+            return;
+        }
+    }
+    if issues.len() >= max_events {
+        issues.remove(0);
+    }
+    issues.push(LinkDiagnosticsIssueDto {
+        ts_ms,
+        kind: kind.to_string(),
+        message: trimmed.to_string(),
+        count: 1,
+    });
+}
+
+pub(crate) fn summarize_link_sessions_dir(
+    sessions_dir: &Path,
+    max_events: usize,
+) -> LinkDiagnosticsSummaryDto {
+    let max_events = max_events.clamp(1, 60);
+    let mut dirs: Vec<(String, PathBuf)> = fs::read_dir(sessions_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("s_") {
+                Some((name, e.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Sort newest first by session folder name (s_<epoch_ms>).
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let session_count = dirs.len();
+    let Some((session_id, session_path)) = dirs
+        .iter()
+        .find(|(_, p)| p.join("events.jsonl").is_file())
+        .cloned()
+    else {
+        return LinkDiagnosticsSummaryDto {
+            session_count,
+            ..Default::default()
+        };
+    };
+
+    let mut summary = LinkDiagnosticsSummaryDto {
+        session_id: Some(session_id),
+        session_count,
+        ..Default::default()
+    };
+
+    if let Ok(content) = fs::read_to_string(session_path.join("events.jsonl")) {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            summary.total_events += 1;
+            let ts_ms = v.get("ts_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+            let ev_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            match ev_type {
+                "position_confirmed" => {
+                    summary.position_confirmed_count += 1;
+                }
+                "action_planned" => {
+                    summary.action_planned_count += 1;
+                }
+                "action_executed" => {
+                    summary.action_executed_count += 1;
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+                        let msg = v
+                            .get("message")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("走子执行失败");
+                        push_dedup_issue(
+                            &mut summary.recent_issues,
+                            ts_ms,
+                            "action_failed",
+                            msg.to_string(),
+                            max_events,
+                        );
+                    }
+                }
+                "warning" => {
+                    summary.warning_count += 1;
+                    if let Some(msg) = v.get("message").and_then(|x| x.as_str()) {
+                        push_dedup_issue(
+                            &mut summary.recent_issues,
+                            ts_ms,
+                            "warning",
+                            msg.to_string(),
+                            max_events,
+                        );
+                    }
+                }
+                "resync_suggested" => {
+                    if let Some(msg) = v.get("message").and_then(|x| x.as_str()) {
+                        push_dedup_issue(
+                            &mut summary.recent_issues,
+                            ts_ms,
+                            "resync_suggested",
+                            msg.to_string(),
+                            max_events,
+                        );
+                    }
+                }
+                "state_changed" => {
+                    if let Some(st) = v.get("state").and_then(|x| x.as_str()) {
+                        summary.last_state = Some(st.to_string());
+                        let reason = v
+                            .get("reason")
+                            .and_then(|x| x.as_str())
+                            .map(str::trim)
+                            .filter(|r| !r.is_empty());
+                        if let Some(r) = reason {
+                            summary.last_reason = Some(r.to_string());
+                            if st == "paused" || st == "error" {
+                                push_dedup_issue(
+                                    &mut summary.recent_issues,
+                                    ts_ms,
+                                    st,
+                                    r.to_string(),
+                                    max_events,
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Ok(diag_content) = fs::read_to_string(session_path.join("diag.jsonl")) {
+        if let Some(last_line) = diag_content.lines().rev().find(|l| !l.trim().is_empty()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(last_line) {
+                summary.last_confidence_pct = v
+                    .get("confidence_pct")
+                    .and_then(|x| x.as_u64())
+                    .and_then(|n| u8::try_from(n).ok());
+                summary.last_fps = v
+                    .get("fps")
+                    .and_then(|x| x.as_u64())
+                    .and_then(|n| u32::try_from(n).ok());
+                summary.last_latency_p95_ms = v
+                    .get("latency_p95_ms")
+                    .and_then(|x| x.as_u64())
+                    .and_then(|n| u32::try_from(n).ok());
+                summary.last_recognizer = v
+                    .get("recognizer")
+                    .and_then(|x| x.as_str())
+                    .map(|x| x.to_string());
+            }
+        }
+    }
+
+    summary
+}
+
+#[tauri::command]
+pub fn link_recent_diagnostics(
+    app: AppHandle,
+    max_events: Option<usize>,
+) -> Result<LinkDiagnosticsSummaryDto, String> {
+    let sessions_dir = LinkState::sessions_dir(&app)?;
+    Ok(summarize_link_sessions_dir(
+        &sessions_dir,
+        max_events.unwrap_or(25),
+    ))
+}
+
 #[tauri::command]
 pub fn link_open_permission_settings(kind: String) -> Result<(), String> {
     match kind.as_str() {
@@ -1861,5 +2082,62 @@ mod tests {
         let extreme = normalize_board_probe_score(500.0);
         assert!(strong > mid && strong < 0.90);
         assert!(extreme > strong && extreme <= MAX_NORMALIZED_BOARD_SCORE);
+    }
+
+    #[test]
+    fn summarize_link_sessions_dir_reads_latest_session_and_dedups_warnings() {
+        let base = std::env::temp_dir().join(format!(
+            "xiangqix_diag_summary_{}_{}",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let s1 = base.join("s_1000");
+        let s2 = base.join("s_2000");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&s2).unwrap();
+        std::fs::write(
+            s2.join("events.jsonl"),
+            concat!(
+                r#"{"ts_ms":2001,"type":"position_confirmed"}"#,
+                "
+",
+                r#"{"ts_ms":2002,"type":"action_planned","uci":"h2e2"}"#,
+                "
+",
+                r#"{"ts_ms":2003,"type":"warning","message":"目标窗口未置顶"}"#,
+                "
+",
+                r#"{"ts_ms":2004,"type":"warning","message":"目标窗口未置顶"}"#,
+                "
+",
+                r#"{"ts_ms":2005,"type":"state_changed","state":"paused","reason":"连线已暂停"}"#,
+                "
+"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            s2.join("diag.jsonl"),
+            r#"{"ts_ms":2004,"type":"diagnostics","fps":6,"latency_p95_ms":207,"confidence_pct":100,"recognizer":"template"}"#,
+        )
+        .unwrap();
+
+        let summary = super::summarize_link_sessions_dir(&base, 20);
+        assert_eq!(summary.session_id.as_deref(), Some("s_2000"));
+        assert_eq!(summary.session_count, 2);
+        assert_eq!(summary.position_confirmed_count, 1);
+        assert_eq!(summary.action_planned_count, 1);
+        assert_eq!(summary.warning_count, 2);
+        assert_eq!(summary.last_state.as_deref(), Some("paused"));
+        assert_eq!(summary.last_confidence_pct, Some(100));
+        assert_eq!(summary.last_fps, Some(6));
+        assert_eq!(summary.last_latency_p95_ms, Some(207));
+        assert_eq!(summary.last_recognizer.as_deref(), Some("template"));
+        assert_eq!(summary.recent_issues.len(), 2);
+        assert_eq!(summary.recent_issues[0].kind, "warning");
+        assert_eq!(summary.recent_issues[0].count, 2);
+        assert_eq!(summary.recent_issues[1].kind, "paused");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

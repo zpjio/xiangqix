@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { recordDiagnosticEntry } from '../utils/diagnostics';
 import { isTauriRuntime } from '../engineBridge';
 import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import {
@@ -1019,6 +1020,7 @@ export function useLinkController({
           setFlipped(ev.orientation === 'black_bottom');
         }
       } else if (ev.type === 'warning') {
+        recordDiagnosticEntry('warn', 'link', ev.message);
         setStatusMessage(ev.message);
       } else if (ev.type === 'game_over') {
         setStatusMessage(`对局结束（${ev.result}）：已入最近对局，也可保存当前棋谱`);
@@ -1031,6 +1033,14 @@ export function useLinkController({
         uiModeRef.current = mode;
         setConfig((prev) => (prev.mode === mode ? prev : { ...prev, mode }));
         if (ev.reason) {
+          const state = ev.state as string;
+          if (state === 'error' || state === 'paused') {
+            recordDiagnosticEntry(
+              state === 'error' ? 'error' : 'warn',
+              'link',
+              `[${state}] ${ev.reason}`,
+            );
+          }
           setStatusMessage(ev.reason);
         }
       }

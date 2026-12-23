@@ -198,7 +198,10 @@ pub enum ActuatorEvent {
     PermissionDenied {
         message: String,
     },
-    TargetNotForeground,
+    TargetNotForeground {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     Failed {
         message: String,
     },

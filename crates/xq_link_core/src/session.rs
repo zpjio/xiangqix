@@ -692,12 +692,14 @@ impl Session {
                     // Transient execution guard: the target window may briefly lose
                     // topmost (e.g. notification banner). Retry in place instead of
                     // dropping into Paused immediately.
-                    ActuatorEvent::TargetNotForeground => {
-                        effects.push(Effect::Emit(LinkEvent::Warning {
-                            message:
-                                "目标窗口未置顶且未能自动切到前台，请切到外部棋盘所在桌面/窗口（如在 macOS 多桌面请开启「切换到包含打开窗口的桌面」；按急停热键可停止）"
-                                    .into(),
-                        }));
+                    ActuatorEvent::TargetNotForeground { detail } => {
+                        let base = "目标窗口未置顶且未能自动切到前台，请切到外部棋盘所在桌面/窗口（如在 macOS 多桌面请开启「切换到包含打开窗口的桌面」；按急停热键可停止）";
+                        let message =
+                            match detail.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                                Some(d) => format!("{base} [诊断: {d}]"),
+                                None => base.into(),
+                            };
+                        effects.push(Effect::Emit(LinkEvent::Warning { message }));
                         if !self.schedule_act_retry(epoch, now_ms) {
                             self.pause_with_reason(PauseReason::Manual, &mut effects);
                         }

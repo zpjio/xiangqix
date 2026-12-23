@@ -2170,7 +2170,9 @@ fn spawn_actuator_worker(
                                 ActuatorEvent::PermissionDenied { message: m }
                             }
                             Err(InputError::TargetNotForeground) => {
-                                ActuatorEvent::TargetNotForeground
+                                ActuatorEvent::TargetNotForeground {
+                                    detail: driver.last_diagnostic(),
+                                }
                             }
                             Err(InputError::Aborted) => ActuatorEvent::Aborted,
                             Err(e) => ActuatorEvent::Failed {

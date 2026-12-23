@@ -1,6 +1,8 @@
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::engine::{PlatformBackend, TopmostCheck};
 use crate::{InputCaps, InputError, MouseButton, ScreenPx};
@@ -89,6 +91,22 @@ extern "C" {
         encoding: u32,
     ) -> *const c_void;
     fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> bool;
+    fn CFStringGetCString(
+        the_string: *const c_void,
+        buffer: *mut c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> bool;
+}
+
+extern "C" {
+    fn pthread_main_np() -> i32;
+    static _dispatch_main_q: u8;
+    fn dispatch_async_f(
+        queue: *const c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -139,6 +157,8 @@ struct CachedCfKeys {
     window_bounds: *const c_void,
     window_number: *const c_void,
     window_owner_pid: *const c_void,
+    window_owner_name: *const c_void,
+    window_name: *const c_void,
     ax_focused_app: *const c_void,
     ax_windows: *const c_void,
     ax_position: *const c_void,
@@ -170,6 +190,8 @@ fn cf_keys() -> &'static CachedCfKeys {
             window_bounds: make(b"kCGWindowBounds\0"),
             window_number: make(b"kCGWindowNumber\0"),
             window_owner_pid: make(b"kCGWindowOwnerPID\0"),
+            window_owner_name: make(b"kCGWindowOwnerName\0"),
+            window_name: make(b"kCGWindowName\0"),
             ax_focused_app: make(b"AXFocusedApplication\0"),
             ax_windows: make(b"AXWindows\0"),
             ax_position: make(b"AXPosition\0"),
@@ -369,6 +391,73 @@ unsafe fn dict_rect_key(dict: *const c_void, key: *const c_void) -> Option<CGRec
     }
 }
 
+unsafe fn dict_string_key(dict: *const c_void, key: *const c_void) -> Option<String> {
+    if key.is_null() {
+        return None;
+    }
+    let val = CFDictionaryGetValue(dict, key);
+    if val.is_null() {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    if CFStringGetCString(
+        val,
+        buf.as_mut_ptr().cast(),
+        buf.len() as isize,
+        K_CF_STRING_ENCODING_UTF8,
+    ) {
+        let s = CStr::from_ptr(buf.as_ptr().cast())
+            .to_string_lossy()
+            .trim()
+            .to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    } else {
+        None
+    }
+}
+
+fn is_non_blocking_system_owner(owner_name: &str) -> bool {
+    matches!(
+        owner_name,
+        "Window Server"
+            | "Control Center"
+            | "SystemUIServer"
+            | "Notification Center"
+            | "Dock"
+            | "Spotlight"
+            | "CursorUIViewService"
+            | "ScreenCaptureKit"
+            | "screencapture"
+            | "TextInputMenuAgent"
+            | "TextInputSwitcher"
+    )
+}
+
+fn rect_contained_within(inner: &CGRect, outer: &CGRect, margin: f64) -> bool {
+    inner.origin.x >= outer.origin.x - margin
+        && inner.origin.y >= outer.origin.y - margin
+        && inner.origin.x + inner.size.width <= outer.origin.x + outer.size.width + margin
+        && inner.origin.y + inner.size.height <= outer.origin.y + outer.size.height + margin
+}
+
+static LAST_TOPMOST_DIAGNOSTIC: Mutex<Option<String>> = Mutex::new(None);
+static LAST_BLOCKER_WAS_SELF: AtomicBool = AtomicBool::new(false);
+
+fn set_topmost_diagnostic(msg: Option<String>, blocker_was_self: bool) {
+    LAST_BLOCKER_WAS_SELF.store(blocker_was_self, Ordering::Relaxed);
+    if let Ok(mut slot) = LAST_TOPMOST_DIAGNOSTIC.lock() {
+        *slot = msg;
+    }
+}
+
+fn get_last_topmost_diagnostic() -> Option<String> {
+    LAST_TOPMOST_DIAGNOSTIC.lock().ok().and_then(|g| g.clone())
+}
+
 /// Top titlebar / traffic-light button safety margin (logical px) on macOS windows.
 /// Rejects synthetic clicks that drift into the top chrome (e.g. red close button).
 const MAC_TITLEBAR_SAFE_TOP_PX: f64 = 28.0;
@@ -393,6 +482,7 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     let opts = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     let arr = unsafe { CfGuard(CGWindowListCopyWindowInfo(opts, 0)) };
     if arr.0.is_null() {
+        set_topmost_diagnostic(Some("cg_window_list_unavailable".into()), false);
         return TopmostCheck::Covered;
     }
     let count = unsafe { CFArrayGetCount(arr.0) };
@@ -418,8 +508,24 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     }
     let target_pid_i64 = target_pid.map(i64::from);
 
+    if expected_rect.is_none() {
+        let diag = format!("target_off_space_or_hidden(wid={expected_wid})");
+        set_topmost_diagnostic(Some(diag), false);
+        log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, None);
+        return TopmostCheck::Covered;
+    }
+
     if let Some(rect) = expected_rect {
-        if pts.iter().any(|&pt| point_in_titlebar_safe_zone(&rect, pt)) {
+        if let Some(bad_pt) = pts
+            .iter()
+            .copied()
+            .find(|&pt| point_in_titlebar_safe_zone(&rect, pt))
+        {
+            let diag = format!(
+                "titlebar_safe_zone(win_y={:.0}, pt_y={:.0})",
+                rect.origin.y, bad_pt.y
+            );
+            set_topmost_diagnostic(Some(diag), false);
             log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, None);
             return TopmostCheck::Covered;
         }
@@ -427,17 +533,17 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
 
     let mut matched = vec![false; pts.len()];
     let mut decided = vec![false; pts.len()];
-    let mut first_blocker: Option<(u64, Option<i64>, i64, f64, CGRect)> = None;
+    let mut first_blocker: Option<(u64, Option<i64>, Option<String>, i64, f64, CGRect)> = None;
 
     for i in 0..count {
         let dict = unsafe { CFArrayGetValueAtIndex(arr.0, i) };
         if dict.is_null() {
             continue;
         }
-        // Restrict occlusion checks to standard and floating panels (0..=25) so system HUDs /
-        // IME candidate popups / screen-capture overlays don't falsely block clicks.
+        // Restrict occlusion checks to normal, floating, and modal windows (0..=19),
+        // excluding Dock (20), MainMenu (24), and Status/Screen-Recording indicators (25).
         let layer = unsafe { dict_i64_key(dict, keys.window_layer) }.unwrap_or(-1);
-        if !(0..=25).contains(&layer) {
+        if !(0..=19).contains(&layer) {
             continue;
         }
         let alpha = unsafe { dict_f64_key(dict, keys.window_alpha) }.unwrap_or(1.0);
@@ -451,9 +557,17 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
             continue;
         };
         let owner_pid = unsafe { dict_i64_key(dict, keys.window_owner_pid) };
+        let owner_name = unsafe { dict_string_key(dict, keys.window_owner_name) };
+        if wid != expected_wid
+            && owner_name
+                .as_deref()
+                .is_some_and(is_non_blocking_system_owner)
+        {
+            continue;
+        }
         // Ignore XiangqiX's own floating/translucent overlay windows, as well as the target
         // app's own floating/translucent child overlays (e.g. WeChat MiniProgram / iPhone
-        // Mirroring / emulator HUD layers) while still blocking opaque layer-0 sibling windows.
+        // Mirroring / emulator HUD layers).
         if wid != expected_wid
             && (owner_pid == Some(self_pid)
                 || (target_pid_i64.is_some() && owner_pid == target_pid_i64))
@@ -467,13 +581,26 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
         if rect.size.width < 10.0 || rect.size.height < 10.0 {
             continue;
         }
+        // Ignore unnamed compositor/child sub-surfaces owned by the target app that sit
+        // inside the target window's own frame (common in WeChat MiniProgram, Chromium,
+        // Electron, and Metal/iOS-on-Mac views).
+        if wid != expected_wid
+            && target_pid_i64.is_some()
+            && owner_pid == target_pid_i64
+            && unsafe { dict_string_key(dict, keys.window_name) }.is_none()
+            && expected_rect
+                .as_ref()
+                .is_some_and(|exp| rect_contained_within(&rect, exp, 24.0))
+        {
+            continue;
+        }
         for (idx, &pt) in pts.iter().enumerate() {
             if !decided[idx] && rect_contains(&rect, pt) {
                 decided[idx] = true;
                 let is_target = wid == expected_wid;
                 matched[idx] = is_target;
                 if !is_target && first_blocker.is_none() {
-                    first_blocker = Some((wid, owner_pid, layer, alpha, rect));
+                    first_blocker = Some((wid, owner_pid, owner_name.clone(), layer, alpha, rect));
                 }
             }
         }
@@ -483,9 +610,38 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     }
 
     if !matched.iter().all(|&m| m) {
-        log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, first_blocker);
+        let blocker_was_self = first_blocker
+            .as_ref()
+            .is_some_and(|(_, pid, _, _, _, _)| *pid == Some(self_pid));
+        let diag = if let Some((_, pid, ref name, layer, alpha, _)) = first_blocker {
+            let role = if pid == Some(self_pid) {
+                "self"
+            } else if target_pid_i64.is_some() && pid == target_pid_i64 {
+                "same_app"
+            } else {
+                "other"
+            };
+            let owner = name.as_deref().unwrap_or("unknown");
+            format!("covered_by={owner}({role},layer={layer},alpha={alpha:.2})")
+        } else if let Some(rect) = expected_rect {
+            format!(
+                "points_outside_window(rect={:.0},{:.0} {}x{}, pts={:.0},{:.0})",
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width as i64,
+                rect.size.height as i64,
+                pts.first().map(|p| p.x).unwrap_or(0.0),
+                pts.first().map(|p| p.y).unwrap_or(0.0),
+            )
+        } else {
+            "covered_unknown".to_string()
+        };
+        set_topmost_diagnostic(Some(diag), blocker_was_self);
+        let short_blocker = first_blocker.map(|(w, p, _, l, a, r)| (w, p, l, a, r));
+        log_covered_diagnostic(expected_wid, target_pid, expected_rect, pts, short_blocker);
         return TopmostCheck::Covered;
     }
+    set_topmost_diagnostic(None, false);
     if let Some(tpid) = target_pid {
         if focused_app_pid() == Some(tpid) {
             return TopmostCheck::TopmostAndFocused;
@@ -493,7 +649,6 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
     }
     TopmostCheck::TopmostUnfocused
 }
-
 thread_local! {
     static FOCUSED_PID_CACHE: std::cell::RefCell<Option<(std::time::Instant, Option<i32>)>> =
         const { std::cell::RefCell::new(None) };
@@ -632,8 +787,54 @@ unsafe fn ax_window_bounds_diff(win_el: *const c_void, target: &CGRect) -> Optio
     )
 }
 
-fn activate_ns_running_app(pid: i32) {
+/// Run an AppKit closure on the macOS main queue without risking deadlock if the
+/// main runloop is not pumping (e.g. inside headless unit tests).
+fn run_on_main_thread_bounded<F: FnOnce() + Send + 'static>(timeout_ms: u64, f: F) {
+    if unsafe { pthread_main_np() != 0 } {
+        f();
+        return;
+    }
+    struct DispatchCtx {
+        work: Option<Box<dyn FnOnce() + Send>>,
+        done: Arc<(Mutex<bool>, Condvar)>,
+    }
+    extern "C" fn trampoline(raw: *mut c_void) {
+        let mut ctx = unsafe { Box::from_raw(raw.cast::<DispatchCtx>()) };
+        if let Some(work) = ctx.work.take() {
+            work();
+        }
+        {
+            let (lock, cv) = &*ctx.done;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = true;
+                cv.notify_all();
+            };
+        }
+    }
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let ctx = Box::new(DispatchCtx {
+        work: Some(Box::new(f)),
+        done: Arc::clone(&done),
+    });
     unsafe {
+        dispatch_async_f(
+            (&_dispatch_main_q as *const u8).cast(),
+            Box::into_raw(ctx).cast(),
+            trampoline,
+        );
+    }
+    {
+        let (lock, cv) = &*done;
+        if let Ok(guard) = lock.lock() {
+            let _ = cv.wait_timeout_while(guard, Duration::from_millis(timeout_ms), |finished| {
+                !*finished
+            });
+        };
+    }
+}
+
+fn activate_ns_running_app(pid: i32, push_self_behind: bool) {
+    run_on_main_thread_bounded(150, move || unsafe {
         let pool = objc_autoreleasePoolPush();
         let cls = objc_getClass(b"NSRunningApplication\0".as_ptr().cast());
         if !cls.is_null() {
@@ -646,16 +847,18 @@ fn activate_ns_running_app(pid: i32) {
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let app = msg_by_pid(cls, sel_by_pid, pid);
             if !app.is_null() {
-                // macOS 14+ Cooperative Activation: yield activation from XiangqiX to the
-                // target app before activating it so WindowServer raises it reliably.
+                // macOS 14+ Cooperative Activation MUST run on the main thread so
+                // WindowServer honors yielding activation from XiangqiX to the target app.
                 let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr().cast());
+                let mut shared_app: *mut c_void = std::ptr::null_mut();
+                let mut yielded_cooperative = false;
                 if !ns_app_cls.is_null() {
                     let sel_shared = sel_registerName(b"sharedApplication\0".as_ptr().cast());
                     let msg_shared: unsafe extern "C" fn(
                         *const c_void,
                         *const c_void,
                     ) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                    let shared_app = msg_shared(ns_app_cls, sel_shared);
+                    shared_app = msg_shared(ns_app_cls, sel_shared);
                     if !shared_app.is_null() {
                         let sel_yield =
                             sel_registerName(b"yieldActivationToApplication:\0".as_ptr().cast());
@@ -665,37 +868,94 @@ fn activate_ns_running_app(pid: i32) {
                             *mut c_void,
                             *const c_void,
                             *const c_void,
-                        ) -> bool = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                        if msg_responds(shared_app, sel_responds, sel_yield) {
+                        ) -> i8 = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        if msg_responds(shared_app, sel_responds, sel_yield) != 0 {
                             let msg_yield: unsafe extern "C" fn(
                                 *mut c_void,
                                 *const c_void,
                                 *mut c_void,
                             ) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
                             msg_yield(shared_app, sel_yield, app);
+                            yielded_cooperative = true;
                         }
                     }
                 }
                 let sel_act = sel_registerName(b"activateWithOptions:\0".as_ptr().cast());
-                let msg_act: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool =
+                let msg_act: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> i8 =
                     std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                let _ = msg_act(app, sel_act, NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS);
+                if yielded_cooperative {
+                    // macOS 14+ Cooperative Activation: prefer activateWithOptions:0 after yield,
+                    // falling back to NSApplicationActivateIgnoringOtherApps if needed.
+                    if msg_act(app, sel_act, 0) == 0 {
+                        let _ = msg_act(app, sel_act, NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS);
+                    }
+                } else {
+                    // macOS 13 and earlier: use NSApplicationActivateIgnoringOtherApps.
+                    let _ = msg_act(app, sel_act, NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS);
+                }
+
+                // If XiangqiX's own normal window (level 0) was covering the external board
+                // (e.g. autoMiniOnAutoPlay=false on a compact laptop screen), push our normal
+                // window behind the target without hiding XiangqiX or touching floating HUDs.
+                if push_self_behind && !shared_app.is_null() {
+                    let sel_windows = sel_registerName(b"windows\0".as_ptr().cast());
+                    let msg_windows: unsafe extern "C" fn(
+                        *mut c_void,
+                        *const c_void,
+                    ) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                    let windows = msg_windows(shared_app, sel_windows);
+                    if !windows.is_null() {
+                        let sel_count = sel_registerName(b"count\0".as_ptr().cast());
+                        let msg_count: unsafe extern "C" fn(*mut c_void, *const c_void) -> usize =
+                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        let sel_at = sel_registerName(b"objectAtIndex:\0".as_ptr().cast());
+                        let msg_at: unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_void,
+                            usize,
+                        ) -> *mut c_void =
+                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        let sel_visible = sel_registerName(b"isVisible\0".as_ptr().cast());
+                        let msg_visible: unsafe extern "C" fn(*mut c_void, *const c_void) -> i8 =
+                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        let sel_level = sel_registerName(b"level\0".as_ptr().cast());
+                        let msg_level: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize =
+                            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        let sel_order_back = sel_registerName(b"orderBack:\0".as_ptr().cast());
+                        let msg_order_back: unsafe extern "C" fn(
+                            *mut c_void,
+                            *const c_void,
+                            *const c_void,
+                        ) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+                        let count = msg_count(windows, sel_count);
+                        for idx in 0..count {
+                            let win = msg_at(windows, sel_at, idx);
+                            if !win.is_null()
+                                && msg_visible(win, sel_visible) != 0
+                                && msg_level(win, sel_level) == 0
+                            {
+                                msg_order_back(win, sel_order_back, std::ptr::null());
+                            }
+                        }
+                    }
+                }
             }
         }
         objc_autoreleasePoolPop(pool);
-    }
+    });
 }
 
-fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
+fn try_raise_ax_window(pid: i32, target_bounds: CGRect, push_self_behind: bool) {
     let keys = cf_keys();
-    // Activate via NSRunningApplication first so macOS switches Spaces reliably.
-    activate_ns_running_app(pid);
+    // Activate via main-thread Cooperative Activation first so macOS switches Spaces reliably.
+    activate_ns_running_app(pid, push_self_behind);
     unsafe {
         let app_el = CfGuard(AXUIElementCreateApplication(pid));
         if app_el.0.is_null() {
             return;
         }
         let _ = AXUIElementSetMessagingTimeout(app_el.0, AX_MESSAGING_TIMEOUT_SECS);
+        let _ = AXUIElementSetAttributeValue(app_el.0, keys.ax_frontmost, kCFBooleanTrue);
         if let Some(wins) = ax_copy_attr_key(app_el.0, keys.ax_windows) {
             let count = CFArrayGetCount(wins.0);
             let mut best_el: Option<*const c_void> = None;
@@ -716,7 +976,7 @@ fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
                 }
             }
             if let Some(win) = best_el {
-                if best_diff.map_or(count == 1, |d| d <= 80.0 || count == 1) {
+                if best_diff.map_or(count == 1, |d| d <= 200.0 || count == 1) {
                     let _ = AXUIElementSetAttributeValue(win, keys.ax_minimized, kCFBooleanFalse);
                     let _ = AXUIElementPerformAction(win, keys.ax_raise);
                     let _ = AXUIElementSetAttributeValue(win, keys.ax_main, kCFBooleanTrue);
@@ -726,7 +986,6 @@ fn try_raise_ax_window(pid: i32, target_bounds: CGRect) {
         let _ = AXUIElementSetAttributeValue(app_el.0, keys.ax_frontmost, kCFBooleanTrue);
     }
 }
-
 pub struct MacBackend {
     event_source: *mut c_void,
 }
@@ -859,11 +1118,20 @@ impl PlatformBackend for MacBackend {
 
     fn activate_window(&mut self, window_id: u64) -> Result<(), InputError> {
         let Some((pid, bounds)) = lookup_window_pid_and_bounds(window_id) else {
+            set_topmost_diagnostic(
+                Some(format!("window_lookup_failed(wid={window_id})")),
+                false,
+            );
             return Err(InputError::TargetNotForeground);
         };
-        try_raise_ax_window(pid, bounds);
+        let push_self_behind = LAST_BLOCKER_WAS_SELF.load(Ordering::Relaxed);
+        try_raise_ax_window(pid, bounds, push_self_behind);
         invalidate_focused_app_pid_cache();
         Ok(())
+    }
+
+    fn last_diagnostic(&self) -> Option<String> {
+        get_last_topmost_diagnostic()
     }
 
     fn move_pointer(&mut self, pos: ScreenPx, dragging: bool) -> Result<(), InputError> {
@@ -953,5 +1221,36 @@ mod tests {
             &win,
             ScreenPx { x: 260.0, y: 240.0 }
         ));
+    }
+
+    #[test]
+    fn non_blocking_system_owners_and_child_rect_containment() {
+        assert!(is_non_blocking_system_owner("Control Center"));
+        assert!(is_non_blocking_system_owner("Window Server"));
+        assert!(!is_non_blocking_system_owner("Safari"));
+
+        let outer = CGRect {
+            origin: CGPoint { x: 100.0, y: 100.0 },
+            size: CGSize {
+                width: 600.0,
+                height: 700.0,
+            },
+        };
+        let inner = CGRect {
+            origin: CGPoint { x: 104.0, y: 108.0 },
+            size: CGSize {
+                width: 590.0,
+                height: 685.0,
+            },
+        };
+        let sibling = CGRect {
+            origin: CGPoint { x: 300.0, y: 100.0 },
+            size: CGSize {
+                width: 600.0,
+                height: 700.0,
+            },
+        };
+        assert!(rect_contained_within(&inner, &outer, 24.0));
+        assert!(!rect_contained_within(&sibling, &outer, 24.0));
     }
 }

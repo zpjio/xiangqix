@@ -92,6 +92,23 @@ describe('diagnostics', () => {
     expect(reportWithLogs).not.toContain('bob@example.com');
   });
 
+  it('records and sanitizes link warning entries in the diagnostic report', async () => {
+    const fixedDate = new Date('2026-12-23T04:10:09.000Z');
+    recordDiagnosticEntry(
+      'warn',
+      'link',
+      '目标窗口未置顶且未能自动切到前台 [诊断: covered_by=XiangqiX(self,layer=0,alpha=1.00)]',
+      fixedDate,
+    );
+    const report = await buildDiagnosticReport({
+      appVersion: '1.9.5',
+      now: fixedDate,
+    });
+    expect(report).toContain('[WARN] [link]');
+    expect(report).toContain('covered_by=XiangqiX(self,layer=0,alpha=1.00)');
+    expect(report).not.toContain('(无近期异常记录)');
+  });
+
   it('formats diagnostic export filename deterministically', () => {
     const d = new Date(2026, 11, 22, 9, 5, 0);
     expect(formatDiagnosticFilename(d)).toBe('xiangqix-diagnostics-20261222-0905.txt');

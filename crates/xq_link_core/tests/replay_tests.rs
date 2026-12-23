@@ -1065,7 +1065,7 @@ fn blocked_click_retries_instead_of_pausing() {
     let blocked = sess.handle(
         Input::Actuator {
             epoch: act_epoch,
-            ev: ActuatorEvent::TargetNotForeground,
+            ev: ActuatorEvent::TargetNotForeground { detail: None },
         },
         1200,
     );
@@ -1167,7 +1167,7 @@ fn exhausted_click_retries_pause() {
         sess.handle(
             Input::Actuator {
                 epoch: act_epoch,
-                ev: ActuatorEvent::TargetNotForeground,
+                ev: ActuatorEvent::TargetNotForeground { detail: None },
             },
             now,
         );
@@ -1314,7 +1314,7 @@ fn blocked_click_retries_after_long_think_delay() {
     sess.handle(
         Input::Actuator {
             epoch: act_epoch,
-            ev: ActuatorEvent::TargetNotForeground,
+            ev: ActuatorEvent::TargetNotForeground { detail: None },
         },
         2600,
     );
@@ -1388,7 +1388,7 @@ fn blocked_click_retries_on_observation_input() {
     sess.handle(
         Input::Actuator {
             epoch: act_epoch,
-            ev: ActuatorEvent::TargetNotForeground,
+            ev: ActuatorEvent::TargetNotForeground { detail: None },
         },
         1200,
     );
