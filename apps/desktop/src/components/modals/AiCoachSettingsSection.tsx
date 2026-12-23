@@ -389,6 +389,11 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             )}
           </div>
 
+          {isCloudPreset && cloudQuota && cloudQuota.dailyLimit > 0 && (
+            <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
+              今日剩余 {cloudQuota.remainingToday}/{cloudQuota.dailyLimit} 次
+            </span>
+          )}
         </div>
 
         {!canUseAiCoach && (
@@ -439,26 +444,8 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           })}
         </div>
 
-        {/* 云端免配置说明 vs 本地/第三方模型与 API Key */}
-        {isCloudPreset ? (
-          <div className="px-3 py-2.5 rounded-md border xq-border bg-[var(--xq-bg-surface)] text-xs space-y-1">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="font-medium xq-text-primary">
-                免配置 API Key，服务端自动分配高性价比中文模型
-              </span>
-              {cloudQuota && cloudQuota.dailyLimit > 0 && (
-                <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
-                  今日剩余 {cloudQuota.remainingToday}/{cloudQuota.dailyLimit} 次
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] leading-relaxed xq-text-muted">
-              {cloudSignedIn
-                ? 'Pro 会员附赠每日轻量云端额度；重度复盘或直播自动讲棋，可随时切换右侧服务商自带 API Key 或本地 Ollama 无限畅用。'
-                : '请先登录象棋X 账号即可使用每日免费云端体验额度；也可切换右侧服务商配置自有 API Key 或本地 Ollama。'}
-            </p>
-          </div>
-        ) : (
+        {/* 本地/第三方模型与 API Key（云端模式免配置，不显示冗余说明卡片） */}
+        {!isCloudPreset && (
         <div className={`grid grid-cols-1 ${isLocalPreset ? '' : 'sm:grid-cols-2'} gap-2.5`}>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
