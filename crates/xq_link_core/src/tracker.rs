@@ -210,7 +210,7 @@ pub struct GameTracker {
 
 /// Bounded window for a stuck board before forcing a resync. Must be shorter
 /// than the session's verify-catchup deadline so the resync wins over a pause.
-pub(crate) const UNREACHABLE_RESYNC_MS: u64 = 8_000;
+pub(crate) const UNREACHABLE_RESYNC_MS: u64 = 3_500;
 
 impl GameTracker {
     pub fn new(debounce_frames: u32, mintime_ms: u64) -> Self {
@@ -1256,9 +1256,11 @@ impl GameTracker {
         let pos_counts = material_counts(&pos);
         let material_conserved = (1..15).all(|i| pos_counts[i] <= conf_counts[i]);
 
-        // Small diff (< 10 cells): only catch up in-game when material conservation holds!
-        // Never allow < 10 cells (e.g. a single halo misclassification) to fire ForeignBoardDetected.
-        if dist < 10 && (!material_conserved || obs.mean_confidence < 0.85) {
+        let is_in_game_catchup = dist < 10 && material_conserved && obs.mean_confidence >= 0.85;
+        // Pieces reappearing (!material_conserved) across >= 4 cells with high clarity
+        // cannot be a legal forward move — treat as a new game / table switch / undo.
+        let is_material_jump = dist < 10 && !material_conserved && obs.mean_confidence >= 0.82;
+        if dist < 10 && !is_in_game_catchup && !is_material_jump {
             self.sustained_unreachable = None;
             self.last_follow_status = "material_mismatch";
             return TrackerAction::None;
@@ -1279,14 +1281,15 @@ impl GameTracker {
             s.streak += 1;
         }
 
-        let is_in_game_catchup = dist < 10 && material_conserved && obs.mean_confidence >= 0.85;
         let ready = self.sustained_unreachable.as_ref().is_some_and(|s| {
             let elapsed = now_ms.saturating_sub(s.first_seen_ms);
             if is_in_game_catchup {
                 s.streak >= 3 && elapsed >= 1_200
+            } else if is_material_jump {
+                s.streak >= 3 && elapsed >= 1_500
             } else {
                 // True foreign table switch: require >= 10 cells changed and sustained clarity.
-                s.streak >= 4 && elapsed >= 2_000
+                s.streak >= 3 && elapsed >= 1_500
             }
         });
         if ready {

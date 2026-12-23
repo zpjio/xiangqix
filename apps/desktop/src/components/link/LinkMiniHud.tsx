@@ -360,15 +360,29 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onDisconnect}
-          title="断开连线并还原主窗口"
-          className="h-7 px-2.5 rounded-md xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs flex items-center gap-1 cursor-pointer shrink-0"
-        >
-          <Unplug className="w-3 h-3" />
-          <span>断开</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onQuickResync && (
+            <button
+              type="button"
+              disabled={resyncing}
+              onClick={onQuickResync}
+              aria-label="重新识别当前棋盘"
+              title="立即重新识别外部棋盘并同步（无需展开校准）"
+              className="w-7 h-7 rounded-md xq-btn-secondary flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-55"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${resyncing ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onDisconnect}
+            title="断开连线并还原主窗口"
+            className="h-7 px-2.5 rounded-md xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Unplug className="w-3 h-3" />
+            <span>断开</span>
+          </button>
+        </div>
       </div>
     </div>
   );
