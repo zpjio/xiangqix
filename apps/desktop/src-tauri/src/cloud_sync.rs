@@ -83,6 +83,9 @@ pub enum AccountLinkStrategy {
 pub struct CloudSyncState {
     http: Client,
     syncing: Arc<AtomicBool>,
+    /// Serializes refresh-token rotation so concurrent requests never replay the
+    /// same rotated token and trigger server-side `reuse_detected` family revocation.
+    refresh_lock: Arc<Mutex<()>>,
     runtime: Arc<Mutex<CloudRuntimeInfo>>,
 }
 
@@ -96,6 +99,7 @@ impl Default for CloudSyncState {
         Self {
             http,
             syncing: Arc::new(AtomicBool::new(false)),
+            refresh_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(Mutex::new(CloudRuntimeInfo::default())),
         }
     }
@@ -601,6 +605,19 @@ struct CloudCtx<'a> {
 }
 
 fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTokens, String> {
+    let _refresh_guard = ctx
+        .cloud_state
+        .refresh_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(latest) = TokenVault::load(ctx.app) {
+        if latest.user_id == current.user_id
+            && latest.refresh_token != current.refresh_token
+            && (latest.expires_at_ms == 0 || now_ms() + 30_000 < latest.expires_at_ms)
+        {
+            return Ok(latest);
+        }
+    }
     let url = format!("{}/v1/auth/refresh", ctx.api_base);
     let req = RefreshRequest {
         refresh_token: current.refresh_token.clone(),
