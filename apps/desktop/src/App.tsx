@@ -1467,6 +1467,8 @@ export default function App() {
         studyAnalysisEnabled={resolveEffectiveStudyAnalysis(link.config, link.uiState.mode)}
         pieces={sess.pieces}
         flipped={sess.flipped}
+        boardTheme={boardTheme}
+        useTraditionalChar={useTraditionalChar}
         showMiniBoard={linkMiniShowBoard}
         onToggleMiniBoard={handleToggleLinkMiniBoard}
         lastMove={lastMove ? { from: lastMove.from, to: lastMove.to } : null}

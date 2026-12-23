@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
 import type { LinkMode, LinkUiState } from '../../types/link';
-import type { Piece, Position } from '../../types/xiangqi';
+import type { BoardTheme, Piece, Position } from '../../types/xiangqi';
 import { MiniXiangqiBoard } from './MiniXiangqiBoard';
 import {
   deriveLinkBannerPresentation,
@@ -29,6 +29,8 @@ export interface LinkMiniHudProps {
   studyAnalysisEnabled?: boolean;
   pieces?: Piece[];
   flipped?: boolean;
+  boardTheme?: BoardTheme;
+  useTraditionalChar?: boolean;
   showMiniBoard?: boolean;
   onToggleMiniBoard?: () => void;
   lastMove?: { from: Position; to: Position } | null;
@@ -94,6 +96,8 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   studyAnalysisEnabled = false,
   pieces = [],
   flipped = false,
+  boardTheme = 'xuan-rosewood',
+  useTraditionalChar = true,
   showMiniBoard = false,
   onToggleMiniBoard,
   lastMove = null,
@@ -283,6 +287,8 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
         <MiniXiangqiBoard
           pieces={pieces}
           flipped={flipped}
+          boardTheme={boardTheme}
+          useTraditionalChar={useTraditionalChar}
           lastMove={lastMove}
           recommendedMove={recommendedMove}
           waitingLabel={
