@@ -3,14 +3,17 @@ import {
   AlertTriangle,
   Crosshair,
   ExternalLink,
+  Eye,
   Maximize2,
   Pause,
   Play,
   RefreshCw,
+  Sparkles,
   Unplug,
+  Zap,
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
-import type { LinkUiState } from '../../types/link';
+import type { LinkMode, LinkUiState } from '../../types/link';
 import {
   deriveLinkBannerPresentation,
   derivePauseGuidance,
@@ -22,12 +25,16 @@ export interface LinkMiniHudProps {
   resyncing?: boolean;
   studyAnalysisEnabled?: boolean;
   lastMoveNotation?: string | null;
+  recommendedMoveNotation?: string | null;
   engineEval?: {
     scoreCp: number | null;
     mateIn?: number;
     hasEngineScore: boolean;
   };
   engineDepth?: number | null;
+  canSwitchAutoPlay?: boolean;
+  modeSwitching?: boolean;
+  onSwitchMode?: (mode: LinkMode) => void;
   onExpand: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -52,21 +59,21 @@ function formatEvalText(
     }
     if (typeof engineEval.scoreCp === 'number' && Number.isFinite(engineEval.scoreCp)) {
       const v = engineEval.scoreCp;
-      if (Math.abs(v) < 0.15) return { text: '均势 0.0', tone: 'even' };
+      if (Math.abs(v) < 0.2) return { text: '均势', tone: 'even' };
       return v > 0
-        ? { text: `红 +${v.toFixed(2)}`, tone: 'red' }
-        : { text: `黑 +${Math.abs(v).toFixed(2)}`, tone: 'black' };
+        ? { text: `红优 +${v.toFixed(1)}`, tone: 'red' }
+        : { text: `黑优 +${Math.abs(v).toFixed(1)}`, tone: 'black' };
     }
   }
   if (typeof decisionScoreCp === 'number' && Number.isFinite(decisionScoreCp)) {
     const pawns = decisionScoreCp / 100;
-    if (Math.abs(pawns) < 0.15) return { text: '均势 0.0', tone: 'even' };
+    if (Math.abs(pawns) < 0.2) return { text: '均势', tone: 'even' };
     return pawns > 0
-      ? { text: `红 +${pawns.toFixed(2)}`, tone: 'red' }
-      : { text: `黑 +${Math.abs(pawns).toFixed(2)}`, tone: 'black' };
+      ? { text: `红优 +${pawns.toFixed(1)}`, tone: 'red' }
+      : { text: `黑优 +${Math.abs(pawns).toFixed(1)}`, tone: 'black' };
   }
   if (studyAnalysisEnabled) {
-    return { text: '分析中…', tone: 'none' };
+    return { text: '计算中…', tone: 'none' };
   }
   return null;
 }
@@ -77,8 +84,12 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   resyncing = false,
   studyAnalysisEnabled = false,
   lastMoveNotation,
+  recommendedMoveNotation,
   engineEval,
-  engineDepth,
+  engineDepth: _engineDepth,
+  canSwitchAutoPlay = false,
+  modeSwitching = false,
+  onSwitchMode,
   onExpand,
   onPause,
   onResume,
@@ -194,28 +205,32 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/75 text-xs min-w-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/75 text-xs min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            {evalSummary && (
-              <span
-                className={`px-1.5 py-0.5 rounded border text-[0.7rem] font-mono-tabular font-medium shrink-0 ${evalBadgeCls}`}
-              >
-                {evalSummary.text}
+            {!p.isAutoPlay && recommendedMoveNotation ? (
+              <span className="inline-flex items-center gap-1 text-[0.82rem] font-bold text-[var(--xq-accent-jade)] truncate">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">推荐：{recommendedMoveNotation}</span>
               </span>
-            )}
-            <span className="truncate xq-text-primary font-medium">
-              {lastMoveNotation
-                ? `第 ${uiState.ply} 手 · ${lastMoveNotation}`
-                : uiState.decisionUci
-                  ? `第 ${uiState.ply} 手 · ${uiState.decisionUci}`
+            ) : uiState.ply === 0 && uiState.sessionState !== 'tracking' ? (
+              <span className="truncate xq-text-secondary">
+                已连接 · 请在外部窗口进入对局
+              </span>
+            ) : (
+              <span className="truncate xq-text-primary font-medium">
+                {lastMoveNotation
+                  ? `第 ${uiState.ply} 手 · ${lastMoveNotation}`
                   : uiState.ply > 0
                     ? `第 ${uiState.ply} 手`
-                    : '等待开局同步'}
-            </span>
+                    : '等待开局…'}
+              </span>
+            )}
           </div>
-          {studyAnalysisEnabled && typeof engineDepth === 'number' && engineDepth > 0 && (
-            <span className="text-[0.68rem] font-mono-tabular xq-text-muted shrink-0">
-              d={engineDepth}
+          {evalSummary && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[0.68rem] font-mono-tabular font-medium shrink-0 ${evalBadgeCls}`}
+            >
+              {evalSummary.text}
             </span>
           )}
         </div>
@@ -247,7 +262,29 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
             </button>
           )}
 
-          {p.isAutoPlay && (
+          {canSwitchAutoPlay && onSwitchMode && (
+            <button
+              type="button"
+              disabled={modeSwitching}
+              onClick={() => onSwitchMode(p.isAutoPlay ? 'observe' : 'auto_play')}
+              title={p.isAutoPlay ? '切换为仅观棋提示（不再操控鼠标）' : '切换为自动走棋'}
+              className="h-7 px-2.5 rounded-md xq-btn-secondary text-[0.72rem] flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {p.isAutoPlay ? (
+                <>
+                  <Eye className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                  <span>切观棋</span>
+                </>
+              ) : (
+                <>
+                  <Zap className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                  <span>切自动</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {p.isAutoPlay && !canSwitchAutoPlay && (
             <span
               className="inline-flex items-center gap-1 text-[0.68rem] xq-text-muted truncate"
               title={`急停热键：${hotkeyLabel}（也可将鼠标快速甩至屏幕左上角暂停）`}

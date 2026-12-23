@@ -750,6 +750,9 @@ export default function App() {
         setActiveModal(null);
       }
       handleSetLinkMiniMode(true);
+      if (link.uiState.sourceKind === 'window' && link.uiState.targetWindowId != null) {
+        void link.activateTargetWindow({ resumeAfter: false });
+      }
     }
   }, [
     link.uiState.active,
@@ -1391,8 +1394,16 @@ export default function App() {
         resyncing={link.resyncing}
         studyAnalysisEnabled={resolveEffectiveStudyAnalysis(link.config, link.uiState.mode)}
         lastMoveNotation={lastMove?.notation ?? null}
+        recommendedMoveNotation={
+          eng.analysisFresh ? (eng.multiPvData.lines[0]?.firstMove?.notation ?? null) : null
+        }
         engineEval={currentEngineEval}
         engineDepth={eng.analysisFresh ? (eng.multiPvData.lines[0]?.depth ?? null) : null}
+        canSwitchAutoPlay={cloudCanLinkAutoPlay && link.uiState.sourceKind === 'window'}
+        modeSwitching={link.modeSwitching}
+        onSwitchMode={(mode) => {
+          void link.switchMode(mode);
+        }}
         onExpand={() => handleSetLinkMiniMode(false)}
         onPause={() => {
           void link.pauseSession();
