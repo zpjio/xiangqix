@@ -1346,13 +1346,23 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                           type="button"
                           disabled={starting || selectedCameraLocked}
                           onClick={() => void handleOneClickStart('observe')}
-                          className="py-2.5 px-3 rounded-xl xq-btn-secondary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                          className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 ${
+                            canLinkAutoPlay && !isObserveOnlyTarget
+                              ? 'xq-btn-secondary'
+                              : 'xq-btn-primary'
+                          }`}
                         >
                           <span className="inline-flex items-center gap-1">
                             <Eye className="w-3.5 h-3.5" />
                             <span>{starting ? '切换中…' : '切换并观棋'}</span>
                           </span>
-                          <span className="text-[0.65rem] font-normal xq-text-muted">
+                          <span
+                            className={`text-[0.65rem] font-normal ${
+                              canLinkAutoPlay && !isObserveOnlyTarget
+                                ? 'xq-text-muted'
+                                : 'opacity-85'
+                            }`}
+                          >
                             提示招法，不动鼠标
                           </span>
                         </button>
@@ -1360,17 +1370,27 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                           type="button"
                           disabled={starting || isObserveOnlyTarget}
                           onClick={() => void handleOneClickStart('auto_play')}
-                          className="py-2.5 px-3 rounded-xl xq-btn-primary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                          className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 ${
+                            canLinkAutoPlay && !isObserveOnlyTarget
+                              ? 'xq-btn-primary'
+                              : 'xq-btn-secondary'
+                          }`}
                         >
                           <span className="inline-flex items-center gap-1">
-                            {canLinkAutoPlay ? (
+                            {canLinkAutoPlay && !isObserveOnlyTarget ? (
                               <Zap className="w-3.5 h-3.5" />
                             ) : (
-                              <Lock className="w-3.5 h-3.5" />
+                              <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
                             )}
                             <span>{starting ? '切换中…' : '切换并自动走棋'}</span>
                           </span>
-                          <span className="text-[0.65rem] font-normal opacity-85">
+                          <span
+                            className={`text-[0.65rem] font-normal ${
+                              canLinkAutoPlay && !isObserveOnlyTarget
+                                ? 'opacity-85'
+                                : 'xq-text-muted'
+                            }`}
+                          >
                             {isObserveOnlyTarget
                               ? autoPlayDisabledReason
                               : canLinkAutoPlay
@@ -1402,13 +1422,23 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       type="button"
                       disabled={starting || selectedCameraLocked}
                       onClick={() => void handleOneClickStart('observe')}
-                      className="py-2.5 px-3 rounded-xl xq-btn-secondary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45"
+                      className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 ${
+                        canLinkAutoPlay && !isObserveOnlyTarget
+                          ? 'xq-btn-secondary'
+                          : 'xq-btn-primary'
+                      }`}
                     >
                       <span className="inline-flex items-center gap-1.5 text-[0.8rem]">
                         {canLinkObserve && !selectedCameraLocked ? (
-                          <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                          <Eye
+                            className={`w-3.5 h-3.5 ${
+                              canLinkAutoPlay && !isObserveOnlyTarget
+                                ? 'text-[var(--xq-accent-jade)]'
+                                : ''
+                            }`}
+                          />
                         ) : (
-                          <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                          <Lock className="w-3.5 h-3.5" />
                         )}
                         <span>
                           {starting && !switchingTarget
@@ -1420,7 +1450,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                                 : '开始观棋'}
                         </span>
                       </span>
-                      <span className="text-[0.65rem] font-normal xq-text-muted">
+                      <span
+                        className={`text-[0.65rem] font-normal ${
+                          canLinkAutoPlay && !isObserveOnlyTarget
+                            ? 'xq-text-muted'
+                            : 'opacity-85'
+                        }`}
+                      >
                         提示招法，不动鼠标
                       </span>
                     </button>
@@ -1429,17 +1465,27 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       type="button"
                       disabled={starting || isObserveOnlyTarget}
                       onClick={() => void handleOneClickStart('auto_play')}
-                      className="py-2.5 px-3 rounded-xl xq-btn-primary text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        canLinkAutoPlay && !isObserveOnlyTarget
+                          ? 'xq-btn-primary'
+                          : 'xq-btn-secondary'
+                      }`}
                     >
                       <span className="inline-flex items-center gap-1.5 text-[0.8rem]">
                         {canLinkAutoPlay && !isObserveOnlyTarget ? (
                           <Zap className="w-3.5 h-3.5" />
                         ) : (
-                          <Lock className="w-3.5 h-3.5" />
+                          <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
                         )}
                         <span>{starting && !switchingTarget ? '启动中…' : '开始自动走棋'}</span>
                       </span>
-                      <span className="text-[0.65rem] font-normal opacity-85">
+                      <span
+                        className={`text-[0.65rem] font-normal ${
+                          canLinkAutoPlay && !isObserveOnlyTarget
+                            ? 'opacity-85'
+                            : 'xq-text-muted'
+                        }`}
+                      >
                         {isObserveOnlyTarget
                           ? autoPlayDisabledReason
                           : canLinkAutoPlay

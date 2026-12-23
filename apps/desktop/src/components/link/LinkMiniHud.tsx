@@ -177,7 +177,17 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
               {alertText}
             </span>
           </span>
-          {pauseGuidance?.needsWindowWake &&
+          {pauseGuidance?.suggestObserve && p.isAutoPlay && onSwitchMode ? (
+            <button
+              type="button"
+              disabled={modeSwitching}
+              onClick={() => onSwitchMode('observe')}
+              className="h-5 px-2 rounded xq-btn-option-active text-[0.68rem] font-medium flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              <Eye className="w-2.5 h-2.5" />
+              <span>改为观棋</span>
+            </button>
+          ) : pauseGuidance?.needsWindowWake &&
           canActivateWindow &&
           onActivateTargetWindow ? (
             <button

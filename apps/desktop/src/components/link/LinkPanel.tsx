@@ -154,6 +154,7 @@ export function deriveLinkTelemetryAlert(
 export interface LinkPauseGuidance {
   text: string;
   needsWindowWake: boolean;
+  suggestObserve?: boolean;
 }
 
 export function derivePauseGuidance(
@@ -173,6 +174,13 @@ export function derivePauseGuidance(
     return {
       text: '外部窗口已退出或丢失，若该应用限制自动操作建议改用观棋模式',
       needsWindowWake: false,
+    };
+  }
+  if (/未生效|追赶超时|观战|旁观|非己方/.test(raw)) {
+    return {
+      text: '自动落子未生效（若在旁观他人对局，建议改为观棋模式）',
+      needsWindowWake: false,
+      suggestObserve: true,
     };
   }
   if (/窗口|遮挡|最小化|桌面/.test(raw)) {
@@ -461,6 +469,19 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
+        {pauseGuidance?.suggestObserve && p.isAutoPlay && onSwitchMode && (
+          <button
+            type="button"
+            disabled={modeSwitching}
+            onClick={() => onSwitchMode('observe')}
+            title="当前若在旁观他人对局，一键切换为只看不动鼠标的观棋模式"
+            className="h-6 px-2 rounded-md xq-btn-option-active text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            <Eye className="w-3 h-3 shrink-0" />
+            <span>改为观棋</span>
+          </button>
+        )}
+
         {pauseGuidance?.needsWindowWake &&
           uiState.targetWindowId != null &&
           onActivateTargetWindow && (

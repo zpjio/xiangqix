@@ -2237,7 +2237,7 @@ impl Session {
             }
             self.verify_catchup = None;
             effects.push(Effect::Emit(LinkEvent::Warning {
-                message: "盘面追赶超时，已暂停自动走棋".into(),
+                message: "自动落子未生效（盘面追赶超时，若当前在旁观或非己方执棋请改用观棋模式），已暂停自动走棋".into(),
             }));
             self.pause_with_reason(PauseReason::VerificationFailed, effects);
         }
