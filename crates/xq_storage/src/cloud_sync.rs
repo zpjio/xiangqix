@@ -221,7 +221,7 @@ impl StorageDb {
         let cnt: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM games WHERE source = 'library' AND deleted_at IS NULL",
+                "SELECT COUNT(*) FROM games WHERE source = 'library' AND origin NOT IN ('cloud_pack', 'builtin') AND deleted_at IS NULL",
                 [],
                 |r| r.get(0),
             )
@@ -232,8 +232,8 @@ impl StorageDb {
     pub fn cloud_count_dirty(&self) -> Result<usize, String> {
         let mut total = 0usize;
         for sql in [
-            "SELECT COUNT(*) FROM folders WHERE sync_dirty = 1",
-            "SELECT COUNT(*) FROM games WHERE sync_dirty = 1 AND source = 'library' AND uuid != ''",
+            "SELECT COUNT(*) FROM folders WHERE sync_dirty = 1 AND id NOT LIKE 'pack:%'",
+            "SELECT COUNT(*) FROM games WHERE sync_dirty = 1 AND source = 'library' AND origin NOT IN ('cloud_pack', 'builtin') AND uuid != ''",
             "SELECT COUNT(*) FROM bookmarks WHERE sync_dirty = 1",
             "SELECT COUNT(*) FROM mistake_cards WHERE sync_dirty = 1",
         ] {
@@ -251,8 +251,8 @@ impl StorageDb {
         self.with_savepoint("sp_cloud_mark_all_dirty", || {
             let mut affected = 0usize;
             for sql in [
-                "UPDATE folders SET sync_dirty = 1, sync_error = ''",
-                "UPDATE games SET sync_dirty = 1, sync_error = '' WHERE source = 'library'",
+                "UPDATE folders SET sync_dirty = 1, sync_error = '' WHERE id NOT LIKE 'pack:%'",
+                "UPDATE games SET sync_dirty = 1, sync_error = '' WHERE source = 'library' AND origin NOT IN ('cloud_pack', 'builtin')",
                 "UPDATE bookmarks SET sync_dirty = 1, sync_error = ''",
                 "UPDATE mistake_cards SET sync_dirty = 1, sync_error = ''",
             ] {
@@ -287,10 +287,10 @@ impl StorageDb {
             let dirty = if mark_dirty { 1 } else { 0 };
             for sql in [
                 format!(
-                    "UPDATE folders SET server_version = 0, sync_dirty = {dirty}, sync_error = ''"
+                    "UPDATE folders SET server_version = 0, sync_dirty = {dirty}, sync_error = '' WHERE id NOT LIKE 'pack:%'"
                 ),
                 format!(
-                    "UPDATE games SET server_version = 0, sync_dirty = {dirty}, sync_error = '' WHERE source = 'library'"
+                    "UPDATE games SET server_version = 0, sync_dirty = {dirty}, sync_error = '' WHERE source = 'library' AND origin NOT IN ('cloud_pack', 'builtin')"
                 ),
                 format!(
                     "UPDATE bookmarks SET server_version = 0, sync_dirty = {dirty}, sync_error = ''"
@@ -317,7 +317,7 @@ impl StorageDb {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT id, name, created_at, updated_at, deleted_at, server_version FROM folders WHERE sync_dirty = 1 ORDER BY updated_at ASC LIMIT ?1",
+                    "SELECT id, name, created_at, updated_at, deleted_at, server_version FROM folders WHERE sync_dirty = 1 AND id NOT LIKE 'pack:%' ORDER BY updated_at ASC LIMIT ?1",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -376,7 +376,7 @@ impl StorageDb {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT uuid, origin, pinned, created_at, updated_at, deleted_at, server_version, red, black, event, date, result, start_fen, moves_uci, headers_json, review_json, COALESCE(tree_json, '') FROM games WHERE sync_dirty = 1 AND source = 'library' AND uuid != '' ORDER BY updated_at ASC LIMIT ?1",
+                    "SELECT uuid, origin, pinned, created_at, updated_at, deleted_at, server_version, red, black, event, date, result, start_fen, moves_uci, headers_json, review_json, COALESCE(tree_json, '') FROM games WHERE sync_dirty = 1 AND source = 'library' AND origin NOT IN ('cloud_pack', 'builtin') AND uuid != '' ORDER BY updated_at ASC LIMIT ?1",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -1528,6 +1528,12 @@ impl StorageDb {
         let folder_id = format!("pack:{slug}");
         let folder_name = format!("云谱 · {title}");
         self.upsert_folder(&folder_id, &folder_name)?;
+        self.conn
+            .execute(
+                "UPDATE folders SET sync_dirty = 0, sync_error = '' WHERE id = ?1",
+                params![&folder_id],
+            )
+            .map_err(|e| e.to_string())?;
 
         self.with_savepoint("sp_import_cloud_pack", || {
             let device_id = self.ensure_device_id()?;
@@ -1644,7 +1650,7 @@ impl StorageDb {
                     };
                     let uuid = generate_uuid_v4(&self.conn)?;
                     let rev = self.next_revision()?;
-                    self.insert_game_row(&NewGameRow {
+                    let game_id = self.insert_game_row(&NewGameRow {
                         uuid: &uuid,
                         revision: rev,
                         device_id: &device_id,
@@ -1663,6 +1669,12 @@ impl StorageDb {
                         review_json: "",
                         tree_json: tree_json_owned.as_deref(),
                     })?;
+                    self.conn
+                        .execute(
+                            "UPDATE games SET sync_dirty = 0, sync_error = '' WHERE id = ?1",
+                            params![game_id],
+                        )
+                        .map_err(|e| e.to_string())?;
                     existing_fps.insert(fp);
                     imported += 1;
                 }
@@ -1804,6 +1816,64 @@ mod content_pack_tests {
             .unwrap();
         assert_eq!(second.imported, 0);
         assert_eq!(second.skipped_duplicates, 1);
+        // Cloud pack folders/games are shared catalog cache, not personal synced records.
+        assert_eq!(db.cloud_count_local_library_games().unwrap(), 0);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+        assert!(db.cloud_collect_dirty_mutations(50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cloud_mark_all_dirty_and_account_switch_skip_cloud_packs() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let pack_games = vec![CloudPackGameInput {
+            pgn: "[Event \"橘中秘顺炮\"]\n[Red \"橘中秘\"]\n[Black \"古谱\"]\n[Result \"1-0\"]\n\n1. h2e2 h9g7 2. h0g2 1-0".into(),
+            title: "橘中秘顺炮".into(),
+            red_player: "橘中秘".into(),
+            black_player: "古谱".into(),
+            event: "《橘中秘》".into(),
+            game_date: "1632-01-01".into(),
+            result: "1-0".into(),
+            opening_tag: "顺炮".into(),
+            tags: vec!["顺炮".into()],
+        }];
+        db.import_cloud_pack_games("ancient-vol1", "古谱精编", 1, &["古谱".into()], &pack_games)
+            .unwrap();
+
+        db.upsert_folder("user-folder-1", "我的自建专题").unwrap();
+        let user_game = db
+            .upsert_game(GameUpsert {
+                id: None,
+                uuid: Some("user-game-1".into()),
+                source: "library".into(),
+                origin: "user".into(),
+                pinned: Some(false),
+                red: Some("红方".into()),
+                black: Some("黑方".into()),
+                event: Some("个人复盘".into()),
+                date: None,
+                result: Some("*".into()),
+                start_fen: None,
+                moves_uci: vec!["b2e2".into(), "h9g7".into()],
+                headers: None,
+                review_json: None,
+                tree_json: None,
+            })
+            .unwrap();
+
+        db.cloud_mark_all_dirty().unwrap();
+        db.cloud_prepare_account_switch(true).unwrap();
+
         assert_eq!(db.cloud_count_local_library_games().unwrap(), 1);
+        assert_eq!(db.cloud_count_dirty().unwrap(), 2);
+
+        let muts = db.cloud_collect_dirty_mutations(50).unwrap();
+        assert_eq!(muts.len(), 2);
+        assert!(muts
+            .iter()
+            .any(|m| m.entity_type == EntityType::Folder && m.entity_id == "user-folder-1"));
+        assert!(muts
+            .iter()
+            .any(|m| m.entity_type == EntityType::Game && m.entity_id == user_game.uuid));
+        assert!(!muts.iter().any(|m| m.entity_id.starts_with("pack:")));
     }
 }
