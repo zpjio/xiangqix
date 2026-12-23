@@ -302,6 +302,7 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .unwrap_or(128);
     let _ = started.set_option("Threads", &link_threads.to_string());
     let _ = started.set_option("Hash", &link_hash.to_string());
+    let _ = started.set_option("MultiPV", "1");
     *host = Some(started);
     Ok(())
 }

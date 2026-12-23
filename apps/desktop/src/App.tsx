@@ -221,6 +221,7 @@ export default function App() {
   const engineScheduler = useEngineScheduler();
   const [linkActiveForEngine, setLinkActiveForEngine] = useState(false);
   const [linkObserveForEngine, setLinkObserveForEngine] = useState(false);
+  const [linkMiniForEngine, setLinkMiniForEngine] = useState(false);
   const [linkLatencyP95ForEngine, setLinkLatencyP95ForEngine] = useState<number | null>(null);
   const [reviewBusyForEngine, setReviewBusyForEngine] = useState(false);
   const eng = useEngineController({
@@ -236,6 +237,7 @@ export default function App() {
     sessionStartTurn: sess.sessionStartTurn,
     linkActive: linkActiveForEngine,
     linkObserveActive: linkObserveForEngine,
+    linkMiniActive: linkMiniForEngine,
     linkLatencyP95Ms: linkLatencyP95ForEngine,
     reviewBusy: reviewBusyForEngine,
     setMainMoves: sess.setMainMoves,
@@ -722,6 +724,9 @@ export default function App() {
 
   // 5. 组合动作与衍生视图值
   const [linkMiniMode, setLinkMiniMode] = useState(false);
+  useEffect(() => {
+    setLinkMiniForEngine(linkMiniMode && link.uiState.active);
+  }, [linkMiniMode, link.uiState.active]);
   const [linkMiniShowBoard, setLinkMiniShowBoard] = useState(true);
   const linkMiniShowBoardRef = useRef(true);
   const [linkWindowPinned, setLinkWindowPinned] = useState(false);

@@ -69,6 +69,8 @@ export interface UseEngineControllerParams {
   linkActive?: boolean;
   /** True while Link Observe / Assist mode is actively syncing the board. */
   linkObserveActive?: boolean;
+  /** True while Link Mini HUD mode is active (only top-1 move is shown, so cap MultiPV to 1). */
+  linkMiniActive?: boolean;
   /** Live vision recognition p95 latency (ms) used for cross-platform backpressure. */
   linkLatencyP95Ms?: number | null;
   /** Whole-game review owns the primary engine while running. */
@@ -92,6 +94,7 @@ export function useEngineController({
   sessionStartTurn,
   linkActive = false,
   linkObserveActive = false,
+  linkMiniActive = false,
   linkLatencyP95Ms = null,
   reviewBusy = false,
   setMainMoves,
@@ -919,12 +922,15 @@ export function useEngineController({
     ],
   );
   const effectiveMultiPv = useMemo<1 | 2 | 3>(() => {
+    if (linkMiniActive) {
+      return 1;
+    }
     const cap = liveSearch?.multipvCap;
     if (cap != null) {
       return Math.min(multiPvCount, cap) as 1 | 2 | 3;
     }
     return multiPvCount;
-  }, [multiPvCount, liveSearch?.multipvCap]);
+  }, [linkMiniActive, multiPvCount, liveSearch?.multipvCap]);
   const scrubPlyRef = useRef(currentPly);
 
   useEffect(() => {
