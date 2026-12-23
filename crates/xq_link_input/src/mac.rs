@@ -533,6 +533,7 @@ fn verify_target_visible_topmost(expected_wid: u64, pts: &[ScreenPx]) -> Topmost
 
     let mut matched = vec![false; pts.len()];
     let mut decided = vec![false; pts.len()];
+    #[allow(clippy::type_complexity)]
     let mut first_blocker: Option<(u64, Option<i64>, Option<String>, i64, f64, CGRect)> = None;
 
     for i in 0..count {
