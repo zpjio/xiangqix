@@ -125,7 +125,7 @@ describe('coachBridge helpers', () => {
   it('evaluates readiness with isCoachConfigured and notifies subscribers on config save', async () => {
     const base = await coachGetConfig();
     expect(isCoachConfigured(null)).toBe(false);
-    expect(isCoachConfigured({ ...base, provider: 'deepseek', hasApiKey: false })).toBe(false);
+    expect(isCoachConfigured({ ...base, provider: 'deepseek', hasApiKey: false })).toBe(true);
     expect(isCoachConfigured({ ...base, provider: 'deepseek', hasApiKey: true })).toBe(true);
     expect(
       isCoachConfigured({

@@ -17,7 +17,7 @@ export const COACH_REQUEST_CANCELLED = 'COACH_REQUEST_CANCELLED';
 
 export type CoachStyle = 'concise' | 'teaching' | 'commentary';
 
-export type CoachProviderId = 'deepseek' | 'qwen' | 'ollama' | 'openai' | 'custom';
+export type CoachProviderId = 'cloud' | 'deepseek' | 'qwen' | 'ollama' | 'openai' | 'custom';
 
 export interface CoachProviderPreset {
   id: CoachProviderId;
@@ -31,9 +31,17 @@ export interface CoachProviderPreset {
 
 export const COACH_PROVIDER_PRESETS: readonly CoachProviderPreset[] = [
   {
+    id: 'cloud',
+    label: '象棋X 云端教练',
+    badge: '推荐 · 免配置',
+    baseUrl: '',
+    defaultModel: 'cloud-auto',
+    requiresKey: false,
+    hint: '登录即用，免配 API Key（每日含免费/会员云端额度）',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
-    badge: '推荐',
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     requiresKey: true,
@@ -469,12 +477,32 @@ export function getCoachProviderPreset(providerId: string): CoachProviderPreset 
 /** Whether the coach config has enough info to make an LLM request without hitting an auth error. */
 export function isCoachConfigured(cfg: CoachConfigDto | null): boolean {
   if (!cfg) return false;
-  if (!cfg.baseUrl.trim() || !cfg.model.trim()) return false;
-  if (cfg.hasApiKey) return true;
+  if (!cfg.provider || cfg.provider === 'cloud') return true;
+  if (cfg.hasApiKey && cfg.baseUrl.trim() && cfg.model.trim()) return true;
   const preset = getCoachProviderPreset(cfg.provider);
   if (preset && !preset.requiresKey) return true;
   const url = cfg.baseUrl.trim().toLowerCase();
-  return url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost');
+  if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) return true;
+  // 未配置本地 API Key 时自动回落至云端 AI 教练，不阻塞开箱使用
+  return !cfg.hasApiKey;
+}
+
+export interface CloudCoachQuotaDto {
+  ok: boolean;
+  planCode: string;
+  enabled: boolean;
+  dailyLimit: number;
+  usedToday: number;
+  remainingToday: number;
+}
+
+export async function cloudCoachQuota(): Promise<CloudCoachQuotaDto | null> {
+  if (!inTauri()) return null;
+  try {
+    return await invoke<CloudCoachQuotaDto>('cloud_coach_quota');
+  } catch {
+    return null;
+  }
 }
 
 type CoachConfigListener = (cfg: CoachConfigDto) => void;

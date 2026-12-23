@@ -25,6 +25,9 @@ use xq_coach::{
 };
 use xq_storage::GamesListFilter;
 
+use crate::cloud_sync::{
+    cloud_coach_explain_blocking, cloud_coach_summary_blocking, CloudSyncState,
+};
 use crate::coach_broadcast::{
     serve_sse_connection, BroadcastConfigFile, BroadcastDispatcher, BroadcastSseHub,
     BroadcastTestResponse, CoachBroadcastConfigPatch, CoachBroadcastStatusDto, OBS_OVERLAY_HTML,
@@ -79,15 +82,37 @@ struct CoachConfigFile {
 }
 
 fn default_provider() -> String {
-    "deepseek".to_string()
+    "cloud".to_string()
 }
 
 fn default_base_url() -> String {
-    "https://api.deepseek.com/v1".to_string()
+    String::new()
 }
 
 fn default_model() -> String {
-    "deepseek-chat".to_string()
+    "cloud-auto".to_string()
+}
+
+fn should_use_cloud_coach(cfg: &CoachConfigFile, api_key: Option<&str>) -> bool {
+    let provider = cfg.provider.trim().to_ascii_lowercase();
+    if provider == "cloud" || provider.is_empty() {
+        return true;
+    }
+    if provider == "ollama" {
+        return false;
+    }
+    let has_key = api_key.map(|k| !k.trim().is_empty()).unwrap_or(false);
+    let url = cfg.base_url.trim().to_ascii_lowercase();
+    let is_local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+    !has_key && !is_local
+}
+
+fn coach_style_str(style: CoachStyle) -> &'static str {
+    match style {
+        CoachStyle::Concise => "concise",
+        CoachStyle::Teaching => "teaching",
+        CoachStyle::Commentary => "commentary",
+    }
 }
 
 fn default_mcp_port() -> u16 {
@@ -1877,6 +1902,8 @@ pub async fn coach_build_position_evidence(
 pub async fn coach_explain_position(
     app: AppHandle,
     state: State<'_, CoachState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     req: ExplainPositionRequest,
 ) -> Result<ExplainPositionResponse, String> {
     crate::entitlement_guard::require_ai_coach(&app).await?;
@@ -1889,6 +1916,8 @@ pub async fn coach_explain_position(
     let finish_id = request_id.clone();
     let cancel = state.begin_request(request_id.clone());
     let state_clone = state.inner().clone();
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
     let app_clone = app.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1902,6 +1931,61 @@ pub async fn coach_explain_position(
             req.move_comparison.as_ref(),
         )?;
         let style = req.style.unwrap_or(cfg.style);
+        if should_use_cloud_coach(&cfg, api_key.as_deref()) {
+            let best_lines: Vec<Value> = req
+                .candidates
+                .iter()
+                .take(3)
+                .map(|c| {
+                    json!({
+                        "moves": c.pv_uci.iter().take(6).cloned().collect::<Vec<_>>().join(" "),
+                        "scoreCp": c.red_cp,
+                    })
+                })
+                .collect();
+            let move_uci = req
+                .move_comparison
+                .as_ref()
+                .map(|m| m.played_uci.clone())
+                .or_else(|| req.moves_uci.last().cloned());
+            let score_cp = req
+                .move_comparison
+                .as_ref()
+                .and_then(|m| m.post_red_cp)
+                .or_else(|| req.candidates.first().and_then(|c| c.red_cp));
+            let turn_number = Some(((req.moves_uci.len() / 2) + 1) as u32);
+            let payload = json!({
+                "fen": req.fen,
+                "moveUci": move_uci,
+                "scoreCp": score_cp,
+                "bestLines": best_lines,
+                "style": coach_style_str(style),
+                "turnNumber": turn_number,
+            });
+            let reply =
+                cloud_coach_explain_blocking(&app_clone, &games_state, &cloud_state, &payload)?;
+            let commentary = reply
+                .content
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    reply.message.unwrap_or_else(|| {
+                        "当前棋友使用高峰，AI 教练算力排队拥挤，请稍后再试".to_string()
+                    })
+                })?;
+            let _ = app_clone.emit(
+                COACH_STREAM_EVENT,
+                CoachStreamChunkEvent {
+                    request_id: request_id.clone(),
+                    delta: commentary.clone(),
+                },
+            );
+            return Ok(ExplainPositionResponse {
+                commentary,
+                model: reply.model.unwrap_or_else(|| "cloud-coach".to_string()),
+                evidence,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
         let max_tokens = match style {
             CoachStyle::Concise => 340,
             CoachStyle::Teaching => 620,
@@ -1937,6 +2021,8 @@ pub async fn coach_explain_position(
 pub async fn coach_explain_game_review(
     app: AppHandle,
     state: State<'_, CoachState>,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
     req: ExplainGameReviewRequest,
 ) -> Result<ExplainGameReviewResponse, String> {
     crate::entitlement_guard::require_ai_coach(&app).await?;
@@ -1949,6 +2035,8 @@ pub async fn coach_explain_game_review(
     let finish_id = request_id.clone();
     let cancel = state.begin_request(request_id.clone());
     let state_clone = state.inner().clone();
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
     let app_clone = app.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1965,6 +2053,40 @@ pub async fn coach_explain_game_review(
             req.max_turning_points.unwrap_or(5),
         )?;
         let style = req.style.unwrap_or(cfg.style);
+        if should_use_cloud_coach(&cfg, api_key.as_deref()) {
+            let total_moves = req.moves_uci.len().div_ceil(2).max(1) as u32;
+            let payload = json!({
+                "redPlayer": req.red_player.as_deref().unwrap_or("红方"),
+                "blackPlayer": req.black_player.as_deref().unwrap_or("黑方"),
+                "result": req.result.as_deref().unwrap_or(""),
+                "totalMoves": total_moves,
+                "keyMoments": [],
+                "style": coach_style_str(style),
+            });
+            let reply =
+                cloud_coach_summary_blocking(&app_clone, &games_state, &cloud_state, &payload)?;
+            let commentary = reply
+                .content
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    reply.message.unwrap_or_else(|| {
+                        "当前棋友使用高峰，AI 教练算力排队拥挤，请稍后再试".to_string()
+                    })
+                })?;
+            let _ = app_clone.emit(
+                COACH_STREAM_EVENT,
+                CoachStreamChunkEvent {
+                    request_id: request_id.clone(),
+                    delta: commentary.clone(),
+                },
+            );
+            return Ok(ExplainGameReviewResponse {
+                commentary,
+                model: reply.model.unwrap_or_else(|| "cloud-coach".to_string()),
+                evidence,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
         let messages =
             build_game_review_coach_messages(&evidence, style, req.user_question.as_deref());
         let commentary = call_openai_compatible_chat_stream(

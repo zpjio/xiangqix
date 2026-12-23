@@ -27,7 +27,7 @@ use asset_catalog::{
 };
 use cloud_sync::{
     cloud_billing_create_order, cloud_billing_fetch_qrcode, cloud_billing_get_order,
-    cloud_billing_list_skus, cloud_billing_mark_paid, cloud_cancel_pending_auth,
+    cloud_billing_list_skus, cloud_billing_mark_paid, cloud_cancel_pending_auth, cloud_coach_quota,
     cloud_complete_pending_auth, cloud_create_share_snapshot, cloud_delete_account,
     cloud_device_evict_login, cloud_download_content_pack, cloud_email_bind, cloud_email_send,
     cloud_email_verify, cloud_fetch_meta, cloud_get_status, cloud_list_content_packs,
@@ -454,6 +454,7 @@ pub fn run() {
             cloud_download_content_pack,
             cloud_submit_vision_feedback,
             cloud_create_share_snapshot,
+            cloud_coach_quota,
             coach_get_config,
             coach_set_config,
             coach_clear_api_key,

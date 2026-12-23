@@ -2899,3 +2899,97 @@ mod tests {
         assert!(format_delete_account_error(&e401).contains("重新登录"));
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCoachQuotaDto {
+    pub ok: bool,
+    pub plan_code: String,
+    pub enabled: bool,
+    pub daily_limit: u32,
+    pub used_today: u32,
+    pub remaining_today: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCoachReplyDto {
+    pub ok: bool,
+    pub code: Option<String>,
+    pub content: Option<String>,
+    pub cached: Option<bool>,
+    pub model: Option<String>,
+    pub message: Option<String>,
+    pub used_today: Option<u32>,
+    pub daily_limit: Option<u32>,
+}
+
+#[tauri::command]
+pub async fn cloud_coach_quota(
+    app: AppHandle,
+    games: State<'_, GamesState>,
+    cloud: State<'_, CloudSyncState>,
+) -> Result<CloudCoachQuotaDto, String> {
+    let games_state = games.inner().clone();
+    let cloud_state = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_base = load_api_base(&app, &games_state)?;
+        let device_id = with_db(&app, &games_state, |db| db.device_id())?;
+        let ctx = CloudCtx {
+            app: &app,
+            games_state: &games_state,
+            cloud_state: &cloud_state,
+            api_base: &api_base,
+            device_id: &device_id,
+        };
+        authorized_json::<(), CloudCoachQuotaDto>(ctx, Method::GET, "/v1/ai/coach/quota", None)
+    })
+    .await
+    .map_err(|e| format!("读取云端 AI 教练额度失败：{e}"))?
+}
+
+pub fn cloud_coach_explain_blocking(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+    body: &serde_json::Value,
+) -> Result<CloudCoachReplyDto, String> {
+    let api_base = load_api_base(app, games_state)?;
+    let device_id = with_db(app, games_state, |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state,
+        cloud_state,
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    authorized_json::<serde_json::Value, CloudCoachReplyDto>(
+        ctx,
+        Method::POST,
+        "/v1/ai/coach/explain",
+        Some(body),
+    )
+}
+
+pub fn cloud_coach_summary_blocking(
+    app: &AppHandle,
+    games_state: &GamesState,
+    cloud_state: &CloudSyncState,
+    body: &serde_json::Value,
+) -> Result<CloudCoachReplyDto, String> {
+    let api_base = load_api_base(app, games_state)?;
+    let device_id = with_db(app, games_state, |db| db.device_id())?;
+    let ctx = CloudCtx {
+        app,
+        games_state,
+        cloud_state,
+        api_base: &api_base,
+        device_id: &device_id,
+    };
+    authorized_json::<serde_json::Value, CloudCoachReplyDto>(
+        ctx,
+        Method::POST,
+        "/v1/ai/coach/summary",
+        Some(body),
+    )
+}
