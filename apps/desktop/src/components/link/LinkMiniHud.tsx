@@ -4,6 +4,7 @@ import {
   Crosshair,
   ExternalLink,
   Eye,
+  Grid3x3,
   Maximize2,
   Pause,
   Play,
@@ -14,6 +15,8 @@ import {
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
 import type { LinkMode, LinkUiState } from '../../types/link';
+import type { Piece, Position } from '../../types/xiangqi';
+import { MiniXiangqiBoard } from './MiniXiangqiBoard';
 import {
   deriveLinkBannerPresentation,
   derivePauseGuidance,
@@ -24,6 +27,12 @@ export interface LinkMiniHudProps {
   emergencyHotkey: string;
   resyncing?: boolean;
   studyAnalysisEnabled?: boolean;
+  pieces?: Piece[];
+  flipped?: boolean;
+  showMiniBoard?: boolean;
+  onToggleMiniBoard?: () => void;
+  lastMove?: { from: Position; to: Position } | null;
+  recommendedMove?: { from: Position; to: Position; notation?: string } | null;
   lastMoveNotation?: string | null;
   recommendedMoveNotation?: string | null;
   engineEval?: {
@@ -83,6 +92,12 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   emergencyHotkey,
   resyncing = false,
   studyAnalysisEnabled = false,
+  pieces = [],
+  flipped = false,
+  showMiniBoard = false,
+  onToggleMiniBoard,
+  lastMove = null,
+  recommendedMove = null,
   lastMoveNotation,
   recommendedMoveNotation,
   engineEval,
@@ -157,15 +172,33 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onExpand}
-          title="展开完整主窗口"
-          className="h-6 px-2 rounded-md xq-btn-secondary text-[0.72rem] flex items-center gap-1 cursor-pointer shrink-0"
-        >
-          <Maximize2 className="w-3 h-3" />
-          <span>展开</span>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onToggleMiniBoard && (
+            <button
+              type="button"
+              onClick={onToggleMiniBoard}
+              aria-pressed={showMiniBoard}
+              title={showMiniBoard ? '收起迷你棋盘（切换为极简控制条）' : '展开迷你同步棋盘（含推荐着法箭头）'}
+              className={`h-6 px-2 rounded-md text-[0.72rem] flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                showMiniBoard
+                  ? 'bg-[var(--xq-accent-gold)]/20 text-[var(--xq-accent-gold)] border border-[var(--xq-accent-gold)]/45'
+                  : 'xq-btn-secondary'
+              }`}
+            >
+              <Grid3x3 className="w-3 h-3" />
+              <span>{showMiniBoard ? '收起盘' : '小棋盘'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onExpand}
+            title="展开完整主窗口"
+            className="h-6 px-2 rounded-md xq-btn-secondary text-[0.72rem] flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span>展开</span>
+          </button>
+        </div>
       </div>
 
       {/* 中行：异常告警优先；否则显示紧凑评估（仅开启拆棋分析或已有决策分值时展示） + 最新着法 */}
@@ -244,6 +277,20 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
             </span>
           )}
         </div>
+      )}
+
+      {showMiniBoard && (
+        <MiniXiangqiBoard
+          pieces={pieces}
+          flipped={flipped}
+          lastMove={lastMove}
+          recommendedMove={recommendedMove}
+          waitingLabel={
+            uiState.ply === 0 && uiState.sessionState !== 'tracking'
+              ? '等待外部进入对局…'
+              : null
+          }
+        />
       )}
 
       {/* 底行：核心高频控制（暂停/继续 + 常驻急停快捷键提示 · 断开） */}

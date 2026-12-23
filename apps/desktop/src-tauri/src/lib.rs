@@ -103,8 +103,12 @@ fn apply_window_icons(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn window_set_link_mini_mode(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
-    window_state::set_link_mini_mode(&app, enabled)
+fn window_set_link_mini_mode(
+    app: tauri::AppHandle,
+    enabled: bool,
+    show_board: Option<bool>,
+) -> Result<bool, String> {
+    window_state::set_link_mini_mode(&app, enabled, show_board.unwrap_or(false))
 }
 
 #[tauri::command]

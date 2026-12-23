@@ -10,6 +10,7 @@ pub const MIN_WIDTH: f64 = 900.0;
 pub const MIN_HEIGHT: f64 = 640.0;
 pub const MINI_WIDTH: f64 = 368.0;
 pub const MINI_HEIGHT: f64 = 148.0;
+pub const MINI_BOARD_HEIGHT: f64 = 488.0;
 pub const MINI_MIN_WIDTH: f64 = 328.0;
 pub const MINI_MIN_HEIGHT: f64 = 128.0;
 const MINI_DOCK_MARGIN_LOGICAL: f64 = 18.0;
@@ -391,14 +392,27 @@ fn resolve_mini_position(
     Some(clamp_mini_to_monitor(x, y, m))
 }
 
-pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+pub fn set_link_mini_mode(
+    app: &AppHandle,
+    enabled: bool,
+    show_board: bool,
+) -> Result<bool, String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "主窗口不可用".to_string())?;
     let store = app.state::<WindowStateStore>();
 
+    let target_mini_height = if show_board {
+        MINI_BOARD_HEIGHT
+    } else {
+        MINI_HEIGHT
+    };
+
     if enabled {
         if store.is_mini_mode() {
+            if let Err(err) = window.set_size(LogicalSize::new(MINI_WIDTH, target_mini_height)) {
+                eprintln!("window_state mini resize failed: {err}");
+            }
             let _ = window.set_always_on_top(true);
             return Ok(true);
         }
@@ -462,7 +476,7 @@ pub fn set_link_mini_mode(app: &AppHandle, enabled: bool) -> Result<bool, String
         store.mini_mode.store(true, Ordering::SeqCst);
 
         let _ = window.set_min_size(Some(LogicalSize::new(MINI_MIN_WIDTH, MINI_MIN_HEIGHT)));
-        if let Err(err) = window.set_size(LogicalSize::new(MINI_WIDTH, MINI_HEIGHT)) {
+        if let Err(err) = window.set_size(LogicalSize::new(MINI_WIDTH, target_mini_height)) {
             eprintln!("window_state mini set_size failed: {err}");
         }
         let _ = window.set_always_on_top(true);

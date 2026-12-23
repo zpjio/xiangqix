@@ -722,13 +722,21 @@ export default function App() {
 
   // 5. 组合动作与衍生视图值
   const [linkMiniMode, setLinkMiniMode] = useState(false);
+  const [linkMiniShowBoard, setLinkMiniShowBoard] = useState(true);
+  const linkMiniShowBoardRef = useRef(true);
   const [linkWindowPinned, setLinkWindowPinned] = useState(false);
   const linkWindowPinnedRef = useRef(false);
   const autoActivateTimerRef = useRef<number | null>(null);
 
-  const handleSetLinkMiniMode = useCallback((enabled: boolean) => {
+  const handleSetLinkMiniMode = useCallback((enabled: boolean, showBoardOverride?: boolean) => {
+    const nextShowBoard =
+      showBoardOverride !== undefined ? showBoardOverride : linkMiniShowBoardRef.current;
+    if (enabled && showBoardOverride !== undefined) {
+      linkMiniShowBoardRef.current = nextShowBoard;
+      setLinkMiniShowBoard(nextShowBoard);
+    }
     setLinkMiniMode(enabled);
-    void linkSetMiniWindowMode(enabled)
+    void linkSetMiniWindowMode(enabled, enabled ? nextShowBoard : false)
       .then(() => {
         if (!enabled && linkWindowPinnedRef.current) {
           return linkSetWindowAlwaysOnTop(true);
@@ -736,6 +744,13 @@ export default function App() {
         return undefined;
       })
       .catch(() => {});
+  }, []);
+
+  const handleToggleLinkMiniBoard = useCallback(() => {
+    const next = !linkMiniShowBoardRef.current;
+    linkMiniShowBoardRef.current = next;
+    setLinkMiniShowBoard(next);
+    void linkSetMiniWindowMode(true, next).catch(() => {});
   }, []);
 
   const handleToggleLinkWindowPin = useCallback(() => {
@@ -795,7 +810,7 @@ export default function App() {
       if (activeModal === 'link') {
         setActiveModal(null);
       }
-      handleSetLinkMiniMode(true);
+      handleSetLinkMiniMode(true, link.uiState.mode !== 'auto_play');
       if (
         link.uiState.mode === 'auto_play' &&
         link.uiState.sourceKind === 'window' &&
@@ -1453,6 +1468,16 @@ export default function App() {
         emergencyHotkey={link.config.advanced.emergencyHotkey}
         resyncing={link.resyncing}
         studyAnalysisEnabled={resolveEffectiveStudyAnalysis(link.config, link.uiState.mode)}
+        pieces={sess.pieces}
+        flipped={sess.flipped}
+        showMiniBoard={linkMiniShowBoard}
+        onToggleMiniBoard={handleToggleLinkMiniBoard}
+        lastMove={lastMove ? { from: lastMove.from, to: lastMove.to } : null}
+        recommendedMove={
+          eng.analysisFresh && eng.multiPvData.lines[0]?.firstMove
+            ? eng.multiPvData.lines[0].firstMove
+            : null
+        }
         lastMoveNotation={lastMove?.notation ?? null}
         recommendedMoveNotation={
           eng.analysisFresh ? (eng.multiPvData.lines[0]?.firstMove?.notation ?? null) : null
@@ -1582,7 +1607,7 @@ export default function App() {
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
         linkWindowPinned={linkWindowPinned}
         onToggleLinkWindowPin={handleToggleLinkWindowPin}
-        onEnterLinkMiniMode={() => handleSetLinkMiniMode(true)}
+        onEnterLinkMiniMode={() => handleSetLinkMiniMode(true, link.uiState.mode !== 'auto_play')}
         onDisconnectLink={() => {
           void link.stopSession();
         }}
