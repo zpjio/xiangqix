@@ -24,6 +24,7 @@ import {
   type CoachBroadcastConfigDto,
   type CoachConfigDto,
 } from '../../coachBridge';
+import { FieldHint } from '../FieldHint';
 
 export interface AiCoachBroadcastSettingsCardProps {
   config: CoachConfigDto;
@@ -59,8 +60,6 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   const [autoNarrate, setAutoNarrate] = useState<boolean>(b.autoNarrate);
   const [triggerMode, setTriggerMode] = useState<BroadcastTriggerMode>(b.triggerMode);
   const [safetyMode, setSafetyMode] = useState<BroadcastSafetyMode>(b.safetyMode);
-  const [debounceDraft, setDebounceDraft] = useState<string>(String(b.debounceMs));
-  const [cooldownDraft, setCooldownDraft] = useState<string>(String(b.cooldownMs));
   const [interruptOnNewMove, setInterruptOnNewMove] = useState<boolean>(b.interruptOnNewMove);
   const [minDeltaDraft, setMinDeltaDraft] = useState<string>(String(b.minEvalDeltaCp));
 
@@ -81,8 +80,6 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
     setAutoNarrate(b.autoNarrate);
     setTriggerMode(b.triggerMode);
     setSafetyMode(b.safetyMode);
-    setDebounceDraft(String(b.debounceMs));
-    setCooldownDraft(String(b.cooldownMs));
     setInterruptOnNewMove(b.interruptOnNewMove);
     setMinDeltaDraft(String(b.minEvalDeltaCp));
     if (canUseLiveBroadcast && b.enabled) setExpanded(true);
@@ -90,8 +87,6 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
 
   const buildDraftPatch = (): Partial<CoachBroadcastConfigDto> => {
     const parsedSession = Number.parseInt(sessionIdDraft, 10);
-    const parsedDebounce = Number.parseInt(debounceDraft, 10);
-    const parsedCooldown = Number.parseInt(cooldownDraft, 10);
     const parsedDelta = Number.parseInt(minDeltaDraft, 10);
     return {
       targetKind,
@@ -102,12 +97,25 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
       autoNarrate,
       triggerMode,
       safetyMode,
-      debounceMs: Number.isFinite(parsedDebounce) ? parsedDebounce : 900,
-      cooldownMs: Number.isFinite(parsedCooldown) ? parsedCooldown : 3500,
+      debounceMs: b.debounceMs,
+      cooldownMs: b.cooldownMs,
       interruptOnNewMove,
       minEvalDeltaCp: Number.isFinite(parsedDelta) ? parsedDelta : 100,
     };
   };
+
+  const hasUnsavedChanges =
+    targetKind !== b.targetKind ||
+    endpointUrl.trim() !== b.endpointUrl.trim() ||
+    String(b.sessionId) !== sessionIdDraft.trim() ||
+    authHeader.trim() !== b.authHeader.trim() ||
+    (webhookTemplate.trim() || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE) !==
+      (b.webhookTemplate || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE) ||
+    autoNarrate !== b.autoNarrate ||
+    triggerMode !== b.triggerMode ||
+    safetyMode !== b.safetyMode ||
+    interruptOnNewMove !== b.interruptOnNewMove ||
+    String(b.minEvalDeltaCp) !== minDeltaDraft.trim();
 
   const handleSelectTarget = (id: BroadcastTargetKind) => {
     setTargetKind(id);
@@ -300,7 +308,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
 
       {!expanded && (
         <p className="text-[11px] xq-text-muted">
-          支持 LiveTalking、Webhook 或 OBS 透明字幕源，配置后可在「AI 教练」顶部一键开播。
+          支持 OBS 透明字幕、数字人或自定义推送，配置后可在「AI 教练」顶部一键开播。
         </p>
       )}
 
@@ -369,7 +377,18 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
           {/* 触发节奏 + 合规模式 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <div className="text-[11px] font-semibold xq-text-secondary">触发节奏</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold xq-text-secondary">触发节奏</span>
+                <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={autoNarrate}
+                    onChange={(e) => setAutoNarrate(e.target.checked)}
+                    className="accent-[var(--xq-accent-gold)]"
+                  />
+                  <span>落子自动播报</span>
+                </label>
+              </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
@@ -400,6 +419,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
               <div className="text-[11px] font-semibold xq-text-secondary flex items-center gap-1">
                 <Shield className="w-3 h-3 text-[var(--xq-accent-jade)]" />
                 <span>合规模式</span>
+                <FieldHint
+                  align="right"
+                  text="观战析变：播报局势胜率与推荐变着（适合解说他人对局）；自弈禁报招：隐藏胜率与推荐着法，仅做客观点评（适合自己下棋防违规）。"
+                />
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
@@ -473,51 +496,15 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                   <label className="inline-flex items-center gap-1.5 cursor-pointer xq-text-secondary">
                     <input
                       type="checkbox"
-                      checked={autoNarrate}
-                      onChange={(e) => setAutoNarrate(e.target.checked)}
-                      className="accent-[var(--xq-accent-gold)]"
-                    />
-                    <span>落子自动播报</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer xq-text-secondary">
-                    <input
-                      type="checkbox"
                       checked={interruptOnNewMove}
                       onChange={(e) => setInterruptOnNewMove(e.target.checked)}
                       className="accent-[var(--xq-accent-gold)]"
                     />
                     <span>新棋打断旧口播</span>
                   </label>
-                </div>
-
-                <div className="flex items-center gap-3 flex-wrap">
-                  <label className="inline-flex items-center gap-1.5 xq-text-secondary">
-                    <span>防抖(ms)</span>
-                    <input
-                      type="number"
-                      min={300}
-                      max={5000}
-                      step={100}
-                      value={debounceDraft}
-                      onChange={(e) => setDebounceDraft(e.target.value)}
-                      className="w-16 px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular xq-text-primary"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 xq-text-secondary">
-                    <span>冷却(ms)</span>
-                    <input
-                      type="number"
-                      min={500}
-                      max={30000}
-                      step={500}
-                      value={cooldownDraft}
-                      onChange={(e) => setCooldownDraft(e.target.value)}
-                      className="w-16 px-1.5 py-0.5 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular xq-text-primary"
-                    />
-                  </label>
                   {triggerMode === 'key-moments' && (
                     <label className="inline-flex items-center gap-1.5 xq-text-secondary">
-                      <span>波动阈值(cp)</span>
+                      <span>关键手波动阈值</span>
                       <input
                         type="number"
                         min={30}
@@ -579,7 +566,7 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
 
                 <div className="flex items-center justify-between gap-2 pt-1 border-t xq-border">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="xq-text-secondary shrink-0">SSE 事件流</span>
+                    <span className="xq-text-secondary shrink-0">实时事件流 (SSE)</span>
                     <code className="font-mono-tabular xq-text-muted truncate">
                       {config.broadcastEventsUrl}
                     </code>
@@ -608,10 +595,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 type="button"
                 disabled={!canUseLiveBroadcast || saving}
                 onClick={handleSave}
-                className="px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${hasUnsavedChanges ? 'xq-btn-primary' : 'xq-btn-secondary'}`}
               >
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                <span>{saving ? '保存中…' : '保存配置'}</span>
+                <span>{saving ? '保存中…' : hasUnsavedChanges ? '保存更改' : '保存配置'}</span>
               </button>
 
               <button
