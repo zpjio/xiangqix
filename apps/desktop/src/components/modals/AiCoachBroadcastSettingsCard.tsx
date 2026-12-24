@@ -30,6 +30,7 @@ export interface AiCoachBroadcastSettingsCardProps {
   cloudSignedIn?: boolean;
   canUseLiveBroadcast?: boolean;
   onOpenMembership?: () => void;
+  onSwitchToCustomModel?: () => void;
   onConfigUpdated: (next: CoachConfigDto) => void;
 }
 
@@ -38,9 +39,12 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   cloudSignedIn = false,
   canUseLiveBroadcast = true,
   onOpenMembership,
+  onSwitchToCustomModel,
   onConfigUpdated,
 }) => {
   const b = config.broadcast;
+  const isSavedCloud = config.provider === 'cloud' || config.provider.trim() === '';
+  const broadcastLlmReady = !isSavedCloud && isCoachConfigured(config);
 
   const [expanded, setExpanded] = useState<boolean>(canUseLiveBroadcast && b.enabled);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
@@ -206,20 +210,36 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
               <span>年卡 / 终身专属</span>
             </span>
           ) : (
-            <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium ${
-                b.enabled
-                  ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
-                  : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
-              }`}
-            >
+            <>
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  b.enabled ? 'bg-[var(--xq-accent-jade)] animate-pulse' : 'bg-current opacity-50'
+                className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium ${
+                  b.enabled
+                    ? 'bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]'
+                    : 'bg-[var(--xq-bg-subtle)] xq-text-muted'
                 }`}
-              />
-              <span>{b.enabled ? '已开启' : '未开启'}</span>
-            </span>
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    b.enabled ? 'bg-[var(--xq-accent-jade)] animate-pulse' : 'bg-current opacity-50'
+                  }`}
+                />
+                <span>{b.enabled ? '已开启' : '未开启'}</span>
+              </span>
+              <span
+                title={
+                  broadcastLlmReady
+                    ? `直播解说使用模型：${config.model}`
+                    : '云端轻量额度不用于高频直播，将自动降级为本地模板讲棋'
+                }
+                className={`px-1.5 py-0.2 rounded text-[10px] font-medium ${
+                  broadcastLlmReady
+                    ? 'bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)]'
+                    : 'bg-[var(--xq-accent-amber)]/12 text-[var(--xq-accent-amber)]'
+                }`}
+              >
+                {broadcastLlmReady ? 'AI 解说' : '模板解说'}
+              </span>
+            </>
           )}
           {expanded ? (
             <ChevronUp className="w-3.5 h-3.5 xq-text-muted" />
@@ -250,9 +270,37 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
         )}
       </div>
 
+      {canUseLiveBroadcast && !broadcastLlmReady && (
+        <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-amber)]/35 bg-[var(--xq-accent-amber)]/8 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+          <span className="xq-text-secondary">
+            {isSavedCloud ? (
+              <>
+                云端体验额度不用于高频直播，当前将自动降级为
+                <strong className="xq-text-primary mx-0.5">本地模板讲棋</strong>
+              </>
+            ) : (
+              <>
+                未配置自有模型，当前将使用
+                <strong className="xq-text-primary mx-0.5">本地模板讲棋</strong>
+                ，配置后自动升级为 AI 解说
+              </>
+            )}
+          </span>
+          {onSwitchToCustomModel && (
+            <button
+              type="button"
+              onClick={onSwitchToCustomModel}
+              className="text-[11px] font-medium text-[var(--xq-accent-gold)] hover:underline cursor-pointer shrink-0"
+            >
+              {isSavedCloud ? '切换自有模型 / Ollama' : '去配置模型'}
+            </button>
+          )}
+        </div>
+      )}
+
       {!expanded && (
         <p className="text-[11px] xq-text-muted">
-          配置 LiveTalking、Webhook 或 OBS 透明字幕源；配置后可在「AI 教练」顶部一键开播/下播。
+          支持 LiveTalking、Webhook 或 OBS 透明字幕源，配置后可在「AI 教练」顶部一键开播。
         </p>
       )}
 
@@ -270,11 +318,6 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
               >
                 {cloudSignedIn ? '升级年卡 / 终身版' : '登录并升级'}
               </button>
-            </div>
-          )}
-          {!isCoachConfigured(config) && (
-            <div className="px-2.5 py-1.5 rounded-md border border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/8 text-[11px] xq-text-secondary">
-              未配置模型，当前使用<strong className="xq-text-primary mx-0.5">本地模板播报</strong>（免 Key 零延迟）；配置上方快模型后自动升级为 AI 拟人解说。
             </div>
           )}
 

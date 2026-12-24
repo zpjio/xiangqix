@@ -148,9 +148,9 @@ describe('coachBridge helpers', () => {
 
   it('evaluates live narration trigger gating for every-move vs key-moments modes', async () => {
     expect(BROADCAST_TARGET_PRESETS.map((p) => p.id)).toEqual([
+      'local-stream-only',
       'live-talking',
       'generic-webhook',
-      'local-stream-only',
     ]);
 
     expect(

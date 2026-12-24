@@ -74,6 +74,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
   const [showCustomEndpoint, setShowCustomEndpoint] = useState(false);
 
   const [mcpPortDraft, setMcpPortDraft] = useState<string>('19235');
+  const modelCardRef = React.useRef<HTMLDivElement | null>(null);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [showMcpJson, setShowMcpJson] = useState(false);
 
@@ -363,13 +364,23 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
   return (
     <div className="space-y-3">
       {/* 1. 大模型配置 */}
-      <div className="p-3.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-3">
+      <div
+        ref={modelCardRef}
+        className="p-3.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-3"
+      >
         {/* 头部标题 + 就绪状态 */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
             <span className="font-semibold text-[0.8125rem] xq-text-primary">AI 模型配置</span>
-            <FieldHint align="left" text="直连所选模型服务商，API 密钥仅保存在本机，不经由第三方中转。" />
+            <FieldHint
+              align="left"
+              text={
+                isCloudPreset
+                  ? '通过象棋X 服务端代理，免配置 API Key；高频直播或额度用尽时可随时切换自有 Key 或本地 Ollama。'
+                  : '直连所选模型服务商，API 密钥仅保存在本机，不经由第三方中转。'
+              }
+            />
             {!canUseAiCoach ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
                 <Crown className="w-3 h-3" />
@@ -379,7 +390,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
                 <CheckCircle2 className="w-3 h-3" />
                 <span className={isSavedCloud ? 'truncate max-w-[180px]' : 'font-mono-tabular truncate max-w-[180px]'}>
-                  {isSavedCloud ? '象棋X 云端教练' : config?.model}
+                  {isSavedCloud ? '已就绪' : config?.model}
                 </span>
               </span>
             ) : (
@@ -411,8 +422,8 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           </div>
         )}
 
-        {/* 服务商切换（紧凑单行分段胶囊） */}
-        <div className="flex flex-wrap gap-1.5">
+        {/* 服务商切换（2×3 均分网格，视觉齐整） */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
           {COACH_PROVIDER_PRESETS.map((p) => {
             const active = provider === p.id;
             return (
@@ -421,7 +432,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                 type="button"
                 title={p.hint}
                 onClick={() => handleSelectProvider(p.id)}
-                className={`px-2.5 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-md border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer min-w-0 ${
                   active
                     ? 'border-[var(--xq-accent-gold)] bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)]'
                     : 'xq-border bg-[var(--xq-bg-surface)] xq-text-secondary hover:bg-[var(--xq-bg-hover)] hover:text-[var(--xq-text-primary)]'
@@ -680,19 +691,40 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             </div>
           </div>
 
-          {!isCloudPreset && !endpointAlwaysVisible && (
-            <button
-              type="button"
-              onClick={() => setShowCustomEndpoint((v) => !v)}
-              className="text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-0.5 cursor-pointer"
-            >
-              <span>接口地址</span>
-              {showCustomEndpoint ? (
-                <ChevronUp className="w-3 h-3" />
-              ) : (
-                <ChevronDown className="w-3 h-3" />
+          {isCloudPreset && !hasUnsavedChanges ? (
+            <div className="flex items-center gap-2">
+              {saveNotice && (
+                <span className="text-xs text-[var(--xq-accent-jade)] font-medium">✓ {saveNotice}</span>
               )}
-            </button>
+              <button
+                type="button"
+                disabled={!canUseAiCoach || testing}
+                onClick={handleTest}
+                className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {testing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Wifi className="w-3 h-3 text-[var(--xq-accent-jade)]" />
+                )}
+                <span>{testing ? '测试中…' : '测试连接'}</span>
+              </button>
+            </div>
+          ) : (
+            !isCloudPreset && !endpointAlwaysVisible && (
+              <button
+                type="button"
+                onClick={() => setShowCustomEndpoint((v) => !v)}
+                className="text-[11px] xq-text-muted hover:text-[var(--xq-text-primary)] inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <span>接口地址</span>
+                {showCustomEndpoint ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </button>
+            )
           )}
         </div>
 
@@ -716,10 +748,10 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           </div>
         )}
 
-        {/* 保存与连通性测试 */}
-        <div className="pt-2 border-t xq-border flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            {(!isCloudPreset || hasUnsavedChanges) && (
+        {/* 保存与连通性测试（云端已保存状态已合并至风格行，避免底部留白） */}
+        {(!isCloudPreset || hasUnsavedChanges) && (
+          <div className="pt-2 border-t xq-border flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={!canUseAiCoach || saving}
@@ -729,32 +761,32 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                 <span>{saving ? '保存中…' : hasUnsavedChanges ? '保存更改' : '保存配置'}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              disabled={!canUseAiCoach || testing || (!isCloudPreset && (!baseUrl.trim() || !model.trim()))}
-              onClick={handleTest}
-              className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {testing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Wifi className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+              <button
+                type="button"
+                disabled={!canUseAiCoach || testing || (!isCloudPreset && (!baseUrl.trim() || !model.trim()))}
+                onClick={handleTest}
+                className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {testing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                )}
+                <span>{testing ? '测试中…' : '测试连接'}</span>
+              </button>
+            </div>
+
+            <div className="text-xs">
+              {saveNotice && (
+                <span className="text-[var(--xq-accent-jade)] font-medium">✓ {saveNotice}</span>
               )}
-              <span>{testing ? '测试中…' : '测试连接'}</span>
-            </button>
+              {!saveNotice && hasUnsavedChanges && (
+                <span className="text-[var(--xq-accent-amber)]">未保存</span>
+              )}
+            </div>
           </div>
-
-          <div className="text-xs">
-            {saveNotice && (
-              <span className="text-[var(--xq-accent-jade)] font-medium">✓ {saveNotice}</span>
-            )}
-            {!saveNotice && hasUnsavedChanges && (
-              <span className="text-[var(--xq-accent-amber)]">未保存</span>
-            )}
-          </div>
-        </div>
+        )}
 
         {testResult && (
           <div
@@ -785,12 +817,18 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           cloudSignedIn={cloudSignedIn}
           canUseLiveBroadcast={canUseLiveBroadcast}
           onOpenMembership={onOpenMembership}
+          onSwitchToCustomModel={() => {
+            if (isCloudPreset) {
+              handleSelectProvider('deepseek');
+            }
+            modelCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
           onConfigUpdated={(next) => setConfig(next)}
         />
       )}
 
-      {/* 3. 开发者选项：本地只读 MCP（默认折叠） */}
-      <div className="p-3.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-2.5">
+      {/* 3. 开发者选项：本地只读 MCP（默认折叠，视觉权重轻于主配置） */}
+      <div className="p-3 rounded-lg border xq-border bg-[var(--xq-bg-canvas)]/65 space-y-2.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <button
             type="button"

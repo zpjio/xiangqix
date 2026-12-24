@@ -143,23 +143,23 @@ export interface BroadcastTargetPreset {
 
 export const BROADCAST_TARGET_PRESETS: readonly BroadcastTargetPreset[] = [
   {
+    id: 'local-stream-only',
+    label: 'OBS 字幕',
+    defaultEndpoint: '',
+    hint: '仅输出本机 OBS 透明字幕与事件流，零外部部署',
+  },
+  {
     id: 'live-talking',
-    label: 'LiveTalking',
+    label: '数字人 (LiveTalking)',
     badge: '推荐',
     defaultEndpoint: 'http://127.0.0.1:8010/human',
-    hint: '直连 LiveTalking /human 接口驱动口型与语音',
+    hint: '直连 LiveTalking /human 接口驱动数字人口型与语音',
   },
   {
     id: 'generic-webhook',
-    label: 'Webhook',
+    label: '自定义推送',
     defaultEndpoint: 'http://127.0.0.1:8080/speak',
-    hint: '自定义 JSON 模板推送至第三方数字人或脚本',
-  },
-  {
-    id: 'local-stream-only',
-    label: '仅 OBS 字幕',
-    defaultEndpoint: '',
-    hint: '仅输出本机 OBS 透明字幕与事件流，无需外部接口',
+    hint: '通过 Webhook 自定义 JSON 模板推送至第三方数字人或脚本',
   },
 ];
 
