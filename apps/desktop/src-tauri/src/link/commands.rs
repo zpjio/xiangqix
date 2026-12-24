@@ -298,6 +298,7 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
             | "datagrip"
             | "sublime text"
             | "zed"
+            | "opencode"
             | "docker"
             | "docker desktop"
             | "postman"
@@ -359,6 +360,24 @@ fn normalize_board_probe_score(raw_score: f32) -> f32 {
 /// surface ahead of unrelated desktop windows instead of arbitrary alphabetical order.
 fn chess_window_keyword_rank(title: &str, app_name: &str) -> u8 {
     let hay = format!("{} {}", title.to_lowercase(), app_name.to_lowercase());
+    // Avoid boosting AI chat, code hosting, or doc tabs whose title happens to mention "象棋".
+    const NON_GAME_DOC_MARKERS: &[&str] = &[
+        "gemini",
+        "chatgpt",
+        "claude",
+        "github",
+        "gitlab",
+        "notion",
+        "feishu",
+        "飞书",
+        "语雀",
+        "yuque",
+        "docs.google",
+        "stackoverflow",
+    ];
+    if NON_GAME_DOC_MARKERS.iter().any(|m| hay.contains(m)) {
+        return 0;
+    }
     const CHESS_KEYWORDS: &[&str] = &[
         "象棋",
         "天天",
@@ -2236,6 +2255,10 @@ mod tests {
         assert_eq!(chess_window_keyword_rank("PlayOK Xiangqi", "Chrome"), 2);
         assert_eq!(chess_window_keyword_rank("MuMu模拟器12", "MuMuPlayer"), 1);
         assert_eq!(chess_window_keyword_rank("收件箱", "Mail"), 0);
+        assert_eq!(
+            chess_window_keyword_rank("象棋仓库功能优化方案 - Google Gemini", "Google Chrome"),
+            0
+        );
     }
 
     #[test]

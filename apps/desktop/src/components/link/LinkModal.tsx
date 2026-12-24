@@ -158,6 +158,21 @@ function loadStickyTarget(): StickyTarget | null {
   }
 }
 
+function isBrowserAppName(appName: string): boolean {
+  const lower = appName.trim().toLowerCase();
+  return (
+    lower.includes('chrome') ||
+    lower.includes('safari') ||
+    lower.includes('edge') ||
+    lower.includes('firefox') ||
+    lower.includes('arc') ||
+    lower.includes('brave') ||
+    lower.includes('opera') ||
+    lower.includes('vivaldi') ||
+    lower.includes('浏览器')
+  );
+}
+
 function saveStickyTarget(spec: SourceSpecDto, label: string) {
   try {
     localStorage.setItem(LAST_TARGET_KEY, JSON.stringify({ spec, label }));
@@ -453,7 +468,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           const sticky = loadStickyTarget();
           if (sticky?.spec.kind === 'window') {
             const hit = res.windows.find((w) => w.window.id === sticky.spec.value);
-            if (hit) {
+            const hasBoard = hit?.boardScore != null && hit.boardScore >= 0.35;
+            const staleBrowserTab =
+              hit != null &&
+              isBrowserAppName(hit.window.appName) &&
+              Boolean(sticky.label) &&
+              hit.window.title !== sticky.label &&
+              !hasBoard;
+            if (hit && !staleBrowserTab) {
               userPickedRef.current = true;
               setSelection({ kind: 'window', value: hit.window.id }, hit.window.title);
               setProbeHint('已恢复上次窗口');
@@ -1166,6 +1188,12 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 targets={targets}
                 loading={loadingTargets}
                 selectedSpec={selectedSpec}
+                stickyWindowId={
+                  (() => {
+                    const st = loadStickyTarget();
+                    return st?.spec.kind === 'window' ? st.spec.value : null;
+                  })()
+                }
                 stickyTargetLabel={loadStickyTarget()?.label ?? null}
                 probeHint={probeHint}
                 onSelect={handleSelectTarget}
@@ -1331,7 +1359,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       </span>
                     ) : activeMiniPreview && !activeMiniPreview.geometry && !cameraNeedsCornerCalibration ? (
                       <span className="xq-text-muted">
-                        当前画面暂未看到棋盘（如在大厅页），可直接开始，进入对局后会自动识别。
+                        暂未见棋盘（如在大厅），开局后将自动识别。
                       </span>
                     ) : activeMiniPreview?.geometry ? (
                       <span className="xq-text-muted">
@@ -1538,8 +1566,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
                 {!isObserveOnlyTarget && canLinkAutoPlay && (
                   <div className="text-[0.68rem] xq-text-muted text-center leading-snug">
-                    自动走棋时，随时把鼠标甩到屏幕左上角或按{' '}
-                    <kbd className="px-1 py-0.2 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.65rem] xq-text-secondary">
+                    自动走棋时，鼠标甩至左上角或按{' '}
+                    <kbd className="px-1 py-0.2 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular text-[0.65rem] xq-text-secondary whitespace-nowrap">
                       {hotkeyText}
                     </kbd>{' '}
                     立即暂停

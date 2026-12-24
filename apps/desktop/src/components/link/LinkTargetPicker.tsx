@@ -18,6 +18,7 @@ export interface LinkTargetPickerProps {
   targets: TargetsListDto | null;
   loading: boolean;
   selectedSpec: SourceSpecDto | null;
+  stickyWindowId?: number | null;
   stickyTargetLabel?: string | null;
   probeHint: string | null;
   onSelect: (spec: SourceSpecDto, label: string) => void;
@@ -32,6 +33,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   targets,
   loading,
   selectedSpec,
+  stickyWindowId = null,
   stickyTargetLabel = null,
   probeHint,
   onSelect,
@@ -73,20 +75,33 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
         rest.push(item);
       }
     }
+    const matchesSticky = (item: WindowCandidate) =>
+      (stickyWindowId != null && item.window.id === stickyWindowId) ||
+      Boolean(stickyTargetLabel && item.window.title === stickyTargetLabel);
+
     rec.sort((a, b) => {
+      const aSticky = matchesSticky(a);
+      const bSticky = matchesSticky(b);
+      if (aSticky !== bSticky) return aSticky ? -1 : 1;
       if (a.window.id === targets.recommendedWindowId) return -1;
       if (b.window.id === targets.recommendedWindowId) return 1;
       return (b.boardScore ?? 0) - (a.boardScore ?? 0);
     });
-    if (stickyTargetLabel) {
-      const stickyIdx = rest.findIndex((item) => item.window.title === stickyTargetLabel);
-      if (stickyIdx > 0) {
-        const [stickyItem] = rest.splice(stickyIdx, 1);
-        rest.unshift(stickyItem!);
+
+    const stickyIdx = rest.findIndex(matchesSticky);
+    if (stickyIdx > 0) {
+      const [stickyItem] = rest.splice(stickyIdx, 1);
+      rest.unshift(stickyItem!);
+    }
+    if (selectedSpec?.kind === 'window') {
+      const selIdx = rest.findIndex((item) => item.window.id === selectedSpec.value);
+      if (selIdx > 0) {
+        const [selItem] = rest.splice(selIdx, 1);
+        rest.unshift(selItem!);
       }
     }
     return { recommendedWindows: rec, otherWindows: rest };
-  }, [targets, stickyTargetLabel]);
+  }, [targets, selectedSpec, stickyWindowId, stickyTargetLabel]);
 
   const renderWindowCard = ({
     window: w,
@@ -97,7 +112,10 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
     const active = isSelected('window', w.id);
     const isRec = targets?.recommendedWindowId === w.id;
     const hasBoard = isRec || (boardScore !== null && boardScore >= 0.35);
-    const isSticky = !hasBoard && Boolean(stickyTargetLabel && w.title === stickyTargetLabel);
+    const isSticky =
+      !hasBoard &&
+      ((stickyWindowId != null && w.id === stickyWindowId) ||
+        Boolean(stickyTargetLabel && w.title === stickyTargetLabel));
     return (
       <button
         key={`win-${w.id}`}
