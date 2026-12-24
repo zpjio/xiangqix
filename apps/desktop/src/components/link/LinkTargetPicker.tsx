@@ -3,7 +3,6 @@ import {
   AppWindow,
   Camera,
   CheckCircle2,
-  ChevronRight,
   Lock,
   Monitor,
   RefreshCw,
@@ -11,9 +10,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { SourceSpecDto, TargetsListDto } from '../../types/link';
-import { FieldHint } from '../FieldHint';
 
 type WindowCandidate = TargetsListDto['windows'][number];
+type SourceTab = 'window' | 'monitor' | 'camera';
 
 export interface LinkTargetPickerProps {
   targets: TargetsListDto | null;
@@ -21,11 +20,9 @@ export interface LinkTargetPickerProps {
   selectedSpec: SourceSpecDto | null;
   stickyTargetLabel?: string | null;
   probeHint: string | null;
-  showAllWindows: boolean;
   onSelect: (spec: SourceSpecDto, label: string) => void;
   onClearSelection?: () => void;
   onRefresh: () => void;
-  onToggleShowAllWindows: () => void;
   onOpenCameraPermission?: () => void;
   canLinkCamera?: boolean;
   className?: string;
@@ -37,24 +34,18 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
   selectedSpec,
   stickyTargetLabel = null,
   probeHint,
-  showAllWindows,
   onSelect,
   onClearSelection,
   onRefresh,
-  onToggleShowAllWindows,
   onOpenCameraPermission,
   canLinkCamera = true,
   className = '',
 }) => {
-  const [monitorsOpen, setMonitorsOpen] = useState(selectedSpec?.kind === 'monitor');
-  const [camerasOpen, setCamerasOpen] = useState(selectedSpec?.kind === 'camera');
+  const [sourceTab, setSourceTab] = useState<SourceTab>(selectedSpec?.kind ?? 'window');
 
   useEffect(() => {
-    if (selectedSpec?.kind === 'monitor') {
-      setMonitorsOpen(true);
-    }
-    if (selectedSpec?.kind === 'camera') {
-      setCamerasOpen(true);
+    if (selectedSpec?.kind) {
+      setSourceTab(selectedSpec.kind);
     }
   }, [selectedSpec?.kind]);
 
@@ -62,9 +53,9 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
     selectedSpec?.kind === kind && selectedSpec.value === val;
   const isCameraSelected = (deviceIndex: number) =>
     selectedSpec?.kind === 'camera' && selectedSpec.value.deviceIndex === deviceIndex;
+  const monitors = targets?.monitors ?? [];
   const cameras = targets?.cameras ?? [];
   const cameraPermDenied = targets?.permissions?.camera === 'denied';
-  const hiddenCount = targets?.hiddenWindowCount ?? 0;
 
   const { recommendedWindows, otherWindows } = useMemo(() => {
     if (!targets) {
@@ -182,95 +173,124 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
 
   return (
     <div className={`flex flex-col min-h-0 space-y-2 ${className}`}>
+      {/* 顶部来源切换：窗口 | 整屏 | 摄像头 + 重新扫描 */}
       <div className="flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold xq-text-primary shrink-0">选择象棋窗口</span>
-          {(probeHint || !selectedSpec) && (
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--xq-bg-subtle)] border xq-border shrink-0">
+            <button
+              type="button"
+              onClick={() => setSourceTab('window')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                sourceTab === 'window'
+                  ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-xs'
+                  : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+              }`}
+            >
+              <AppWindow className="w-3.5 h-3.5" />
+              <span>窗口</span>
+            </button>
+            {monitors.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSourceTab('monitor')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  sourceTab === 'monitor'
+                    ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-xs'
+                    : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>整屏</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSourceTab('camera')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                sourceTab === 'camera'
+                  ? 'bg-[var(--xq-bg-surface)] text-[var(--xq-accent-gold)] shadow-xs'
+                  : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>摄像头</span>
+              {cameras.length > 0 && (
+                <span className="text-[0.65rem] opacity-75">({cameras.length})</span>
+              )}
+              {!canLinkCamera && (
+                <Lock className="w-2.5 h-2.5 text-[var(--xq-accent-gold)] shrink-0" />
+              )}
+            </button>
+          </div>
+          {sourceTab === 'window' && (probeHint || !selectedSpec) && (
             <span className="text-[0.7rem] xq-text-muted truncate" title={probeHint ?? undefined}>
-              · {probeHint || '点选要连线的窗口'}
+              {probeHint || '点选要连线的窗口'}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(hiddenCount > 0 || showAllWindows) && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={onToggleShowAllWindows}
-              className="px-2 py-1 rounded-md xq-btn-secondary text-[0.7rem] cursor-pointer disabled:opacity-50"
-            >
-              {showAllWindows ? '收起其他窗口' : '显示更多窗口'}
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={loading}
-            onClick={onRefresh}
-            className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            title="重新扫描打开的窗口并识别棋盘"
-          >
-            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-            <span>{loading ? '扫描中…' : '重新扫描'}</span>
-          </button>
-        </div>
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={onRefresh}
+          className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+          title="重新扫描当前活跃窗口、屏幕与摄像头"
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          <span>{loading ? '扫描中…' : '重新扫描'}</span>
+        </button>
       </div>
 
+      {/* 主选择区域 */}
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar space-y-2 pr-0.5">
-        {!targets || targets.windows.length === 0 ? (
-          <div className="p-4 rounded-lg border xq-border text-xs xq-text-muted text-center">
-            {loading
-              ? '正在枚举窗口并探测棋盘…'
-              : targets && targets.monitors.length > 0
-                ? '未发现外部窗口，可打开象棋软件后刷新，或使用下方全屏采集'
-                : '未发现外部窗口，请打开象棋软件后点「刷新」'}
-          </div>
-        ) : (
+        {sourceTab === 'window' && (
           <>
-            {recommendedWindows.length > 0 && (
-              <div className="space-y-1.5">
-                {hasBothGroups && (
-                  <div className="text-[0.68rem] font-medium text-[var(--xq-accent-jade)] px-0.5">
-                    已识别棋盘（{recommendedWindows.length}）
+            {!targets || targets.windows.length === 0 ? (
+              <div className="p-5 rounded-lg border xq-border text-xs xq-text-muted text-center">
+                {loading
+                  ? '正在枚举窗口并探测棋盘…'
+                  : monitors.length > 0
+                    ? '未发现活跃窗口，请先打开象棋软件后点击「重新扫描」，或切换上方「整屏」观棋'
+                    : '未发现活跃窗口，请先打开象棋软件后点击「重新扫描」'}
+              </div>
+            ) : (
+              <>
+                {recommendedWindows.length > 0 && (
+                  <div className="space-y-1.5">
+                    {hasBothGroups && (
+                      <div className="text-[0.68rem] font-medium text-[var(--xq-accent-jade)] px-0.5">
+                        已识别棋盘（{recommendedWindows.length}）
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {recommendedWindows.map(renderWindowCard)}
+                    </div>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {recommendedWindows.map(renderWindowCard)}
-                </div>
-              </div>
-            )}
-            {otherWindows.length > 0 && (
-              <div className="space-y-1.5">
-                {hasBothGroups && (
-                  <div className="text-[0.68rem] font-medium xq-text-muted px-0.5 pt-1">
-                    其他窗口（{otherWindows.length}）
+                {otherWindows.length > 0 && (
+                  <div className="space-y-1.5">
+                    {hasBothGroups && (
+                      <div className="text-[0.68rem] font-medium xq-text-muted px-0.5 pt-1">
+                        其他窗口（{otherWindows.length}）
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {otherWindows.map(renderWindowCard)}
+                    </div>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {otherWindows.map(renderWindowCard)}
-                </div>
-              </div>
+              </>
             )}
           </>
         )}
-      </div>
 
-      {/* 全屏采集收进带明确箭头的折叠项 */}
-      {targets && targets.monitors.length > 0 && (
-        <div className="pt-1 border-t xq-border shrink-0 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => setMonitorsOpen((v) => !v)}
-            className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
-          >
-            <ChevronRight
-              className={`w-3.5 h-3.5 transition-transform ${monitorsOpen ? 'rotate-90' : ''}`}
-            />
-            <Monitor className="w-3 h-3" />
-            <span>找不到窗口？截取整个屏幕（仅观棋）</span>
-          </button>
-          {monitorsOpen && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {targets.monitors.map((m) => {
+        {sourceTab === 'monitor' && (
+          <div className="space-y-2">
+            <div className="text-[0.7rem] xq-text-muted px-0.5">
+              整屏采集仅支持观棋，适合全屏独占或无法单窗捕获的场景。
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {monitors.map((m) => {
                 const active = isSelected('monitor', m.id);
                 return (
                   <button
@@ -284,18 +304,20 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                       }
                     }}
                     title={active ? '再次点击取消选择' : undefined}
-                    className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
-                      active ? 'xq-btn-option-active' : 'xq-btn-option'
+                    className={`px-3 py-2.5 rounded-xl border text-left text-xs flex items-center gap-2.5 cursor-pointer ${
+                      active
+                        ? 'xq-btn-option-active ring-1 ring-[var(--xq-accent-gold)]/45'
+                        : 'xq-btn-option hover:border-[var(--xq-accent-gold)]/40'
                     }`}
                   >
                     {active ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-[var(--xq-accent-jade)]" />
                     ) : (
-                      <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                      <Monitor className="w-4 h-4 shrink-0 text-[var(--xq-accent-gold)]" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{m.name}</div>
-                      <div className="text-[0.6875rem] xq-text-muted">
+                      <div className="text-[0.6875rem] xq-text-muted mt-0.5">
                         缩放 {m.dpiScale.toFixed(1)}x {m.isPrimary ? '· 主屏' : ''}
                       </div>
                     </div>
@@ -303,42 +325,16 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                 );
               })}
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
 
-      {/* 摄像头（实验性）折叠分组 */}
-      <div className="pt-1 border-t xq-border shrink-0 space-y-1.5">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setCamerasOpen((v) => !v)}
-            className="text-[0.7rem] xq-text-muted hover:text-[var(--xq-text-primary)] flex items-center gap-1 cursor-pointer"
-          >
-            <ChevronRight
-              className={`w-3.5 h-3.5 transition-transform ${camerasOpen ? 'rotate-90' : ''}`}
-            />
-            <Camera className="w-3 h-3" />
-            <span>用摄像头拍实体棋盘（仅观棋）</span>
-            {cameras.length > 0 && (
-              <span className="text-[0.65rem] xq-text-muted">({cameras.length})</span>
-            )}
-          </button>
-          {!canLinkCamera && (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[0.625rem] font-medium shrink-0">
-              <Lock className="w-2.5 h-2.5" />
-              <span>Pro</span>
-            </span>
-          )}
-          <FieldHint
-            align="left"
-            text="Pro 会员功能：支持 USB 摄像头、iPhone 连续互通相机或虚拟摄像头俯拍观棋，不支持自动走棋。"
-          />
-        </div>
-        {camerasOpen && (
-          <div className="space-y-1.5">
+        {sourceTab === 'camera' && (
+          <div className="space-y-2">
+            <div className="text-[0.7rem] xq-text-muted px-0.5">
+              俯拍实体棋盘，仅支持观棋（支持 USB、iPhone 连续互通相机或虚拟摄像头）。
+            </div>
             {cameraPermDenied && (
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-[0.68rem]">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/10 text-[0.7rem]">
                 <span className="text-[var(--xq-accent-gold)]">
                   未授予摄像头权限，开启后自动刷新设备列表
                 </span>
@@ -354,11 +350,11 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
               </div>
             )}
             {cameras.length === 0 ? (
-              <div className="px-2.5 py-2 rounded-lg border xq-border text-[0.7rem] xq-text-muted">
-                {targets?.cameraUnavailableReason || '未检测到摄像头，连接后点上方「刷新」'}
+              <div className="p-4 rounded-lg border xq-border text-xs xq-text-muted text-center">
+                {targets?.cameraUnavailableReason || '未检测到摄像头，连接后点击上方「重新扫描」'}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {cameras.map((cam) => {
                   const active = isCameraSelected(cam.deviceIndex);
                   return (
@@ -379,18 +375,20 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
                         }
                       }}
                       title={active ? '再次点击取消连接摄像头' : undefined}
-                      className={`px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center gap-2 cursor-pointer ${
-                        active ? 'xq-btn-option-active' : 'xq-btn-option'
+                      className={`px-3 py-2.5 rounded-xl border text-left text-xs flex items-center gap-2.5 cursor-pointer ${
+                        active
+                          ? 'xq-btn-option-active ring-1 ring-[var(--xq-accent-gold)]/45'
+                          : 'xq-btn-option hover:border-[var(--xq-accent-gold)]/40'
                       }`}
                     >
                       {active ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-jade)]" />
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-[var(--xq-accent-jade)]" />
                       ) : (
-                        <Camera className="w-3.5 h-3.5 shrink-0 text-[var(--xq-accent-gold)]" />
+                        <Camera className="w-4 h-4 shrink-0 text-[var(--xq-accent-gold)]" />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium">{cam.name}</div>
-                        <div className="text-[0.6875rem] xq-text-muted">
+                        <div className="text-[0.6875rem] xq-text-muted mt-0.5">
                           {cam.isContinuityOrVirtual ? '连续互通 / 虚拟摄像头' : '系统摄像头'}
                         </div>
                       </div>

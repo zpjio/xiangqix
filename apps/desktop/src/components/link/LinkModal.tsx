@@ -252,7 +252,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const [starting, setStarting] = useState(false);
   const [switchingTarget, setSwitchingTarget] = useState(false);
   const [probeHint, setProbeHint] = useState<string | null>(null);
-  const [showAllWindows, setShowAllWindows] = useState(false);
   const [closeOnAutoplayReady, setCloseOnAutoplayReady] = useState(false);
   const [relaunching, setRelaunching] = useState(false);
   const [restartHint, setRestartHint] = useState<LinkRestartReason | null>(() =>
@@ -423,6 +422,13 @@ export const LinkModal: React.FC<LinkModalProps> = ({
           setSelection(null, '');
           setProbeHint('上次选择的摄像头已断开，请重新点选');
         }
+      } else if (userPickedRef.current && currentSpec?.kind === 'monitor') {
+        const stillThere = res.monitors.some((m) => m.id === currentSpec.value);
+        if (!stillThere) {
+          userPickedRef.current = false;
+          setSelection(null, '');
+          setProbeHint('上次选择的屏幕已断开，请重新点选');
+        }
       }
       const scored = res.windows.filter(
         (w) => w.boardScore != null && w.boardScore >= 0.35,
@@ -436,12 +442,46 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             return;
           }
         }
-        if (scored.length > 1) {
-          setProbeHint(`识别到 ${scored.length} 个棋盘`);
-        } else if (scored.length === 1 && !userPickedRef.current) {
+        if (scored.length === 1 && !userPickedRef.current) {
           const only = scored[0]!;
           setSelection({ kind: 'window', value: only.window.id }, only.window.title);
           setProbeHint('已自动选中');
+          return;
+        }
+        // Only restore the previous target if it is actually live in the current scan.
+        if (!userPickedRef.current && !selectedSpecRef.current) {
+          const sticky = loadStickyTarget();
+          if (sticky?.spec.kind === 'window') {
+            const hit = res.windows.find((w) => w.window.id === sticky.spec.value);
+            if (hit) {
+              userPickedRef.current = true;
+              setSelection({ kind: 'window', value: hit.window.id }, hit.window.title);
+              setProbeHint('已恢复上次窗口');
+              return;
+            }
+          } else if (sticky?.spec.kind === 'camera') {
+            const cameraSpec = sticky.spec;
+            const hit = (res.cameras ?? []).find(
+              (c) => c.deviceIndex === cameraSpec.value.deviceIndex,
+            );
+            if (hit) {
+              userPickedRef.current = true;
+              setSelection(cameraSpec, `摄像头：${hit.name}`);
+              setProbeHint('已恢复上次摄像头');
+              return;
+            }
+          } else if (sticky?.spec.kind === 'monitor') {
+            const hit = res.monitors.find((m) => m.id === sticky.spec.value);
+            if (hit) {
+              userPickedRef.current = true;
+              setSelection(sticky.spec, `全屏：${hit.name}`);
+              setProbeHint('已恢复上次屏幕');
+              return;
+            }
+          }
+        }
+        if (scored.length > 1) {
+          setProbeHint(`识别到 ${scored.length} 个棋盘`);
         } else if (scored.length === 0) {
           setProbeHint(
             res.windows.length > 0
@@ -463,7 +503,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   );
 
   const refreshTargets = useCallback(
-    async (includeAllOverride?: boolean, silent = false) => {
+    async (silent = false) => {
       const reqId = ++refreshReqIdRef.current;
       refreshInFlightRef.current = true;
       if (!silent) {
@@ -471,7 +511,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         setProbeHint('扫描中…');
       }
       try {
-        const res = await linkListTargets(true, includeAllOverride ?? showAllWindows);
+        const res = await linkListTargets(true, false);
         if (!mountedRef.current || reqId !== refreshReqIdRef.current) return;
         applyTargetList(res, true);
       } catch (e) {
@@ -489,7 +529,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
         }
       }
     },
-    [applyTargetList, onStatus, showAllWindows],
+    [applyTargetList, onStatus],
   );
 
   // Auto-refresh targets & selected preview when the app regains focus/visibility,
@@ -500,7 +540,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     if (tab !== 'setup') return;
 
     if (prevTab !== 'setup' && !uiState.active) {
-      void refreshTargets(undefined, true);
+      void refreshTargets(true);
       if (selectedSpecRef.current) {
         void fetchMiniPreview();
       }
@@ -511,7 +551,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     const triggerActiveRefresh = () => {
       if (document.hidden || refreshInFlightRef.current) return;
       if (Date.now() - lastRefreshAtRef.current < 1800) return;
-      void refreshTargets(undefined, true);
+      void refreshTargets(true);
       if (selectedSpecRef.current) {
         void fetchMiniPreview();
       }
@@ -526,11 +566,11 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       if (document.hidden || refreshInFlightRef.current) {
         return;
       }
-      void linkListTargets(false, showAllWindows)
+      void linkListTargets(false, false)
         .then((quick) => {
           if (!mountedRef.current || refreshInFlightRef.current) return;
           if (windowListSignature(quick) !== lastWindowSigRef.current) {
-            void refreshTargets(undefined, true);
+            void refreshTargets(true);
           }
         })
         .catch(() => {});
@@ -541,7 +581,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(timer);
     };
-  }, [tab, uiState.active, showAllWindows, refreshTargets, fetchMiniPreview]);
+  }, [tab, uiState.active, refreshTargets, fetchMiniPreview]);
 
   const refreshModels = useCallback(async (remote: boolean) => {
     const reqId = ++modelRefreshReqIdRef.current;
@@ -569,13 +609,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       userPickedRef.current = true;
       setSelection(uiState.sourceSpec, uiState.targetLabel);
       setProbeHint('当前正在连线，点选其他目标可直接切换');
-    } else {
-      const sticky = loadStickyTarget();
-      if (sticky) {
-        userPickedRef.current = true;
-        setSelection(sticky.spec, sticky.label);
-        setProbeHint(sticky.spec.kind === 'camera' ? '已恢复上次摄像头' : '已恢复上次窗口');
-      }
     }
     void refreshTargets(false);
     void refreshModels(false).then(() => {
@@ -681,7 +714,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       let latestTargets = targets;
       if (!spec) {
         const reqId = ++refreshReqIdRef.current;
-        const probed = await linkListTargets(true, showAllWindows);
+        const probed = await linkListTargets(true, false);
         if (!mountedRef.current) return;
         latestTargets = probed;
         if (reqId === refreshReqIdRef.current) {
@@ -1135,15 +1168,9 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 selectedSpec={selectedSpec}
                 stickyTargetLabel={loadStickyTarget()?.label ?? null}
                 probeHint={probeHint}
-                showAllWindows={showAllWindows}
                 onSelect={handleSelectTarget}
                 onClearSelection={handleClearTarget}
                 onRefresh={() => void refreshTargets()}
-                onToggleShowAllWindows={() => {
-                  const next = !showAllWindows;
-                  setShowAllWindows(next);
-                  void refreshTargets(next);
-                }}
                 onOpenCameraPermission={() => void linkOpenPermissionSettings('camera')}
                 canLinkCamera={canLinkCamera}
               />

@@ -313,7 +313,6 @@ fn is_excluded_non_board_window(_title: &str, app_name: &str, width: f64, height
             | "pwsh"
             | "windowsterminal"
             | "systemsettings"
-            | "applicationframehost"
             | "shellexperiencehost"
             | "searchhost"
             | "textinputhost"
@@ -482,11 +481,24 @@ pub async fn link_list_targets(
                 hidden_window_count = hidden_window_count.saturating_add(1);
                 continue;
             }
+            let can_capture_screen =
+                permissions.screen_recording != xq_link_capture::PermissionState::Denied;
             let (score, thumbnail_base64) = if do_probe {
                 probe_window_target(w.id, ai_board_locator.as_mut(), ai_board_grid.as_mut())
             } else {
                 (None, None)
             };
+            // Drop background/suspended/ghost windows that cannot produce a live frame
+            // when screen recording is available, so closed apps do not show blank cards.
+            if do_probe
+                && !show_all
+                && can_capture_screen
+                && score.is_none()
+                && thumbnail_base64.is_none()
+            {
+                hidden_window_count = hidden_window_count.saturating_add(1);
+                continue;
+            }
             if let Some(s) = score {
                 scored_hits.push((w.id, effective_board_rank_score(s, &w.title, &w.app_name)));
             }
