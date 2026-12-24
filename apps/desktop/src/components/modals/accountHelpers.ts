@@ -82,3 +82,44 @@ export function formatEmailAuthError(err: unknown, fallback: string): string {
       return msg || fallback;
   }
 }
+
+export function formatPlanLabel(planCode?: string | null): string {
+  switch (planCode) {
+    case 'member_yearly':
+      return '象棋X Pro 年卡/终身';
+    case 'member':
+      return '象棋X Pro';
+    case 'free':
+      return '免费账号';
+    default:
+      return planCode || '象棋X Pro';
+  }
+}
+
+export function formatRedeemError(err: unknown, fallback = '兑换失败，请稍后重试'): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const codeMatch = trimmed.match(/^\[([a-z0-9_]+)\]\s*(.*)$/i);
+  const code = codeMatch?.[1]?.toLowerCase() ?? '';
+  const detail = codeMatch?.[2]?.trim() ?? '';
+  if (detail) return detail;
+  switch (code) {
+    case 'redeem_code_revoked':
+      return '该兑换码已作废';
+    case 'already_lifetime_member':
+      return '您已是终身版会员，永久享有全部权益，无需重复兑换';
+    case 'redeem_code_expired':
+      return '该兑换码已过期';
+    case 'redeem_code_exhausted':
+      return '该兑换码已被领完或已达使用次数上限';
+    case 'already_redeemed':
+      return '您的账号已使用过该兑换码';
+    case 'redeem_rate_limited':
+      return '兑换操作过于频繁，请稍后再试';
+    case 'invalid_redeem_code':
+      return '兑换码不存在或输入有误';
+    default:
+      return trimmed;
+  }
+}

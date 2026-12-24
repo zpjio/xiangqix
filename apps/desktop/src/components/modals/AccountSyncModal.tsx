@@ -26,6 +26,8 @@ import { MembershipUpgradePanel } from './MembershipUpgradePanel';
 import {
   formatEmailAuthError,
   formatExpiryDate,
+  formatPlanLabel,
+  formatRedeemError,
   formatTimeMs,
   platformLabel,
 } from './accountHelpers';
@@ -148,13 +150,14 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ cloud, onClo
       const res = await cloud.redeemCode(normalized);
       setRedeemInput('');
       setShowRedeem(false);
+      const expiryText = formatExpiryDate(res.expiresAt);
       setRedeemSuccess(
         normalized.toUpperCase().startsWith('REF')
           ? '邀请码绑定成功，双方已各获赠 7 天 Pro 体验与 20 AI 算力积分'
-          : `兑换成功，当前等级：${res.planCode}`,
+          : `兑换成功：已开通${formatPlanLabel(res.planCode)}${expiryText ? `，有效期至 ${expiryText}` : ''}`,
       );
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err));
+      setLocalError(formatRedeemError(err));
     } finally {
       setRedeeming(false);
     }
