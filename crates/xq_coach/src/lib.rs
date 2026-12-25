@@ -24,5 +24,7 @@ pub use mcp::{
     MCP_PROTOCOL_VERSION,
 };
 pub use prompt::{
-    build_game_review_coach_messages, build_position_coach_messages, ChatMessage, CoachStyle,
+    build_game_review_coach_messages, build_game_review_coach_messages_with_history,
+    build_position_coach_messages, build_position_coach_messages_with_history, ChatMessage,
+    CoachStyle,
 };

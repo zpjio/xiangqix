@@ -262,7 +262,11 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
           <button
             type="button"
             onClick={onClearBoardAnnotations}
-            title="清空右键手绘箭头与标圈（或左键点击空位自动清空）"
+            title={
+              workspace === 'study'
+                ? '清空当前步右键手绘箭头与标圈（右键金 · Shift红 · Alt绿 · Alt+Shift蓝）'
+                : '清空右键手绘箭头与标圈（或左键点击空位自动清空）'
+            }
             className="px-1.5 lg:px-2 py-1 rounded-md xq-btn-option-active text-[0.8125rem] flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
             <Eraser className="w-3.5 h-3.5" />
@@ -336,28 +340,30 @@ export const BoardNav: React.FC<BoardNavProps> = React.memo(({
           </button>
         )}
 
-        <button
-          type="button"
-          disabled={isHintDisabled}
-          onClick={onTriggerHint}
-          title={
-            isHintDisabled
-              ? hintDisabledReason || '当前局面不可支招'
-              : isHintActive
-              ? '点击收起棋盘支招箭头'
-              : '在棋盘高亮显示当前局面最佳支招'
-          }
-          className={`px-1.5 lg:px-2 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
-            isHintDisabled
-              ? 'xq-btn-ghost opacity-35 cursor-not-allowed'
-              : isHintActive
-              ? 'xq-btn-option-active cursor-pointer'
-              : 'xq-btn-ghost cursor-pointer'
-          }`}
-        >
-          <Lightbulb className="w-3.5 h-3.5" />
-          <span>{isHintActive ? '收起支招' : '支招'}</span>
-        </button>
+        {workspace !== 'study' && (
+          <button
+            type="button"
+            disabled={isHintDisabled}
+            onClick={onTriggerHint}
+            title={
+              isHintDisabled
+                ? hintDisabledReason || '当前局面不可支招'
+                : isHintActive
+                ? '点击收起棋盘支招箭头'
+                : '在棋盘高亮显示当前局面最佳支招'
+            }
+            className={`px-1.5 lg:px-2 py-1 rounded-md text-[0.8125rem] flex items-center gap-1 whitespace-nowrap ${
+              isHintDisabled
+                ? 'xq-btn-ghost opacity-35 cursor-not-allowed'
+                : isHintActive
+                ? 'xq-btn-option-active cursor-pointer'
+                : 'xq-btn-ghost cursor-pointer'
+            }`}
+          >
+            <Lightbulb className="w-3.5 h-3.5" />
+            <span>{isHintActive ? '收起支招' : '支招'}</span>
+          </button>
+        )}
       </div>
     </div>
   );

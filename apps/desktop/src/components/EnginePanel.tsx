@@ -10,14 +10,17 @@ import {
   FolderOpen,
   GitBranchPlus,
   GitCompare,
+  MoreHorizontal,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Square,
   Upload,
   Zap,
 } from 'lucide-react';
 import { useEngineTelemetry } from '../state/engineTelemetryStore';
 import { SCRUB_MOVETIME_MS } from '../studyAnalysis';
+import { formatRedEvalLabel } from '../utils/evalFormat';
 import {
   Camp,
   DepthCeiling,
@@ -45,6 +48,9 @@ interface EnginePanelProps {
   engineFullName?: string;
   isAnalyzing: boolean;
   depthCeiling: DepthCeiling;
+  multiPvCount?: 1 | 2 | 3;
+  onChangeMultiPvCount?: (count: 1 | 2 | 3) => void;
+  onChangeDepthCeiling?: (ceiling: DepthCeiling) => void;
   scrubGlance: boolean;
   isSettled?: boolean;
   secondarySettled?: boolean;
@@ -58,6 +64,7 @@ interface EnginePanelProps {
   lines: MultiPVLine[];
   compareMode?: boolean;
   compareDisabledReason?: string | null;
+  compareRequiresPro?: boolean;
   secondaryLines?: MultiPVLine[];
   secondaryEngineName?: string;
   hasSecondaryEngine?: boolean;
@@ -102,6 +109,9 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   engineFullName = '',
   isAnalyzing,
   depthCeiling,
+  multiPvCount = 3,
+  onChangeMultiPvCount,
+  onChangeDepthCeiling,
   scrubGlance,
   isSettled = false,
   secondarySettled = false,
@@ -115,6 +125,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   lines,
   compareMode = false,
   compareDisabledReason = null,
+  compareRequiresPro = false,
   secondaryLines = [],
   secondaryEngineName = '',
   hasSecondaryEngine = false,
@@ -154,8 +165,57 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
   const secondaryTop = secondaryLines[0];
   const liveAnalysisHidden = workspace === 'play';
   const analysisDisabled = engineStatus !== 'ready' || !!analysisBlockedReason;
+
+  // Hold the previous MultiPV lines briefly (220ms) while stepping between positions so the panel
+  // transitions smoothly without collapsing into a blank loading skeleton on every arrow-key press.
+  const [transitionLines, setTransitionLines] = React.useState<MultiPVLine[]>([]);
+  const lastNonEmptyLinesRef = React.useRef<MultiPVLine[]>([]);
+  const [expandedPvKeys, setExpandedPvKeys] = React.useState<Record<string, boolean>>({});
+  const [engineMenuOpen, setEngineMenuOpen] = React.useState(false);
+  const engineMenuRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!engineMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (engineMenuRef.current && !engineMenuRef.current.contains(e.target as Node)) {
+        setEngineMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEngineMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [engineMenuOpen]);
+  React.useEffect(() => {
+    if (!isAnalyzing || compareMode || masked || engineStatus !== 'ready') {
+      lastNonEmptyLinesRef.current = [];
+      setTransitionLines([]);
+      return;
+    }
+    if (lines.length > 0) {
+      lastNonEmptyLinesRef.current = lines;
+      setTransitionLines([]);
+      return;
+    }
+    if (lastNonEmptyLinesRef.current.length > 0) {
+      setTransitionLines(lastNonEmptyLinesRef.current);
+      const timer = window.setTimeout(() => {
+        setTransitionLines([]);
+      }, 220);
+      return () => window.clearTimeout(timer);
+    }
+  }, [lines, isAnalyzing, compareMode, masked, engineStatus]);
+
+  const isStaleTransition = !primaryLine && transitionLines.length > 0;
+  const effectiveDisplayLines = primaryLine ? lines : transitionLines;
+  const effectivePrimaryLine = effectiveDisplayLines[0];
   const isWaitingFirstLine =
-    engineStatus === 'ready' && isAnalyzing && !compareMode && !primaryLine && !masked;
+    engineStatus === 'ready' && isAnalyzing && !compareMode && !effectivePrimaryLine && !masked;
   const [showLoadingSkeleton, setShowLoadingSkeleton] = React.useState(false);
 
   React.useEffect(() => {
@@ -169,37 +229,27 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     return () => window.clearTimeout(timer);
   }, [isWaitingFirstLine]);
 
-  const formatScore = (cp: number) => {
-    if (!Number.isFinite(cp) || Math.abs(cp) < 0.005) return '均势';
-    if (Math.abs(cp) >= 900) {
-      const steps = Math.max(1, Math.round(1000 - Math.abs(cp)));
-      return cp > 0 ? `红杀${steps}` : `黑杀${steps}`;
-    }
-    return cp > 0 ? `红+${cp.toFixed(2)}` : `黑+${Math.abs(cp).toFixed(2)}`;
-  };
-  const formatLineScore = (line: MultiPVLine) => {
-    if (line.mate !== undefined) {
-      const steps = Math.max(1, Math.abs(line.mate));
-      return line.mate >= 0 ? `红杀${steps}` : `黑杀${steps}`;
-    }
-    return formatScore(line.scoreCp);
-  };
+  const formatLineScore = (line: MultiPVLine) =>
+    formatRedEvalLabel(line.scoreCp, line.mate, {
+      style: 'panel',
+      bound: line.bound,
+    });
   const evalPillClass = (line: MultiPVLine) => {
     const isRedFavored =
       line.mate !== undefined
-        ? line.mate >= 0
-        : Number.isFinite(line.scoreCp) && line.scoreCp >= 0.005;
+        ? line.mate > 0
+        : Number.isFinite(line.scoreCp) && line.scoreCp >= 0.25;
     const isBlackFavored =
       line.mate !== undefined
         ? line.mate < 0
-        : Number.isFinite(line.scoreCp) && line.scoreCp <= -0.005;
+        : Number.isFinite(line.scoreCp) && line.scoreCp <= -0.25;
     if (isRedFavored) {
       return 'bg-[var(--xq-accent-crimson)]/14 text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/28';
     }
     if (isBlackFavored) {
       return 'bg-[var(--xq-bg-elevated)] text-[var(--xq-text-primary)] xq-border-strong';
     }
-    return 'bg-[var(--xq-bg-hover)] xq-text-muted xq-border';
+    return 'bg-[var(--xq-bg-elevated)]/65 xq-text-secondary xq-border';
   };
 
   const depthCap = scrubGlance ? null : depthCeiling;
@@ -282,12 +332,23 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     ? '分析已暂停'
     : `${primaryStatusSummary}${secondaryStatusSummary}`;
 
+  const maxPrimaryDepth = React.useMemo(
+    () => lines.reduce((acc, l) => Math.max(acc, l.depth), 0),
+    [lines],
+  );
+  const maxSecondaryDepth = React.useMemo(
+    () => secondaryLines.reduce((acc, l) => Math.max(acc, l.depth), 0),
+    [secondaryLines],
+  );
+
   const renderPvRow = (
     line: MultiPVLine,
     variant: 'primary' | 'secondary',
     showRankBadge: boolean,
   ) => {
     const isSecondary = variant === 'secondary';
+    const maxSlotDepth = isSecondary ? maxSecondaryDepth : maxPrimaryDepth;
+    const showLineDepthHint = maxSlotDepth > 0 && line.depth > 0 && line.depth < maxSlotDepth;
     const rankAccent = isSecondary
       ? 'text-[var(--xq-accent-azure)]'
       : 'text-[var(--xq-accent-jade)]';
@@ -311,7 +372,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           })
         }
         onMouseLeave={() => onHoverMultiPVMove(null)}
-        className="w-full px-2.5 py-2 hover:bg-[var(--xq-bg-hover)]/75 transition-colors group"
+        className="w-full px-2.5 py-1.5 hover:bg-[var(--xq-bg-hover)]/75 transition-colors group"
       >
         {/* 第一行：序号 + 等宽评分胶囊 + 首步推荐（点击即试走） + 轻量化存入变着 */}
         <div className="flex items-center justify-between gap-2">
@@ -334,6 +395,13 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               </span>
             )}
             <span
+              title={
+                line.bound === 'lowerbound'
+                  ? '搜索下界（实际可能更优）'
+                  : line.bound === 'upperbound'
+                    ? '搜索上界（实际可能更低）'
+                    : undefined
+              }
               className={`min-w-[4.25rem] px-1.5 py-0.5 rounded border text-center font-mono-tabular text-[11.5px] font-semibold leading-tight shrink-0 ${evalPillClass(
                 line,
               )}`}
@@ -345,16 +413,24 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
             >
               {line.firstMove.notation}
             </span>
+            {showLineDepthHint && (
+              <span
+                title={`该变例当前已算至第 ${line.depth} 层，正在追赶第 ${maxSlotDepth} 层`}
+                className="text-[10.5px] font-mono-tabular xq-text-muted shrink-0"
+              >
+                {line.depth}层
+              </span>
+            )}
           </button>
 
-          {onInsertMultiPVLine && line.pvMoves.length > 1 && (
+          {onInsertMultiPVLine && line.pvMoves.length >= 1 && (
             <button
               type="button"
               onClick={() => {
                 onHoverMultiPVMove(null);
                 onInsertMultiPVLine(line);
               }}
-              title="将该条推荐变例完整写入当前节点变着树"
+              title="将该条推荐变例完整写入当前节点变着树（棋盘停留在当前局面，便于继续存入其他变着）"
               className="px-1.5 py-0.5 rounded text-[11.5px] xq-text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--xq-accent-gold)] hover:bg-[var(--xq-bg-active)] transition-opacity inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <GitBranchPlus className="w-3 h-3" />
@@ -363,47 +439,96 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           )}
         </div>
 
-        {/* 第二行：后续推演着法（清晰无衬线、去冗余箭头、每步可直接点击连续试走） */}
-        {line.pvMoves.length > 1 && (
-          <div
-            className={`${
-              showRankBadge ? 'pl-6' : 'pl-0.5'
-            } pt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs leading-relaxed`}
-          >
-            {line.pvMoves.slice(1).map((moveNotation, offsetIdx) => {
-              const stepIdx = offsetIdx + 1;
-              const stepIsRed =
-                currentTurn === 'red' ? stepIdx % 2 === 0 : stepIdx % 2 === 1;
-              return (
+        {/* 第二行：后续推演着法（默认单行防截断，悬停盘面箭头预览、点击精确连续推演至该步） */}
+        {line.pvMoves.length > 1 && (() => {
+          const pvKey = `${variant}-${line.multipv}`;
+          const restMoves = line.pvMoves.slice(1);
+          const isExpanded = Boolean(expandedPvKeys[pvKey]);
+          const COMPACT_LIMIT = 5;
+          const hasOverflow = restMoves.length > COMPACT_LIMIT;
+          const visibleMoves = isExpanded ? restMoves : restMoves.slice(0, COMPACT_LIMIT);
+
+          return (
+            <div
+              className={`${
+                showRankBadge ? 'pl-6' : 'pl-0.5'
+              } pt-0.5 flex ${
+                isExpanded ? 'flex-wrap gap-y-0.5' : 'flex-nowrap overflow-hidden'
+              } items-center gap-x-0.5 text-xs leading-snug`}
+            >
+              {visibleMoves.map((moveNotation, offsetIdx) => {
+                const stepIdx = offsetIdx + 1;
+                const stepIsRed =
+                  currentTurn === 'red' ? stepIdx % 2 === 0 : stepIdx % 2 === 1;
+                const stepTarget = line.pvSteps?.[stepIdx];
+                return (
+                  <button
+                    key={`${variant}-${line.multipv}-step-${stepIdx}`}
+                    type="button"
+                    onMouseEnter={(e) => {
+                      if (!stepTarget) return;
+                      e.stopPropagation();
+                      onHoverMultiPVMove({
+                        rank: line.multipv,
+                        from: stepTarget.from,
+                        to: stepTarget.to,
+                        scoreText: `第${stepIdx + 1}手 ${moveNotation}`,
+                        notation: moveNotation,
+                        isGhostPreview: true,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      onHoverMultiPVMove({
+                        rank: line.multipv,
+                        from: line.firstMove.from,
+                        to: line.firstMove.to,
+                        scoreText: isSecondary
+                          ? `[副] ${line.firstMove.notation}`
+                          : `预览 ${line.firstMove.notation}`,
+                        notation: line.firstMove.notation,
+                        isGhostPreview: true,
+                      });
+                    }}
+                    onClick={() => {
+                      onHoverMultiPVMove(null);
+                      if (onPlayMultiPVStep) {
+                        onPlayMultiPVStep(line, stepIdx);
+                      } else {
+                        onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
+                      }
+                    }}
+                    title={`点击直接连续推演至第 ${stepIdx + 1} 手「${moveNotation}」`}
+                    className={`px-1 py-0.2 rounded font-mono-tabular hover:bg-[var(--xq-bg-active)] hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      stepIsRed
+                        ? 'text-[var(--xq-accent-crimson)]/85'
+                        : 'xq-text-secondary'
+                    }`}
+                  >
+                    {moveNotation}
+                  </button>
+                );
+              })}
+              {hasOverflow && (
                 <button
-                  key={`${variant}-${line.multipv}-step-${stepIdx}`}
                   type="button"
-                  onClick={() => {
-                    onHoverMultiPVMove(null);
-                    if (onPlayMultiPVStep) {
-                      onPlayMultiPVStep(line, stepIdx);
-                    } else {
-                      onSelectMultiPVMove(line.firstMove.from, line.firstMove.to);
-                    }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedPvKeys((prev) => ({ ...prev, [pvKey]: !prev[pvKey] }));
                   }}
-                  title={`点击直接连续推演至第 ${stepIdx + 1} 手「${moveNotation}」`}
-                  className={`px-1 py-0.2 rounded font-mono-tabular hover:bg-[var(--xq-bg-active)] hover:text-[var(--xq-text-primary)] transition-colors cursor-pointer whitespace-nowrap ${
-                    stepIsRed
-                      ? 'text-[var(--xq-accent-crimson)]/85'
-                      : 'xq-text-secondary'
-                  }`}
+                  title={isExpanded ? '收起为单行后续着法' : `展开完整 ${line.pvMoves.length} 手推演`}
+                  className="px-1 py-0.2 rounded text-[11px] font-mono-tabular xq-text-muted hover:text-[var(--xq-accent-gold)] hover:bg-[var(--xq-bg-active)] cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  {moveNotation}
+                  {isExpanded ? '收起' : `+${restMoves.length - COMPACT_LIMIT}`}
                 </button>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
 
-  const showIdleCtaCard =
+  const isCompactIdleBar =
     engineStatus === 'ready' &&
     !masked &&
     !primaryError &&
@@ -413,13 +538,17 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
     !liveAnalysisHidden;
 
   return (
-    <section className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {/* 引擎舱顶栏：紧凑克制（启动开关 + 简洁运行态 + 双擎开关 + 收起） */}
-      <div className="px-3 py-1.5 border-b xq-border flex items-center justify-between gap-2 shrink-0">
+    <section className="flex-1 flex flex-col min-h-0">
+      {/* 引擎舱顶栏：紧凑克制（启动开关 + 简洁运行态 + 选项菜单 + 收起） */}
+      <div
+        className={`px-3 py-1.5 ${
+          isCompactIdleBar ? '' : 'border-b xq-border'
+        } flex items-center justify-between gap-2 shrink-0`}
+      >
         {engineStatus === 'ready' ? (
           <>
             <div className="flex items-center gap-2 min-w-0 flex-1">
-              {!liveAnalysisHidden && !showIdleCtaCard && (
+              {!liveAnalysisHidden && (
                 <button
                   type="button"
                   onClick={onToggleAnalysis}
@@ -468,46 +597,68 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="text-[var(--xq-accent-jade)] shrink-0">
-                    {isSearchingNow ? '推演中' : '已完成'}
-                  </span>
-                  {linkObserveActive ? (
+                  {!compareMode && effectivePrimaryLine && !masked ? (
+                    <>
+                      <span className="font-medium xq-text-primary truncate">
+                        {isStaleTransition
+                          ? '同步局面…'
+                          : effectivePrimaryLine.summaryText || engineLabel}
+                      </span>
+                      <span className="xq-text-muted font-mono-tabular shrink-0">
+                        · {isSearchingNow ? '深算' : '已算'} {activeTelemetry.depth || effectivePrimaryLine.depth}层
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-[var(--xq-accent-jade)] shrink-0">
+                        {isSearchingNow ? '深算中' : '已算毕'}
+                      </span>
+                      {(activeTelemetry.depth > 0 || depthCeiling != null) && (
+                        <span className="xq-text-muted font-mono-tabular shrink-0">
+                          {activeTelemetry.depth > 0
+                            ? `${activeTelemetry.depth}层`
+                            : `${depthCeiling}层`}
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {linkObserveActive && (
                     backpressureActive ? (
-                      <span className="text-[var(--xq-accent-gold)] shrink-0">降速</span>
+                      <span className="text-[var(--xq-accent-gold)] shrink-0">· 降速</span>
                     ) : isDeepObserveNow ? (
-                      <span className="text-[var(--xq-accent-gold)] shrink-0">深拆</span>
-                    ) : (
-                      <span className="xq-text-muted shrink-0">预算</span>
-                    )
-                  ) : scrubGlance ? (
-                    <span className="xq-text-muted shrink-0">速览</span>
-                  ) : depthCeiling != null ? (
-                    <span className="xq-text-muted font-mono-tabular shrink-0">
-                      封顶{depthCeiling}
-                    </span>
-                  ) : null}
+                      <span className="text-[var(--xq-accent-gold)] shrink-0">· 深拆</span>
+                    ) : null
+                  )}
                 </span>
-              ) : !compareMode || showIdleCtaCard ? (
+              ) : !compareMode || isCompactIdleBar ? (
                 <span
-                  className="text-xs xq-text-muted flex items-center gap-1 min-w-0"
+                  className="text-xs xq-text-muted flex items-center gap-1.5 min-w-0"
                   title={
                     primaryError
                       ? primaryError
-                      : `${engineFullName || engineLabel} 已就绪`
+                      : `${engineFullName || engineLabel} 已就绪 · 按 A 启停实时分析`
                   }
                 >
                   {primaryError ? (
                     <AlertTriangle className="w-3.5 h-3.5 text-[var(--xq-accent-crimson)] shrink-0" />
                   ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--xq-accent-jade)] shrink-0" />
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0"
+                      aria-hidden="true"
+                    />
                   )}
                   <span className="truncate font-medium xq-text-secondary">
                     {primaryError
                       ? `${engineLabel}（启动失败）`
                       : compareMode
                         ? `${engineLabel} · 双擎`
-                        : engineLabel}
+                        : `${engineLabel}就绪`}
                   </span>
+                  {isCompactIdleBar && (
+                    <span className="text-[11px] xq-text-muted shrink-0 hidden sm:inline">
+                      · 按 A
+                    </span>
+                  )}
                 </span>
               ) : null}
             </div>
@@ -533,21 +684,182 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     {observeDeepOverride ? '停止深拆' : '深度拆棋'}
                   </button>
                 )}
-              <button
-                type="button"
-                onClick={onToggleCompare}
-                disabled={!!compareDisabledReason && !compareMode}
-                title={
-                  compareDisabledReason ||
-                  `开启/关闭双引擎并行对比 (快捷键 C)：${engineLabel} vs ${secondaryEngineName || '第二引擎'}`
-                }
-                className={`px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  compareMode ? 'xq-btn-option-active' : 'xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)]'
-                }`}
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                <span>双擎对比</span>
-              </button>
+              {compareMode && (
+                <button
+                  type="button"
+                  onClick={onToggleCompare}
+                  title="退出双引擎对比模式（快捷键 C）"
+                  className="px-2 py-1 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer xq-btn-option-active"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  <span>双擎</span>
+                </button>
+              )}
+              <div ref={engineMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setEngineMenuOpen((v) => !v)}
+                  aria-label="引擎更多选项"
+                  aria-expanded={engineMenuOpen}
+                  title="引擎更多选项（双擎对比、引擎与深度设置）"
+                  className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                    engineMenuOpen
+                      ? 'xq-btn-option-active'
+                      : 'xq-btn-ghost xq-text-muted hover:text-[var(--xq-text-primary)]'
+                  }`}
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+                {engineMenuOpen && (() => {
+                  const observeBudgetManaged =
+                    linkObserveActive &&
+                    !isPermanentDeepObserve &&
+                    !observeDeepOverride &&
+                    syncStudyStrength !== 'off';
+                  return (
+                  <div
+                    role="menu"
+                    aria-label="引擎选项"
+                    className="absolute right-0 top-7 w-56 p-1.5 rounded-lg border xq-border-strong bg-[var(--xq-bg-elevated)] shadow-xl z-40 space-y-1.5 text-xs"
+                  >
+                    {onChangeMultiPvCount && (
+                      <div className="px-1.5 py-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            title="MultiPV：同时推演的最佳候选着法数量，变例越多越耗时"
+                            className="text-[11px] xq-text-muted"
+                          >
+                            候选变例
+                          </span>
+                          {observeBudgetManaged && (
+                            <span
+                              title="连线观棋预算模式下会按观棋强度限制变例数；普通拆棋或开启深度拆棋时生效"
+                              className="text-[10px] text-[var(--xq-accent-amber)]"
+                            >
+                              观棋托管
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[var(--xq-bg-canvas)] border xq-border ${
+                            observeBudgetManaged ? 'opacity-65' : ''
+                          }`}
+                        >
+                          {([1, 2, 3] as const).map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => onChangeMultiPvCount(cnt)}
+                              title={`同时推演前 ${cnt} 条最佳变例`}
+                              className={`py-0.5 rounded text-[11.5px] font-mono-tabular cursor-pointer transition-colors ${
+                                multiPvCount === cnt
+                                  ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
+                                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                              }`}
+                            >
+                              {cnt}变
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {onChangeDepthCeiling && (
+                      <div className="px-1.5 pb-1.5 space-y-1 border-b xq-border">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            title="达到目标层数后自动停手以降低发热；深挖残局可选「不封顶」"
+                            className="text-[11px] xq-text-muted"
+                          >
+                            深度封顶
+                          </span>
+                          {observeBudgetManaged && (
+                            <span
+                              title="连线观棋预算模式下由观棋强度控制搜索深度；普通拆棋或开启深度拆棋时生效"
+                              className="text-[10px] text-[var(--xq-accent-amber)]"
+                            >
+                              观棋托管
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`grid grid-cols-4 gap-1 p-0.5 rounded-md bg-[var(--xq-bg-canvas)] border xq-border ${
+                            observeBudgetManaged ? 'opacity-65' : ''
+                          }`}
+                        >
+                          {(
+                            [
+                              { value: 18 as DepthCeiling, label: '18层', title: '算到 18 层自动停手（省电快速）' },
+                              { value: 24 as DepthCeiling, label: '24层', title: '算到 24 层自动停手（均衡推荐）' },
+                              { value: 30 as DepthCeiling, label: '30层', title: '算到 30 层自动停手（深度分析）' },
+                              { value: null as DepthCeiling, label: '不封顶', title: '持续深算直到停止分析或切换局面' },
+                            ]
+                          ).map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => onChangeDepthCeiling(opt.value)}
+                              title={opt.title}
+                              className={`py-0.5 rounded text-[11px] font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
+                                depthCeiling === opt.value
+                                  ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
+                                  : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="space-y-0.5">
+                      {onToggleCompare && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={!!compareDisabledReason && !compareMode}
+                          title={
+                            compareDisabledReason ||
+                            (!compareMode && compareRequiresPro
+                              ? '双擎并行对比为 Pro 会员专享（点击了解升级）'
+                              : `开启/关闭双引擎并行对比：${engineLabel} vs ${secondaryEngineName || '第二引擎'}`)
+                          }
+                          onClick={() => {
+                            setEngineMenuOpen(false);
+                            onToggleCompare();
+                          }}
+                          className="w-full px-2 py-1.5 rounded-md text-left flex items-center justify-between gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <GitCompare className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                            <span className="truncate">
+                              {compareMode ? '关闭双擎对比' : '开启双擎对比'}
+                            </span>
+                            {!compareMode && compareRequiresPro && (
+                              <span className="px-1 py-0.2 rounded text-[10px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] shrink-0">
+                                Pro
+                              </span>
+                            )}
+                          </span>
+                          <kbd className="font-mono-tabular text-[10px] xq-text-muted shrink-0">C</kbd>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setEngineMenuOpen(false);
+                          onOpenEngineSettings();
+                        }}
+                        className="w-full px-2 py-1.5 rounded-md text-left flex items-center gap-2 hover:bg-[var(--xq-bg-hover)] xq-text-primary cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                        <span>引擎与算力设置</span>
+                      </button>
+                    </div>
+                  </div>
+                  );
+                })()}
+              </div>
               {onCollapseEngine && (
                 <button
                   type="button"
@@ -574,7 +886,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
         )}
       </div>
 
-      {/* 主体：未安装 / 安装中 / 遮罩 / 暂停待命 / 单擎 / 双擎 */}
+      {/* 主体：未安装 / 安装中 / 遮罩 / 暂停阻塞 / 单擎 / 双擎（待命态收为单行顶栏，不占额外高度） */}
+      {!isCompactIdleBar && (
       <div className="flex-1 min-h-0 overflow-y-auto xq-scrollbar">
         {engineStatus === 'missing' ? (
           <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/50">
@@ -699,33 +1012,8 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               <span className="truncate" title={analysisBlockedReason}>{analysisBlockedReason}</span>
               <span className="text-[11px] font-mono-tabular shrink-0 opacity-75">已暂停</span>
             </div>
-          ) : (
-            <div className="p-3 bg-[var(--xq-bg-canvas)]/45">
-              <div className="rounded-lg border xq-border bg-[var(--xq-bg-surface)]/80 px-3 py-2.5 flex items-center justify-between gap-3">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-xs font-medium xq-text-primary">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-jade)] shrink-0" aria-hidden="true" />
-                    <span className="truncate">实时分析待命</span>
-                  </div>
-                  <p className="text-[11px] xq-text-muted leading-snug">
-                    推演最佳着与多路变着 · 按 <kbd className="px-1 py-0.5 rounded border xq-border font-mono-tabular text-[10px]">A</kbd> 启停
-                  </p>
-                </div>
-                {!liveAnalysisHidden && (
-                  <button
-                    type="button"
-                    onClick={onToggleAnalysis}
-                    disabled={analysisDisabled}
-                    className="px-2.5 py-1.5 rounded-md text-xs font-medium xq-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>开始分析</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )
-        ) : !compareMode && !primaryLine ? (
+          ) : null
+        ) : !compareMode && !effectivePrimaryLine ? (
           <div role="status" aria-live="polite" className="p-2.5 space-y-1.5">
             <div className="px-2.5 py-1.5 rounded-md bg-[var(--xq-bg-canvas)]/60 flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -749,30 +1037,11 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
               </div>
             )}
           </div>
-        ) : !compareMode && primaryLine ? (
-          /* ==================== 单引擎标准模式（无套娃扁平列表） ==================== */
-          <div>
-            <div
-              title={`${engineFullName || engineLabel} · 深度 ${primaryLine.depth}${primaryLine.nps > 0 ? ` · ${primaryLine.nps}k/s` : ''}${primaryLine.hashfull > 0 ? ` · hf=${primaryLine.hashfull}` : ''} · 评分 ${formatLineScore(primaryLine)}`}
-              className="px-3 py-1 bg-[var(--xq-bg-canvas)]/55 border-b xq-border flex items-center justify-between gap-2 text-xs"
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-medium xq-text-primary truncate">
-                  {primaryLine.summaryText || engineLabel}
-                </span>
-                {primaryLine.summaryText && (
-                  <span className="text-[11px] xq-text-muted truncate shrink-0">
-                    · {engineLabel}
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] font-mono-tabular xq-text-muted shrink-0">
-                d={primaryLine.depth}
-              </span>
-            </div>
-
+        ) : !compareMode && effectivePrimaryLine ? (
+          /* ==================== 单引擎标准模式（无套娃扁平列表，状态已并入顶栏，切局 220ms 内柔和过渡防闪屏） ==================== */
+          <div className={isStaleTransition ? 'opacity-55 pointer-events-none transition-opacity duration-150' : ''}>
             <div className="divide-y divide-[var(--xq-border-subtle)]">
-              {lines.map((line) => renderPvRow(line, 'primary', true))}
+              {effectiveDisplayLines.map((line) => renderPvRow(line, 'primary', true))}
             </div>
           </div>
         ) : (
@@ -845,7 +1114,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                 </div>
                 {primaryLine && (
                   <span className="text-[11px] font-mono-tabular xq-text-muted shrink-0">
-                    d={primaryLine.depth}
+                    {primaryLine.depth}层
                     {primaryLine.nps > 0 ? ` · ${primaryLine.nps}k` : ''}
                   </span>
                 )}
@@ -934,7 +1203,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
                     <div className="flex items-center gap-1.5 shrink-0">
                       {secondaryTop && (
                         <span className="text-[11px] font-mono-tabular xq-text-muted">
-                          d={secondaryTop.depth}
+                          {secondaryTop.depth}层
                           {secondaryTop.nps > 0 ? ` · ${secondaryTop.nps}k` : ''}
                         </span>
                       )}
@@ -1038,6 +1307,7 @@ export const EnginePanel: React.FC<EnginePanelProps> = React.memo(({
           </div>
         )}
       </div>
+      )}
     </section>
   );
 });

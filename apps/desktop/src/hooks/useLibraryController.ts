@@ -279,6 +279,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       activeMovesList.length > 0 ||
       (workspace === 'study' &&
         (Object.keys(studyMoveTree.nodes).length > 1 ||
+          Boolean(studyMoveTree.nodes[studyMoveTree.rootId]?.comment?.trim()) ||
           getActiveNodeAnnotations(studyMoveTree).arrows.length > 0 ||
           getActiveNodeAnnotations(studyMoveTree).circles.length > 0 ||
           piecesToFen(sessionStartPieces, sessionStartTurn) !== INITIAL_FEN)),
@@ -297,6 +298,18 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   const lastAutoSavedTargetIdRef = useRef<string | null>(null);
   const lastAutoSavedSnapshotRef = useRef<string | null>(null);
   const saveInFlightRef = useRef(false);
+  const pendingAutoSaveRef = useRef(false);
+  const latestAutoSaveSignatureRef = useRef<string | null>(null);
+  const persistLatestRef = useRef<(silent: boolean, opts?: { forceNew?: boolean }) => void>(
+    () => {},
+  );
+
+  const flushPendingAutoSave = useCallback(() => {
+    const sig = latestAutoSaveSignatureRef.current;
+    if (sig && lastAutoSavedSnapshotRef.current !== sig) {
+      persistLatestRef.current(true);
+    }
+  }, []);
 
   const handleApplyFen = useCallback(
     (
@@ -305,6 +318,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     ): boolean => {
       const parsed = parseFenToPieces(fenStr);
       if (!parsed) return false;
+      flushPendingAutoSave();
       const targetWs = options?.targetWorkspace ?? 'study';
       cancelActiveGameReview();
       setReviewRuntime(null);
@@ -360,6 +374,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       initialPly?: number,
       options?: { flipped?: boolean },
     ): Promise<boolean> => {
+      flushPendingAutoSave();
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -501,6 +516,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const handleApplyParsedImportSession = useCallback(
     (session: ParsedImportSession) => {
+      flushPendingAutoSave();
       cancelActiveGameReview();
       setReviewRuntime(null);
       setReviewAccuracy({ red: null, black: null });
@@ -1039,6 +1055,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const handleLoadLibraryGame = useCallback(
     (game: LibraryGameItem) => {
+      flushPendingAutoSave();
       const loadGen = ++libraryLoadGenRef.current;
       cancelActiveGameReview();
       setReviewRuntime(null);
@@ -1220,6 +1237,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
 
   const handleLoadLibraryGameAtHit = useCallback(
     (hit: PositionSearchHit, applyMirror: boolean) => {
+      flushPendingAutoSave();
       const loadGen = ++libraryLoadGenRef.current;
       cancelActiveGameReview();
       setReviewRuntime(null);
@@ -1322,19 +1340,22 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     ],
   );
 
-  const persistCurrentGame = useCallback((silent: boolean) => {
+  const persistCurrentGame = useCallback((silent: boolean, opts?: { forceNew?: boolean }) => {
     if (!canSaveCurrentGame) {
       if (!silent) setStatusMessage('标准开局空谱不能保存');
       return;
     }
+    const forceNew = Boolean(opts?.forceNew);
     const sourceMoves = workspace === 'study' ? mainMoves : activeMovesList;
     const compactMoves: CompactLibraryMove[] = sourceMoves.map((m) => ({
       from: { ...m.from },
       to: { ...m.to },
       evalScore: m.evalScore,
+      ...(typeof m.mateIn === 'number' ? { mateIn: m.mateIn } : {}),
       quality: m.quality,
       ...(m.nag ? { nag: m.nag } : {}),
       ...(m.comment ? { comment: m.comment } : {}),
+      ...(Array.isArray(m.motifs) && m.motifs.length > 0 ? { motifs: m.motifs } : {}),
       ...(m.annotations ? { annotations: m.annotations } : {}),
     }));
     const redQs = sourceMoves
@@ -1359,33 +1380,41 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         .join(',');
     const targetMovesKey = buildMoveCoordsKey(compactMoves);
     const targetBaseFenNorm = baseFenStr.trim();
+    const hasStudyVariations =
+      workspace === 'study' && countTreeVariations(studyMoveTree) > 0;
     const targetMoveTreeKey =
       workspace === 'study' ? JSON.stringify(serializeMoveTreeToCompact(studyMoveTree)) : '';
 
+    // Avoid clobbering an existing SQLite entry (whose summary omits `treeJson`) when the
+    // unlinked study session carries variations or when the user explicitly chose "另存为新谱".
     const matchedExistingUser =
-      !(activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id))
+      !forceNew && !(activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id))
         ? libraryGames.find((g) => {
             if (isBuiltinGameId(g.id)) return false;
             if (g.category !== 'user' && g.category !== 'recent') return false;
             if ((g.baseFen || g.fen || '').trim() !== targetBaseFenNorm) return false;
             if ((g.pliesCount ?? g.movesData?.length ?? 0) !== compactMoves.length) return false;
             if (buildMoveCoordsKey(g.movesData) !== targetMovesKey) return false;
-            if (targetMoveTreeKey && g.moveTree) {
+            if (hasStudyVariations) {
+              if (!g.moveTree || JSON.stringify(g.moveTree) !== targetMoveTreeKey) return false;
+            } else if (targetMoveTreeKey && g.moveTree) {
               if (JSON.stringify(g.moveTree) !== targetMoveTreeKey) return false;
             }
             return true;
           }) ?? null
         : null;
 
-    const existingUserTarget =
-      activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id)
+    const existingUserTarget = forceNew
+      ? null
+      : activeLibraryGame && !isBuiltinGameId(activeLibraryGame.id)
         ? activeLibraryGame
         : matchedExistingUser;
-    const resolvedStoreId =
-      sessionStoreId ??
-      (existingUserTarget && /^\d+$/.test(existingUserTarget.id)
-        ? Number(existingUserTarget.id)
-        : null);
+    const resolvedStoreId = forceNew
+      ? null
+      : (sessionStoreId ??
+        (existingUserTarget && /^\d+$/.test(existingUserTarget.id)
+          ? Number(existingUserTarget.id)
+          : null));
     const reviewSnap =
       workspace === 'study' && reviewRuntime ? snapshotFromRuntime(reviewRuntime) : null;
     // Incomplete / cancelled review must clear stored scores (empty string), not leave stale JSON.
@@ -1416,6 +1445,8 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       ...(workspace === 'study' ? { moveTree: serializeMoveTreeToCompact(studyMoveTree) } : {}),
     };
 
+    const committedSignature = latestAutoSaveSignatureRef.current;
+
     if (!isTauriRuntime()) {
       if (existingUserTarget) {
         setActiveLibraryGameId(existingUserTarget.id);
@@ -1426,17 +1457,29 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         setActiveLibraryGameId(newEntry.id);
         setLocalFallbackUserGames((prev) => [newEntry, ...prev]);
       }
+      if (committedSignature) {
+        lastAutoSavedSnapshotRef.current = committedSignature;
+      }
       setAutoSaveState('saved');
       if (!silent) {
-        setStatusMessage(existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库');
+        setStatusMessage(
+          forceNew
+            ? '已另存为新对局至棋谱库'
+            : existingUserTarget
+              ? '已更新棋谱库中的本局'
+              : '已保存到棋谱库',
+        );
       }
       return;
     }
 
     if (saveInFlightRef.current) {
+      pendingAutoSaveRef.current = true;
+      setAutoSaveState('saving');
       return;
     }
     saveInFlightRef.current = true;
+    pendingAutoSaveRef.current = false;
     setAutoSaveState('saving');
     void (async () => {
       try {
@@ -1447,11 +1490,20 @@ export function useLibraryController(p: UseLibraryControllerParams) {
           return;
         }
         setActiveLibraryGameId(String(upserted.id));
+        if (committedSignature) {
+          lastAutoSavedSnapshotRef.current = committedSignature;
+        }
         await refreshLibrary();
-        setAutoSaveState('saved');
+        if (!pendingAutoSaveRef.current) {
+          setAutoSaveState('saved');
+        }
         if (!silent) {
           setStatusMessage(
-            resolvedStoreId || existingUserTarget ? '已更新棋谱库中的本局' : '已保存到棋谱库',
+            forceNew
+              ? '已另存为新对局至棋谱库'
+              : resolvedStoreId || existingUserTarget
+                ? '已更新棋谱库中的本局'
+                : '已保存到棋谱库',
           );
         }
       } catch (e) {
@@ -1461,6 +1513,10 @@ export function useLibraryController(p: UseLibraryControllerParams) {
         }
       } finally {
         saveInFlightRef.current = false;
+        if (pendingAutoSaveRef.current) {
+          pendingAutoSaveRef.current = false;
+          persistLatestRef.current(true);
+        }
       }
     })();
   }, [
@@ -1483,14 +1539,22 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     setActiveLibraryGameId,
     setStatusMessage,
   ]);
+  persistLatestRef.current = persistCurrentGame;
 
   const handleSaveCurrentGame = useCallback(() => {
     persistCurrentGame(false);
   }, [persistCurrentGame]);
 
+  const handleSaveAsNewLibraryGame = useCallback(() => {
+    persistCurrentGame(false, { forceNew: true });
+  }, [persistCurrentGame]);
+
   const autoSaveSignature = useMemo(() => {
     if (!isExistingUserSave || !activeLibraryGame || !canSaveCurrentGame) return null;
     const reviewStatus = reviewRuntime?.status ?? '';
+    const reviewEnrichSig = (reviewRuntime?.annotations ?? [])
+      .map((a) => `${a.ply}:${a.motifs?.length ?? 0}:${a.explanationZh?.length ?? 0}`)
+      .join(',');
     const treeCompact =
       workspace === 'study' ? JSON.stringify(serializeMoveTreeToCompact(studyMoveTree)) : '';
     const linearSig =
@@ -1507,6 +1571,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       metadata.opening,
       metadata.isFavorite,
       reviewStatus,
+      reviewEnrichSig,
       treeCompact,
       linearSig,
     ]);
@@ -1522,9 +1587,11 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     metadata.opening,
     metadata.isFavorite,
     reviewRuntime?.status,
+    reviewRuntime?.annotations,
     studyMoveTree,
     activeMovesList,
   ]);
+  latestAutoSaveSignatureRef.current = autoSaveSignature;
 
   useEffect(() => {
     if (!isExistingUserSave || !activeLibraryGame || !autoSaveSignature) {
@@ -1544,11 +1611,15 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     }
     setAutoSaveState('saving');
     const timer = window.setTimeout(() => {
-      lastAutoSavedSnapshotRef.current = autoSaveSignature;
-      persistCurrentGame(true);
-    }, 1500);
+      persistLatestRef.current(true);
+    }, 1200);
     return () => window.clearTimeout(timer);
-  }, [isExistingUserSave, activeLibraryGame, autoSaveSignature, persistCurrentGame]);
+  }, [isExistingUserSave, activeLibraryGame, autoSaveSignature]);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', flushPendingAutoSave);
+    return () => window.removeEventListener('pagehide', flushPendingAutoSave);
+  }, [flushPendingAutoSave]);
 
   const handleToggleCurrentFavorite = useCallback(() => {
     if (!activeLibraryGameId) {
@@ -1810,6 +1881,8 @@ export function useLibraryController(p: UseLibraryControllerParams) {
     handleLoadLibraryGame,
     handleLoadLibraryGameAtHit,
     handleSaveCurrentGame,
+    handleSaveAsNewLibraryGame,
+    flushPendingAutoSave,
     handleToggleCurrentFavorite,
     handlePromoteRecentGame,
     handleToggleLibraryFavorite,

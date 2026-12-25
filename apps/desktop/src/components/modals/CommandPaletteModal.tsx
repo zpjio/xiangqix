@@ -28,6 +28,9 @@ export interface CommandPaletteModalProps {
   onToggleCompareMode?: () => void;
   onTriggerHint: () => void;
   onMirrorStudyTree?: () => void;
+  onPlayFromStudyPosition?: () => void;
+  onEditStudyPosition?: () => void;
+  onCopyCurrentFen?: () => void;
   onChangeAppTheme: (theme: AppTheme) => void;
   onChangeShowBoardCoordinates: (show: boolean) => void;
   onOpenWebsite?: () => void;
@@ -51,6 +54,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleCompareMode,
   onTriggerHint,
   onMirrorStudyTree,
+  onPlayFromStudyPosition,
+  onEditStudyPosition,
+  onCopyCurrentFen,
   onChangeAppTheme,
   onChangeShowBoardCoordinates,
   onOpenWebsite,
@@ -164,6 +170,43 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onOpenModal('game-info');
         },
       },
+      ...(onPlayFromStudyPosition
+        ? [
+            {
+              id: 'cmd-play-from-study',
+              label: '从此步人机演练（携带当前拆棋局面与引擎实战）',
+              action: () => {
+                onPlayFromStudyPosition();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onEditStudyPosition
+        ? [
+            {
+              id: 'cmd-edit-study-pos',
+              label: '以当前局面摆子（同步当前盘面至「局面编辑」）',
+              action: () => {
+                onEditStudyPosition();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onCopyCurrentFen
+        ? [
+            {
+              id: 'cmd-copy-fen',
+              label: '复制当前局面 FEN 到剪贴板',
+              shortcut: '⇧⌘C',
+              action: () => {
+                onCopyCurrentFen();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-export',
         label: '分享与导出（分享链接 / PGN / FEN）',

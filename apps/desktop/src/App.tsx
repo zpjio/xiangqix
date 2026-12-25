@@ -76,6 +76,7 @@ import type {
   Position,
   WorkspaceMode,
 } from './types/xiangqi';
+import { decodeRedCpToEval } from './utils/evalFormat';
 import {
   buildSampleStudyMoveTree,
   getActiveNodeAnnotations,
@@ -225,6 +226,7 @@ export default function App() {
   const [linkMiniForEngine, setLinkMiniForEngine] = useState(false);
   const [linkLatencyP95ForEngine, setLinkLatencyP95ForEngine] = useState<number | null>(null);
   const [reviewBusyForEngine, setReviewBusyForEngine] = useState(false);
+  const reviewBusyRef = useRef(false);
   const eng = useEngineController({
     initialPrefs,
     workspace,
@@ -241,6 +243,7 @@ export default function App() {
     linkMiniActive: linkMiniForEngine,
     linkLatencyP95Ms: linkLatencyP95ForEngine,
     reviewBusy: reviewBusyForEngine,
+    reviewBusyRef,
     setMainMoves: sess.setMainMoves,
     setVariationMoves: sess.setVariationMoves,
     setStudyMoveTree: sess.setStudyMoveTree,
@@ -255,6 +258,7 @@ export default function App() {
     sessionStartTurn: sess.sessionStartTurn,
     studyMoveTree: sess.studyMoveTree,
     soundEnabled,
+    reviewBusyRef,
     setWorkspace,
     setRightTab: setCoreRightTab,
     setIsAnalyzing: eng.setIsAnalyzing,
@@ -471,6 +475,14 @@ export default function App() {
     setImportBannerMessage,
     setSidebarCollapsed,
     setStatusMessage,
+    capturePreDrillBackup: () =>
+      workspaceRef.current === 'study'
+        ? { snap: sess.captureStudy(), rightTab }
+        : null,
+    restorePreDrillBackup: (backup) => {
+      commitStudySession(backup.snap, '已退出错题抽考，恢复原对局');
+      setRightTab(backup.rightTab);
+    },
   });
 
   setMistakeDrillRef.current = opening.setMistakeDrillState;
@@ -564,8 +576,10 @@ export default function App() {
     setRetryMistakePly: review.setRetryMistakePly,
     setRetryTargetMove: review.setRetryTargetMove,
     setRetryFeedback: review.setRetryFeedback,
+    setRetryHintRevealed: review.setRetryHintRevealed,
     retryMistakePly: review.retryMistakePly,
     retryTargetMove: review.retryTargetMove,
+    flushPendingAutoSave: lib.flushPendingAutoSave,
     setImportBannerMessage,
     setStatusMessage,
     refreshLibrary: lib.refreshLibrary,
@@ -1150,6 +1164,20 @@ export default function App() {
     onTriggerHint: gameplay.handleTriggerHint,
     onToggleCompareMode: handleToggleCompareMode,
     onToggleLiveAnalysis: handleToggleLiveAnalysis,
+    onSelectRightTab: (tab) => {
+      setSidebarCollapsed(false);
+      if (
+        tab === 'opening' &&
+        wideThreeCol &&
+        typeof window !== 'undefined' &&
+        window.matchMedia('(min-width: 1440px)').matches
+      ) {
+        setRightTab('moves');
+        return;
+      }
+      setRightTab(tab);
+    },
+    onCopyCurrentFen: () => gameplay.handleCopyCurrentFen(),
     onExecuteMoveOnBoard: gameplay.executeMoveOnBoard,
     setAppTheme,
     setFlipped: sess.setFlipped,
@@ -1221,11 +1249,12 @@ export default function App() {
     if (!sess.variationMoves && review.reviewRuntime?.status === 'done' && review.reviewRuntime.evals.length > 0) {
       const plyEval = review.reviewRuntime.evals[sess.currentPly];
       if (plyEval && Number.isFinite(plyEval.redCp)) {
-        return { scoreCp: Number((plyEval.redCp / 100).toFixed(2)), mateIn: undefined, hasEngineScore: true as const };
+        const decoded = decodeRedCpToEval(plyEval.redCp);
+        return { scoreCp: decoded.scorePawns, mateIn: decoded.mateIn, hasEngineScore: true as const };
       }
     }
-    if (!sess.variationMoves && lastMove && typeof lastMove.evalScore === 'number') {
-      return { scoreCp: lastMove.evalScore, mateIn: lastMove.mateIn, hasEngineScore: true as const };
+    if (!sess.variationMoves && lastMove && (typeof lastMove.evalScore === 'number' || typeof lastMove.mateIn === 'number')) {
+      return { scoreCp: lastMove.evalScore ?? 0, mateIn: lastMove.mateIn, hasEngineScore: true as const };
     }
     return { scoreCp: null, mateIn: undefined, hasEngineScore: false as const };
   }, [eng.analysisFresh, eng.multiPvData, sess.variationMoves, review.reviewRuntime, sess.currentPly, lastMove]);
@@ -1417,6 +1446,7 @@ export default function App() {
     referralCode: cloud.status?.entitlements?.referralCode ?? null,
     canUseAiCoach: cloudCanUseAiCoach,
     canUseLiveBroadcast: cloudCanUseLiveBroadcast,
+    canUseCompareMode: canUseCompareMode(cloud.status),
     cloudBookEnabled: effectiveCloudBookEnabled,
     cloudBookChannel: cloudBookAccess.channel,
     playUseOpeningBook,
@@ -1455,12 +1485,14 @@ export default function App() {
     setClearAnnotationsNonce,
     setIsReplaying,
     setHoveredArrow,
+    setHintArrow,
     onEnableCloudBook: handleEnableCloudBook,
     setInitialLibrarySearch,
     setLibraryPositionSearchActive,
     handleOpenModal,
     handleToggleLiveAnalysis,
     handleToggleCompareMode,
+    handleChangeMultiPvCount,
     handleAnalyzeThisGame,
     handleLoadSample,
   };

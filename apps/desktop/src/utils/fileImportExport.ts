@@ -226,6 +226,16 @@ export function parseXqfBufferToSession(
       version >= 11 || (rootTag & 0x20) !== 0 ? readUint32LE(bytes, pos + 4) : 0;
     const safeRootCommentLen =
       rootCommentLen <= bytes.length - (pos + 8) ? rootCommentLen : 0;
+    const rootCommentText =
+      safeRootCommentLen > 0
+        ? decodeBytesSmart(bytes.subarray(pos + 8, pos + 8 + safeRootCommentLen)).trim()
+        : undefined;
+    if (rootCommentText && tree.nodes[tree.rootId]) {
+      tree.nodes[tree.rootId] = {
+        ...tree.nodes[tree.rootId],
+        comment: rootCommentText,
+      };
+    }
     pos += 8 + safeRootCommentLen;
 
     const dfsStack: XqfDfsFrame[] = [];

@@ -1347,7 +1347,7 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
                   multiPvCount === cnt ? 'xq-btn-option-active' : 'xq-btn-option'
                 }`}
               >
-                {cnt === 3 && !canUseProResearch ? '3变 · Pro' : `${cnt}变`}
+                {`${cnt}变`}
               </button>
             ))}
           </div>

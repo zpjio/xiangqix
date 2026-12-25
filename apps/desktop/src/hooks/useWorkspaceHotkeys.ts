@@ -12,6 +12,7 @@ import type {
   MultiPVLine,
   Piece,
   Position,
+  StudyRightTab,
   WorkspaceMode,
 } from '../types/xiangqi';
 import { cycleSiblingVariation } from '../utils/moveTree';
@@ -53,6 +54,8 @@ export interface UseWorkspaceHotkeysParams {
   onTriggerHint: () => void;
   onToggleCompareMode: () => void;
   onToggleLiveAnalysis?: () => void;
+  onSelectRightTab?: (tab: StudyRightTab) => void;
+  onCopyCurrentFen?: () => void;
   onExecuteMoveOnBoard: (from: Position, to: Position) => void;
   setAppTheme: React.Dispatch<React.SetStateAction<AppTheme>>;
   setFlipped: React.Dispatch<React.SetStateAction<boolean>>;
@@ -85,6 +88,8 @@ export function useWorkspaceHotkeys({
   onTriggerHint,
   onToggleCompareMode,
   onToggleLiveAnalysis,
+  onSelectRightTab,
+  onCopyCurrentFen,
   onExecuteMoveOnBoard,
   setAppTheme,
   setFlipped,
@@ -167,6 +172,36 @@ export function useWorkspaceHotkeys({
       if (activeModal) return;
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        (e.code === 'KeyC' || e.key.toLowerCase() === 'c')
+      ) {
+        if (onCopyCurrentFen) {
+          e.preventDefault();
+          onCopyCurrentFen();
+        }
+        return;
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && workspace === 'study' && onSelectRightTab) {
+        const tabMap: Record<string, StudyRightTab> = {
+          Digit1: 'moves',
+          Digit2: 'opening',
+          Digit3: 'review',
+          Digit4: 'coach',
+          '1': 'moves',
+          '2': 'opening',
+          '3': 'review',
+          '4': 'coach',
+        };
+        const targetTab = tabMap[e.code] ?? tabMap[e.key];
+        if (targetTab) {
+          e.preventDefault();
+          onSelectRightTab(targetTab);
+          return;
+        }
+      }
 
       if (e.key === 'ArrowLeft') {
         if (workspace === 'setup' || isBotThinking || (workspace === 'play' && !effectiveTerminal)) {
@@ -280,6 +315,8 @@ export function useWorkspaceHotkeys({
     onTriggerHint,
     onToggleCompareMode,
     onToggleLiveAnalysis,
+    onSelectRightTab,
+    onCopyCurrentFen,
     onExecuteMoveOnBoard,
     setAppTheme,
     setFlipped,

@@ -4,6 +4,7 @@ import { canUseAiCoach, canUseLiveBroadcast, type CloudAccountStatus } from './c
 import {
   buildMcpClientSnippet,
   buildPositionCacheKey,
+  buildReviewCacheKey,
   classifyCoachModel,
   COACH_PROVIDER_PRESETS,
   coachGetConfig,
@@ -11,11 +12,13 @@ import {
   coachBroadcastSetConfig,
   coachSetConfig,
   evaluateLiveNarrationTrigger,
+  formatCoachCommentaryForNote,
   isCoachConfigured,
   moveRecordToComparison,
   subscribeCoachConfigChanged,
   multiPvToCoachCandidates,
   pickAutoSelectedModel,
+  tokenizeCoachInlineText,
 } from './coachBridge';
 import type { MoveRecord, MultiPVLine } from './types/xiangqi';
 
@@ -326,5 +329,39 @@ describe('membership entitlement gating for AI coach and live broadcast', () => 
     });
     expect(canUseAiCoach(revoked)).toBe(false);
     expect(canUseLiveBroadcast(revoked)).toBe(false);
+  });
+});
+
+describe('coach UI note & inline link helpers', () => {
+  it('builds stable distinct review cache keys across styles and questions', () => {
+    const k1 = buildReviewCacheKey('start', ['h2e2', 'h9g7'], '{"ok":1}', 'teaching', '');
+    const k2 = buildReviewCacheKey('start', ['h2e2', 'h9g7'], '{"ok":1}', 'concise', '');
+    const k3 = buildReviewCacheKey('start', ['h2e2', 'h9g7'], '{"ok":1}', 'teaching', '转折点？');
+    expect(k1).not.toBe(k2);
+    expect(k1).not.toBe(k3);
+    expect(k1).toBe(buildReviewCacheKey('start', ['h2e2', 'h9g7'], '{"ok":1}', 'teaching', ''));
+  });
+
+  it('strips Markdown headings/bold/bullets when formatting commentary for PGN move notes', () => {
+    const md = '### 局势判断\n- 红方 **炮二平五** 抢占先手。\n* 推荐后续 `马二进三` 护中兵。';
+    const note = formatCoachCommentaryForNote(md);
+    expect(note).toBe('局势判断 红方 炮二平五 抢占先手。 推荐后续 马二进三 护中兵。');
+    expect(note).not.toContain('**');
+    expect(note).not.toContain('###');
+  });
+
+  it('tokenizes in-range 第N手 ply links and hoverable legal Chinese moves cleanly', () => {
+    const tokens = tokenizeCoachInlineText('第 12 手实战失误，建议走车二进六；第 99 手越界不跳转。', {
+      maxPly: 20,
+      moveNotations: new Set(['车二进六', '马8进7']),
+    });
+    expect(tokens).toEqual([
+      { kind: 'ply', text: '第 12 手', ply: 12 },
+      { kind: 'text', text: '实战失误，建议走' },
+      { kind: 'move', text: '车二进六', notation: '车二进六' },
+      { kind: 'text', text: '；' },
+      { kind: 'text', text: '第 99 手' },
+      { kind: 'text', text: '越界不跳转。' },
+    ]);
   });
 });

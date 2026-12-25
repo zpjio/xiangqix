@@ -181,7 +181,7 @@ function parseEngineProfiles(v: unknown): EngineProfilePref[] {
 }
 
 function parseGameReviewProfile(v: unknown): GameReviewProfile {
-  if (v === "shallow" || v === "standard") return v;
+  if (v === "shallow" || v === "standard" || v === "deep") return v;
   return DEFAULT_PREFS.gameReviewProfile;
 }
 

@@ -2,7 +2,14 @@ import React from 'react';
 import { Award, BookMarked, BookOpen, ChevronRight, Pause, Play, Radio, Sparkles, Square } from 'lucide-react';
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
-import { coachGetConfig, coachUpdateLiveContext, moveRecordToComparison, multiPvToCoachCandidates, subscribeCoachConfigChanged } from '../coachBridge';
+import {
+  coachGetConfig,
+  coachUpdateLiveContext,
+  formatCoachCommentaryForNote,
+  moveRecordToComparison,
+  multiPvToCoachCandidates,
+  subscribeCoachConfigChanged,
+} from '../coachBridge';
 import { useLiveCoachBroadcast } from '../hooks/useLiveCoachBroadcast';
 import type { LinkUiState } from '../types/link';
 import type {
@@ -39,7 +46,12 @@ import type {
   StudyRightTab,
   WorkspaceMode,
 } from '../types/xiangqi';
-import type { SetupValidationResult } from '../utils/xiangqiRules';
+import {
+  formatChineseMoveNotation,
+  getLegalMovesForPiece,
+  type SetupValidationResult,
+} from '../utils/xiangqiRules';
+import { decodeRedCpToEval } from '../utils/evalFormat';
 import { getActiveBranchTimeline } from '../utils/moveTree';
 import { EngineCompactStrip } from './EngineCompactStrip';
 import { EnginePanel } from './EnginePanel';
@@ -71,6 +83,7 @@ export interface WorkspaceRightSidebarProps {
   cloudSignedIn?: boolean;
   canUseAiCoach?: boolean;
   canUseLiveBroadcast?: boolean;
+  canUseCompareMode?: boolean;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   onChangeSidebarWidth: (width: number) => void;
@@ -87,6 +100,9 @@ export interface WorkspaceRightSidebarProps {
   installProgressMessage: string;
   isAnalyzing: boolean;
   depthCeiling: DepthCeiling;
+  multiPvCount?: 1 | 2 | 3;
+  onChangeMultiPvCount?: (count: 1 | 2 | 3) => void;
+  onChangeDepthCeiling?: (ceiling: DepthCeiling) => void;
   scrubGlance: boolean;
   isSettled?: boolean;
   secondarySettled?: boolean;
@@ -153,6 +169,9 @@ export interface WorkspaceRightSidebarProps {
   activeLibraryGameId: string | null;
   retryMistakePly: number | null;
   retryFeedback: string | null;
+  retryHintRevealed?: boolean;
+  retryTargetNotation?: string | null;
+  onRevealRetryHint?: () => void;
   onClearRetryFeedback?: () => void;
   unmasteredMistakesCount: number;
   matchedOpeningNode: OpeningBookNode | null;
@@ -246,6 +265,7 @@ export interface WorkspaceRightSidebarProps {
   onPromoteVariationNode: (nodeId: string, toGlobal?: boolean) => void;
   onReorderVariationNode: (nodeId: string, delta: -1 | 1) => void;
   onDeleteVariationNode: (nodeId: string) => void;
+  onTruncateAfterNode?: (nodeId: string) => void;
   onReturnToMainline: () => void;
   onDiscardVariation: () => void;
   onUpdateMoveAnnotation: (
@@ -256,8 +276,12 @@ export interface WorkspaceRightSidebarProps {
     nodeId?: string,
   ) => void;
   onMirrorStudyTree: () => void;
+  onPlayFromStudyPosition?: (override?: { pieces: Piece[]; turn: Camp }) => void;
+  onEditStudyPosition?: (override?: { pieces: Piece[]; turn: Camp }) => void;
+  onCopyCurrentFen?: (override?: { pieces: Piece[]; turn: Camp }) => void;
   onToggleCurrentFavorite: () => void;
   onSaveCurrentGame: () => void;
+  onSaveAsNewToLibrary?: () => void;
   onLoadSampleGame: () => void;
   onShareReview?: (params: {
     accuracyRed: number | null;
@@ -271,6 +295,7 @@ export interface WorkspaceRightSidebarProps {
   onStartRetryMistake: (mv: MoveRecord) => void;
   onDemoBestAlternative: (mv: MoveRecord) => void;
   isMistakeMoveSaved: (mv: MoveRecord) => boolean;
+  getSavedMistakeCardId?: (mv: MoveRecord) => string | null;
   onAddMistakeCard: (mv: MoveRecord) => void;
   onAddAllMistakesToVault: (mvs: MoveRecord[]) => void;
   onStartMistakeDrill: (cardIds?: string[]) => void;
@@ -379,7 +404,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     [sidebarWidth, clampSidebarWidth, onChangeSidebarWidth],
   );
 
-  // 引擎仓与下方棋谱区可拖拽水平分割比例（22%–68%，默认 44%，双击或按 Home 恢复）
+  // 引擎仓与下方棋谱区可拖拽水平分割比例（22%–68%，默认 34%，双击或按 Home 恢复）
   const asideRef = React.useRef<HTMLElement | null>(null);
   const [engineHeightPct, setEngineHeightPct] = React.useState<number>(() => {
     try {
@@ -388,7 +413,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     } catch {
       // ignore storage errors
     }
-    return 44;
+    return 34;
   });
   const [draggingEnginePct, setDraggingEnginePct] = React.useState<number | null>(null);
   const effectiveEnginePct = draggingEnginePct ?? engineHeightPct;
@@ -445,7 +470,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
         persistEnginePct(clampEnginePct(engineHeightPct - 4));
       } else if (e.key === 'Home') {
         e.preventDefault();
-        persistEnginePct(44);
+        persistEnginePct(34);
       }
     },
     [engineHeightPct, clampEnginePct, persistEnginePct],
@@ -491,8 +516,75 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     props.lastMatchedOpeningInfo?.openingName ??
     null;
   const [coachMcpRunning, setCoachMcpRunning] = React.useState(false);
+  const [coachMounted, setCoachMounted] = React.useState(rightTab === 'coach');
+  React.useEffect(() => {
+    if (rightTab === 'coach' && !coachMounted) {
+      setCoachMounted(true);
+    }
+  }, [rightTab, coachMounted]);
   const [pendingCoachAction, setPendingCoachAction] = React.useState<CoachPendingAction | null>(
     null,
+  );
+  const coachCurrentMoveRecord = React.useMemo(() => {
+    if (props.currentPly < 1 || props.currentPly > props.activeMovesList.length) return null;
+    return props.activeMovesList[props.currentPly - 1] ?? null;
+  }, [props.activeMovesList, props.currentPly]);
+
+  const coachLegalMoveLookup = React.useMemo(() => {
+    if (!coachMounted || rightTab !== 'coach') return undefined;
+    const map = new Map<string, { from: Position; to: Position; notation: string }>();
+    for (const line of props.multiPvLines) {
+      if (line.firstMove?.notation) {
+        map.set(line.firstMove.notation, {
+          from: line.firstMove.from,
+          to: line.firstMove.to,
+          notation: line.firstMove.notation,
+        });
+      }
+    }
+    for (const pc of props.pieces) {
+      if (pc.camp !== props.turn) continue;
+      const targets = getLegalMovesForPiece(pc, props.pieces);
+      const from = { row: pc.row, col: pc.col };
+      for (const to of targets) {
+        const notation = formatChineseMoveNotation(pc, from, to, props.pieces);
+        if (notation && !map.has(notation)) {
+          map.set(notation, { from, to, notation });
+        }
+      }
+    }
+    return map;
+  }, [coachMounted, rightTab, props.pieces, props.turn, props.multiPvLines]);
+
+  const handleSaveCoachCommentaryToNote = React.useCallback(
+    (ply: number, rawCommentary: string, nodeId?: string, isVar?: boolean) => {
+      const formatted = formatCoachCommentaryForNote(rawCommentary);
+      if (!formatted) return;
+      const tagged = `[AI教练] ${formatted}`;
+      const targetNode = nodeId ? props.studyMoveTree.nodes[nodeId] : undefined;
+      const existingComment = (
+        targetNode
+          ? targetNode.id === props.studyMoveTree.rootId
+            ? targetNode.comment
+            : targetNode.move?.comment
+          : ply > 0
+            ? props.activeMovesList[ply - 1]?.comment
+            : props.studyMoveTree.nodes[props.studyMoveTree.rootId]?.comment
+      )?.trim();
+      const existingNag = targetNode?.move?.nag ?? (ply > 0 ? props.activeMovesList[ply - 1]?.nag : undefined);
+      if (existingComment && existingComment.includes(formatted)) {
+        return;
+      }
+      const merged = existingComment ? `${existingComment}\n${tagged}` : tagged;
+      props.onUpdateMoveAnnotation(
+        ply,
+        Boolean(isVar),
+        existingNag,
+        merged,
+        nodeId ?? props.studyMoveTree.activeNodeId,
+      );
+    },
+    [props.studyMoveTree, props.activeMovesList, props.onUpdateMoveAnnotation],
   );
   const liveBroadcast = useLiveCoachBroadcast({
     currentFen: coachCurrentFen,
@@ -584,6 +676,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
   ]);
 
   const effectiveIsAnalyzing = props.isAnalyzing && !props.linkAutoPlayActive;
+  const isRetryBlindActive = props.retryMistakePly !== null;
+  const engineMasked = props.isStudySpoilerMasked || isRetryBlindActive;
   const engineExpandedNeedsFlexHeight =
     effectiveIsAnalyzing || props.compareMode || props.engineStatus !== 'ready';
 
@@ -642,7 +736,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 ? '自动走棋进行中，已暂停实时分析以保障走子算力（切换观棋或断开连线后可用）'
                 : null
           }
-          masked={props.isStudySpoilerMasked}
+          masked={engineMasked}
           topLine={props.analysisFresh ? (props.multiPvLines[0] ?? null) : null}
           streamDepth={props.streamTelemetry.depth}
           onToggleAnalysis={props.onToggleLiveAnalysis}
@@ -656,13 +750,16 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               ? { height: `${effectiveEnginePct}%` }
               : { maxHeight: `${effectiveEnginePct}%` }
           }
-          className="relative flex flex-col shrink-0 min-h-0 overflow-hidden"
+          className="relative z-10 flex flex-col shrink-0 min-h-0"
         >
         <EnginePanel
           engineStatus={props.engineStatus}
           installProgress={props.installProgress}
           isAnalyzing={effectiveIsAnalyzing}
           depthCeiling={props.depthCeiling}
+          multiPvCount={props.multiPvCount}
+          onChangeMultiPvCount={props.onChangeMultiPvCount}
+          onChangeDepthCeiling={props.onChangeDepthCeiling}
           scrubGlance={props.scrubGlance}
           isSettled={props.isSettled}
           secondarySettled={props.secondarySettled}
@@ -680,6 +777,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           workspace={workspace}
           compareMode={props.compareMode}
           compareDisabledReason={props.compareReason}
+          compareRequiresPro={props.canUseCompareMode === false}
           secondaryLines={props.freshSecondaryLines}
           secondaryEngineName={props.secondaryEngineName}
           hasSecondaryEngine={props.secondaryEnginePath.length > 0}
@@ -693,14 +791,18 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onRetryPrimaryEngine={props.onRetryPrimaryEngine}
           onRetrySecondaryEngine={props.onRetrySecondaryEngine}
           onOpenEngineHelp={() => props.onOpenModal('help', { helpTab: 'faq' })}
-          masked={props.isStudySpoilerMasked}
+          masked={engineMasked}
           maskedReasonText={
-            props.mistakeDrillState?.active
-              ? '错题盲测抽考中 · 主引擎估值已锁定，请独立找出最佳着法'
-              : '讲棋防剧透遮罩已开启 · 点「恢复显示」或按 G 展开'
+            isRetryBlindActive
+              ? '失误重练中 · 引擎推荐已暂隐，请独立找出最佳正着'
+              : props.mistakeDrillState?.active
+                ? '错题盲测抽考中 · 主引擎估值已锁定，请独立找出最佳着法'
+                : '讲棋防剧透遮罩已开启 · 点「恢复显示」或按 G 展开'
           }
           onRevealMasked={
-            props.mistakeDrillState?.active ? undefined : props.onToggleLectureSpoilerMask
+            isRetryBlindActive || props.mistakeDrillState?.active
+              ? undefined
+              : props.onToggleLectureSpoilerMask
           }
           analysisBlockedReason={
             props.reviewRuntime?.status === 'running'
@@ -721,27 +823,31 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
           onHoverMultiPVMove={props.onHoverArrow}
         />
         </div>
-        {/* 引擎仓与下方棋谱区之间的可拖拽水平分隔条 */}
-        <div
-          role="separator"
-          tabIndex={0}
-          aria-orientation="horizontal"
-          aria-valuenow={effectiveEnginePct}
-          aria-valuemin={22}
-          aria-valuemax={68}
-          aria-label="拖拽或按上下方向键调节引擎仓高度（双击恢复默认比例）"
-          title="拖拽调节引擎仓高度（双击恢复默认比例）"
-          onPointerDown={handleStartEngineResize}
-          onDoubleClick={() => persistEnginePct(44)}
-          onKeyDown={handleEngineResizeKeyDown}
-          className={`h-1.5 shrink-0 border-y xq-border cursor-row-resize flex items-center justify-center group focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 transition-colors ${
-            draggingEnginePct !== null
-              ? 'bg-[var(--xq-accent-gold)]/25'
-              : 'bg-[var(--xq-bg-canvas)]/40 hover:bg-[var(--xq-accent-gold)]/18'
-          }`}
-        >
-          <span className="w-8 h-0.5 rounded-full bg-[var(--xq-border-strong)] opacity-60 group-hover:opacity-100 transition-opacity" />
-        </div>
+        {/* 引擎仓与下方棋谱区之间的可拖拽水平分隔条（待命单行态仅保留 1px 底边线） */}
+        {engineExpandedNeedsFlexHeight ? (
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="horizontal"
+            aria-valuenow={effectiveEnginePct}
+            aria-valuemin={22}
+            aria-valuemax={68}
+            aria-label="拖拽或按上下方向键调节引擎仓高度（双击恢复默认比例）"
+            title="拖拽调节引擎仓高度（双击恢复默认比例）"
+            onPointerDown={handleStartEngineResize}
+            onDoubleClick={() => persistEnginePct(34)}
+            onKeyDown={handleEngineResizeKeyDown}
+            className={`h-1.5 shrink-0 border-y xq-border cursor-row-resize flex items-center justify-center group focus:outline-none focus-visible:bg-[var(--xq-accent-gold)]/25 transition-colors ${
+              draggingEnginePct !== null
+                ? 'bg-[var(--xq-accent-gold)]/25'
+                : 'bg-[var(--xq-bg-canvas)]/40 hover:bg-[var(--xq-accent-gold)]/18'
+            }`}
+          >
+            <span className="w-8 h-0.5 rounded-full bg-[var(--xq-border-strong)] opacity-60 group-hover:opacity-100 transition-opacity" />
+          </div>
+        ) : (
+          <div className="border-b xq-border shrink-0" />
+        )}
         </>
       ) : null}
 
@@ -1002,34 +1108,57 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             </div>
           )}
 
-          {rightTab === 'coach' ? (
-            <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
-              <AiCoachPanel
-                currentFen={coachCurrentFen}
-                startFen={coachStartFen}
-                movesUci={coachMovesUci}
-                reviewStartFen={coachMainStartFen}
-                reviewMovesUci={coachMainMovesUci}
-                currentPly={props.currentPly}
-                openingNameZh={coachOpeningName}
-                redPlayer={props.metadata.redPlayer}
-                blackPlayer={props.metadata.blackPlayer}
-                resultText={props.metadata.result}
-                candidates={coachCandidates}
-                moveComparison={coachMoveComparison}
-                reviewJson={coachReviewJson}
-                hasCompletedReview={props.reviewRuntime?.status === 'done'}
-                pendingAction={pendingCoachAction}
-                onConsumePendingAction={() => setPendingCoachAction(null)}
-                cloudSignedIn={Boolean(props.cloudSignedIn)}
-                canUseAiCoach={Boolean(props.canUseAiCoach)}
-                onOpenMembership={() => props.onOpenModal('account', { returnTo: 'close', requirePro: true })}
-                onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
-                onMcpRunningChange={setCoachMcpRunning}
-                liveBroadcast={liveBroadcast}
-              />
-            </React.Suspense>
-          ) : rightTab === 'opening' ? (
+          {coachMounted && (
+            <div className={rightTab === 'coach' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+              <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
+                <AiCoachPanel
+                  isVisible={rightTab === 'coach'}
+                  currentFen={coachCurrentFen}
+                  startFen={coachStartFen}
+                  movesUci={coachMovesUci}
+                  reviewStartFen={coachMainStartFen}
+                  reviewMovesUci={coachMainMovesUci}
+                  currentPly={props.currentPly}
+                  totalPlies={props.activeMovesList.length}
+                  currentNodeId={props.studyMoveTree.activeNodeId}
+                  isVariationActive={coachIsVariation}
+                  currentMoveRecord={coachCurrentMoveRecord}
+                  openingNameZh={coachOpeningName}
+                  redPlayer={props.metadata.redPlayer}
+                  blackPlayer={props.metadata.blackPlayer}
+                  resultText={props.metadata.result}
+                  candidates={coachCandidates}
+                  moveComparison={coachMoveComparison}
+                  reviewJson={coachReviewJson}
+                  hasCompletedReview={props.reviewRuntime?.status === 'done'}
+                  isEngineReady={props.engineStatus === 'ready'}
+                  isEngineAnalyzing={props.isAnalyzing}
+                  onStartEngineAnalysis={
+                    props.engineStatus === 'ready' &&
+                    !props.isAnalyzing &&
+                    props.reviewRuntime?.status !== 'running' &&
+                    !props.linkAutoPlayActive
+                      ? props.onToggleLiveAnalysis
+                      : undefined
+                  }
+                  onJumpToPly={(ply) => props.onJumpPly(ply, false)}
+                  onSaveCommentaryToNote={handleSaveCoachCommentaryToNote}
+                  legalMoveLookup={coachLegalMoveLookup}
+                  onHoverCoachMove={props.onHoverArrow}
+                  pendingAction={pendingCoachAction}
+                  onConsumePendingAction={() => setPendingCoachAction(null)}
+                  cloudSignedIn={Boolean(props.cloudSignedIn)}
+                  canUseAiCoach={Boolean(props.canUseAiCoach)}
+                  onOpenMembership={() => props.onOpenModal('account', { returnTo: 'close', requirePro: true })}
+                  onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
+                  onMcpRunningChange={setCoachMcpRunning}
+                  liveBroadcast={liveBroadcast}
+                />
+              </React.Suspense>
+            </div>
+          )}
+
+          {rightTab === 'coach' ? null : rightTab === 'opening' ? (
             <React.Suspense fallback={PANEL_LOADING_FALLBACK}>
               <OpeningBookPanel
                 turn={props.turn}
@@ -1095,6 +1224,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               onPromoteVariationNode={props.onPromoteVariationNode}
               onReorderVariationNode={props.onReorderVariationNode}
               onDeleteVariationNode={props.onDeleteVariationNode}
+              onTruncateAfterNode={props.onTruncateAfterNode}
               onReturnToMainline={props.onReturnToMainline}
               onDiscardVariation={props.onDiscardVariation}
               onOpenGameInfo={() => props.onOpenModal('game-info')}
@@ -1102,8 +1232,12 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
               lectureSpoilerMask={props.isStudySpoilerMasked && !props.mistakeDrillState?.active}
               onToggleLectureSpoilerMask={props.onToggleLectureSpoilerMask}
               onMirrorMoveTree={props.onMirrorStudyTree}
+              onPlayFromPosition={props.onPlayFromStudyPosition}
+              onEditPosition={props.onEditStudyPosition}
+              onCopyFen={props.onCopyCurrentFen}
               onToggleFavorite={props.onToggleCurrentFavorite}
               onSaveToLibrary={props.onSaveCurrentGame}
+              onSaveAsNewToLibrary={props.onSaveAsNewToLibrary}
               canSaveToLibrary={props.canSaveCurrentGame}
               isExistingUserSave={props.isExistingUserSave}
               autoSaveState={props.autoSaveState}
@@ -1123,6 +1257,10 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 currentPly={props.currentPly}
                 retryMistakePly={props.retryMistakePly}
                 retryFeedback={props.retryFeedback}
+                retryHintRevealed={props.retryHintRevealed}
+                retryTargetNotation={props.retryTargetNotation}
+                onRevealRetryHint={props.onRevealRetryHint}
+                onClearRetryFeedback={props.onClearRetryFeedback}
                 accuracyRed={props.reviewAccuracy.red}
                 accuracyBlack={props.reviewAccuracy.black}
                 openingNameZh={
@@ -1146,14 +1284,25 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                     : null
                 }
                 reviewProfile={props.gameReviewProfile}
+                reviewedProfile={
+                  props.reviewRuntime?.status === 'done' ? props.reviewRuntime.profile : null
+                }
                 phases={props.reviewRuntime?.report?.phases ?? null}
                 startEvalScore={
                   props.reviewRuntime?.status === 'done' &&
                   props.reviewRuntime.evals[0] &&
                   Number.isFinite(props.reviewRuntime.evals[0].redCp)
-                    ? Number((props.reviewRuntime.evals[0].redCp / 100).toFixed(2))
+                    ? decodeRedCpToEval(props.reviewRuntime.evals[0].redCp).scorePawns
                     : null
                 }
+                startMateIn={
+                  props.reviewRuntime?.status === 'done' &&
+                  props.reviewRuntime.evals[0] &&
+                  Number.isFinite(props.reviewRuntime.evals[0].redCp)
+                    ? decodeRedCpToEval(props.reviewRuntime.evals[0].redCp).mateIn
+                    : undefined
+                }
+                liveEvals={props.reviewRuntime?.evals ?? null}
                 onChangeProfile={props.onChangeReviewProfile}
                 onStartReview={props.onStartGameReview}
                 onCancelReview={props.onCancelGameReview}
@@ -1163,15 +1312,16 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                 }}
                 onStartRetryMistake={props.onStartRetryMistake}
                 onDemoBestAlternative={props.onDemoBestAlternative}
+                onHoverBestMove={props.onHoverArrow}
                 isOnVariation={
                   getActiveBranchTimeline(props.studyMoveTree).isVariationActive
                 }
                 onReturnToMainline={props.onReturnToMainline}
                 isMistakeSaved={props.isMistakeMoveSaved}
-                mistakeVaultUnmasteredCount={props.unmasteredMistakesCount}
+                getSavedMistakeCardId={props.getSavedMistakeCardId}
                 onAddMistakeCard={props.onAddMistakeCard}
                 onAddAllMistakesToVault={props.onAddAllMistakesToVault}
-                onStartMistakeVaultDrill={() => props.onStartMistakeDrill()}
+                onStartCurrentGameMistakeDrill={(cardIds) => props.onStartMistakeDrill(cardIds)}
                 onLoadSampleGame={props.onLoadSampleGame}
                 onShareReview={props.onShareReview}
                 onOpenImportModal={() => props.onOpenModal('fen-pgn', { importMode: 'fen-pgn' })}

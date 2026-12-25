@@ -77,4 +77,30 @@ describe('fenAdapter & dual-engine helpers', () => {
     expect(getEngineTelemetrySnapshot('primary').depth).toBe(20);
     resetEngineTelemetry('primary');
   });
+
+  it('deduplicates first moves, sorts strictly by STM score, and flips UCI bounds on Black turn', () => {
+    const parsedFen = parseFenToPieces(INITIAL_FEN);
+    expect(parsedFen).not.toBeNull();
+    const pieces = parsedFen!.pieces;
+
+    // Duplicate h2e2 across depths + inverted raw order
+    const resRed = analysisLinesToMultiPv(pieces, 'red', [
+      { multipv: 1, depth: 12, scoreCp: 20, pv: 'b0c2 b9c7' },
+      { multipv: 2, depth: 11, scoreCp: 10, pv: 'h2e2 h9g7' },
+      { multipv: 3, depth: 13, scoreCp: 55, pv: 'h2e2 h9g7 h0g2', bound: 'lowerbound' },
+    ]);
+    expect(resRed.lines).toHaveLength(2);
+    expect(resRed.lines[0]?.firstMove.notation).toBe('炮二平五');
+    expect(resRed.lines[0]?.multipv).toBe(1);
+    expect(resRed.lines[0]?.bound).toBe('lowerbound');
+    expect(resRed.lines[1]?.firstMove.notation).toBe('马八进七');
+    expect(resRed.lines[1]?.multipv).toBe(2);
+
+    // On Black turn, STM lowerbound becomes Red upperbound
+    const resBlack = analysisLinesToMultiPv(pieces, 'black', [
+      { multipv: 1, depth: 12, scoreCp: 80, pv: 'h9g7', bound: 'lowerbound' },
+    ]);
+    expect(resBlack.lines[0]?.scoreCp).toBe(-0.8);
+    expect(resBlack.lines[0]?.bound).toBe('upperbound');
+  });
 });

@@ -2,6 +2,7 @@
  * Bridge between xiangqix-ui Piece board model and FEN / UCI used by Tauri host.
  */
 import type { Camp, MultiPVArrow, MultiPVLine, Piece, Position } from "./types/xiangqi";
+import { decodeRedCpToEval, formatRedEvalLabel } from "./utils/evalFormat";
 import {
   fenClocksFromLinearMoves,
   formatChineseMoveNotation,
@@ -112,7 +113,7 @@ export function startFenFromMoveList(
   return boardFen(rebuilt, first.piece.camp);
 }
 
-/** Map engine PV UCI first move into MultiPV UI structures. */
+/** Map engine PV UCI first move into MultiPV UI structures (deduplicated & ordered by STM best score). */
 export function analysisLinesToMultiPv(
   pieces: Piece[],
   turn: Camp,
@@ -127,12 +128,42 @@ export function analysisLinesToMultiPv(
     hashfull?: number;
     pv: string;
     bestmove?: string;
+    bound?: "lowerbound" | "upperbound";
   }>,
 ): { lines: MultiPVLine[]; arrows: MultiPVArrow[] } {
+  // Defensive deduplication by first move + strict STM score ordering so even misbehaving
+  // third-party UCI/UCCI engines cannot display duplicate moves or inverted rankings.
+  const dedupMap = new Map<string, (typeof lines)[number]>();
+  for (const line of lines) {
+    const uci = (line.bestmove || line.pv.split(/\s+/)[0] || "").trim().toLowerCase();
+    if (!uci) continue;
+    const prev = dedupMap.get(uci);
+    if (!prev) {
+      dedupMap.set(uci, line);
+      continue;
+    }
+    const prevBound = Boolean(prev.bound);
+    const nextBound = Boolean(line.bound);
+    if (
+      line.depth > prev.depth ||
+      (line.depth === prev.depth && prevBound && !nextBound) ||
+      (line.depth === prev.depth && prevBound === nextBound && line.scoreCp > prev.scoreCp)
+    ) {
+      dedupMap.set(uci, line);
+    }
+  }
+  const orderedInput = Array.from(dedupMap.values()).sort(
+    (a, b) =>
+      b.scoreCp - a.scoreCp ||
+      b.depth - a.depth ||
+      Number(Boolean(a.bound)) - Number(Boolean(b.bound)) ||
+      a.multipv - b.multipv,
+  );
+
   const mapped: MultiPVLine[] = [];
   const arrows: MultiPVArrow[] = [];
 
-  for (const line of lines) {
+  for (const line of orderedInput) {
     const uci = (line.bestmove || line.pv.split(/\s+/)[0] || "").trim();
     const parsed = parseUciMove(uci);
     if (!parsed) continue;
@@ -140,25 +171,26 @@ export function analysisLinesToMultiPv(
     const notation = piece
       ? formatChineseMoveNotation(piece, parsed.from, parsed.to, pieces)
       : uci;
-    const isMateScore = Math.abs(line.scoreCp) >= 90_000;
-    const stmWinningMate = line.scoreCp > 0;
-    const redWinningMate = turn === "red" ? stmWinningMate : !stmWinningMate;
-    const matePlies = isMateScore
-      ? Math.max(0, 100_000 - Math.abs(line.scoreCp))
-      : undefined;
-    const redMate =
-      matePlies !== undefined
-        ? redWinningMate
-          ? matePlies
-          : -matePlies
-        : undefined;
-    const scorePawns = line.scoreCp / 100;
-    // Engine scores are side-to-move relative; convert to red-centric for UI.
-    const redScore = turn === "red" ? scorePawns : -scorePawns;
-    const scoreText =
-      redMate !== undefined
-        ? `${redWinningMate ? "红杀" : "黑杀"}${Math.max(1, Math.abs(redMate))}`
-        : `${redScore >= 0 ? "+" : ""}${redScore.toFixed(2)}`;
+    const redRawCp = turn === "red" ? line.scoreCp : -line.scoreCp;
+    const decoded = decodeRedCpToEval(redRawCp);
+    const redMate = decoded.mateIn;
+    const redWinningMate = redMate !== undefined && redMate > 0;
+    const redScore = decoded.scorePawns;
+    // Flip UCI STM bound into Red-centric bound when Black is to move.
+    const redBound: "lowerbound" | "upperbound" | undefined =
+      line.bound === "lowerbound"
+        ? turn === "red"
+          ? "lowerbound"
+          : "upperbound"
+        : line.bound === "upperbound"
+          ? turn === "red"
+            ? "upperbound"
+            : "lowerbound"
+          : undefined;
+    const scoreText = formatRedEvalLabel(redScore, redMate, {
+      style: "signed",
+      bound: redBound,
+    });
     // Walk the PV on a working board copy so every following move also
     // renders in Chinese notation instead of raw UCI coordinates (e2e5…).
     const pvTokens = line.pv.split(/\s+/).filter(Boolean).slice(0, 8);
@@ -208,13 +240,15 @@ export function analysisLinesToMultiPv(
             ? "黑方占优"
             : "双方均势";
 
+    const rank = mapped.length + 1;
     mapped.push({
-      multipv: line.multipv,
+      multipv: rank,
       depth: line.depth,
       selDepth: line.selDepth ?? line.depth,
       // Legacy UI compatibility: MultiPVLine.scoreCp holds Red-centric pawns (`rawCp / 100`).
       scoreCp: Number(redScore.toFixed(2)),
       ...(redMate !== undefined ? { mate: redMate } : {}),
+      ...(redBound ? { bound: redBound } : {}),
       // Host-reported UCI nps converted to kN/s; 0 when the engine sent none.
       nps: line.nps && line.nps > 0 ? Math.round(line.nps / 1000) : 0,
       nodes: line.nodes ?? 0,
@@ -232,7 +266,7 @@ export function analysisLinesToMultiPv(
       summaryText,
     });
     arrows.push({
-      rank: line.multipv,
+      rank,
       from: parsed.from,
       to: parsed.to,
       scoreText,

@@ -1,3 +1,4 @@
+import type { ReviewMistakeOverlay } from './Board';
 import type { WorkspaceCenterStageProps } from './WorkspaceCenterStage';
 import type { WorkspaceRightSidebarProps } from './WorkspaceRightSidebar';
 import type { useBoardGameplayController } from '../hooks/useBoardGameplayController';
@@ -59,6 +60,7 @@ export interface BuildWorkspacePropsArgs {
   referralCode?: string | null;
   canUseAiCoach: boolean;
   canUseLiveBroadcast: boolean;
+  canUseCompareMode: boolean;
   cloudBookEnabled: boolean;
   cloudBookChannel: 'locked' | 'free' | 'pro';
   playUseOpeningBook: boolean;
@@ -96,6 +98,7 @@ export interface BuildWorkspacePropsArgs {
   setClearAnnotationsNonce: React.Dispatch<React.SetStateAction<number>>;
   setIsReplaying: React.Dispatch<React.SetStateAction<boolean>>;
   setHoveredArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
+  setHintArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
   onEnableCloudBook: () => void;
   onChangePlayUseOpeningBook: (enabled: boolean) => void;
   setInitialLibrarySearch: React.Dispatch<React.SetStateAction<string | null>>;
@@ -116,11 +119,44 @@ export interface BuildWorkspacePropsArgs {
   ) => void;
   handleToggleLiveAnalysis: () => void;
   handleToggleCompareMode: () => void;
+  handleChangeMultiPvCount: (count: 1 | 2 | 3) => void;
   handleAnalyzeThisGame: () => void;
   handleLoadSample: () => void;
 }
 
 export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCenterStageProps {
+  const isBlindRetry =
+    a.review.retryMistakePly !== null || Boolean(a.opening.mistakeDrillState?.active);
+  const effectiveDisplayArrows = isBlindRetry ? [] : a.eng.displayArrows;
+  const last = a.lastMove;
+  const reviewOverlay: ReviewMistakeOverlay | null =
+    a.workspace === 'study' &&
+    !a.isStudySpoilerMasked &&
+    !isBlindRetry &&
+    effectiveDisplayArrows.length === 0 &&
+    last !== null &&
+    (last.quality === '缓' || last.quality === '败') &&
+    Boolean(last.bestFrom && last.bestTo && last.bestAlternative) &&
+    !(
+      last.bestFrom!.row === last.from.row &&
+      last.bestFrom!.col === last.from.col &&
+      last.bestTo!.row === last.to.row &&
+      last.bestTo!.col === last.to.col
+    )
+      ? {
+          playedFrom: last.from,
+          playedTo: last.to,
+          playedQuality: last.quality,
+          bestArrow: {
+            rank: 1,
+            from: last.bestFrom!,
+            to: last.bestTo!,
+            scoreText: `正着 ${last.bestAlternative}`,
+            notation: last.bestAlternative!,
+          },
+        }
+      : null;
+
   return {
     workspace: a.workspace,
     flipped: a.sess.flipped,
@@ -150,9 +186,11 @@ export function buildCenterStageProps(a: BuildWorkspacePropsArgs): WorkspaceCent
     appTheme: a.appTheme,
     fontScheme: a.fontScheme,
     isStudySpoilerMasked: a.isStudySpoilerMasked,
-    displayArrows: a.eng.displayArrows,
-    secondaryPvArrow: a.eng.secondaryPvArrow,
+    displayArrows: effectiveDisplayArrows,
+    secondaryPvArrow: isBlindRetry ? null : a.eng.secondaryPvArrow,
     threatArrow: a.eng.threatArrow,
+    reviewOverlay,
+    hideMoveQualityBadge: isBlindRetry,
     threatRadarEnabled: a.eng.threatRadarEnabled,
     onToggleThreatRadar: () => a.eng.setThreatRadarEnabled((p) => !p),
     hoveredArrow: a.hoveredArrow,
@@ -211,6 +249,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     cloudSignedIn: a.cloudSignedIn,
     canUseAiCoach: a.canUseAiCoach,
     canUseLiveBroadcast: a.canUseLiveBroadcast,
+    canUseCompareMode: a.canUseCompareMode,
     sidebarCollapsed: a.sidebarCollapsed,
     sidebarWidth: a.sidebarWidth,
     onChangeSidebarWidth: a.setSidebarWidth,
@@ -226,6 +265,9 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     installProgressMessage: a.eng.installProgressMessage,
     isAnalyzing: a.eng.isAnalyzing,
     depthCeiling: a.eng.depthCeiling,
+    multiPvCount: a.eng.multiPvCount,
+    onChangeMultiPvCount: a.handleChangeMultiPvCount,
+    onChangeDepthCeiling: a.eng.setDepthCeiling,
     scrubGlance: a.eng.scrubGlance,
     isSettled: a.eng.isSettled,
     secondarySettled: a.eng.secondarySettled,
@@ -293,6 +335,8 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     activeLibraryGameId: a.sess.activeLibraryGameId,
     retryMistakePly: a.review.retryMistakePly,
     retryFeedback: a.review.retryFeedback,
+    retryHintRevealed: a.review.retryHintRevealed,
+    retryTargetNotation: a.review.retryTargetMove?.notation ?? null,
     unmasteredMistakesCount: a.opening.unmasteredMistakesCount,
     matchedOpeningNode: a.opening.matchedOpeningNode,
     identifiedOpeningName: a.opening.identifiedOpeningName,
@@ -357,6 +401,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onPromoteVariationNode: a.gameplay.handlePromoteVariationNode,
     onReorderVariationNode: a.gameplay.handleReorderVariationNode,
     onDeleteVariationNode: a.gameplay.handleDeleteVariationNode,
+    onTruncateAfterNode: a.gameplay.handleTruncateAfterNode,
     onReturnToMainline: () => {
       if (a.link.uiState.active) {
         // Link sync: jump directly to the live mainline anchor and resume draining external moves.
@@ -384,8 +429,12 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     },
     onUpdateMoveAnnotation: a.gameplay.handleUpdateMoveAnnotation,
     onMirrorStudyTree: a.gameplay.handleMirrorStudyTree,
+    onPlayFromStudyPosition: a.gameplay.handlePlayFromStudyPosition,
+    onEditStudyPosition: a.gameplay.handleEditStudyPosition,
+    onCopyCurrentFen: a.gameplay.handleCopyCurrentFen,
     onToggleCurrentFavorite: a.lib.handleToggleCurrentFavorite,
     onSaveCurrentGame: a.lib.handleSaveCurrentGame,
+    onSaveAsNewToLibrary: a.lib.handleSaveAsNewLibraryGame,
     onLoadSampleGame: a.handleLoadSample,
     onShareReview: async ({ accuracyRed, accuracyBlack, brilliantCount, openingName }) => {
       const compactTree = serializeMoveTreeToCompact(a.sess.studyMoveTree);
@@ -424,21 +473,42 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onStartGameReview: a.review.handleStartGameReview,
     onCancelGameReview: a.review.handleCancelGameReview,
     onStartRetryMistake: (mistakeMove) => {
+      a.eng.setIsAnalyzing(false);
+      a.setHintArrow(null);
+      a.setHoveredArrow(null);
       a.gameplay.handleJumpPly(Math.max(0, mistakeMove.ply - 1), false);
       a.review.setRetryMistakePly(mistakeMove.ply);
+      a.review.setRetryHintRevealed(false);
       if (mistakeMove.bestFrom && mistakeMove.bestTo && mistakeMove.bestAlternative) {
         const sideLabel = mistakeMove.piece.camp === 'red' ? '红方' : '黑方';
         a.review.setRetryTargetMove({ from: mistakeMove.bestFrom, to: mistakeMove.bestTo, notation: mistakeMove.bestAlternative });
-        a.review.setRetryFeedback(`已回到第 ${mistakeMove.ply} 手（${sideLabel}）失误前！请在左侧棋盘尝试走出正着（提示：${mistakeMove.bestAlternative}）`);
+        a.review.setRetryFeedback(`已回到第 ${mistakeMove.ply} 手（${sideLabel}）失误前，请在左侧棋盘独立走出更佳正着`);
+      }
+    },
+    onRevealRetryHint: () => {
+      a.review.setRetryHintRevealed(true);
+      const target = a.review.retryTargetMove;
+      if (target) {
+        a.setHintArrow({
+          rank: 1,
+          from: target.from,
+          to: target.to,
+          scoreText: `提示 ${target.notation}`,
+          notation: target.notation,
+        });
+        a.review.setRetryFeedback(`提示：请留意「${target.notation}」的战术路线，在棋盘上走出此着`);
       }
     },
     onDemoBestAlternative: a.review.handleDemoBestAlternative,
     onClearRetryFeedback: () => {
+      a.setHintArrow(null);
       a.review.setRetryFeedback(null);
       a.review.setRetryMistakePly(null);
       a.review.setRetryTargetMove(null);
+      a.review.setRetryHintRevealed(false);
     },
     isMistakeMoveSaved: a.opening.isMistakeMoveSaved,
+    getSavedMistakeCardId: a.opening.getSavedMistakeCardId,
     onAddMistakeCard: a.opening.handleAddMistakeCardFromReview,
     onAddAllMistakesToVault: a.opening.handleAddAllMistakesFromReview,
     onStartMistakeDrill: a.opening.handleStartMistakeDrill,

@@ -7,7 +7,7 @@ import {
   INITIAL_FEN,
 } from '../constants/xiangqiConstants';
 import { analyzeFen, engineNewGame } from '../engineBridge';
-import { boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
+import { boardFen, boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
 import { engineBestMove, isTauriRuntime, stopLiveAnalysis } from '../hostEngine';
 import { analyzeOptsForDifficulty, takebackPlyCount } from '../playVsEngine';
@@ -43,6 +43,8 @@ import type {
   WorkspaceMode,
 } from '../types/xiangqi';
 import { detectTerminal, skillTierToPlayDifficulty } from '../utils/gameRecordMapper';
+import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
+import { LIVE_QUALITY_MIN_BEFORE_DEPTH } from '../studyAnalysis';
 import {
   appendOrSelectMoveInTree,
   buildMoveTreeFromLinearMoves,
@@ -56,9 +58,9 @@ import {
   selectNodeInTree,
   selectPlyInTree,
   serializeMoveTreeToCompact,
+  truncateAfterNode,
   updateNodeMetadataInTree,
 } from '../utils/moveTree';
-import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
 import {
   computeDrawRuleStatus,
   createInitialPieces,
@@ -99,6 +101,7 @@ export interface UseBoardGameplayParams {
   pendingQualityRef: React.MutableRefObject<
     Array<{
       fen: string;
+      fenBefore?: string;
       ply: number;
       mover: Camp;
       beforeRedCp: number;
@@ -182,8 +185,10 @@ export interface UseBoardGameplayParams {
     React.SetStateAction<{ from: Position; to: Position; notation: string } | null>
   >;
   setRetryFeedback: React.Dispatch<React.SetStateAction<string | null>>;
+  setRetryHintRevealed?: React.Dispatch<React.SetStateAction<boolean>>;
   retryMistakePly: number | null;
   retryTargetMove: { from: Position; to: Position; notation: string } | null;
+  flushPendingAutoSave?: () => void;
   setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMessage: React.Dispatch<React.SetStateAction<string>>;
   refreshLibrary: () => Promise<void>;
@@ -275,8 +280,10 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setRetryMistakePly,
     setRetryTargetMove,
     setRetryFeedback,
+    setRetryHintRevealed,
     retryMistakePly,
     retryTargetMove,
+    flushPendingAutoSave,
     setImportBannerMessage,
     setStatusMessage,
     refreshLibrary,
@@ -517,7 +524,10 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       if (nextWs === workspace) return;
 
       if (workspace === 'study') {
-        cancelActiveGameReview();
+        flushPendingAutoSave?.();
+        if (reviewBusy) {
+          cancelActiveGameReview();
+        }
         const snap = captureStudy();
         studySnapRef.current = snap;
         saveStudySnapshot(snap);
@@ -558,7 +568,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setHintArrow(null);
       setHoveredArrow(null);
       setRetryMistakePly(null);
+      setRetryTargetMove(null);
       setRetryFeedback(null);
+      setRetryHintRevealed?.(false);
       setMistakeDrillState(null);
       setCheckSealEffect(null);
       setCheckAttackLines([]);
@@ -572,7 +584,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         setPlayActionNotice(null);
         applyStudySnapshot(studySnapRef.current);
         setIsAnalyzing(false);
-        setReviewRuntime(null);
       } else if (nextWs === 'play') {
         const savedPlay = sessionsRef.current.play;
         if (savedPlay?.initialized) {
@@ -1060,6 +1071,29 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         setStatusMessage(drillRes.feedback);
       }
 
+      let wasSolvedRetry = false;
+      if (workspace === 'study' && retryMistakePly !== null && retryTargetMove) {
+        const isRightMove =
+          from.row === retryTargetMove.from.row &&
+          from.col === retryTargetMove.from.col &&
+          to.row === retryTargetMove.to.row &&
+          to.col === retryTargetMove.to.col;
+        if (!isRightMove) {
+          playInvalidWarningSound(soundEnabled);
+          setSelectedPieceId(null);
+          setLegalTargets([]);
+          setRetryFeedback(
+            `「${notation}」并非最佳正着，请再想想（或点击上方「查看提示」获取灵感）`,
+          );
+          return;
+        }
+        wasSolvedRetry = true;
+        setRetryFeedback(`正解！走出「${notation}」成功化解危机，局势重回稳固！`);
+        setRetryMistakePly(null);
+        setRetryTargetMove(null);
+        setRetryHintRevealed?.(false);
+      }
+
       {
         const { fen: liveF, lines: liveLines } = liveAnalysisRef.current;
         const preFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
@@ -1067,7 +1101,13 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           liveF === preFen
             ? (liveLines.find((l) => l.multipv === 1) ?? liveLines[0])
             : undefined;
-        if (top) {
+        if (top && (top.depth >= LIVE_QUALITY_MIN_BEFORE_DEPTH || top.mate !== undefined)) {
+          const beforeRedCp =
+            typeof top.mate === 'number'
+              ? top.mate > 0
+                ? 100_000 - Math.max(1, Math.abs(top.mate))
+                : -(100_000 - Math.max(1, Math.abs(top.mate)))
+              : Math.round(top.scoreCp * 100);
           const entry = {
             fen: boardFenWithHistory(
               nextPieces,
@@ -1076,9 +1116,10 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
               nextPly,
               sessionStartTurn,
             ),
+            fenBefore: preFen,
             ply: nextPly,
             mover: moving.camp,
-            beforeRedCp: Math.round(top.scoreCp * 100),
+            beforeRedCp,
             playedUci: moveToUci(from, to),
             bestUci: moveToUci(top.firstMove.from, top.firstMove.to),
           };
@@ -1131,23 +1172,6 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       }
       const terminal = publishTone(nextPieces, nextSide, Boolean(playerAutoOutcome));
 
-      if (retryMistakePly !== null && retryTargetMove) {
-        if (
-          from.row === retryTargetMove.from.row &&
-          from.col === retryTargetMove.from.col &&
-          to.row === retryTargetMove.to.row &&
-          to.col === retryTargetMove.to.col
-        ) {
-          setRetryFeedback(`正解！走出「${notation}」成功化解危机，局势重回均势稳固！`);
-          setRetryMistakePly(null);
-          setRetryTargetMove(null);
-        } else {
-          setRetryFeedback(
-            `您尝试了「${notation}」，但引擎最佳正着为「${retryTargetMove.notation}」，可点击「在此手重练」再试一次。`,
-          );
-        }
-      }
-
       let recordsAfterPlayerMove: MoveRecord[];
       if (workspace === 'study') {
         if (terminal && metadata.result === '进行中') {
@@ -1159,7 +1183,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         }
         const appended = appendOrSelectMoveInTree(studyMoveTree, newRecord);
         const tlAfter = getActiveBranchTimeline(appended.tree);
-        if (!appended.isExistingChild && !tlAfter.isVariationActive) {
+        if (!wasSolvedRetry && !appended.isExistingChild && !tlAfter.isVariationActive) {
           cancelActiveGameReview();
           setReviewRuntime(null);
           setReviewAccuracy({ red: null, black: null });
@@ -1247,6 +1271,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       cancelBotThinking();
       setSelectedPieceId(null);
       setHintArrow(null);
+      setRetryMistakePly(null);
+      setRetryTargetMove(null);
+      setRetryHintRevealed?.(false);
       if (workspace !== 'play') {
         setManualTerminalOutcome(null);
       }
@@ -1395,6 +1422,11 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     }
     setMistakeDrillState(null);
     setLectureSpoilerMask(false);
+    flushPendingAutoSave?.();
+    setRetryMistakePly(null);
+    setRetryTargetMove(null);
+    setRetryFeedback(null);
+    setRetryHintRevealed?.(false);
     const init = createInitialPieces();
     const freshTree = buildMoveTreeFromLinearMoves([], undefined, 0);
     rememberSessionStart(init, 'red');
@@ -1486,6 +1518,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setIsReplaying(false);
       setSelectedPieceId(null);
       setHintArrow(null);
+      setRetryMistakePly(null);
+      setRetryTargetMove(null);
+      setRetryHintRevealed?.(false);
       setCheckSealEffect(null);
       setIllegalMoveWarning(null);
       setTerminalDismissed(false);
@@ -1527,6 +1562,30 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       applyStudyMoveTree(deleteVariationSubtree(studyMoveTree, nodeId));
     },
     [studyMoveTree, applyStudyMoveTree],
+  );
+
+  const handleTruncateAfterNode = useCallback(
+    (nodeId: string) => {
+      const nextTree = truncateAfterNode(studyMoveTree, nodeId);
+      if (nextTree === studyMoveTree) return;
+      const mainBefore = getMainlineMoves(studyMoveTree).length;
+      const mainAfter = getMainlineMoves(nextTree).length;
+      if (mainAfter !== mainBefore) {
+        cancelActiveGameReview();
+        setReviewRuntime(null);
+        setReviewAccuracy({ red: null, black: null });
+      }
+      applyStudyMoveTree(nextTree);
+      setStatusMessage('已截断当前手之后的后续着法');
+    },
+    [
+      studyMoveTree,
+      cancelActiveGameReview,
+      setReviewRuntime,
+      setReviewAccuracy,
+      applyStudyMoveTree,
+      setStatusMessage,
+    ],
   );
 
   const handleMirrorStudyTree = useCallback(() => {
@@ -1580,7 +1639,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
   const handleInsertMultiPVLine = useCallback(
     (line: MultiPVLine) => {
       if (workspace !== 'study') return;
-      const { tree: nextTree, insertedCount } = insertPvLineIntoTree(
+      const maxSteps = Math.min(8, Math.max(1, line.pvSteps?.length ?? line.pvMoves.length));
+      const { tree: nextTree, insertedCount, insertedOnMainline } = insertPvLineIntoTree(
         studyMoveTree,
         sessionStartPieces,
         sessionStartTurn,
@@ -1589,15 +1649,36 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         line.scoreCp,
         0,
         line.pvSteps,
+        {
+          maxSteps,
+          stayAtAnchor: true,
+          autoComment: false,
+          mateIn: line.mate,
+        },
       );
       if (insertedCount > 0) {
+        if (insertedOnMainline) {
+          cancelActiveGameReview();
+          setReviewRuntime(null);
+          setReviewAccuracy({ red: null, black: null });
+        }
         applyStudyMoveTree(nextTree);
         setImportBannerMessage(
-          `已将引擎推荐变例「${line.pvMoves.slice(0, insertedCount).join(' ')}」写入当前节点变着树`,
+          `已存入变着「${line.pvMoves.slice(0, insertedCount).join(' ')}」（停留在当前局面，可继续存入其他推荐变例）`,
         );
       }
     },
-    [workspace, studyMoveTree, sessionStartPieces, sessionStartTurn, applyStudyMoveTree, setImportBannerMessage],
+    [
+      workspace,
+      studyMoveTree,
+      sessionStartPieces,
+      sessionStartTurn,
+      cancelActiveGameReview,
+      setReviewRuntime,
+      setReviewAccuracy,
+      applyStudyMoveTree,
+      setImportBannerMessage,
+    ],
   );
 
   const handlePlayMultiPVStep = useCallback(
@@ -1615,7 +1696,12 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setTerminalDismissed(false);
       setManualTerminalOutcome(null);
       setDismissedDrawClaimKey(null);
-      const { tree: nextTree, insertedCount } = insertPvLineIntoTree(
+      const {
+        tree: nextTree,
+        insertedCount,
+        landedNodeId,
+        insertedOnMainline,
+      } = insertPvLineIntoTree(
         studyMoveTree,
         sessionStartPieces,
         sessionStartTurn,
@@ -1624,8 +1710,33 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
         line.scoreCp,
         stepIndex,
         line.pvSteps,
+        {
+          maxSteps: stepIndex + 1,
+          stayAtAnchor: false,
+          autoComment: false,
+          mateIn: line.mate,
+        },
       );
       if (insertedCount > 0) {
+        if (insertedOnMainline) {
+          cancelActiveGameReview();
+          setReviewRuntime(null);
+          setReviewAccuracy({ red: null, black: null });
+        }
+        const landedNode = landedNodeId ? nextTree.nodes[landedNodeId] : undefined;
+        if (landedNode?.move) {
+          const mv = landedNode.move;
+          const nextSide: Camp = mv.piece.camp === 'red' ? 'black' : 'red';
+          playWoodClackSound(!!mv.captured, mv.to.row, mv.to.col, soundEnabled);
+          setImpactEffect({
+            id: Date.now(),
+            row: mv.to.row,
+            col: mv.to.col,
+            camp: mv.piece.camp,
+            isCapture: !!mv.captured,
+          });
+          publishTone(mv.piecesSnapshot, nextSide);
+        }
         applyStudyMoveTree(nextTree);
         const landedStep = Math.min(stepIndex + 1, insertedCount);
         const landedNotation = line.pvMoves[landedStep - 1] || line.firstMove.notation;
@@ -1644,6 +1755,12 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       studyMoveTree,
       sessionStartPieces,
       sessionStartTurn,
+      cancelActiveGameReview,
+      setReviewRuntime,
+      setReviewAccuracy,
+      soundEnabled,
+      setImpactEffect,
+      publishTone,
       applyStudyMoveTree,
       setImportBannerMessage,
     ],
@@ -2354,6 +2471,199 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     engineStatus,
   ]);
 
+  const handlePlayFromStudyPosition = useCallback(
+    (override?: { pieces: Piece[]; turn: Camp }) => {
+      const targetPieces = (override?.pieces ?? pieces).map((pc) => ({ ...pc }));
+      const targetTurn = override?.turn ?? turn;
+      if (workspace === 'study') {
+        flushPendingAutoSave?.();
+        if (reviewBusy) cancelActiveGameReview();
+        const snap = captureStudy();
+        studySnapRef.current = snap;
+        saveStudySnapshot(snap);
+      }
+      cancelBotThinking();
+      sessionsRef.current.play = null;
+      setPlayOpponentMode('ai');
+      setPlayHumanCamp(targetTurn);
+      updatePlayCustomPosition({ pieces: targetPieces, turn: targetTurn });
+      setWorkspace('play');
+      setIsReplaying(false);
+      setSelectedPieceId(null);
+      setLegalTargets([]);
+      setHintArrow(null);
+      setHoveredArrow(null);
+      setRetryMistakePly(null);
+      setRetryTargetMove(null);
+      setRetryFeedback(null);
+      setRetryHintRevealed?.(false);
+      setMistakeDrillState(null);
+      setCheckSealEffect(null);
+      setCheckAttackLines([]);
+      setIllegalMoveWarning(null);
+      setTerminalOutcome(null);
+      setManualTerminalOutcome(null);
+      setTerminalDismissed(false);
+      setDismissedDrawClaimKey(null);
+      setPlayActionNotice(null);
+      savedPlayHistoryKeyRef.current = null;
+      setSessionStartPieces(targetPieces.map((pc) => ({ ...pc })));
+      setSessionStartTurn(targetTurn);
+      setPieces(targetPieces);
+      setMainMoves([]);
+      setVariationMoves(null);
+      setBranchOriginPly(null);
+      setCurrentPly(0);
+      setTurn(targetTurn);
+      setFlipped(targetTurn === 'black');
+      setIsAnalyzing(false);
+      resetClocksForPreset();
+      pendingEngineReplyRef.current = false;
+      setStatusMessage(
+        `已从当前局面切入人机演练（执${targetTurn === 'red' ? '红' : '黑'}）· 切回「拆棋复盘」可原样恢复原谱`,
+      );
+    },
+    [
+      pieces,
+      turn,
+      workspace,
+      flushPendingAutoSave,
+      reviewBusy,
+      cancelActiveGameReview,
+      captureStudy,
+      studySnapRef,
+      cancelBotThinking,
+      updatePlayCustomPosition,
+      setWorkspace,
+      setIsReplaying,
+      setSelectedPieceId,
+      setLegalTargets,
+      setHintArrow,
+      setHoveredArrow,
+      setRetryMistakePly,
+      setRetryTargetMove,
+      setRetryFeedback,
+      setRetryHintRevealed,
+      setMistakeDrillState,
+      setTerminalOutcome,
+      setManualTerminalOutcome,
+      setTerminalDismissed,
+      setSessionStartPieces,
+      setSessionStartTurn,
+      setPieces,
+      setMainMoves,
+      setVariationMoves,
+      setBranchOriginPly,
+      setCurrentPly,
+      setTurn,
+      setFlipped,
+      setIsAnalyzing,
+      resetClocksForPreset,
+      pendingEngineReplyRef,
+      setStatusMessage,
+    ],
+  );
+
+  const handleEditStudyPosition = useCallback(
+    (override?: { pieces: Piece[]; turn: Camp }) => {
+      const targetPieces = (override?.pieces ?? pieces).map((pc) => ({ ...pc }));
+      const targetTurn = override?.turn ?? turn;
+      if (workspace === 'study') {
+        flushPendingAutoSave?.();
+        if (reviewBusy) cancelActiveGameReview();
+        const snap = captureStudy();
+        studySnapRef.current = snap;
+        saveStudySnapshot(snap);
+      }
+      cancelBotThinking();
+      sessionsRef.current.setup = captureSetupWorkspaceSnapshot({
+        pieces: targetPieces,
+        setupTurn: targetTurn,
+        setupSelectedTemplate: null,
+      });
+      setup.setSetupTurn(targetTurn);
+      setup.setSetupSelectedTemplate(null);
+      setup.setSetupPlacementError(null);
+      setPieces(targetPieces);
+      setTurn(targetTurn);
+      setWorkspace('setup');
+      setIsReplaying(false);
+      setSelectedPieceId(null);
+      setLegalTargets([]);
+      setHintArrow(null);
+      setHoveredArrow(null);
+      setRetryMistakePly(null);
+      setRetryTargetMove(null);
+      setRetryFeedback(null);
+      setRetryHintRevealed?.(false);
+      setMistakeDrillState(null);
+      setCheckSealEffect(null);
+      setCheckAttackLines([]);
+      setIllegalMoveWarning(null);
+      setIsAnalyzing(false);
+      setStatusMessage('已将当前局面同步至「局面编辑」');
+    },
+    [
+      pieces,
+      turn,
+      workspace,
+      flushPendingAutoSave,
+      reviewBusy,
+      cancelActiveGameReview,
+      captureStudy,
+      studySnapRef,
+      cancelBotThinking,
+      setup,
+      setPieces,
+      setTurn,
+      setWorkspace,
+      setIsReplaying,
+      setSelectedPieceId,
+      setLegalTargets,
+      setHintArrow,
+      setHoveredArrow,
+      setRetryMistakePly,
+      setRetryTargetMove,
+      setRetryFeedback,
+      setRetryHintRevealed,
+      setMistakeDrillState,
+      setIsAnalyzing,
+      setStatusMessage,
+    ],
+  );
+
+  const handleCopyCurrentFen = useCallback(
+    (override?: { pieces: Piece[]; turn: Camp }) => {
+      const fen = override
+        ? boardFen(override.pieces, override.turn)
+        : boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
+      const finish = (ok: boolean) => {
+        setStatusMessage(ok ? '已复制当前局面 FEN' : '复制 FEN 失败，请前往「导出」手动复制');
+      };
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(fen)
+          .then(() => finish(true))
+          .catch(() => finish(false));
+        return;
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = fen;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        finish(ok);
+      } catch {
+        finish(false);
+      }
+    },
+    [pieces, turn, mainMoves, currentPly, sessionStartTurn, setStatusMessage],
+  );
+
   return {
     playOpponentMode,
     playHumanCamp,
@@ -2384,6 +2694,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handlePromoteVariationNode,
     handleReorderVariationNode,
     handleDeleteVariationNode,
+    handleTruncateAfterNode,
     handleMirrorStudyTree,
     executeMoveOnBoard,
     handleInsertMultiPVLine,
@@ -2405,6 +2716,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handleTriggerHint,
     setDismissedDrawClaimKey,
     handleTransferPlayToStudy,
+    handlePlayFromStudyPosition,
+    handleEditStudyPosition,
+    handleCopyCurrentFen,
     handleSelectSetupTemplate: setup.handleSelectSetupTemplate,
     handleChangeSetupTurn: setup.handleChangeSetupTurn,
     handleClearSetupToKings: setup.handleClearSetupToKings,

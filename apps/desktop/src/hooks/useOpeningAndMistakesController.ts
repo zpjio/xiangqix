@@ -92,6 +92,8 @@ export interface UseOpeningAndMistakesParams {
   setImportBannerMessage: React.Dispatch<React.SetStateAction<string | null>>;
   setSidebarCollapsed?: React.Dispatch<React.SetStateAction<boolean>>;
   setStatusMessage?: React.Dispatch<React.SetStateAction<string>>;
+  capturePreDrillBackup?: () => { snap: StudySnapshot; rightTab: 'moves' | 'review' | 'opening' | 'coach' } | null;
+  restorePreDrillBackup?: (backup: { snap: StudySnapshot; rightTab: 'moves' | 'review' | 'opening' | 'coach' }) => void;
 }
 
 export function useOpeningAndMistakesController({
@@ -122,6 +124,8 @@ export function useOpeningAndMistakesController({
   setImportBannerMessage,
   setSidebarCollapsed,
   setStatusMessage,
+  capturePreDrillBackup,
+  restorePreDrillBackup,
 }: UseOpeningAndMistakesParams) {
   const [openingSourceMode, setOpeningSourceMode] = useState<OpeningSourceMode>('builtin');
   const [privateTreeFolderId, setPrivateTreeFolderId] = useState<string>('all');
@@ -138,6 +142,10 @@ export function useOpeningAndMistakesController({
   const [lectureSpoilerMask, setLectureSpoilerMask] = useState<boolean>(false);
   const mistakeSqliteReadyRef = useRef(false);
   const skipNextMistakeDbSyncRef = useRef(false);
+  const preDrillBackupRef = useRef<{
+    snap: StudySnapshot;
+    rightTab: 'moves' | 'review' | 'opening' | 'coach';
+  } | null>(null);
 
   const refreshMistakeCards = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -608,10 +616,10 @@ export function useOpeningAndMistakesController({
     [mainMoves, sessionStartPieces, sessionStartTurn, reviewRuntime],
   );
 
-  const savedMistakeKeySet = useMemo(() => {
-    const keys = new Set<string>();
+  const savedMistakeIdByKey = useMemo(() => {
+    const map = new Map<string, string>();
     for (const c of mistakeCards) {
-      keys.add(
+      map.set(
         computeMistakeDedupKey(
           c.fen,
           c.wrongMove.from,
@@ -619,26 +627,39 @@ export function useOpeningAndMistakesController({
           c.bestMove.from,
           c.bestMove.to,
         ),
+        c.id,
       );
     }
-    return keys;
+    return map;
   }, [mistakeCards]);
 
-  const isMistakeMoveSaved = useCallback(
-    (mistakeMove: MoveRecord): boolean => {
-      if (!mistakeMove.bestFrom || !mistakeMove.bestTo) return false;
+  const savedMistakeKeySet = useMemo(
+    () => new Set(savedMistakeIdByKey.keys()),
+    [savedMistakeIdByKey],
+  );
+
+  const getSavedMistakeCardId = useCallback(
+    (mistakeMove: MoveRecord): string | null => {
+      if (!mistakeMove.bestFrom || !mistakeMove.bestTo) return null;
       const { fenBeforeMove } = getMoveBeforeState(mistakeMove);
-      return savedMistakeKeySet.has(
-        computeMistakeDedupKey(
-          fenBeforeMove,
-          mistakeMove.from,
-          mistakeMove.to,
-          mistakeMove.bestFrom,
-          mistakeMove.bestTo,
-        ),
+      return (
+        savedMistakeIdByKey.get(
+          computeMistakeDedupKey(
+            fenBeforeMove,
+            mistakeMove.from,
+            mistakeMove.to,
+            mistakeMove.bestFrom,
+            mistakeMove.bestTo,
+          ),
+        ) ?? null
       );
     },
-    [getMoveBeforeState, savedMistakeKeySet],
+    [getMoveBeforeState, savedMistakeIdByKey],
+  );
+
+  const isMistakeMoveSaved = useCallback(
+    (mistakeMove: MoveRecord): boolean => getSavedMistakeCardId(mistakeMove) !== null,
+    [getSavedMistakeCardId],
   );
 
   const handleAddMistakeCardFromReview = useCallback(
@@ -799,7 +820,13 @@ export function useOpeningAndMistakesController({
       const firstCard = mistakeCards.find((c) => c.id === effectiveQueue[0]);
       if (!firstCard) return;
 
-      if (!loadMistakeCardToStudy(firstCard)) return;
+      if (!mistakeDrillState?.active && !preDrillBackupRef.current && capturePreDrillBackup) {
+        preDrillBackupRef.current = capturePreDrillBackup();
+      }
+      if (!loadMistakeCardToStudy(firstCard)) {
+        preDrillBackupRef.current = null;
+        return;
+      }
       setSidebarCollapsed?.(false);
       setMistakeDrillState({
         active: true,
@@ -811,7 +838,7 @@ export function useOpeningAndMistakesController({
         solvedInSession: 0,
       });
     },
-    [mistakeCards, loadMistakeCardToStudy, setSidebarCollapsed],
+    [mistakeCards, mistakeDrillState?.active, capturePreDrillBackup, loadMistakeCardToStudy, setSidebarCollapsed],
   );
 
   const handleAdvanceMistakeDrill = useCallback(() => {
@@ -822,7 +849,13 @@ export function useOpeningAndMistakesController({
       const total = mistakeDrillState.queueIds.length;
       setMistakeDrillState(null);
       setHintArrow(null);
-      setFlipped(false);
+      const backup = preDrillBackupRef.current;
+      preDrillBackupRef.current = null;
+      if (backup && restorePreDrillBackup) {
+        restorePreDrillBackup(backup);
+      } else {
+        setFlipped(false);
+      }
       setImportBannerMessage(`本轮错题盲测抽考完成！共攻克 ${solved}/${total} 题`);
       return;
     }
@@ -848,7 +881,7 @@ export function useOpeningAndMistakesController({
           }
         : null,
     );
-  }, [mistakeDrillState, mistakeCards, loadMistakeCardToStudy, setHintArrow, setFlipped, setImportBannerMessage]);
+  }, [mistakeDrillState, mistakeCards, loadMistakeCardToStudy, restorePreDrillBackup, setHintArrow, setFlipped, setImportBannerMessage]);
 
   const handleRevealMistakeDrillHint = useCallback(() => {
     if (!mistakeDrillState) return;
@@ -877,8 +910,14 @@ export function useOpeningAndMistakesController({
   const handleExitMistakeDrill = useCallback(() => {
     setMistakeDrillState(null);
     setHintArrow(null);
-    setFlipped(false);
-  }, [setHintArrow, setFlipped]);
+    const backup = preDrillBackupRef.current;
+    preDrillBackupRef.current = null;
+    if (backup && restorePreDrillBackup) {
+      restorePreDrillBackup(backup);
+    } else {
+      setFlipped(false);
+    }
+  }, [restorePreDrillBackup, setHintArrow, setFlipped]);
 
   const handleToggleLectureSpoilerMask = useCallback(() => {
     setIsReplaying(false);
@@ -1039,6 +1078,7 @@ export function useOpeningAndMistakesController({
     handleRemoveExternalBook,
     handleApplyOpeningPreset,
     isMistakeMoveSaved,
+    getSavedMistakeCardId,
     handleAddMistakeCardFromReview,
     handleAddAllMistakesFromReview,
     handleDeleteMistakeCard,

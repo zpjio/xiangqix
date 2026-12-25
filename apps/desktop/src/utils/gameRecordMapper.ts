@@ -6,7 +6,7 @@ import type {
   GameUpsertPayload,
   PositionSearchHitDto,
 } from '../engineBridge';
-import { moveToUci, parseUciMove } from '../fenAdapter';
+import { campFromFen, moveToUci, parseUciMove } from '../fenAdapter';
 import { parseReviewJson } from '../gameReview';
 import type { PlayDifficultyId } from '../playVsEngine';
 import { resultToPgnToken } from '../sessionLoad';
@@ -157,10 +157,13 @@ export function gameRecordToLibraryItem(rec: GameRecord): LibraryGameItem {
   let accuracyBlack = 0;
   const reviewSnap = parseReviewJson(rec.reviewJson);
   if (reviewSnap && reviewSnap.annotations.length > 0) {
+    const startCamp = campFromFen(baseFenStr);
     const redQs: MoveQuality[] = [];
     const blackQs: MoveQuality[] = [];
     for (const ann of reviewSnap.annotations) {
-      if ((ann.ply - 1) % 2 === 0) redQs.push(ann.quality);
+      const isOddPly = (ann.ply - 1) % 2 === 0;
+      const moverIsRed = startCamp === 'red' ? isOddPly : !isOddPly;
+      if (moverIsRed) redQs.push(ann.quality);
       else blackQs.push(ann.quality);
     }
     accuracyRed = accuracyFromQualities(redQs) ?? 0;

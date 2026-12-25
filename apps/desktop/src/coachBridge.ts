@@ -369,6 +369,11 @@ export interface PositionEvidence {
   candidates: PvLineEvidence[];
 }
 
+export interface CoachHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface ExplainPositionRequest {
   requestId?: string;
   fen: string;
@@ -379,6 +384,7 @@ export interface ExplainPositionRequest {
   moveComparison?: MoveComparisonInput | null;
   userQuestion?: string | null;
   style?: CoachStyle;
+  history?: CoachHistoryMessage[];
 }
 
 export interface ExplainPositionResponse {
@@ -386,6 +392,7 @@ export interface ExplainPositionResponse {
   model: string;
   evidence: PositionEvidence;
   elapsedMs: number;
+  serverCached?: boolean;
 }
 
 export interface ExplainGameReviewRequest {
@@ -401,6 +408,7 @@ export interface ExplainGameReviewRequest {
   userQuestion?: string | null;
   style?: CoachStyle;
   maxTurningPoints?: number;
+  history?: CoachHistoryMessage[];
 }
 
 export interface ExplainGameReviewResponse {
@@ -420,6 +428,7 @@ export interface ExplainGameReviewResponse {
     }>;
   };
   elapsedMs: number;
+  serverCached?: boolean;
 }
 
 export interface LiveGameContextPayload {
@@ -606,6 +615,104 @@ export function buildPositionCacheKey(
     ? `${moveComparison.ply}:${moveComparison.playedUci}:${moveComparison.bestUci ?? ''}`
     : '';
   return `${fen.trim()}|${style}|${question.trim()}|${topPv}|${cmpSig}`;
+}
+
+/** Build a deterministic session cache key for a whole-game review summary. */
+export function buildReviewCacheKey(
+  startFen: string,
+  movesUci: readonly string[],
+  reviewJson: string | null | undefined,
+  style: CoachStyle,
+  question: string,
+): string {
+  const moveSig = `${movesUci.length}:${movesUci.slice(0, 4).join(',')}:${movesUci.slice(-4).join(',')}`;
+  const reviewSig = reviewJson
+    ? `${reviewJson.length}:${reviewJson.slice(0, 48)}:${reviewJson.slice(-48)}`
+    : 'none';
+  return `review|${startFen.trim()}|${moveSig}|${reviewSig}|${style}|${question.trim()}`;
+}
+
+/** Convert streaming Markdown coach commentary into clean, compact plain text for PGN move notes. */
+export function formatCoachCommentaryForNote(commentary: string, maxChars = 320): string {
+  const cleanedLines = commentary
+    .split('\n')
+    .map((raw) =>
+      raw
+        .trim()
+        .replace(/^#{1,4}\s+/, '')
+        .replace(/^[-*•]\s+/, '')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .trim(),
+    )
+    .filter((line) => line.length > 0);
+  const joined = cleanedLines.join(' ');
+  if (joined.length <= maxChars) return joined;
+  const slice = joined.slice(0, maxChars);
+  const lastStop = Math.max(slice.lastIndexOf('。'), slice.lastIndexOf('；'), slice.lastIndexOf('！'));
+  if (lastStop >= Math.floor(maxChars * 0.6)) {
+    return slice.slice(0, lastStop + 1);
+  }
+  return `${slice.trimEnd()}…`;
+}
+
+export type CoachInlineToken =
+  | { kind: 'text'; text: string }
+  | { kind: 'ply'; text: string; ply: number }
+  | { kind: 'move'; text: string; notation: string };
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Tokenize a plain text segment into clickable `第 N 手` ply links and hoverable
+ * Xiangqi move notations present in `moveNotations`.
+ */
+export function tokenizeCoachInlineText(
+  text: string,
+  opts: { maxPly: number; moveNotations?: ReadonlySet<string> },
+): CoachInlineToken[] {
+  if (!text) return [];
+  const sortedMoves = opts.moveNotations
+    ? Array.from(opts.moveNotations)
+        .filter((n) => n.trim().length >= 3)
+        .sort((a, b) => b.length - a.length)
+    : [];
+
+  const parts: string[] = ['第\\s*(\\d{1,3})\\s*手'];
+  if (sortedMoves.length > 0) {
+    parts.push(`(${sortedMoves.map(escapeRegExp).join('|')})`);
+  }
+  const re = new RegExp(parts.join('|'), 'g');
+
+  const tokens: CoachInlineToken[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const start = match.index;
+    if (start > cursor) {
+      tokens.push({ kind: 'text', text: text.slice(cursor, start) });
+    }
+    const full = match[0];
+    if (match[1] !== undefined) {
+      const ply = Number.parseInt(match[1], 10);
+      if (Number.isFinite(ply) && ply >= 1 && ply <= opts.maxPly) {
+        tokens.push({ kind: 'ply', text: full, ply });
+      } else {
+        tokens.push({ kind: 'text', text: full });
+      }
+    } else if (match[2] !== undefined) {
+      tokens.push({ kind: 'move', text: full, notation: match[2] });
+    } else {
+      tokens.push({ kind: 'text', text: full });
+    }
+    cursor = start + full.length;
+  }
+  if (cursor < text.length) {
+    tokens.push({ kind: 'text', text: text.slice(cursor) });
+  }
+  return tokens;
 }
 
 export function buildMcpClientSnippet(mcpUrl: string, authToken?: string): string {

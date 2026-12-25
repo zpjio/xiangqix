@@ -12,15 +12,21 @@ import { moveToUci, parseUciMove } from '../fenAdapter';
 import {
   analyzeOptsForProfile,
   cancelEngineQuietly,
+  computeReviewCacheKey,
+  loadCachedReviewSnapshot,
   runGameReview,
   runGameReviewViaChannel,
+  runtimeFromSnapshot,
+  saveCachedReviewSnapshot,
   scoreWithEngine,
+  snapshotFromRuntime,
   type GameReviewProfile,
   type GameReviewRuntime,
 } from '../gameReview';
 import { stopLiveAnalysis } from '../hostEngine';
 import type { CloudAccountStatus } from '../cloudBridge';
 import { startFenFromSession } from '../sessionLoad';
+import { decodeRedCpToEval } from '../utils/evalFormat';
 import { getGameReviewQuota, recordDailyUsage } from '../utils/featureGate';
 import type {
   Camp,
@@ -56,6 +62,8 @@ export interface UseGameReviewParams {
   sessionStartTurn: Camp;
   studyMoveTree: MoveTreeState;
   soundEnabled: boolean;
+  /** Synchronous ref shared with useEngineController so starting review suppresses stray engine_stop. */
+  reviewBusyRef?: React.MutableRefObject<boolean>;
   setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceMode>>;
   setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
   setIsAnalyzing: React.Dispatch<React.SetStateAction<boolean>>;
@@ -103,6 +111,7 @@ export function useGameReviewController({
   sessionStartTurn,
   studyMoveTree,
   soundEnabled,
+  reviewBusyRef,
   setWorkspace,
   setRightTab,
   setIsAnalyzing,
@@ -134,6 +143,124 @@ export function useGameReviewController({
   const [reviewOpeningNameZh, setReviewOpeningNameZh] = useState<string | null>(null);
   const reviewGenRef = useRef(0);
   const reviewCancelRef = useRef(false);
+  const lastAutoCommentsByPlyRef = useRef<Map<number, string>>(new Map());
+  const lastHydratedCacheKeyRef = useRef<string | null>(null);
+
+  // Auto-restore cached completed review report when reopening app, returning from another game/workspace,
+  // or exiting a mistake drill so users never have to re-scan an already-analyzed position.
+  useEffect(() => {
+    if (mainMoves.length === 0) {
+      lastHydratedCacheKeyRef.current = null;
+      return;
+    }
+    const startFen = startFenFromSession(mainMoves, sessionStartPieces, sessionStartTurn);
+    const uciMoves = mainMoves.map((m) => moveToUci(m.from, m.to));
+    const cacheKey = computeReviewCacheKey(startFen, uciMoves);
+    if (reviewRuntime !== null) {
+      if (reviewRuntime.status === 'done') {
+        lastHydratedCacheKeyRef.current = cacheKey;
+      }
+      return;
+    }
+    if (lastHydratedCacheKeyRef.current === cacheKey) return;
+    lastHydratedCacheKeyRef.current = cacheKey;
+
+    const cached = loadCachedReviewSnapshot(startFen, uciMoves);
+    if (!cached) return;
+
+    setReviewRuntime(runtimeFromSnapshot(cached, reviewGenRef.current));
+    const redQ: MoveQuality[] = [];
+    const blackQ: MoveQuality[] = [];
+    for (const ann of cached.annotations) {
+      const mv = mainMoves[ann.ply - 1];
+      if (!mv || !ann.quality) continue;
+      if (mv.piece.camp === 'red') redQ.push(ann.quality);
+      else blackQ.push(ann.quality);
+    }
+    setReviewAccuracy({
+      red: accuracyFromQualities(redQ),
+      black: accuracyFromQualities(blackQ),
+    });
+
+    // Hydrate move quality / eval / bestAlternative into mainMoves & tree if missing on this loaded session
+    const annByPly = new Map(cached.annotations.map((a) => [a.ply, a]));
+    const needsMoveHydration = mainMoves.some((mv) => {
+      const ann = annByPly.get(mv.ply);
+      if (!ann) return false;
+      const isMistake = ann.quality === '缓' || ann.quality === '败';
+      return (
+        mv.quality !== ann.quality ||
+        (isMistake && !mv.bestAlternative && Boolean(ann.bestmove))
+      );
+    });
+    if (needsMoveHydration) {
+      const hydratedMoves = mainMoves.map((mv) => {
+        const ann = annByPly.get(mv.ply);
+        if (!ann) return mv;
+        const bestParsed = parseUciMove(ann.bestmove);
+        const playedMatchesBest =
+          bestParsed != null &&
+          bestParsed.from.row === mv.from.row &&
+          bestParsed.from.col === mv.from.col &&
+          bestParsed.to.row === mv.to.row &&
+          bestParsed.to.col === mv.to.col;
+        let bestAlternative: string | undefined;
+        let bestFrom: Position | undefined;
+        let bestTo: Position | undefined;
+        if (bestParsed && !playedMatchesBest) {
+          bestFrom = bestParsed.from;
+          bestTo = bestParsed.to;
+          const beforePieces =
+            ann.ply <= 1
+              ? (parseFenToPieces(startFen)?.pieces ?? sessionStartPieces)
+              : (mainMoves[ann.ply - 2]?.piecesSnapshot ?? mv.piecesSnapshot);
+          const bestPiece = getPieceAt(beforePieces, bestParsed.from.row, bestParsed.from.col);
+          bestAlternative = bestPiece
+            ? formatChineseMoveNotation(bestPiece, bestParsed.from, bestParsed.to, beforePieces)
+            : ann.bestmove;
+        }
+        const evalAfter = cached.evals[ann.ply]?.redCp;
+        const decodedAfter =
+          typeof evalAfter === 'number' ? decodeRedCpToEval(evalAfter) : null;
+        const isMistake = ann.quality === '缓' || ann.quality === '败';
+        return {
+          ...mv,
+          quality: ann.quality,
+          evalScore: decodedAfter ? decodedAfter.scorePawns : mv.evalScore,
+          mateIn: decodedAfter?.mateIn,
+          bestAlternative,
+          bestFrom,
+          bestTo,
+          motifs:
+            isMistake && ann.motifs && ann.motifs.length > 0
+              ? ann.motifs.map((mt) => ({
+                  code: mt.code,
+                  labelZh: mt.labelZh,
+                  detailZh: mt.detailZh,
+                  severity: mt.severity,
+                }))
+              : isMistake
+                ? mv.motifs
+                : undefined,
+          comment:
+            mv.comment?.trim()
+              ? mv.comment
+              : isMistake && ann.explanationZh
+                ? ann.explanationZh
+                : mv.comment,
+        };
+      });
+      setMainMoves(hydratedMoves);
+      setStudyMoveTree((prevTree) => applyBatchReviewToTreeMainline(prevTree, hydratedMoves));
+    }
+  }, [
+    mainMoves,
+    sessionStartPieces,
+    sessionStartTurn,
+    reviewRuntime,
+    setMainMoves,
+    setStudyMoveTree,
+  ]);
 
   useEffect(() => {
     if (mainMoves.length === 0) {
@@ -164,12 +291,14 @@ export function useGameReviewController({
     notation: string;
   } | null>(null);
   const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
+  const [retryHintRevealed, setRetryHintRevealed] = useState<boolean>(false);
 
   const cancelActiveGameReview = useCallback(() => {
     reviewCancelRef.current = true;
     reviewGenRef.current += 1;
+    if (reviewBusyRef) reviewBusyRef.current = false;
     void cancelEngineQuietly();
-  }, []);
+  }, [reviewBusyRef]);
 
   const handleCancelGameReview = useCallback(() => {
     cancelActiveGameReview();
@@ -230,6 +359,7 @@ export function useGameReviewController({
 
     const gen = ++reviewGenRef.current;
     reviewCancelRef.current = false;
+    if (reviewBusyRef) reviewBusyRef.current = true;
     setIsAnalyzing(false);
     setVariationMoves(null);
     setBranchOriginPly(null);
@@ -252,6 +382,7 @@ export function useGameReviewController({
     setStatusMessage('正在进行整局棋谱分析…');
 
     void (async () => {
+      try {
       // Single awaited stop so a late engine_stop cannot bump review_gen after the channel starts.
       await stopLiveAnalysis().catch(() => undefined);
       await cancelEngineQuietly();
@@ -359,14 +490,23 @@ export function useGameReviewController({
         black: accuracyFromQualities(blackQ),
       });
 
+      const nextAutoComments = new Map<number, string>();
       const reviewed = targetMoves.map((mv) => {
         const ann = result.annotations.find((a) => a.ply === mv.ply);
         if (!ann) return mv;
         const bestParsed = parseUciMove(ann.bestmove);
-        let bestAlternative = mv.bestAlternative;
-        let bestFrom = mv.bestFrom;
-        let bestTo = mv.bestTo;
-        if (bestParsed) {
+        const isMistakeQuality = ann.quality === '缓' || ann.quality === '败';
+        const playedMatchesBest =
+          bestParsed != null &&
+          bestParsed.from.row === mv.from.row &&
+          bestParsed.from.col === mv.from.col &&
+          bestParsed.to.row === mv.to.row &&
+          bestParsed.to.col === mv.to.col;
+
+        let bestAlternative: string | undefined;
+        let bestFrom: Position | undefined;
+        let bestTo: Position | undefined;
+        if (bestParsed && !playedMatchesBest) {
           bestFrom = bestParsed.from;
           bestTo = bestParsed.to;
           const beforePieces =
@@ -378,25 +518,52 @@ export function useGameReviewController({
             ? formatChineseMoveNotation(bestPiece, bestParsed.from, bestParsed.to, beforePieces)
             : ann.bestmove;
         }
+
         const evalAfter = result.evals[ann.ply]?.redCp;
+        const decodedAfter =
+          typeof evalAfter === 'number' ? decodeRedCpToEval(evalAfter) : null;
+        const trimmedExisting = mv.comment?.trim() ?? '';
+        const prevAutoText = lastAutoCommentsByPlyRef.current.get(mv.ply);
+        const isExistingAutoComment =
+          Boolean(trimmedExisting) &&
+          (AUTO_REVIEW_COMMENT_RE.test(trimmedExisting) ||
+            (prevAutoText !== undefined && trimmedExisting === prevAutoText));
+
+        let nextComment = mv.comment;
+        if (isMistakeQuality) {
+          if (!trimmedExisting || isExistingAutoComment) {
+            const generated = formatAutoReviewComment(
+              ann.quality as '缓' | '败',
+              ann.lossCp,
+              bestAlternative || ann.bestmove,
+            );
+            nextComment = generated;
+            nextAutoComments.set(mv.ply, generated);
+          }
+        } else if (isExistingAutoComment) {
+          // Move improved on re-review (e.g. shallow 缓 -> deep 优): remove stale auto-generated mistake note.
+          nextComment = undefined;
+        }
+
         return {
           ...mv,
           quality: ann.quality,
-          evalScore:
-            typeof evalAfter === 'number' ? Number((evalAfter / 100).toFixed(2)) : mv.evalScore,
+          evalScore: decodedAfter ? decodedAfter.scorePawns : mv.evalScore,
+          mateIn: decodedAfter?.mateIn,
           bestAlternative,
           bestFrom,
           bestTo,
-          comment:
-            ann.quality === '缓' || ann.quality === '败'
-              ? !mv.comment?.trim() || AUTO_REVIEW_COMMENT_RE.test(mv.comment.trim())
-                ? formatAutoReviewComment(ann.quality, ann.lossCp, bestAlternative || ann.bestmove)
-                : mv.comment
-              : mv.comment,
+          motifs: isMistakeQuality ? mv.motifs : undefined,
+          comment: nextComment,
         };
       });
+      lastAutoCommentsByPlyRef.current = nextAutoComments;
       setMainMoves(reviewed);
       setStudyMoveTree((prevTree) => applyBatchReviewToTreeMainline(prevTree, reviewed));
+      const baseSnap = snapshotFromRuntime(result);
+      if (baseSnap) {
+        saveCachedReviewSnapshot(startFen, uciMoves, baseSnap);
+      }
       setStatusMessage('整局棋谱分析完成');
 
       // V6.5c: Zero-IPC in-process tactical motif & Chinese explanation enrichment for 缓/败 mistakes
@@ -431,15 +598,19 @@ export function useGameReviewController({
                   detailZh: t.detailZh,
                   severity: t.severity,
                 }));
+              const shouldReplaceWithExplain =
+                Boolean(explain.explanationZh) &&
+                (!enriched[idx].comment?.trim() ||
+                  AUTO_REVIEW_COMMENT_RE.test(enriched[idx].comment.trim()) ||
+                  lastAutoCommentsByPlyRef.current.get(mv.ply) ===
+                    enriched[idx].comment.trim());
+              if (shouldReplaceWithExplain && explain.explanationZh) {
+                lastAutoCommentsByPlyRef.current.set(mv.ply, explain.explanationZh.trim());
+              }
               enriched[idx] = {
                 ...enriched[idx],
                 motifs: combinedMotifs.length > 0 ? combinedMotifs : enriched[idx].motifs,
-                comment:
-                  explain.explanationZh &&
-                  (!enriched[idx].comment?.trim() ||
-                    AUTO_REVIEW_COMMENT_RE.test(enriched[idx].comment.trim()))
-                    ? explain.explanationZh
-                    : enriched[idx].comment,
+                comment: shouldReplaceWithExplain ? explain.explanationZh : enriched[idx].comment,
               };
               anyEnriched = true;
             } catch {
@@ -449,7 +620,48 @@ export function useGameReviewController({
           if (anyEnriched && gen === reviewGenRef.current) {
             setMainMoves(enriched);
             setStudyMoveTree((prevTree) => applyBatchReviewToTreeMainline(prevTree, enriched));
+            // Sync enriched motifs & explanation back into reviewRuntime so review_json persists them.
+            const enrichedByPly = new Map(enriched.map((m) => [m.ply, m]));
+            setReviewRuntime((prev) => {
+              if (!prev || prev.gen !== gen || prev.status !== 'done') return prev;
+              const nextAnns = prev.annotations.map((ann) => {
+                const em = enrichedByPly.get(ann.ply);
+                if (!em) return ann;
+                return {
+                  ...ann,
+                  ...(em.motifs && em.motifs.length > 0
+                    ? {
+                        motifs: em.motifs.map((mt) => ({
+                          code: mt.code,
+                          labelZh: mt.labelZh,
+                          side: em.piece.camp,
+                          severity: mt.severity,
+                          squares: [],
+                          detailZh: mt.detailZh,
+                        })),
+                      }
+                    : {}),
+                  ...(em.comment ? { explanationZh: em.comment } : {}),
+                };
+              });
+              const nextMistakes = nextAnns.filter((a) => a.quality === '缓' || a.quality === '败');
+              const nextRuntime: GameReviewRuntime = {
+                ...prev,
+                annotations: nextAnns,
+                report: prev.report ? { ...prev.report, mistakes: nextMistakes } : prev.report,
+              };
+              const enrichedSnap = snapshotFromRuntime(nextRuntime);
+              if (enrichedSnap) {
+                saveCachedReviewSnapshot(startFen, uciMoves, enrichedSnap);
+              }
+              return nextRuntime;
+            });
           }
+        }
+      }
+      } finally {
+        if (reviewBusyRef && gen === reviewGenRef.current) {
+          reviewBusyRef.current = false;
         }
       }
     })();
@@ -459,6 +671,7 @@ export function useGameReviewController({
     gameReviewProfile,
     sessionStartPieces,
     sessionStartTurn,
+    reviewBusyRef,
     setIsAnalyzing,
     setVariationMoves,
     setBranchOriginPly,
@@ -541,6 +754,7 @@ export function useGameReviewController({
       setHintArrow(null);
       setRetryMistakePly(null);
       setRetryTargetMove(null);
+      setRetryHintRevealed(false);
       const sideLabel = mistakeMove.piece.camp === 'red' ? '红方' : '黑方';
       setRetryFeedback(
         `已在棋盘演示第 ${mistakeMove.ply} 手（${sideLabel}）推荐正着「${notation}」（变着已保存至谱面树，可点击下方「回主谱」继续查看报告）`,
@@ -580,6 +794,8 @@ export function useGameReviewController({
     setRetryTargetMove,
     retryFeedback,
     setRetryFeedback,
+    retryHintRevealed,
+    setRetryHintRevealed,
     cancelActiveGameReview,
     handleCancelGameReview,
     handleStartGameReview,

@@ -860,7 +860,7 @@ fn search_line_to_dto(line: &xiangqix_engine::SearchLine) -> AnalysisLineDto {
     let pv_uci: Vec<String> = line.pv.iter().map(|m| m.to_uci()).collect();
     let bestmove = pv_uci.first().cloned().unwrap_or_default();
     let score_cp = if let Some(m) = line.mate_in {
-        if m >= 0 {
+        if m > 0 {
             100_000 - m
         } else {
             -100_000 - m
@@ -879,6 +879,7 @@ fn search_line_to_dto(line: &xiangqix_engine::SearchLine) -> AnalysisLineDto {
         hashfull: Some(line.hashfull),
         pv: pv_uci.join(" "),
         bestmove,
+        bound: None,
     }
 }
 
@@ -955,7 +956,10 @@ fn analyze_builtin_inprocess(
     let outcome = host.search_blocking(pos, limits, |_| {})?;
     let bestmove = outcome.bestmove.to_uci();
     let ponder = outcome.ponder.map(|m| m.to_uci());
-    let mut lines: Vec<AnalysisLineDto> = outcome.lines.iter().map(search_line_to_dto).collect();
+    let mut lines: Vec<AnalysisLineDto> = normalize_pv_lines(
+        outcome.lines.iter().map(search_line_to_dto).collect(),
+        multipv as usize,
+    );
     if lines.is_empty() {
         lines.push(AnalysisLineDto {
             multipv: 1,
@@ -968,6 +972,7 @@ fn analyze_builtin_inprocess(
             hashfull: None,
             pv: bestmove.clone(),
             bestmove: bestmove.clone(),
+            bound: None,
         });
     }
     Ok(AnalysisResultDto {
@@ -1300,6 +1305,8 @@ pub struct AnalysisLineDto {
     pub hashfull: Option<u32>,
     pub pv: String,
     pub bestmove: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1444,90 +1451,391 @@ pub struct EngineConfigDto {
 fn score_to_cp(score: Option<Score>) -> i32 {
     match score {
         Some(Score::Cp(cp)) => cp,
-        Some(Score::Mate(m)) => {
-            if m >= 0 {
-                100_000 - m
-            } else {
-                -100_000 - m
-            }
-        }
+        Some(Score::Mate(m)) if m > 0 => 100_000 - m,
+        Some(Score::Mate(m)) => -100_000 - m,
         None => 0,
     }
 }
 
+fn bound_to_str(bound: Option<ScoreBound>) -> Option<String> {
+    match bound {
+        Some(ScoreBound::Lowerbound) => Some("lowerbound".to_string()),
+        Some(ScoreBound::Upperbound) => Some("upperbound".to_string()),
+        _ => None,
+    }
+}
+
+fn is_single_ply_bound(dto: &AnalysisLineDto) -> bool {
+    dto.bound.is_some() && dto.pv.split_whitespace().count() <= 1
+}
+
+/// Deduplicates PV lines by first move (`bestmove`), keeps the strongest/deepest exact entry,
+/// sorts strictly by side-to-move `score_cp` descending, and reassigns contiguous `multipv` 1..=N.
+fn normalize_pv_lines(raw: Vec<AnalysisLineDto>, max_count: usize) -> Vec<AnalysisLineDto> {
+    if raw.is_empty() || max_count == 0 {
+        return Vec::new();
+    }
+    let mut by_move: std::collections::HashMap<String, AnalysisLineDto> =
+        std::collections::HashMap::with_capacity(raw.len());
+    let mut unnamed: Vec<AnalysisLineDto> = Vec::new();
+
+    for line in raw {
+        let key = line.bestmove.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            unnamed.push(line);
+            continue;
+        }
+        match by_move.get(&key) {
+            None => {
+                by_move.insert(key, line);
+            }
+            Some(existing) => {
+                let replace = if line.depth != existing.depth {
+                    // Prefer higher depth unless the newer line is a noisy 1-ply bound
+                    // trying to overwrite a complete multi-move exact PV.
+                    line.depth > existing.depth
+                        && !(existing.bound.is_none()
+                            && existing.pv.split_whitespace().count() > 1
+                            && is_single_ply_bound(&line))
+                } else if existing.bound.is_some() != line.bound.is_some() {
+                    line.bound.is_none()
+                } else {
+                    line.pv.len() > existing.pv.len()
+                        || (line.pv.len() == existing.pv.len() && line.score_cp > existing.score_cp)
+                };
+                if replace {
+                    by_move.insert(key, line);
+                }
+            }
+        }
+    }
+
+    let mut lines: Vec<AnalysisLineDto> = if by_move.is_empty() {
+        unnamed
+    } else {
+        by_move.into_values().collect()
+    };
+
+    lines.sort_by(|a, b| {
+        b.score_cp
+            .cmp(&a.score_cp)
+            .then_with(|| b.depth.cmp(&a.depth))
+            .then_with(|| a.bound.is_some().cmp(&b.bound.is_some()))
+            .then_with(|| a.multipv.cmp(&b.multipv))
+    });
+    lines.truncate(max_count);
+    for (idx, line) in lines.iter_mut().enumerate() {
+        line.multipv = (idx as u32) + 1;
+    }
+    lines
+}
+
+/// Assembles MultiPV streaming updates into depth-atomic, deduplicated, score-ordered snapshots.
+/// Prevents mixed-depth duplicate moves, score inversions, and depth 1–3 first-frame flicker.
+struct MultiPvSnapshotAssembler {
+    expected_pv: usize,
+    started_at: Instant,
+    committed_depth: u32,
+    committed_lines: Vec<AnalysisLineDto>,
+    staging_depth: u32,
+    staging_by_pv: Vec<Option<AnalysisLineDto>>,
+    staging_started_at: Instant,
+    last_emit: Option<Instant>,
+    latest_hashfull: Option<u32>,
+}
+
+impl MultiPvSnapshotAssembler {
+    fn new(multipv: u32, now: Instant) -> Self {
+        let expected_pv = multipv.clamp(1, 8) as usize;
+        Self {
+            expected_pv,
+            started_at: now,
+            committed_depth: 0,
+            committed_lines: Vec::new(),
+            staging_depth: 0,
+            staging_by_pv: vec![None; expected_pv],
+            staging_started_at: now,
+            last_emit: None,
+            latest_hashfull: None,
+        }
+    }
+
+    fn apply_telemetry(
+        &mut self,
+        nodes: Option<u64>,
+        nps: Option<u64>,
+        hashfull: Option<u32>,
+        time_ms: Option<u64>,
+        seldepth: Option<u32>,
+        now: Instant,
+    ) -> Option<(Vec<AnalysisLineDto>, Option<u32>)> {
+        if let Some(h) = hashfull {
+            self.latest_hashfull = Some(h);
+        }
+        let target = self
+            .committed_lines
+            .first_mut()
+            .or_else(|| self.staging_by_pv.iter_mut().flatten().next());
+        let first = target?;
+        if let Some(n) = nodes {
+            first.nodes = n;
+        }
+        if nps.is_some() {
+            first.nps = nps;
+        }
+        if hashfull.is_some() {
+            first.hashfull = hashfull;
+        }
+        if time_ms.is_some() {
+            first.time_ms = time_ms;
+        }
+        if let Some(sd) = seldepth {
+            first.seldepth = first.seldepth.max(sd);
+        }
+        if !self.committed_lines.is_empty()
+            && self
+                .last_emit
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(80))
+        {
+            self.last_emit = Some(now);
+            return Some((self.committed_lines.clone(), self.latest_hashfull));
+        }
+        None
+    }
+
+    fn push(
+        &mut self,
+        dto: AnalysisLineDto,
+        now: Instant,
+    ) -> Option<(Vec<AnalysisLineDto>, Option<u32>)> {
+        if let Some(h) = dto.hashfull {
+            self.latest_hashfull = Some(h);
+        }
+        let idx = dto.multipv.saturating_sub(1) as usize;
+        if idx >= self.expected_pv || dto.bestmove.trim().is_empty() {
+            return None;
+        }
+
+        // Ignore 1-ply aspiration fail-high/fail-low lines when a complete exact PV already exists.
+        if is_single_ply_bound(&dto) {
+            if let Some(existing) = self
+                .staging_by_pv
+                .get(idx)
+                .and_then(|x| x.as_ref())
+                .or_else(|| self.committed_lines.get(idx))
+            {
+                if existing.bound.is_none()
+                    && existing.pv.split_whitespace().count() > 1
+                    && existing.depth >= dto.depth.saturating_sub(1)
+                {
+                    return None;
+                }
+            }
+        }
+
+        let mut promoted_prev_staging = false;
+        if dto.depth > self.staging_depth {
+            // If the previous staging depth never filled all `expected_pv` slots (e.g. a position
+            // with fewer legal moves than MultiPV), commit it before advancing to the next depth.
+            if self.staging_depth > 0 && self.staging_depth > self.committed_depth {
+                let prev_lines: Vec<AnalysisLineDto> =
+                    self.staging_by_pv.iter().flatten().cloned().collect();
+                if !prev_lines.is_empty() {
+                    self.committed_lines = normalize_pv_lines(prev_lines, self.expected_pv);
+                    self.committed_depth = self.staging_depth;
+                    promoted_prev_staging = true;
+                }
+            }
+            self.staging_depth = dto.depth;
+            self.staging_by_pv = vec![None; self.expected_pv];
+            self.staging_started_at = now;
+        } else if dto.depth < self.staging_depth {
+            // Stale lower-depth line arriving late; ignore.
+            return None;
+        }
+
+        // Store into staging slot, protecting exact multi-move PV from 1-ply bound overwrite.
+        let should_store = !matches!(
+            &self.staging_by_pv[idx],
+            Some(prev)
+                if prev.bound.is_none()
+                    && prev.pv.split_whitespace().count() > 1
+                    && is_single_ply_bound(&dto)
+        );
+        if should_store {
+            self.staging_by_pv[idx] = Some(dto);
+        }
+
+        let staging_lines: Vec<AnalysisLineDto> =
+            self.staging_by_pv.iter().flatten().cloned().collect();
+        let staging_complete = staging_lines.len() >= self.expected_pv
+            && !staging_lines.iter().any(is_single_ply_bound);
+
+        if staging_complete {
+            self.committed_lines = normalize_pv_lines(staging_lines, self.expected_pv);
+            self.committed_depth = self.staging_depth;
+            let pass_min_depth_gate = self.last_emit.is_some()
+                || self.committed_depth >= 4
+                || now.duration_since(self.started_at) >= Duration::from_millis(120);
+            let pass_throttle = self.last_emit.is_none()
+                || self.committed_depth >= 10
+                || self
+                    .last_emit
+                    .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(50));
+            if pass_min_depth_gate && pass_throttle && !self.committed_lines.is_empty() {
+                self.last_emit = Some(now);
+                return Some((self.committed_lines.clone(), self.latest_hashfull));
+            }
+            return None;
+        }
+
+        if promoted_prev_staging && !self.committed_lines.is_empty() {
+            let pass_min_depth_gate = self.last_emit.is_some()
+                || self.committed_depth >= 4
+                || now.duration_since(self.started_at) >= Duration::from_millis(120);
+            if pass_min_depth_gate {
+                self.last_emit = Some(now);
+                return Some((self.committed_lines.clone(), self.latest_hashfull));
+            }
+        }
+
+        // Early fallback when a position has fewer legal moves than requested MultiPV or search is slow.
+        if self.last_emit.is_none()
+            && !staging_lines.is_empty()
+            && now.duration_since(self.started_at) >= Duration::from_millis(140)
+        {
+            let snapshot = normalize_pv_lines(staging_lines.clone(), self.expected_pv);
+            if !snapshot.is_empty() {
+                self.last_emit = Some(now);
+                return Some((snapshot, self.latest_hashfull));
+            }
+        }
+
+        // High-depth partial fallback: after 350ms on depth >= 14, emit a deduplicated,
+        // score-sorted merged preview without overwriting `committed_depth`.
+        if self.staging_depth >= 14
+            && !staging_lines.is_empty()
+            && now.duration_since(self.staging_started_at) >= Duration::from_millis(350)
+            && self.last_emit.map_or(true, |t| {
+                now.duration_since(t) >= Duration::from_millis(150)
+            })
+        {
+            let mut merged = staging_lines;
+            merged.extend(self.committed_lines.iter().cloned());
+            let snapshot = normalize_pv_lines(merged, self.expected_pv);
+            if !snapshot.is_empty() {
+                self.last_emit = Some(now);
+                return Some((snapshot, self.latest_hashfull));
+            }
+        }
+
+        None
+    }
+
+    fn flush_final(&mut self) -> Option<(Vec<AnalysisLineDto>, Option<u32>)> {
+        let staging_lines: Vec<AnalysisLineDto> =
+            self.staging_by_pv.iter().flatten().cloned().collect();
+        let best = if staging_lines.len() >= self.expected_pv {
+            normalize_pv_lines(staging_lines, self.expected_pv)
+        } else if !staging_lines.is_empty() && self.staging_depth > self.committed_depth {
+            let mut merged = staging_lines;
+            merged.extend(self.committed_lines.iter().cloned());
+            normalize_pv_lines(merged, self.expected_pv)
+        } else if !self.committed_lines.is_empty() {
+            normalize_pv_lines(self.committed_lines.clone(), self.expected_pv)
+        } else if !staging_lines.is_empty() {
+            normalize_pv_lines(staging_lines, self.expected_pv)
+        } else {
+            Vec::new()
+        };
+        if best.is_empty() {
+            None
+        } else {
+            Some((best, self.latest_hashfull))
+        }
+    }
+}
+
+fn info_to_dto(info: &xq_uci_wire::Info, fallback_multipv: u32) -> AnalysisLineDto {
+    AnalysisLineDto {
+        multipv: info.multipv.unwrap_or(fallback_multipv),
+        depth: info.depth.unwrap_or(0),
+        seldepth: info.seldepth.unwrap_or(0),
+        score_cp: score_to_cp(info.score),
+        nodes: info.nodes.unwrap_or(0),
+        nps: info.nps,
+        time_ms: info.time_ms,
+        hashfull: info.hashfull,
+        pv: info.pv.join(" "),
+        bestmove: info.pv.first().cloned().unwrap_or_default(),
+        bound: bound_to_str(info.bound),
+    }
+}
+
+#[derive(Default)]
+struct TrailingTelemetry {
+    nodes: Option<u64>,
+    nps: Option<u64>,
+    hashfull: Option<u32>,
+    time_ms: Option<u64>,
+    seldepth: Option<u32>,
+}
+
 fn fold_infos(multipv: u32, infos: &[xq_uci_wire::Info]) -> (Vec<AnalysisLineDto>, Option<u32>) {
-    let mut best_by_pv: Vec<Option<xq_uci_wire::Info>> = vec![None; multipv as usize];
+    let now = Instant::now();
+    let mut assembler = MultiPvSnapshotAssembler::new(multipv, now);
     let mut hashfull = None;
+    let mut last_telemetry: Option<TrailingTelemetry> = None;
+
     for info in infos {
         if let Some(h) = info.hashfull {
             hashfull = Some(h);
         }
-        let idx = info.multipv.unwrap_or(1).saturating_sub(1) as usize;
-        if idx < best_by_pv.len() {
-            if info.pv.is_empty() {
-                if let Some(prev) = &mut best_by_pv[idx] {
-                    if info.nodes.is_some() {
-                        prev.nodes = info.nodes;
-                    }
-                    if info.nps.is_some() {
-                        prev.nps = info.nps;
-                    }
-                    if info.hashfull.is_some() {
-                        prev.hashfull = info.hashfull;
-                    }
-                    if info.time_ms.is_some() {
-                        prev.time_ms = info.time_ms;
-                    }
-                    if info.seldepth.is_some() {
-                        prev.seldepth = info.seldepth;
-                    }
-                    continue;
-                }
-                if info.score.is_none() {
-                    continue;
-                }
+        if info.pv.is_empty() {
+            if info.nodes.is_some()
+                || info.nps.is_some()
+                || info.hashfull.is_some()
+                || info.time_ms.is_some()
+                || info.seldepth.is_some()
+            {
+                let prev = last_telemetry.unwrap_or_default();
+                last_telemetry = Some(TrailingTelemetry {
+                    nodes: info.nodes.or(prev.nodes),
+                    nps: info.nps.or(prev.nps),
+                    hashfull: info.hashfull.or(prev.hashfull),
+                    time_ms: info.time_ms.or(prev.time_ms),
+                    seldepth: info.seldepth.or(prev.seldepth),
+                });
             }
-            if let Some(prev) = &best_by_pv[idx] {
-                let prev_exact = !matches!(
-                    prev.bound,
-                    Some(ScoreBound::Lowerbound | ScoreBound::Upperbound)
-                );
-                let new_bound = matches!(
-                    info.bound,
-                    Some(ScoreBound::Lowerbound | ScoreBound::Upperbound)
-                );
-                let new_depth = info.depth.unwrap_or(0);
-                let prev_depth = prev.depth.unwrap_or(0);
-                if prev_exact
-                    && prev.pv.len() > 1
-                    && new_bound
-                    && new_depth <= prev_depth
-                    && info.pv.len() <= 1
-                {
-                    continue;
-                }
-            }
-            best_by_pv[idx] = Some(info.clone());
+            continue;
+        }
+        let dto = info_to_dto(info, 1);
+        assembler.push(dto, now);
+        // Reset pending trailing telemetry once a newer PV arrives with its own metrics.
+        last_telemetry = None;
+    }
+
+    let (mut lines, asm_hf) = assembler
+        .flush_final()
+        .unwrap_or_else(|| (Vec::new(), None));
+    if let (Some(first), Some(t)) = (lines.first_mut(), last_telemetry) {
+        if let Some(n) = t.nodes {
+            first.nodes = n;
+        }
+        if t.nps.is_some() {
+            first.nps = t.nps;
+        }
+        if t.hashfull.is_some() {
+            first.hashfull = t.hashfull;
+        }
+        if t.time_ms.is_some() {
+            first.time_ms = t.time_ms;
+        }
+        if let Some(sd) = t.seldepth {
+            first.seldepth = first.seldepth.max(sd);
         }
     }
-    let mut lines = Vec::new();
-    for (i, slot) in best_by_pv.into_iter().enumerate() {
-        if let Some(info) = slot {
-            lines.push(AnalysisLineDto {
-                multipv: (i as u32) + 1,
-                depth: info.depth.unwrap_or(0),
-                seldepth: info.seldepth.unwrap_or(0),
-                score_cp: score_to_cp(info.score),
-                nodes: info.nodes.unwrap_or(0),
-                nps: info.nps,
-                time_ms: info.time_ms,
-                hashfull: info.hashfull,
-                pv: info.pv.join(" "),
-                bestmove: info.pv.first().cloned().unwrap_or_default(),
-            });
-        }
-    }
-    (lines, hashfull)
+    (lines, hashfull.or(asm_hf))
 }
 
 #[tauri::command]
@@ -1847,34 +2155,24 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
     let info_event = slot_id.info_event();
     let bestmove_event = slot_id.bestmove_event();
 
-    let mut latest: Vec<xq_uci_wire::Info> = Vec::new();
-    let mut dirty = false;
-    let mut last_emit: Option<Instant> = None;
-    let mut last_emitted_depth: u32 = 0;
+    let mut assembler = MultiPvSnapshotAssembler::new(multipv, Instant::now());
 
-    let flush_emit = |latest: &[xq_uci_wire::Info],
-                      dirty: &mut bool,
-                      last_emit: &mut Option<Instant>,
-                      last_emitted_depth: &mut u32| {
-        let (lines, hashfull) = fold_infos(multipv, latest);
-        if !lines.is_empty() {
-            let max_d = lines.iter().map(|l| l.depth).max().unwrap_or(0);
-            *last_emitted_depth = (*last_emitted_depth).max(max_d);
-            *last_emit = Some(Instant::now());
-            *dirty = false;
-            let payload = StreamInfoEvent {
-                slot: slot_name.to_string(),
-                gen,
-                fen: fen.clone(),
-                protocol: protocol.clone(),
-                lines,
-                hashfull,
-            };
-            if let Some(ch) = channel.as_ref() {
-                let _ = ch.send(EngineChannelEvent::Info(payload));
-            } else {
-                let _ = app.emit(info_event, payload);
-            }
+    let emit_lines = |lines: Vec<AnalysisLineDto>, hashfull: Option<u32>| {
+        if lines.is_empty() {
+            return;
+        }
+        let payload = StreamInfoEvent {
+            slot: slot_name.to_string(),
+            gen,
+            fen: fen.clone(),
+            protocol: protocol.clone(),
+            lines,
+            hashfull,
+        };
+        if let Some(ch) = channel.as_ref() {
+            let _ = ch.send(EngineChannelEvent::Info(payload));
+        } else {
+            let _ = app.emit(info_event, payload);
         }
     };
 
@@ -1882,13 +2180,7 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
         if slot.stream_gen.load(Ordering::SeqCst) != gen {
             break;
         }
-        let poll_timeout = if dirty {
-            Duration::from_millis(50)
-                .saturating_sub(last_emit.map(|t| t.elapsed()).unwrap_or_default())
-                .max(Duration::from_millis(5))
-        } else {
-            Duration::from_millis(20)
-        };
+        let poll_timeout = Duration::from_millis(20);
         let line = {
             let Ok(mut guard) = slot.host.lock() else {
                 break;
@@ -1903,54 +2195,28 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
         }
         match line {
             Ok(Some(EngineLine::Info(info))) => {
-                if info.pv.is_empty() && info.score.is_none() {
-                    let has_telemetry = info.hashfull.is_some()
-                        || info.nodes.is_some()
-                        || info.nps.is_some()
-                        || info.time_ms.is_some();
-                    if has_telemetry {
-                        if let Some(last) = latest.last_mut() {
-                            if info.hashfull.is_some() {
-                                last.hashfull = info.hashfull;
-                            }
-                            if info.nodes.is_some() {
-                                last.nodes = info.nodes;
-                            }
-                            if info.nps.is_some() {
-                                last.nps = info.nps;
-                            }
-                            if info.time_ms.is_some() {
-                                last.time_ms = info.time_ms;
-                            }
-                            dirty = true;
-                            if last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50)) {
-                                flush_emit(
-                                    &latest,
-                                    &mut dirty,
-                                    &mut last_emit,
-                                    &mut last_emitted_depth,
-                                );
-                            }
-                        }
+                let now = Instant::now();
+                if info.pv.is_empty() {
+                    if let Some((lines, hashfull)) = assembler.apply_telemetry(
+                        info.nodes,
+                        info.nps,
+                        info.hashfull,
+                        info.time_ms,
+                        info.seldepth,
+                        now,
+                    ) {
+                        emit_lines(lines, hashfull);
                     }
                     continue;
                 }
-                let incoming_depth = info.depth.unwrap_or(0);
-                latest.push(info);
-                if latest.len() > 64 {
-                    latest.drain(0..latest.len() - 48);
-                }
-                dirty = true;
-                if last_emit.is_none()
-                    || incoming_depth > last_emitted_depth
-                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50))
-                {
-                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
+                let dto = info_to_dto(&info, 1);
+                if let Some((lines, hashfull)) = assembler.push(dto, now) {
+                    emit_lines(lines, hashfull);
                 }
             }
             Ok(Some(EngineLine::BestMove(bm))) => {
-                if dirty {
-                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
+                if let Some((lines, hashfull)) = assembler.flush_final() {
+                    emit_lines(lines, hashfull);
                 }
                 let payload = StreamBestmoveEvent {
                     slot: slot_name.to_string(),
@@ -1966,11 +2232,7 @@ fn run_stream_loop(app: AppHandle, state: Arc<EngineState>, cfg: StreamLoopConfi
                 }
                 break;
             }
-            Ok(Some(_)) | Ok(None) => {
-                if dirty && last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(50)) {
-                    flush_emit(&latest, &mut dirty, &mut last_emit, &mut last_emitted_depth);
-                }
-            }
+            Ok(Some(_)) | Ok(None) => {}
             Err(err) => {
                 if slot.stream_gen.load(Ordering::SeqCst) == gen {
                     let payload = EngineErrorEvent {
@@ -2037,9 +2299,7 @@ fn start_slot_stream(
         let ch_info = channel.clone();
         let ch_done = channel;
 
-        let mut latest_by_pv: Vec<Option<AnalysisLineDto>> = vec![None; multipv as usize];
-        let mut last_emit: Option<Instant> = None;
-        let mut last_depth: u32 = 0;
+        let mut assembler = MultiPvSnapshotAssembler::new(multipv, Instant::now());
 
         host.start_search(
             pos,
@@ -2049,32 +2309,19 @@ fn start_slot_stream(
                     return;
                 }
                 let dto = search_line_to_dto(line);
-                let idx = dto.multipv.saturating_sub(1) as usize;
-                if idx < latest_by_pv.len() {
-                    latest_by_pv[idx] = Some(dto);
-                }
-                let should_emit = last_emit.is_none()
-                    || (line.depth > last_depth && line.depth >= 10)
-                    || last_emit.is_some_and(|t| t.elapsed() >= Duration::from_millis(65));
-                if should_emit {
-                    let lines: Vec<AnalysisLineDto> =
-                        latest_by_pv.iter().filter_map(|x| x.clone()).collect();
-                    if !lines.is_empty() {
-                        last_depth = last_depth.max(line.depth);
-                        last_emit = Some(Instant::now());
-                        let payload = StreamInfoEvent {
-                            slot: slot_name.clone(),
-                            gen,
-                            fen: fen_info.clone(),
-                            protocol: "uci".to_string(),
-                            lines,
-                            hashfull: Some(line.hashfull),
-                        };
-                        if let Some(ch) = ch_info.as_ref() {
-                            let _ = ch.send(EngineChannelEvent::Info(payload));
-                        } else {
-                            let _ = app_info.emit(info_event, payload);
-                        }
+                if let Some((lines, hashfull)) = assembler.push(dto, Instant::now()) {
+                    let payload = StreamInfoEvent {
+                        slot: slot_name.clone(),
+                        gen,
+                        fen: fen_info.clone(),
+                        protocol: "uci".to_string(),
+                        lines,
+                        hashfull: hashfull.or(Some(line.hashfull)),
+                    };
+                    if let Some(ch) = ch_info.as_ref() {
+                        let _ = ch.send(EngineChannelEvent::Info(payload));
+                    } else {
+                        let _ = app_info.emit(info_event, payload);
                     }
                 }
             },
@@ -2083,8 +2330,10 @@ fn start_slot_stream(
                     return;
                 }
                 if !outcome.lines.is_empty() {
-                    let final_lines: Vec<AnalysisLineDto> =
-                        outcome.lines.iter().map(search_line_to_dto).collect();
+                    let final_lines: Vec<AnalysisLineDto> = normalize_pv_lines(
+                        outcome.lines.iter().map(search_line_to_dto).collect(),
+                        multipv as usize,
+                    );
                     let hashfull = outcome.lines.first().map(|l| l.hashfull);
                     let info_payload = StreamInfoEvent {
                         slot: id.as_str().to_string(),
@@ -2272,6 +2521,7 @@ pub async fn engine_analyze(
                 hashfull: None,
                 pv: bm.mv.clone(),
                 bestmove: bm.mv.clone(),
+                bound: None,
             });
         }
 
@@ -2682,6 +2932,7 @@ fn analyze_fen_blocking(
             hashfull: None,
             pv: bm.mv.clone(),
             bestmove: bm.mv.clone(),
+            bound: None,
         });
     }
 
@@ -3105,6 +3356,116 @@ mod tests {
         assert_eq!(lines[0].nps, Some(140000));
         assert_eq!(lines[1].multipv, 2);
         assert_eq!(lines[1].bestmove, "b0c2");
+    }
+
+    #[test]
+    fn score_to_cp_encodes_mate_zero_as_mated_and_orders_mates_strictly() {
+        assert_eq!(score_to_cp(Some(Score::Mate(1))), 99_999);
+        assert_eq!(score_to_cp(Some(Score::Mate(3))), 99_997);
+        assert_eq!(score_to_cp(Some(Score::Mate(-3))), -99_997);
+        assert_eq!(score_to_cp(Some(Score::Mate(-1))), -99_999);
+        assert_eq!(score_to_cp(Some(Score::Mate(0))), -100_000);
+        assert!(score_to_cp(Some(Score::Mate(1))) > score_to_cp(Some(Score::Mate(3))));
+        assert!(score_to_cp(Some(Score::Mate(-3))) > score_to_cp(Some(Score::Mate(-1))));
+        assert!(score_to_cp(Some(Score::Mate(-1))) > score_to_cp(Some(Score::Mate(0))));
+    }
+
+    #[test]
+    fn multipv_assembler_prevents_mixed_depth_duplicates_and_inversions() {
+        let t0 = Instant::now();
+        let mut asm = MultiPvSnapshotAssembler::new(2, t0);
+        let mk = |multipv: u32, depth: u32, score_cp: i32, pv: &str, bound: Option<&str>| {
+            let bestmove = pv.split_whitespace().next().unwrap_or("").to_string();
+            AnalysisLineDto {
+                multipv,
+                depth,
+                seldepth: depth,
+                score_cp,
+                nodes: 1000,
+                nps: Some(50_000),
+                time_ms: Some(10),
+                hashfull: Some(5),
+                pv: pv.to_string(),
+                bestmove,
+                bound: bound.map(str::to_string),
+            }
+        };
+
+        // Depth 1..3 held back by min-depth gate before 120ms
+        assert!(asm.push(mk(1, 2, 30, "h2e2 h9g7", None), t0).is_none());
+        assert!(asm.push(mk(2, 2, 10, "b0c2 b9c7", None), t0).is_none());
+
+        // Complete depth 10 emits atomically
+        assert!(asm
+            .push(
+                mk(1, 10, 40, "h2e2 h9g7", None),
+                t0 + Duration::from_millis(20)
+            )
+            .is_none());
+        let (lines10, _) = asm
+            .push(
+                mk(2, 10, 25, "b0c2 b9c7", None),
+                t0 + Duration::from_millis(25),
+            )
+            .expect("depth 10 should emit once complete");
+        assert_eq!(lines10.len(), 2);
+        assert_eq!(lines10[0].bestmove, "h2e2");
+        assert_eq!(lines10[1].bestmove, "b0c2");
+
+        // Depth 11 multipv 1 promotes b0c2 ahead of h2e2: must NOT emit duplicate b0c2!
+        assert!(asm
+            .push(
+                mk(1, 11, 55, "b0c2 b9c7 h2e2", None),
+                t0 + Duration::from_millis(80)
+            )
+            .is_none());
+
+        // 1-ply upperbound at depth 11 for slot 2 must NOT overwrite or trigger commit
+        assert!(asm
+            .push(
+                mk(2, 11, 15, "h2e2", Some("upperbound")),
+                t0 + Duration::from_millis(90)
+            )
+            .is_none());
+
+        // Exact depth 11 multipv 2 completes the atomic iteration cleanly
+        let (lines11, _) = asm
+            .push(
+                mk(2, 11, 35, "h2e2 h9g7", None),
+                t0 + Duration::from_millis(100),
+            )
+            .expect("depth 11 should emit atomically");
+        assert_eq!(lines11.len(), 2);
+        assert_eq!(lines11[0].bestmove, "b0c2");
+        assert_eq!(lines11[0].score_cp, 55);
+        assert_eq!(lines11[1].bestmove, "h2e2");
+        assert_eq!(lines11[1].score_cp, 35);
+    }
+
+    #[test]
+    fn fold_infos_deduplicates_promoted_move_and_protects_exact_pv_from_1ply_bound() {
+        use xq_uci_wire::{parse_line, EngineLine};
+        let raw = [
+            "info depth 14 multipv 1 score cp 40 pv h2e2 h9g7 h0g2",
+            "info depth 14 multipv 2 score cp 35 pv b0c2 b9c7 b2e2",
+            "info depth 15 multipv 1 score cp 52 pv b0c2 b9c7 h2e2",
+            "info depth 15 multipv 2 score cp 10 upperbound pv h2e2",
+        ];
+        let infos: Vec<xq_uci_wire::Info> = raw
+            .iter()
+            .filter_map(|l| match parse_line(l) {
+                EngineLine::Info(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        let (lines, _) = fold_infos(2, &infos);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].bestmove, "b0c2");
+        assert_eq!(lines[0].score_cp, 52);
+        assert_eq!(lines[1].bestmove, "h2e2");
+        // Preserves depth-14 exact multi-move PV rather than the 1-ply upperbound
+        assert_eq!(lines[1].pv, "h2e2 h9g7 h0g2");
+        assert!(lines[1].bound.is_none());
     }
 
     #[test]

@@ -1255,9 +1255,11 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
                 <div className="font-semibold xq-text-primary">拆棋与看谱</div>
                 <div className="space-y-1 text-xs">
                   {[
-                    ['← / →', '退一步 / 进一步'],
+                    ['← / → / 滚轮', '退一步 / 进一步（棋盘滚轮步进）'],
                     ['Home / End', '跳至开局 / 终局'],
                     ['↑ / ↓', '切换同层兄弟变着'],
+                    ['Alt + 1~4', '快速切换右栏四大标签'],
+                    ['Ctrl/Cmd + Shift + C', '复制当前局面 FEN'],
                     ['A', '开关实时分析'],
                     ['Space', '走出当前引擎最佳着'],
                     ['C', '开关双擎对比'],

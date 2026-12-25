@@ -12,6 +12,7 @@ import {
   Search,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   Camp,
@@ -45,7 +46,7 @@ interface OpeningBookPanelProps {
   activeMatchKeyword: string;
   isMirroredMatch?: boolean;
   positionHitsCount?: number;
-  // P2 多源开局库扩展
+  // 多源开局库扩展
   sourceMode?: OpeningSourceMode;
   onChangeSourceMode?: (mode: OpeningSourceMode) => void;
   privateTreeFolderId?: string;
@@ -81,6 +82,22 @@ interface OpeningBookPanelProps {
 }
 
 type CategoryFilter = 'all' | Exclude<OpeningBookCategory, '初始布局'>;
+
+function getBadgeChipStyle(badge?: string): string {
+  switch (badge) {
+    case '陷阱':
+      return 'text-[var(--xq-accent-crimson)] border-[var(--xq-accent-crimson)]/35 bg-[var(--xq-accent-crimson)]/10 font-medium';
+    case '激烈':
+      return 'text-[var(--xq-accent-amber)] border-[var(--xq-accent-amber)]/35 bg-[var(--xq-accent-amber)]/10 font-medium';
+    case '主流':
+      return 'text-[var(--xq-accent-jade)] border-[var(--xq-accent-jade)]/35 bg-[var(--xq-accent-jade)]/10 font-medium';
+    case '古谱':
+      return 'text-[var(--xq-accent-gold)] border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 font-medium';
+    case '稳健':
+    default:
+      return 'xq-text-secondary border-[var(--xq-border-subtle)] bg-[var(--xq-bg-canvas)]/70';
+  }
+}
 
 export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
   turn,
@@ -132,6 +149,12 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
     setPresetsExpanded(currentPly === 0);
   }, [currentPly === 0]);
 
+  useEffect(() => {
+    return () => {
+      onHoverOpeningMove(null);
+    };
+  }, [onHoverOpeningMove]);
+
   const effectiveSourceMode: OpeningSourceMode =
     sourceMode === 'cloud' || (sourceMode === 'external' && externalBooks.length === 0)
       ? 'builtin'
@@ -163,6 +186,17 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
     return [...base, ...custom];
   }, [libraryFolders]);
 
+  const handleUploadExternalBooks = async (files: File[]) => {
+    if (!onMountExternalBookFiles || files.length === 0) return;
+    const res = await onMountExternalBookFiles(files);
+    if (res.errors.length > 0) {
+      setExternalUploadNote(res.errors[0]);
+    } else if (res.added > 0) {
+      setExternalUploadNote(`已挂载 ${res.added} 份本地开局库`);
+      onChangeSourceMode?.('external');
+    }
+  };
+
   if (masked) {
     return (
       <div className="flex-1 overflow-y-auto xq-scrollbar p-4 flex flex-col justify-center items-center text-center space-y-3 text-[0.8125rem]">
@@ -191,67 +225,43 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
     );
   }
 
-  const getBadgeTextStyle = (badge?: string) => {
-    switch (badge) {
-      case '陷阱':
-        return 'text-[var(--xq-accent-crimson)] font-semibold';
-      case '激烈':
-        return 'text-[var(--xq-accent-amber)] font-medium';
-      case '主流':
-        return 'text-[var(--xq-accent-jade)] font-medium';
-      case '古谱':
-        return 'text-[var(--xq-accent-gold)] font-medium';
-      case '稳健':
-      default:
-        return 'xq-text-secondary';
-    }
-  };
-
   /**
    * 桌面不编造数据：
-   * - `builtin`（内置定式树）：只展示着法、目标体系与定性徽章，不展示假频率/假胜率条；
-   * - `personal`（私人聚合树）：展示真实对局统计的频次与红/和/黑三段胜率条；
-   * - `external`（外挂 .bin/.obk）：展示权重占比%，仅文件自带胜率时画胜率条；
-   * - `cloud`（chessdb 云库）：始终展示中文着法与真实 score；仅当返回真实 winrate 时画红/黑两段胜率条（无和棋分项就不画和段）。
+   * - `builtin`（内置定式树）：着法 + 目标体系 + 风格微章，不伪造频次与胜率；
+   * - `personal`（我的谱库）：真实统计占比与红/和/黑三段胜率条；
+   * - `external`（外挂 .bin/.obk）：权重占比，仅文件自带胜率时画胜率条。
    */
   const renderMoveStatList = (
     movesList: OpeningMoveStat[],
     emptyHint: string,
-    mode: OpeningSourceMode
+    mode: OpeningSourceMode,
   ) => {
     if (movesList.length === 0) {
       return (
-        <div className="p-4 text-center text-xs xq-text-muted leading-relaxed">
+        <div className="px-3.5 py-5 text-center text-xs xq-text-muted leading-relaxed">
           {emptyHint}
         </div>
       );
     }
-    const headerRightLabel =
-      mode === 'builtin'
-        ? '定式标签'
-        : mode === 'cloud'
-        ? '云库分值 / 胜率'
-        : '频次 / 分布';
+
+    const headerRightLabel = mode === 'builtin' ? '风格' : '占比 · 胜率';
 
     return (
       <>
-        <div className="px-3.5 py-1.5 bg-[var(--xq-bg-surface)] flex items-center justify-between text-xs xq-text-muted">
-          <span>后续着法（悬停预览 · 点击走入分支）</span>
+        <div className="px-3 py-1 bg-[var(--xq-bg-canvas)]/70 flex items-center justify-between text-[11.5px] font-medium xq-text-muted">
+          <span>候选着法</span>
           <span className="font-mono-tabular">{headerRightLabel}</span>
         </div>
 
         {movesList.map((mv, idx) => {
           const isBuiltin = mode === 'builtin';
-          const isCloud = mode === 'cloud';
           const showFreq = !isBuiltin && mv.frequencyPct > 0;
           const showWinrateBar = !isBuiltin && Boolean(mv.hasRealWinrate);
-          const showTwoSegmentOnly = isCloud && mv.drawPct === 0;
-          const hoverScoreText =
-            isCloud && typeof mv.cloudScore === 'number'
-              ? `${mv.cloudScore > 0 ? '+' : ''}${mv.cloudScore}`
-              : showFreq
-              ? `${mv.frequencyPct}%`
-              : mv.badge || mv.notation;
+          const hoverScoreText = showFreq
+            ? `${mv.frequencyPct}%`
+            : mv.badge
+              ? `${mv.badge} · ${mv.notation}`
+              : mv.notation;
 
           return (
             <button
@@ -272,47 +282,51 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                 onHoverOpeningMove(null);
                 onSelectOpeningMove(mv.from, mv.to);
               }}
-              className="w-full px-3.5 py-2 text-left hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer space-y-1.5"
+              title="悬停棋盘预览 · 点击走入此变着"
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--xq-bg-hover)] transition-colors cursor-pointer space-y-1 group"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className={`font-serif-sc font-bold text-sm shrink-0 ${
-                      turn === 'red' ? 'text-[var(--xq-accent-crimson)]' : 'xq-text-primary'
+                    className={`font-serif-sc font-bold text-[0.875rem] min-w-[3.75rem] whitespace-nowrap shrink-0 transition-colors ${
+                      turn === 'red'
+                        ? 'text-[var(--xq-accent-crimson)]'
+                        : 'xq-text-primary group-hover:text-[var(--xq-accent-gold)]'
                     }`}
                   >
                     {mv.notation}
                   </span>
-                  <span className="text-[0.8125rem] xq-text-secondary truncate">
+                  <span className="text-xs xq-text-secondary truncate">
                     {mv.targetOpeningName}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 text-xs">
+                <div className="flex items-center gap-1.5 shrink-0 text-xs">
                   {mv.badge && (
-                    <span className={getBadgeTextStyle(mv.badge)}>{mv.badge}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded border text-[11px] leading-snug whitespace-nowrap ${getBadgeChipStyle(
+                        mv.badge,
+                      )}`}
+                    >
+                      {mv.badge}
+                    </span>
                   )}
                   {showFreq && (
                     <span className="font-mono-tabular font-semibold xq-text-primary min-w-[2.4rem] text-right">
                       {mv.frequencyPct}%
                     </span>
                   )}
-                  {isCloud && typeof mv.cloudScore === 'number' && !showFreq && (
-                    <span className="font-mono-tabular font-semibold xq-text-primary min-w-[2.8rem] text-right">
-                      {mv.cloudScore > 0 ? `+${mv.cloudScore}` : mv.cloudScore}
-                    </span>
-                  )}
                 </div>
               </div>
 
               {showWinrateBar && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex-1 min-w-[6rem] h-1.5 rounded-full overflow-hidden flex bg-[var(--xq-bg-canvas)] border border-[var(--xq-border-subtle)]">
+                <div className="pl-[4.25rem] flex items-center gap-2">
+                  <div className="flex-1 h-1.5 rounded-full overflow-hidden flex bg-[var(--xq-bg-canvas)] border border-[var(--xq-border-subtle)]">
                     <div
                       style={{ width: `${mv.redWinPct}%` }}
                       className="h-full bg-[var(--xq-eval-red)]"
                     />
-                    {!showTwoSegmentOnly && (
+                    {mv.drawPct > 0 && (
                       <div
                         style={{ width: `${mv.drawPct}%` }}
                         className="h-full bg-[#7A756D]"
@@ -323,10 +337,8 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                       className="h-full bg-[var(--xq-eval-black)]"
                     />
                   </div>
-                  <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                    {showTwoSegmentOnly
-                      ? `红${mv.redWinPct}% · 黑${mv.blackWinPct}%`
-                      : `红${mv.redWinPct}% · 和${mv.drawPct}% · 黑${mv.blackWinPct}%`}
+                  <span className="text-[11px] font-mono-tabular xq-text-muted shrink-0">
+                    红{mv.redWinPct} 和{mv.drawPct} 黑{mv.blackWinPct}
                   </span>
                 </div>
               )}
@@ -339,13 +351,13 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-[0.8125rem]">
-      {/* 单行顶栏：数据源切换（内置库 | 私人树；已挂载外挂库时显示外挂） */}
+      {/* 紧凑单行顶栏：数据源切换 + 目录范围 / 外挂库挂载入口 */}
       {onChangeSourceMode && (
-        <div className="px-3.5 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 shrink-0 flex-wrap">
-          <div className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--xq-bg-surface)] border xq-border text-xs">
+        <div className="px-3 py-1.5 border-b xq-border bg-[var(--xq-bg-canvas)] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--xq-bg-surface)] border xq-border text-xs shrink-0">
             {(
               [
-                { id: 'builtin' as const, label: '内置库' },
+                { id: 'builtin' as const, label: '内置定式' },
                 { id: 'personal' as const, label: '我的谱库' },
                 ...(externalBooks.length > 0
                   ? [{ id: 'external' as const, label: `外挂 (${externalBooks.length})` }]
@@ -356,126 +368,131 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
                 key={src.id}
                 type="button"
                 onClick={() => onChangeSourceMode(src.id)}
-                className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors inline-flex items-center gap-1 ${
+                className={`px-2 py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors ${
                   effectiveSourceMode === src.id
                     ? 'bg-[var(--xq-bg-active)] text-[var(--xq-accent-gold)] font-semibold'
                     : 'xq-text-secondary hover:text-[var(--xq-text-primary)]'
                 }`}
               >
-                <span>{src.label}</span>
+                {src.label}
               </button>
             ))}
           </div>
 
-          {effectiveSourceMode === 'personal' && onChangePrivateTreeFolderId && (
-            <div className="w-[7.5rem] shrink-0">
-              <ThemeSelect
-                ariaLabel="选择聚合棋谱范围"
-                value={privateTreeFolderId}
-                onChange={onChangePrivateTreeFolderId}
-                menuAlign="right"
-                triggerClassName="px-2 py-1 text-xs"
-                menuMinWidthClass="min-w-[8.5rem]"
-                options={personalFolderOptions}
-              />
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            {effectiveSourceMode === 'personal' && onChangePrivateTreeFolderId && (
+              <div className="w-[7rem] shrink-0">
+                <ThemeSelect
+                  ariaLabel="选择聚合棋谱范围"
+                  value={privateTreeFolderId}
+                  onChange={onChangePrivateTreeFolderId}
+                  menuAlign="right"
+                  triggerClassName="px-2 py-0.5 text-xs"
+                  menuMinWidthClass="min-w-[8.5rem]"
+                  options={personalFolderOptions}
+                />
+              </div>
+            )}
+            {onMountExternalBookFiles && (
+              <label
+                title="挂载本地 .bin / .obk 开局库文件"
+                className="h-6 px-2 rounded-md xq-btn-ghost xq-text-secondary hover:text-[var(--xq-text-primary)] text-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                <span>{externalBooks.length > 0 ? '加库' : '挂库'}</span>
+                <input
+                  type="file"
+                  multiple
+                  accept=".bin,.obk"
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = '';
+                    void handleUploadExternalBooks(files);
+                  }}
+                />
+              </label>
+            )}
+          </div>
         </div>
       )}
 
       {/* ==================== 视图 1：内置开局定式库 ==================== */}
       {effectiveSourceMode === 'builtin' && (
         <>
-          <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1.5 shrink-0">
+          {/* 精简定式身份条（1~2 行，把主空间留给候选着法表） */}
+          <div className="px-3 py-2 border-b xq-border bg-[var(--xq-bg-canvas)]/55 space-y-1 shrink-0">
             {matchedNode ? (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-serif-sc font-bold text-[0.9375rem] xq-text-primary truncate">
+                    <span className="font-serif-sc font-bold text-sm xq-text-primary truncate">
                       {matchedNode.openingName}
                     </span>
                     {isMirroredMatch && (
-                      <span className="text-xs text-[var(--xq-accent-gold)] font-medium whitespace-nowrap shrink-0">
-                        · 镜像同形
+                      <span className="px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[10.5px] font-medium whitespace-nowrap shrink-0">
+                        镜像
                       </span>
                     )}
                   </div>
-                  <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                    第 {matchedNode.plyDepth} 手定式
+                  <span className="text-[11.5px] font-mono-tabular xq-text-muted shrink-0">
+                    第{matchedNode.plyDepth}手 · {matchedNode.category}
                   </span>
                 </div>
-
-                <div className="flex items-center gap-1.5 text-xs xq-text-secondary flex-wrap">
-                  <span>{matchedNode.category}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>轮到{turn === 'red' ? '红方' : '黑方'}</span>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenMatchingLibrary(matchedNode.matchKeyword)}
-                    className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
+                {matchedNode.comment && (
+                  <p
+                    title={matchedNode.comment}
+                    className="text-xs xq-text-muted leading-snug line-clamp-2"
                   >
-                    查同局谱 ({matchedLibraryCount}) →
-                  </button>
-                </div>
-
-                <p className="text-[0.8125rem] xq-text-muted leading-relaxed">
-                  {matchedNode.comment}
-                </p>
+                    {matchedNode.comment}
+                  </p>
+                )}
               </>
             ) : (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-sm xq-text-secondary font-semibold">
+                  <span className="text-xs font-semibold xq-text-secondary inline-flex items-center gap-1.5">
                     <Compass className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-                    <span>当前局面已脱离标准开局定式</span>
-                  </div>
-                  <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                    第 {currentPly} 手
+                    <span>已脱离内置定式 · 自由中盘</span>
+                  </span>
+                  <span className="text-[11.5px] font-mono-tabular xq-text-muted shrink-0">
+                    第{currentPly}手
                   </span>
                 </div>
-                <p className="text-[0.8125rem] xq-text-muted leading-relaxed">
-                  {lastMatchedInfo
-                    ? `已步入自由中盘较量（本谱最后命中定式：${lastMatchedInfo.openingName} · 第 ${lastMatchedInfo.ply} 手）。`
-                    : '当前盘面非标准开局或已超出预设开局深度，可回退定式节点或载入下方主流定式骨架。'}
-                </p>
-                {(lastMatchedInfo || onOpenPositionSearch) && (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {lastMatchedInfo && (
+                <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                  {lastMatchedInfo && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToPly(lastMatchedInfo.ply)}
+                      className="px-2 py-0.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <CornerDownLeft className="w-3 h-3 text-[var(--xq-accent-gold)]" />
+                      <span>
+                        退回「{lastMatchedInfo.openingName}」第{lastMatchedInfo.ply}手
+                      </span>
+                    </button>
+                  )}
+                  {personalMatchedNode &&
+                    personalMatchedNode.nextMoves.length > 0 &&
+                    onChangeSourceMode && (
                       <button
                         type="button"
-                        onClick={() => onJumpToPly(lastMatchedInfo.ply)}
-                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        onClick={() => onChangeSourceMode('personal')}
+                        className="px-2 py-0.5 rounded-md xq-btn-ghost text-xs text-[var(--xq-accent-jade)] hover:underline cursor-pointer whitespace-nowrap"
                       >
-                        <CornerDownLeft className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                        <span>
-                          退回「{lastMatchedInfo.openingName}」（第 {lastMatchedInfo.ply} 手）
-                        </span>
+                        我的谱库有 {personalMatchedNode.nextMoves.length} 路续着 →
                       </button>
                     )}
-                    {onOpenPositionSearch && (
-                      <button
-                        type="button"
-                        onClick={onOpenPositionSearch}
-                        className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <Search className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                        <span>
-                          搜同形局{positionHitsCount > 0 ? ` (${positionHitsCount})` : ''}
-                        </span>
-                      </button>
-                    )}
-                    {lastMatchedInfo && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenMatchingLibrary(lastMatchedInfo.matchKeyword)}
-                        className="text-xs text-[var(--xq-accent-gold)] hover:underline cursor-pointer whitespace-nowrap"
-                      >
-                        查同体系名局 ({matchedLibraryCount}) →
-                      </button>
-                    )}
-                  </div>
-                )}
+                  {externalMatchedMoves.length > 0 && onChangeSourceMode && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeSourceMode('external')}
+                      className="px-2 py-0.5 rounded-md xq-btn-ghost text-xs text-[var(--xq-accent-gold)] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      外挂库有 {externalMatchedMoves.length} 路续着 →
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -484,30 +501,30 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
             {matchedNode && matchedNode.nextMoves.length > 0 ? (
               renderMoveStatList(matchedNode.nextMoves, '', 'builtin')
             ) : matchedNode ? (
-              <div className="p-3.5 space-y-1.5 text-center">
-                <div className="flex items-center justify-center gap-1.5 text-sm font-medium xq-text-secondary">
-                  <GitFork className="w-4 h-4 text-[var(--xq-accent-gold)]" />
-                  <span>已达当前定式末梢节点</span>
+              <div className="px-3.5 py-4 text-center space-y-1">
+                <div className="flex items-center justify-center gap-1.5 text-xs font-medium xq-text-secondary">
+                  <GitFork className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                  <span>已达当前定式末梢</span>
                 </div>
-                <p className="text-[0.8125rem] xq-text-muted leading-relaxed">
-                  后续已全面转入中局争夺，可结合上方引擎推荐主变或查阅棋谱库同类实战继续深研。
+                <p className="text-xs xq-text-muted leading-relaxed">
+                  可开启上方实时引擎或切换「我的谱库」继续深研中局变着。
                 </p>
               </div>
             ) : null}
 
-            {/* 经典开局定式骨架（初始盘面展开，走子后默认折叠防误触覆盖） */}
-            <div className="p-3.5 space-y-2.5 bg-[var(--xq-bg-canvas)]/40">
+            {/* 经典布局模板（第 0 手展开，行棋后默认折叠防误覆盖当前对局） */}
+            <div className="px-3 py-2.5 space-y-2 bg-[var(--xq-bg-canvas)]/35">
               <button
                 type="button"
                 onClick={() => setPresetsExpanded((prev) => !prev)}
-                className="w-full flex items-center justify-between text-[0.8125rem] font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
+                className="w-full flex items-center justify-between text-xs font-medium xq-text-secondary hover:text-[var(--xq-text-primary)] cursor-pointer"
               >
                 <span className="flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>经典开局定式骨架</span>
+                  <span>经典布局模板</span>
                 </span>
-                <span className="flex items-center gap-1.5 text-xs font-mono-tabular xq-text-muted">
-                  <span>{filteredPresets.length} / {OPENING_PRESETS.length} 套</span>
+                <span className="flex items-center gap-1 text-[11.5px] font-mono-tabular xq-text-muted">
+                  <span>{filteredPresets.length} 套</span>
                   <ChevronDown
                     className={`w-3.5 h-3.5 transition-transform ${
                       presetsExpanded ? 'rotate-180' : ''
@@ -518,60 +535,54 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
 
               {presetsExpanded && (
                 <>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: '全部' },
-                    { id: '中炮体系', label: '中炮' },
-                    { id: '仙人指路', label: '仙人指路' },
-                    { id: '飞相局', label: '飞相局' },
-                    { id: '起马局', label: '起马局' },
-                    { id: '过宫炮', label: '过宫炮' },
-                    { id: '士角炮', label: '士角炮' },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat.id)}
-                    className={`px-2 py-0.5 rounded text-xs cursor-pointer whitespace-nowrap shrink-0 ${
-                      categoryFilter === cat.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="space-y-1.5">
-                {filteredPresets.map((preset) => (
-                  <div
-                    key={preset.id}
-                    className="p-2.5 rounded-lg xq-btn-option flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onApplyOpeningPreset(preset)}
-                      className="flex-1 min-w-0 text-left cursor-pointer"
-                    >
-                      <div className="font-serif-sc font-semibold text-sm xq-text-primary truncate">
-                        {preset.title}
-                      </div>
-                      <div className="text-xs xq-text-muted truncate mt-0.5 font-normal">
-                        {preset.category} · {preset.difficulty} · {preset.moves.length} 手
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onApplyOpeningPreset(preset)}
-                      className="px-2.5 py-1 rounded text-xs xq-btn-secondary cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      载入复盘
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'all', label: '全部' },
+                        { id: '中炮体系', label: '中炮' },
+                        { id: '仙人指路', label: '仙人指路' },
+                        { id: '飞相局', label: '飞相局' },
+                        { id: '起马局', label: '起马局' },
+                        { id: '过宫炮', label: '过宫炮' },
+                        { id: '士角炮', label: '士角炮' },
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setCategoryFilter(cat.id)}
+                        className={`px-2 py-0.5 rounded text-[11.5px] cursor-pointer whitespace-nowrap shrink-0 ${
+                          categoryFilter === cat.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
+
+                  <div className="space-y-1">
+                    {filteredPresets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={preset.summary}
+                        onClick={() => onApplyOpeningPreset(preset)}
+                        className="w-full px-2.5 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-surface)]/80 hover:border-[var(--xq-accent-gold)]/60 hover:bg-[var(--xq-bg-hover)] transition-colors flex items-center justify-between gap-2 text-left cursor-pointer group"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-serif-sc font-semibold text-[0.8125rem] xq-text-primary truncate group-hover:text-[var(--xq-accent-gold)] transition-colors">
+                            {preset.title}
+                          </div>
+                          <div className="text-[11px] xq-text-muted truncate">
+                            {preset.category} · {preset.difficulty} · {preset.moves.length}手
+                          </div>
+                        </div>
+                        <span className="text-[11.5px] xq-text-muted group-hover:text-[var(--xq-accent-gold)] whitespace-nowrap shrink-0">
+                          载入 →
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </>
               )}
             </div>
@@ -579,42 +590,43 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
         </>
       )}
 
-      {/* ==================== 视图 2：私人专题开局聚合树 ==================== */}
+      {/* ==================== 视图 2：我的谱库聚合树 ==================== */}
       {effectiveSourceMode === 'personal' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-1 shrink-0">
+          <div className="px-3 py-2 border-b xq-border bg-[var(--xq-bg-canvas)]/55 space-y-1 shrink-0">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-sm xq-text-primary flex items-center gap-1.5">
-                <FolderTree className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                <span>
-                  {personalMatchedNode
-                    ? personalMatchedNode.openingName
-                    : '个人棋谱开局聚合树'}
+              <span className="font-semibold text-xs xq-text-primary flex items-center gap-1.5 min-w-0">
+                <FolderTree className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                <span className="truncate">
+                  {personalMatchedNode ? personalMatchedNode.openingName : '个人谱库开局树'}
                 </span>
                 {personalMatchedNode && isPersonalMirrored && (
-                  <span className="text-xs text-[var(--xq-accent-gold)] font-normal whitespace-nowrap">
-                    · 镜像同形
+                  <span className="px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[10.5px] font-medium whitespace-nowrap shrink-0">
+                    镜像
                   </span>
                 )}
               </span>
-              <span className="text-xs font-mono-tabular xq-text-muted shrink-0">
-                {personalTreeStats.sourceGamesCount} 局 · {personalTreeStats.nodeCount} 节点
+              <span
+                title={`已聚合 ${personalTreeStats.sourceGamesCount} 局对局，共 ${personalTreeStats.nodeCount} 个局面节点`}
+                className="text-[11.5px] font-mono-tabular xq-text-muted shrink-0"
+              >
+                {personalTreeStats.sourceGamesCount} 局
               </span>
             </div>
-            <p className="text-xs xq-text-muted leading-relaxed">
-              {personalMatchedNode
-                ? personalMatchedNode.comment
-                : '当前专题棋谱在前 24 手变着树中暂未收录到此盘面；可切换上方汇总目录或将新对局存入专题后自动更新。'}
-            </p>
+            {!personalMatchedNode && (
+              <p className="text-xs xq-text-muted leading-snug">
+                当前目录暂未收录此盘面，可切换右上角目录范围或存入新对局后自动聚合。
+              </p>
+            )}
           </div>
           <div className="flex-1 overflow-y-auto xq-scrollbar divide-y divide-[var(--xq-border-subtle)]">
             {personalMatchedNode
               ? renderMoveStatList(
                   personalMatchedNode.nextMoves,
-                  '所选专题棋谱已行至该分支末梢。',
-                  'personal'
+                  '所选棋谱已行至该分支末梢。',
+                  'personal',
                 )
-              : renderMoveStatList([], '暂无匹配的私人专题后续着法。', 'personal')}
+              : renderMoveStatList([], '暂无匹配的个人棋谱续着。', 'personal')}
           </div>
         </div>
       )}
@@ -622,95 +634,69 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
       {/* ==================== 视图 3：本地外挂开局库 (.bin / .obk) ==================== */}
       {effectiveSourceMode === 'external' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="px-3.5 py-2.5 border-b xq-border bg-[var(--xq-bg-canvas)]/70 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="font-semibold text-sm xq-text-primary flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                <span>本地外挂开局库 (.bin / .obk)</span>
+          <div className="px-3 py-2 border-b xq-border bg-[var(--xq-bg-canvas)]/55 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-xs xq-text-primary flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                <span>外挂开局库</span>
                 {externalMatchedMoves.length > 0 && isExternalMirrored && (
-                  <span className="text-xs text-[var(--xq-accent-gold)] font-normal whitespace-nowrap">
-                    · 镜像命中
+                  <span className="px-1 py-0.2 rounded bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)] text-[10.5px] font-medium whitespace-nowrap">
+                    镜像
                   </span>
                 )}
               </span>
-              {onMountExternalBookFiles && (
-                <label className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap">
-                  <Upload className="w-3 h-3 text-[var(--xq-accent-gold)]" />
-                  <span>挂载 .bin / .obk</span>
-                  <input
-                    type="file"
-                    multiple
-                    accept=".bin,.obk"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const files = e.target.files ? Array.from(e.target.files) : [];
-                      e.target.value = '';
-                      if (files.length === 0) return;
-                      const res = await onMountExternalBookFiles(files);
-                      if (res.errors.length > 0) {
-                        setExternalUploadNote(res.errors[0]);
-                      } else {
-                        setExternalUploadNote(`已成功挂载 ${res.added} 份本地开局库`);
-                      }
-                    }}
-                  />
-                </label>
-              )}
+              <span className="text-[11.5px] font-mono-tabular xq-text-muted">
+                {externalBooks.length} 份已挂载
+              </span>
             </div>
 
             {externalUploadNote && (
-              <div className="text-xs text-[var(--xq-accent-gold)] leading-relaxed">
+              <div className="text-xs text-[var(--xq-accent-gold)] leading-snug">
                 {externalUploadNote}
               </div>
             )}
 
             {externalBooks.length > 0 && (
-              <div className="space-y-1 text-xs">
+              <div className="flex flex-wrap gap-1 text-[11.5px]">
                 {externalBooks.map((bk) => (
-                  <div
+                  <span
                     key={bk.id}
-                    className="px-2 py-1 rounded border xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2"
+                    className="px-2 py-0.5 rounded border xq-border bg-[var(--xq-bg-surface)] inline-flex items-center gap-1.5 max-w-full"
                   >
-                    <span className="truncate font-mono-tabular">
-                      {bk.fileName} · {bk.entryCount} 条着法
+                    <span className="truncate font-mono-tabular xq-text-secondary">
+                      {bk.fileName} ({bk.entryCount})
                     </span>
                     {onRemoveExternalBook && (
                       <button
                         type="button"
                         onClick={() => onRemoveExternalBook(bk.id)}
-                        className="text-xs xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer whitespace-nowrap"
+                        title={`卸载 ${bk.fileName}`}
+                        aria-label={`卸载 ${bk.fileName}`}
+                        className="xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer shrink-0"
                       >
-                        卸载
+                        <X className="w-3 h-3" />
                       </button>
                     )}
-                  </div>
+                  </span>
                 ))}
               </div>
             )}
           </div>
 
           <div className="flex-1 overflow-y-auto xq-scrollbar divide-y divide-[var(--xq-border-subtle)]">
-            {externalBooks.length === 0 ? (
-              <div className="p-4 text-center space-y-2 text-xs xq-text-muted">
-                <p className="leading-relaxed">
-                  支持挂载本地 .bin / .obk 开局库，离线查库。
-                </p>
-              </div>
-            ) : (
-              renderMoveStatList(
-                externalMatchedMoves,
-                externalMatchedBookNames.length > 0
-                  ? '当前外挂库招法不适用于此局面。'
-                  : '当前外挂库未收录此局面。',
-                'external'
-              )
+            {renderMoveStatList(
+              externalMatchedMoves,
+              externalMatchedBookNames.length > 0
+                ? '当前外挂库招法不适用于此局面。'
+                : '当前外挂库未收录此局面。',
+              'external',
             )}
           </div>
         </div>
       )}
 
-      {/* 底部单行联动条：搜同形局 / 同开局名局 */}
-      <div className="px-3.5 py-1.5 border-t xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-xs shrink-0">
+      {/* 底部唯一联动条：搜同形局 / 同体系名局（去重，全视图统一入口） */}
+      <div className="px-3 py-1.5 border-t xq-border bg-[var(--xq-bg-surface)] flex items-center justify-between gap-2 text-xs shrink-0">
         {onOpenPositionSearch ? (
           <button
             type="button"
@@ -728,10 +714,10 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = React.memo(({
           type="button"
           onClick={() => onOpenMatchingLibrary(activeMatchKeyword)}
           className="text-[var(--xq-accent-gold)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap font-mono-tabular"
-          title="前往棋谱库查阅同开局整局名局"
+          title="前往棋谱库查阅同体系整局名局"
         >
           <BookOpen className="w-3.5 h-3.5" />
-          <span>同开局 ({matchedLibraryCount})</span>
+          <span>同体系名局 ({matchedLibraryCount})</span>
         </button>
       </div>
     </div>

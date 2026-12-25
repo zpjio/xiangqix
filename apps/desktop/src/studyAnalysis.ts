@@ -3,8 +3,27 @@ import type { DepthCeiling, EngineSearchMode, SyncStudyStrength } from './types/
 /** How long a position must sit still before a scrub glance upgrades to a deep search. */
 export const SCRUB_SETTLE_MS = 1000;
 
-/** Short movetime used only while the user is stepping through moves. */
+/** Short movetime used only while the user is explicitly in movetime scrub mode. */
 export const SCRUB_MOVETIME_MS = 800;
+
+/** Adaptive study position debounce: single step stays snappy, rapid scrubbing coalesces without double-restarts. */
+export const STUDY_SINGLE_STEP_DEBOUNCE_MS = 55;
+export const STUDY_RAPID_SCRUB_DEBOUNCE_MS = 160;
+export const STUDY_RAPID_SCRUB_WINDOW_MS = 400;
+
+/** Minimum depths required before real-time study play stamps a move with 妙/优/良/缓/败. */
+export const LIVE_QUALITY_MIN_BEFORE_DEPTH = 10;
+export const LIVE_QUALITY_MIN_AFTER_DEPTH = 12;
+
+export function resolveStudyDebounceMs(
+  msSinceLastFenChange: number,
+  linkObserveActive: boolean,
+): number {
+  if (linkObserveActive) return SYNC_STUDY_DEBOUNCE_MS;
+  return msSinceLastFenChange <= STUDY_RAPID_SCRUB_WINDOW_MS
+    ? STUDY_RAPID_SCRUB_DEBOUNCE_MS
+    : STUDY_SINGLE_STEP_DEBOUNCE_MS;
+}
 
 /** Debounce window (ms) for Link Observe position sync before launching budgeted analysis. */
 export const SYNC_STUDY_DEBOUNCE_MS = 250;

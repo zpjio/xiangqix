@@ -174,7 +174,12 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
           </>
         )}
         <span>{advantageSummary}</span>
-        <span aria-hidden="true">·</span>
+        <span
+          className={workspace === 'setup' ? undefined : 'hidden lg:inline'}
+          aria-hidden="true"
+        >
+          ·
+        </span>
         {workspace === 'setup' ? (
           <>
             <span>{setupTurn === 'red' ? '设定红先' : '设定黑先'}</span>
@@ -193,9 +198,9 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
           </>
         ) : (
           <>
-            <span>{turn === 'red' ? '红方行棋' : '黑方行棋'}</span>
-            <span aria-hidden="true">·</span>
-            <span>
+            <span className="hidden xl:inline">{turn === 'red' ? '红方行棋' : '黑方行棋'}</span>
+            <span className="hidden xl:inline" aria-hidden="true">·</span>
+            <span className="hidden lg:inline">
               第 {currentPly}/{totalPlies} 手
             </span>
           </>

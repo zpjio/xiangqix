@@ -1,6 +1,8 @@
 import React from 'react';
 import { ChevronDown, Play, Square } from 'lucide-react';
+import { useEngineTelemetry } from '../state/engineTelemetryStore';
 import type { MultiPVLine } from '../types/xiangqi';
+import { formatRedEvalLabel } from '../utils/evalFormat';
 
 interface EngineCompactStripProps {
   isAnalyzing: boolean;
@@ -14,12 +16,10 @@ interface EngineCompactStripProps {
 }
 
 function formatCompactEval(line: MultiPVLine): string {
-  if (typeof line.mate === 'number') {
-    return line.mate > 0 ? `红杀+${line.mate}` : `黑杀${line.mate}`;
-  }
-  const pawns = line.scoreCp / 100;
-  if (Math.abs(pawns) < 0.05) return '0.00';
-  return pawns > 0 ? `+${pawns.toFixed(2)}` : pawns.toFixed(2);
+  return formatRedEvalLabel(line.scoreCp, line.mate, {
+    style: 'compact',
+    bound: line.bound,
+  });
 }
 
 export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(({
@@ -32,6 +32,7 @@ export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(
   onToggleAnalysis,
   onExpand,
 }) => {
+  const liveTelemetry = useEngineTelemetry('primary');
   const evalText = masked
     ? '防剧透已遮罩'
     : topLine
@@ -42,7 +43,7 @@ export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(
           ? '推演中…'
           : '待分析';
   const topMove = !masked && topLine?.pvMoves?.[0] ? topLine.pvMoves[0] : '';
-  const depth = topLine?.depth || streamDepth || 0;
+  const depth = Math.max(topLine?.depth ?? 0, liveTelemetry.depth, streamDepth || 0);
 
   return (
     <section
@@ -87,7 +88,7 @@ export const EngineCompactStrip: React.FC<EngineCompactStripProps> = React.memo(
         )}
 
         {depth > 0 && !masked && (
-          <span className="font-mono-tabular xq-text-muted shrink-0">d{depth}</span>
+          <span className="font-mono-tabular xq-text-muted shrink-0">{depth}层</span>
         )}
       </div>
 

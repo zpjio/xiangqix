@@ -32,6 +32,13 @@ import {
 import { computeArrowGeometry } from '../utils/boardArrowGeometry';
 import { XiangqiPiece } from './XiangqiPiece';
 
+export interface ReviewMistakeOverlay {
+  playedFrom: Position;
+  playedTo: Position;
+  playedQuality: '缓' | '败';
+  bestArrow: MultiPVArrow;
+}
+
 interface BoardProps {
   pieces: Piece[];
   turn?: Camp;
@@ -41,6 +48,7 @@ interface BoardProps {
   multiPvArrows?: MultiPVArrow[];
   secondaryPvArrow?: MultiPVArrow | null;
   threatArrow?: MultiPVArrow | null;
+  reviewOverlay?: ReviewMistakeOverlay | null;
   hoveredArrow?: MultiPVArrow | null;
   hintArrow?: MultiPVArrow | null;
   showBestMoveBadge?: boolean;
@@ -90,6 +98,7 @@ interface BoardProps {
   onSelectIntersection: (row: number, col: number) => void;
   onEnsureSelectedPiece?: (pieceId: string) => void;
   onDropMove?: (from: Position, to: Position) => void;
+  onWheelStep?: (delta: -1 | 1) => void;
 }
 
 const STEP = 95;
@@ -846,6 +855,7 @@ const OverlayArrowLayer: React.FC<{
   multiPvArrows: MultiPVArrow[];
   secondaryPvArrow: MultiPVArrow | null;
   threatArrow: MultiPVArrow | null;
+  reviewOverlay: ReviewMistakeOverlay | null;
   hoveredArrow: MultiPVArrow | null;
   hintArrow: MultiPVArrow | null;
   userArrows: BoardUserArrow[];
@@ -857,6 +867,7 @@ const OverlayArrowLayer: React.FC<{
     multiPvArrows,
     secondaryPvArrow,
     threatArrow,
+    reviewOverlay,
     hoveredArrow,
     hintArrow,
     userArrows,
@@ -1164,6 +1175,93 @@ const OverlayArrowLayer: React.FC<{
         {threatArrow &&
           renderSvgArrow(threatArrow, 'threat-arrow', '#C93A2E', true, '8.5')}
 
+        {/* 复盘失误对比覆盖层：实战失误虚线轨迹 + 引擎错失正着翠绿实线箭头 */}
+        {reviewOverlay && (() => {
+          const mistakeColor =
+            reviewOverlay.playedQuality === '败' ? '#D6453A' : '#D9942A';
+          const pf = toVisualCoord(
+            reviewOverlay.playedFrom.row,
+            reviewOverlay.playedFrom.col,
+          );
+          const pt = toVisualCoord(
+            reviewOverlay.playedTo.row,
+            reviewOverlay.playedTo.col,
+          );
+          const px1 = OFFSET_X + pf.vCol * STEP;
+          const py1 = OFFSET_Y + pf.vRow * STEP;
+          const px2 = OFFSET_X + pt.vCol * STEP;
+          const py2 = OFFSET_Y + pt.vRow * STEP;
+
+          const bf = toVisualCoord(
+            reviewOverlay.bestArrow.from.row,
+            reviewOverlay.bestArrow.from.col,
+          );
+          const bx1 = OFFSET_X + bf.vCol * STEP;
+          const by1 = OFFSET_Y + bf.vRow * STEP;
+          const sameOrigin =
+            reviewOverlay.bestArrow.from.row === reviewOverlay.playedFrom.row &&
+            reviewOverlay.bestArrow.from.col === reviewOverlay.playedFrom.col;
+
+          return (
+            <g key="review-mistake-overlay" className="pointer-events-none">
+              {/* 实战失误轨迹：虚线连接原位与落点，直观标出「误走路径」 */}
+              <line
+                x1={px1}
+                y1={py1}
+                x2={px2}
+                y2={py2}
+                stroke="#14100E"
+                strokeWidth="6.5"
+                strokeLinecap="round"
+                strokeDasharray="8 7"
+                strokeOpacity="0.32"
+              />
+              <line
+                x1={px1}
+                y1={py1}
+                x2={px2}
+                y2={py2}
+                stroke={mistakeColor}
+                strokeWidth="4.2"
+                strokeLinecap="round"
+                strokeDasharray="8 7"
+                strokeOpacity="0.72"
+              />
+              <circle
+                cx={px1}
+                cy={py1}
+                r="14"
+                fill={mistakeColor}
+                fillOpacity="0.16"
+                stroke={mistakeColor}
+                strokeWidth="2.4"
+                strokeOpacity="0.82"
+              />
+              {/* 同子应改走别处时，在原位叠一圈淡翠绿虚环以锚定「正着起点」 */}
+              {sameOrigin && (
+                <circle
+                  cx={bx1}
+                  cy={by1}
+                  r="22"
+                  fill="none"
+                  stroke="var(--xq-accent-jade)"
+                  strokeWidth="2.4"
+                  strokeDasharray="5 4"
+                  strokeOpacity="0.78"
+                />
+              )}
+              {renderSvgArrow(
+                reviewOverlay.bestArrow,
+                'review-best-arrow',
+                'var(--xq-accent-jade)',
+                false,
+                '10.5',
+                0.48,
+              )}
+            </g>
+          );
+        })()}
+
         {/* 锦囊提示箭头 */}
         {hintArrow &&
           renderSvgArrow(hintArrow, 'hint-arrow', '#CFA952', false, '11')}
@@ -1202,7 +1300,7 @@ const IntersectionCell: React.FC<{
   glideOffset?: { dxPct: number; dyPct: number };
   glideSettling?: boolean;
   isLastMoveDest: boolean;
-  isBestMoveDest?: boolean;
+  moveQualityBadge?: '妙' | '缓' | '败' | null;
   impactCamp: Camp | null;
   impactIsCapture: boolean;
   impactId: number | null;
@@ -1230,7 +1328,7 @@ const IntersectionCell: React.FC<{
     glideOffset,
     glideSettling = false,
     isLastMoveDest,
-    isBestMoveDest = false,
+    moveQualityBadge = null,
     impactCamp,
     impactIsCapture,
     impactId,
@@ -1331,10 +1429,10 @@ const IntersectionCell: React.FC<{
                 onSelectIntersection={onSelectIntersection}
               />
 
-              {isBestMoveDest && (
+              {moveQualityBadge === '妙' && (
                 <span
                   aria-label="引擎最佳着法（妙）"
-                  title="引擎最佳着法（妙）"
+                  title="妙着（高价值最佳着法）"
                   className="absolute -top-[5%] -right-[5%] z-[35] pointer-events-none w-[38%] h-[38%] min-w-[18px] min-h-[18px] max-w-[24px] max-h-[24px] flex items-center justify-center drop-shadow-[0_2px_4px_rgba(12,8,5,0.58)]"
                 >
                   <svg viewBox="0 0 100 100" className="w-full h-full" aria-hidden="true">
@@ -1380,6 +1478,71 @@ const IntersectionCell: React.FC<{
                 </span>
               )}
 
+              {(moveQualityBadge === '缓' || moveQualityBadge === '败') && (
+                <span
+                  aria-label={moveQualityBadge === '败' ? '败着（明显失误）' : '缓着（有更佳正着）'}
+                  title={moveQualityBadge === '败' ? '败着（明显失误）' : '缓着（有更佳正着）'}
+                  className="absolute -top-[5%] -right-[5%] z-[35] pointer-events-none w-[38%] h-[38%] min-w-[18px] min-h-[18px] max-w-[24px] max-h-[24px] flex items-center justify-center drop-shadow-[0_2px_4px_rgba(12,8,5,0.62)]"
+                >
+                  <svg viewBox="0 0 100 100" className="w-full h-full" aria-hidden="true">
+                    <defs>
+                      <radialGradient
+                        id={moveQualityBadge === '败' ? 'xq-medal-blunder' : 'xq-medal-inaccuracy'}
+                        cx="35%"
+                        cy="30%"
+                        r="70%"
+                      >
+                        {moveQualityBadge === '败' ? (
+                          <>
+                            <stop offset="0%" stopColor="#EC594D" />
+                            <stop offset="55%" stopColor="#CC382C" />
+                            <stop offset="100%" stopColor="#941E15" />
+                          </>
+                        ) : (
+                          <>
+                            <stop offset="0%" stopColor="#EDB14A" />
+                            <stop offset="55%" stopColor="#D68E22" />
+                            <stop offset="100%" stopColor="#9E6210" />
+                          </>
+                        )}
+                      </radialGradient>
+                    </defs>
+                    <circle cx="50" cy="50" r="48" fill="#16110D" fillOpacity="0.58" />
+                    <circle cx="50" cy="50" r="45.5" fill="#EDE0C2" />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="39.5"
+                      fill={`url(#${
+                        moveQualityBadge === '败' ? 'xq-medal-blunder' : 'xq-medal-inaccuracy'
+                      })`}
+                    />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="35"
+                      fill="none"
+                      stroke="#FAF4E4"
+                      strokeOpacity="0.32"
+                      strokeWidth="1.6"
+                    />
+                    <text
+                      x="50"
+                      y="53"
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill="#FAF4E4"
+                      fontSize="41"
+                      fontWeight="800"
+                      fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif"
+                      letterSpacing="-2"
+                    >
+                      {moveQualityBadge === '败' ? '??' : '?!'}
+                    </text>
+                  </svg>
+                </span>
+              )}
+
               {isLegalTarget && (
                 <button
                   type="button"
@@ -1408,6 +1571,7 @@ export const Board: React.FC<BoardProps> = React.memo(
     multiPvArrows = [],
     secondaryPvArrow = null,
     threatArrow = null,
+    reviewOverlay = null,
     hoveredArrow = null,
     hintArrow = null,
     showBestMoveBadge = false,
@@ -1452,9 +1616,24 @@ export const Board: React.FC<BoardProps> = React.memo(
     onSelectIntersection,
     onEnsureSelectedPiece,
     onDropMove,
+    onWheelStep,
   }) => {
     const themeColors = getBoardSurfacePalette(boardTheme, appTheme);
     const canvasRef = useRef<HTMLDivElement | null>(null);
+    const lastWheelStepAtRef = useRef<number>(0);
+
+    const handleCanvasWheel = useCallback(
+      (e: React.WheelEvent<HTMLDivElement>) => {
+        if (!onWheelStep || e.ctrlKey || e.metaKey) return;
+        if (dragCandidateRef.current?.active || rightDrawRef.current) return;
+        if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+        const now = Date.now();
+        if (now - lastWheelStepAtRef.current < 90) return;
+        lastWheelStepAtRef.current = now;
+        onWheelStep(e.deltaY > 0 ? 1 : -1);
+      },
+      [onWheelStep],
+    );
 
     const boardGrid = useMemo(() => buildBoardGrid(pieces), [pieces]);
 
@@ -1971,6 +2150,7 @@ export const Board: React.FC<BoardProps> = React.memo(
             <div
               ref={canvasRef}
               onContextMenu={(e) => e.preventDefault()}
+              onWheel={dragVisual ? undefined : handleCanvasWheel}
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerEnd}
@@ -2203,9 +2383,14 @@ export const Board: React.FC<BoardProps> = React.memo(
                       canDragPieces && piece !== null && piece.camp === turn;
                     const isLastMoveDest =
                       lastMove?.to.row === row && lastMove?.to.col === col;
-                    const isBestMoveDest = Boolean(
-                      showBestMoveBadge && isLastMoveDest && lastMove?.quality === '妙'
-                    );
+                    const moveQualityBadge: '妙' | '缓' | '败' | null =
+                      showBestMoveBadge &&
+                      isLastMoveDest &&
+                      (lastMove?.quality === '妙' ||
+                        lastMove?.quality === '缓' ||
+                        lastMove?.quality === '败')
+                        ? lastMove.quality
+                        : null;
                     const isImpactHere =
                       impactEffect !== null &&
                       impactEffect.row === row &&
@@ -2252,7 +2437,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                         glideOffset={piece ? glideOffsets[piece.id] : undefined}
                         glideSettling={glideSettling}
                         isLastMoveDest={isLastMoveDest}
-                        isBestMoveDest={isBestMoveDest}
+                        moveQualityBadge={moveQualityBadge}
                         impactCamp={isImpactHere ? impactEffect.camp : null}
                         impactIsCapture={isImpactHere ? impactEffect.isCapture : false}
                         impactId={isImpactHere ? impactEffect.id : null}
@@ -2279,6 +2464,7 @@ export const Board: React.FC<BoardProps> = React.memo(
                 multiPvArrows={multiPvArrows}
                 secondaryPvArrow={secondaryPvArrow}
                 threatArrow={threatArrow}
+                reviewOverlay={reviewOverlay}
                 hoveredArrow={hoveredArrow}
                 hintArrow={hintArrow}
                 userArrows={userArrows}

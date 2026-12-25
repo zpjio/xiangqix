@@ -16,6 +16,7 @@ export type AnalysisLine = {
   pv: string;
   hashfull?: number;
   bestmove?: string;
+  bound?: "lowerbound" | "upperbound";
 };
 
 export type AnalysisResult = {
@@ -423,6 +424,7 @@ export async function analyzeFen(opts: {
       hashfull: number | null;
       pv: string;
       bestmove: string;
+      bound?: string | null;
     }>;
     bestmove: string;
     ponder: string | null;
@@ -457,6 +459,7 @@ export async function analyzeFen(opts: {
       hashfull: l.hashfull ?? undefined,
       pv: l.pv,
       bestmove: l.bestmove,
+      ...(l.bound === "lowerbound" || l.bound === "upperbound" ? { bound: l.bound } : {}),
     })),
   };
 }
@@ -516,6 +519,7 @@ type RawStreamLine = {
   hashfull: number | null;
   pv: string;
   bestmove: string;
+  bound?: string | null;
 };
 
 type RawEngineChannelEvent =
@@ -563,6 +567,7 @@ function createEngineChannel(callbacks: EngineChannelCallbacks): Channel<RawEngi
           hashfull: l.hashfull ?? undefined,
           pv: l.pv,
           bestmove: l.bestmove,
+          ...(l.bound === "lowerbound" || l.bound === "upperbound" ? { bound: l.bound } : {}),
         })),
       });
     } else if (ev.kind === "bestmove") {
@@ -613,8 +618,10 @@ export async function engineReviewGameChannel(
   if (!inTauri()) return false;
   const ch = new Channel<ReviewGameChannelRaw>();
   let errored = false;
+  let sawDone = false;
   ch.onmessage = (ev) => {
     if (ev.event === "progress") onProgress(ev);
+    if (ev.event === "done") sawDone = true;
     if (ev.event === "error") errored = true;
   };
   try {
@@ -635,7 +642,7 @@ export async function engineReviewGameChannel(
       },
       onEvent: ch,
     });
-    return !errored;
+    return !errored && sawDone;
   } catch {
     return false;
   }
@@ -718,6 +725,7 @@ export async function onEngineInfo(
       hashfull: number | null;
       pv: string;
       bestmove: string;
+      bound?: string | null;
     }>;
     hashfull: number | null;
   }>("engine://info", (ev) => {
@@ -737,6 +745,7 @@ export async function onEngineInfo(
         hashfull: l.hashfull ?? undefined,
         pv: l.pv,
         bestmove: l.bestmove,
+        ...(l.bound === "lowerbound" || l.bound === "upperbound" ? { bound: l.bound } : {}),
       })),
     });
   });

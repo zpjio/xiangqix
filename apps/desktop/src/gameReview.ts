@@ -9,10 +9,16 @@ import {
   type AnalysisResult,
   type TacticalMotifDto,
 } from "./engineBridge";
+import { accuracyFromQualities } from "./constants/xiangqiConstants";
 import { toRedAdvantageCp } from "./formatEval";
 import { parseFen, type Side } from "./fen";
+import { MATE_CP_THRESHOLD } from "./utils/evalFormat";
+import {
+  getSafeLegalMovesForPiece,
+  parseFenToPieces,
+} from "./utils/xiangqiRules";
 
-export type GameReviewProfile = "shallow" | "standard";
+export type GameReviewProfile = "shallow" | "standard" | "deep";
 
 export type MoveQuality = "妙" | "优" | "良" | "缓" | "败";
 
@@ -104,6 +110,16 @@ export function analyzeOptsForProfile(profile: GameReviewProfile): {
       ponder: false,
     };
   }
+  if (profile === "deep") {
+    return {
+      thinktype: 1,
+      thinktimeSec: 2,
+      thinkdepth: 16,
+      movetimeMs: 2500,
+      multipv: 1,
+      ponder: false,
+    };
+  }
   return {
     thinktype: 1,
     thinktimeSec: 1,
@@ -114,12 +130,93 @@ export function analyzeOptsForProfile(profile: GameReviewProfile): {
   };
 }
 
-export function qualityFromLoss(lossCp: number, isBest: boolean): MoveQuality {
-  if (isBest) return "妙";
+export function qualityFromLoss(
+  lossCp: number,
+  isBest: boolean,
+  isBrilliant?: boolean,
+): MoveQuality {
+  if (isBest) {
+    return isBrilliant === false ? "优" : "妙";
+  }
   if (lossCp < QUALITY_THRESHOLDS.excellent) return "优";
   if (lossCp < QUALITY_THRESHOLDS.good) return "良";
   if (lossCp < QUALITY_THRESHOLDS.inaccuracy) return "缓";
   return "败";
+}
+
+function isForcedSingleReply(fenBefore: string, mover: Side): boolean {
+  if (!fenBefore) return false;
+  const parsed = parseFenToPieces(fenBefore);
+  if (!parsed) return false;
+  let totalLegal = 0;
+  for (const pc of parsed.pieces) {
+    if (pc.camp !== mover) continue;
+    totalLegal += getSafeLegalMovesForPiece(pc, parsed.pieces).length;
+    if (totalLegal > 1) return false;
+  }
+  return totalLegal <= 1;
+}
+
+/**
+ * Calibrated brilliant-move classifier:
+ * Excludes routine opening moves (ply <= 6), forced single-reply moves, and already-crushing positions,
+ * reserving 「妙」 for genuinely sharp, decisive, or critical best moves (typically 0–5 per game).
+ */
+export function isBrilliantBestMove(opts: {
+  ply: number;
+  mover: Side;
+  beforeRed: number;
+  afterRed: number;
+  prevBeforeRed?: number;
+  fenBefore: string;
+}): boolean {
+  const { ply, mover, beforeRed, afterRed, prevBeforeRed, fenBefore } = opts;
+  if (ply <= 6) return false;
+
+  const beforeWr = cpToWinProbability(beforeRed);
+  const afterWr = cpToWinProbability(afterRed);
+  const moverWrBefore = mover === "red" ? beforeWr : 1 - beforeWr;
+  const moverWrAfter = mover === "red" ? afterWr : 1 - afterWr;
+
+  // Finding a newly forced winning mate (not already mate-in-1)
+  const moverWinsByMateAfter =
+    mover === "red" ? afterRed >= MATE_CP_THRESHOLD : afterRed <= -MATE_CP_THRESHOLD;
+  const moverAlreadyMatingBefore =
+    mover === "red" ? beforeRed >= MATE_CP_THRESHOLD : beforeRed <= -MATE_CP_THRESHOLD;
+  if (moverWinsByMateAfter && !moverAlreadyMatingBefore) {
+    return !isForcedSingleReply(fenBefore, mover);
+  }
+
+  // Skip already-won mop-up or completely hopeless positions
+  if (moverWrBefore >= 0.90 || moverWrBefore <= 0.08) {
+    return false;
+  }
+
+  // Must not be the only legal move (e.g. forced check evasion)
+  if (isForcedSingleReply(fenBefore, mover)) {
+    return false;
+  }
+
+  // 1) Sharp gain discovered at deeper lookahead after the move
+  if (moverWrAfter - moverWrBefore >= 0.06) {
+    return true;
+  }
+
+  // 2) Punishing a sharp tactical mistake by the opponent on the immediately preceding ply
+  if (typeof prevBeforeRed === "number" && Number.isFinite(prevBeforeRed)) {
+    const prevWr = cpToWinProbability(prevBeforeRed);
+    const moverWrPrev = mover === "red" ? prevWr : 1 - prevWr;
+    if (moverWrBefore - moverWrPrev >= 0.14 && moverWrAfter >= 0.55) {
+      return true;
+    }
+  }
+
+  // 3) Precise defensive save in a critical middlegame/endgame
+  if (ply >= 14 && moverWrBefore >= 0.20 && moverWrBefore <= 0.42 && moverWrAfter >= moverWrBefore + 0.02) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -158,7 +255,10 @@ export function lossForMove(opts: {
   const afterWr = cpToWinProbability(afterRed);
   const moverWrBefore = mover === "red" ? beforeWr : 1 - beforeWr;
   const moverWrAfter = mover === "red" ? afterWr : 1 - afterWr;
-  let lossCp = Math.max(0, (moverWrBefore - moverWrAfter) * 8000);
+  // At equal positions (cp=0), d(cpToWinProbability)/d(cp) = 0.004 * 0.25 = 0.001,
+  // so multiplying ΔWr by 1000 preserves true centipawn scale near equality while
+  // compressing noise in already-decided positions.
+  let lossCp = Math.max(0, (moverWrBefore - moverWrAfter) * 1000);
 
   if (
     moverWrBefore >= WON_POSITION_WIN_RATE &&
@@ -247,7 +347,18 @@ export function buildAnnotations(
       played,
       bestmove,
     });
-    const quality = qualityFromLoss(lossCp, played === bestmove);
+    const isBest = played === bestmove;
+    const isBrilliant =
+      isBest &&
+      isBrilliantBestMove({
+        ply: i + 1,
+        mover,
+        beforeRed: before.redCp,
+        afterRed: after.redCp,
+        prevBeforeRed: i > 0 ? evals[i - 1]?.redCp : undefined,
+        fenBefore,
+      });
+    const quality = qualityFromLoss(lossCp, isBest, isBrilliant);
     out.push({ ply: i + 1, played, bestmove, quality, lossCp });
   }
   return out;
@@ -261,11 +372,16 @@ export function buildReport(
   const phases: PhaseId[] = ["opening", "middlegame", "endgame"];
   const buckets: Record<
     PhaseId,
-    { redLoss: number[]; blackLoss: number[]; redMistakes: number; blackMistakes: number }
+    {
+      redQualities: MoveQuality[];
+      blackQualities: MoveQuality[];
+      redMistakes: number;
+      blackMistakes: number;
+    }
   > = {
-    opening: { redLoss: [], blackLoss: [], redMistakes: 0, blackMistakes: 0 },
-    middlegame: { redLoss: [], blackLoss: [], redMistakes: 0, blackMistakes: 0 },
-    endgame: { redLoss: [], blackLoss: [], redMistakes: 0, blackMistakes: 0 },
+    opening: { redQualities: [], blackQualities: [], redMistakes: 0, blackMistakes: 0 },
+    middlegame: { redQualities: [], blackQualities: [], redMistakes: 0, blackMistakes: 0 },
+    endgame: { redQualities: [], blackQualities: [], redMistakes: 0, blackMistakes: 0 },
   };
 
   for (const ann of annotations) {
@@ -284,10 +400,10 @@ export function buildReport(
     }
     const b = buckets[phase];
     if (redMoved) {
-      b.redLoss.push(ann.lossCp);
+      b.redQualities.push(ann.quality);
       if (ann.quality === "缓" || ann.quality === "败") b.redMistakes += 1;
     } else {
-      b.blackLoss.push(ann.lossCp);
+      b.blackQualities.push(ann.quality);
       if (ann.quality === "缓" || ann.quality === "败") b.blackMistakes += 1;
     }
   }
@@ -297,13 +413,11 @@ export function buildReport(
 
   const phaseScores: PhaseScore[] = phases.map((phase) => {
     const b = buckets[phase];
-    const avg = (xs: number[]) =>
-      xs.length === 0 ? null : xs.reduce((a, c) => a + c, 0) / xs.length;
     return {
       phase,
       label: phaseLabel(phase),
-      red: scoreFromAvgLoss(avg(b.redLoss)),
-      black: scoreFromAvgLoss(avg(b.blackLoss)),
+      red: accuracyFromQualities(b.redQualities),
+      black: accuracyFromQualities(b.blackQualities),
       redMistakes: b.redMistakes,
       blackMistakes: b.blackMistakes,
     };
@@ -373,6 +487,78 @@ export function parseReviewJson(raw: string | null | undefined): GameReviewSnaps
   } catch {
     return null;
   }
+}
+
+const REVIEW_CACHE_STORAGE_KEY = "xiangqix.reviewCache.v1";
+const REVIEW_CACHE_MAX_ENTRIES = 20;
+
+interface CachedReviewEntry {
+  key: string;
+  updatedAt: number;
+  snapshot: GameReviewSnapshot;
+}
+
+/** Stable cache key for a game mainline (ignores FEN halfmove/fullmove clocks). */
+export function computeReviewCacheKey(
+  startFen: string,
+  uciMoves: readonly string[],
+): string {
+  const fenParts = startFen.trim().split(/\s+/);
+  const fenCore = fenParts.slice(0, 2).join(" ");
+  return `${fenCore}|${uciMoves.join(" ")}`;
+}
+
+function readReviewCacheEntries(): CachedReviewEntry[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(REVIEW_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CachedReviewEntry =>
+        Boolean(
+          item &&
+            typeof item === "object" &&
+            typeof (item as CachedReviewEntry).key === "string" &&
+            (item as CachedReviewEntry).snapshot &&
+            Array.isArray((item as CachedReviewEntry).snapshot.evals) &&
+            Array.isArray((item as CachedReviewEntry).snapshot.annotations),
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedReviewSnapshot(
+  startFen: string,
+  uciMoves: readonly string[],
+  snapshot: GameReviewSnapshot,
+): void {
+  if (uciMoves.length === 0) return;
+  try {
+    if (typeof localStorage === "undefined") return;
+    const key = computeReviewCacheKey(startFen, uciMoves);
+    const prev = readReviewCacheEntries().filter((e) => e.key !== key);
+    const next: CachedReviewEntry[] = [
+      { key, updatedAt: Date.now(), snapshot },
+      ...prev,
+    ].slice(0, REVIEW_CACHE_MAX_ENTRIES);
+    localStorage.setItem(REVIEW_CACHE_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors cleanly.
+  }
+}
+
+export function loadCachedReviewSnapshot(
+  startFen: string,
+  uciMoves: readonly string[],
+): GameReviewSnapshot | null {
+  if (uciMoves.length === 0) return null;
+  const key = computeReviewCacheKey(startFen, uciMoves);
+  const found = readReviewCacheEntries().find((e) => e.key === key);
+  return found ? found.snapshot : null;
 }
 
 /** Format red-advantage cp as PGN {%eval} body (pawns or #mate). */

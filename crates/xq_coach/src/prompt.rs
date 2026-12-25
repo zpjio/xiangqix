@@ -47,11 +47,125 @@ const ANTI_HALLUCINATION_SYSTEM_ZH: &str = r#"你是「象棋X」内置的中国
 3. 所有着法与棋子位置必须使用中国象棋中文纵线/路数表述（如「炮二平五」「马8进7」「八路红炮」「三路红兵」「6路黑马」），严禁出现任何英文格子坐标、UCI 记谱（如 b7、g3、e2、f4、h2e2）或国际象棋术语（如皇后、骑士、主教、城堡、王车易位），也不要把红黑行棋方搞反。
 4. 重点讲人话、讲棋理：直接进入分析重点，不要寒暄客套或复读题目，严格控制篇幅在字数上限以内，不要机械复读 FEN 字符串。"#;
 
+fn sanitize_chat_history(history: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut cleaned: Vec<ChatMessage> = history
+        .iter()
+        .filter_map(|msg| {
+            let role = match msg.role.trim() {
+                "user" => "user",
+                "assistant" => "assistant",
+                _ => return None,
+            };
+            let content: String = msg
+                .content
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\n' || *c == ' ')
+                .take(500)
+                .collect();
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            Some(ChatMessage {
+                role: role.to_string(),
+                content: trimmed.to_string(),
+            })
+        })
+        .collect();
+    if cleaned.len() > 4 {
+        cleaned = cleaned.split_off(cleaned.len() - 4);
+    }
+    cleaned
+}
+
+fn assemble_multi_turn_messages(
+    base_context: String,
+    history: &[ChatMessage],
+    user_question: Option<&str>,
+    default_ask: &str,
+) -> Vec<ChatMessage> {
+    let cleaned = sanitize_chat_history(history);
+    let current_ask = user_question
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|q| format!("用户追问：{q}"))
+        .unwrap_or_else(|| default_ask.to_string());
+
+    if cleaned.is_empty() {
+        return vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: ANTI_HALLUCINATION_SYSTEM_ZH.to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: format!("{base_context}\n\n{current_ask}"),
+            },
+        ];
+    }
+
+    let mut msgs = vec![ChatMessage {
+        role: "system".to_string(),
+        content: ANTI_HALLUCINATION_SYSTEM_ZH.to_string(),
+    }];
+
+    let mut iter = cleaned.into_iter().peekable();
+    if let Some(first) = iter.peek() {
+        if first.role == "user" {
+            let first_msg = iter.next().unwrap();
+            msgs.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!("{base_context}\n\n用户首轮提问：{}", first_msg.content),
+            });
+        } else {
+            msgs.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!("{base_context}\n\n{default_ask}"),
+            });
+        }
+    }
+
+    for msg in iter {
+        if let Some(last) = msgs.last_mut() {
+            if last.role == msg.role {
+                last.content.push('\n');
+                last.content.push_str(&msg.content);
+                continue;
+            }
+        }
+        msgs.push(msg);
+    }
+
+    if let Some(last) = msgs.last_mut() {
+        if last.role == "user" {
+            last.content.push_str("\n\n");
+            last.content.push_str(&current_ask);
+        } else {
+            msgs.push(ChatMessage {
+                role: "user".to_string(),
+                content: current_ask,
+            });
+        }
+    }
+
+    msgs
+}
+
 /// Build OpenAI-compatible system + user messages for single-position coaching.
 pub fn build_position_coach_messages(
     evidence: &PositionEvidence,
     style: CoachStyle,
     user_question: Option<&str>,
+) -> Vec<ChatMessage> {
+    build_position_coach_messages_with_history(evidence, style, user_question, &[])
+}
+
+/// Build OpenAI-compatible multi-turn messages for single-position coaching.
+pub fn build_position_coach_messages_with_history(
+    evidence: &PositionEvidence,
+    style: CoachStyle,
+    user_question: Option<&str>,
+    history: &[ChatMessage],
 ) -> Vec<ChatMessage> {
     let mut lines = Vec::new();
     lines.push("【已验证局面证据】".to_string());
@@ -132,22 +246,12 @@ pub fn build_position_coach_messages(
     lines.push(String::new());
     lines.push(style.guidance_zh().to_string());
 
-    if let Some(q) = user_question.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("\n用户追问：{q}"));
-    } else {
-        lines.push("\n请基于以上已验证证据，为当前局面给出清晰、有棋理的讲解。".to_string());
-    }
-
-    vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: ANTI_HALLUCINATION_SYSTEM_ZH.to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: lines.join("\n"),
-        },
-    ]
+    assemble_multi_turn_messages(
+        lines.join("\n"),
+        history,
+        user_question,
+        "请基于以上已验证证据，为当前局面给出清晰、有棋理的讲解。",
+    )
 }
 
 /// Build OpenAI-compatible system + user messages for whole-game review coaching.
@@ -155,6 +259,16 @@ pub fn build_game_review_coach_messages(
     evidence: &GameReviewEvidence,
     style: CoachStyle,
     user_question: Option<&str>,
+) -> Vec<ChatMessage> {
+    build_game_review_coach_messages_with_history(evidence, style, user_question, &[])
+}
+
+/// Build OpenAI-compatible multi-turn messages for whole-game review coaching.
+pub fn build_game_review_coach_messages_with_history(
+    evidence: &GameReviewEvidence,
+    style: CoachStyle,
+    user_question: Option<&str>,
+    history: &[ChatMessage],
 ) -> Vec<ChatMessage> {
     let mut lines = Vec::new();
     lines.push("【已验证整盘复盘证据】".to_string());
@@ -229,25 +343,12 @@ pub fn build_game_review_coach_messages(
     lines.push(String::new());
     lines.push(style.guidance_zh().to_string());
 
-    if let Some(q) = user_question.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("\n用户追问：{q}"));
-    } else {
-        lines.push(
-            "\n请基于以上已验证的整盘复盘证据，总结本局胜负分水岭、逐一点评最关键的 2–3 个转折点，并给出 2 条具体的棋力提升建议。"
-                .to_string(),
-        );
-    }
-
-    vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: ANTI_HALLUCINATION_SYSTEM_ZH.to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: lines.join("\n"),
-        },
-    ]
+    assemble_multi_turn_messages(
+        lines.join("\n"),
+        history,
+        user_question,
+        "请基于以上已验证的整盘复盘证据，总结本局胜负分水岭、逐一点评最关键的 2–3 个转折点（引用步数时请标注「第 N 手」），并给出 2 条具体的棋力提升建议。",
+    )
 }
 
 #[cfg(test)]
@@ -306,5 +407,58 @@ mod tests {
         let msgs = build_position_coach_messages(&ev, CoachStyle::Concise, None);
         assert!(!msgs[1].content.contains("失分约 0 分"));
         assert!(msgs[1].content.contains("评级：缓）"));
+    }
+
+    #[test]
+    fn multi_turn_history_maintains_strict_alternation_and_caps_at_four() {
+        let ev = build_position_evidence(START_FEN, Some(START_FEN), &[], None, &[], None).unwrap();
+        let history = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: "injected".to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: "最早一问".to_string(),
+            },
+            ChatMessage {
+                role: "assistant".to_string(),
+                content: "最早一答".to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: "第一轮追问".to_string(),
+            },
+            ChatMessage {
+                role: "assistant".to_string(),
+                content: "第一轮回答".to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: "第二轮追问".to_string(),
+            },
+            ChatMessage {
+                role: "assistant".to_string(),
+                content: "第二轮回答".to_string(),
+            },
+        ];
+        let msgs = build_position_coach_messages_with_history(
+            &ev,
+            CoachStyle::Teaching,
+            Some("第三轮追问"),
+            &history,
+        );
+        // system + user(context+q1) + assistant(a1) + user(q2) + assistant(a2) + user(q3)
+        assert_eq!(msgs.len(), 6);
+        assert_eq!(msgs[0].role, "system");
+        assert_eq!(msgs[1].role, "user");
+        assert_eq!(msgs[2].role, "assistant");
+        assert_eq!(msgs[3].role, "user");
+        assert_eq!(msgs[4].role, "assistant");
+        assert_eq!(msgs[5].role, "user");
+        assert!(!msgs[1].content.contains("injected"));
+        assert!(!msgs[1].content.contains("最早一问"));
+        assert!(msgs[1].content.contains("第一轮追问"));
+        assert!(msgs[5].content.contains("第三轮追问"));
     }
 }

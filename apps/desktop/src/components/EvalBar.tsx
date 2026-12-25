@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatRedEvalLabel, normalizeEvalMate } from '../utils/evalFormat';
 
 interface EvalBarProps {
   /** Red-advantage score in pawns when known; omit for empty/neutral state. */
@@ -36,14 +37,23 @@ export const EvalBar: React.FC<EvalBarProps> = React.memo(({
     return Math.round(50 + (clamped / 8) * 45);
   };
 
+  const normalized =
+    hasScore && typeof scoreCp === 'number'
+      ? normalizeEvalMate(scoreCp, mateIn)
+      : mateIn !== undefined
+        ? normalizeEvalMate(0, mateIn)
+        : null;
+  const effectiveMateIn = normalized?.mateIn;
+  const effectiveScoreCp = normalized?.scorePawns ?? scoreCp ?? 0;
+
   let redPercent = 50;
   if (masked) {
     redPercent = 50;
   } else if (hasScore) {
-    if (mateIn !== undefined) {
-      redPercent = mateIn > 0 ? 96 : 4;
-    } else if (typeof scoreCp === 'number') {
-      redPercent = toRedPercent(scoreCp);
+    if (effectiveMateIn !== undefined) {
+      redPercent = effectiveMateIn > 0 ? 96 : 4;
+    } else if (typeof effectiveScoreCp === 'number') {
+      redPercent = toRedPercent(effectiveScoreCp);
     }
   }
 
@@ -52,46 +62,38 @@ export const EvalBar: React.FC<EvalBarProps> = React.memo(({
       ? toRedPercent(secondaryScoreCp)
       : null;
 
-  const formatCompactScore = (val: number) => {
-    const abs = Math.abs(val);
-    const sign = val > 0 ? '+' : val < 0 ? '-' : '';
-    if (abs >= 10) {
-      return `${sign}${Math.round(abs)}`;
-    }
-    return `${sign}${abs.toFixed(1)}`;
-  };
+  const formatCompactScore = (val: number) =>
+    formatRedEvalLabel(val, undefined, { style: 'bar' });
 
   const compactText = masked
     ? '?'
     : labelOverride ??
       (!hasScore
         ? '—'
-        : mateIn !== undefined
-        ? `杀${Math.abs(mateIn)}`
-        : formatCompactScore(scoreCp ?? 0));
+        : formatRedEvalLabel(effectiveScoreCp, effectiveMateIn, { style: 'bar' }));
 
   const fullTooltipText = masked
     ? '防剧透遮罩中（已隐藏局势分值）'
     : labelOverride ??
       (!hasScore
         ? '暂无引擎评估（开始分析或完成棋谱分析后显示）'
-        : mateIn !== undefined
-        ? mateIn > 0
-          ? `红方杀 (${mateIn}步)`
-          : `黑方杀 (${Math.abs(mateIn)}步)`
+        : effectiveMateIn !== undefined
+        ? effectiveMateIn > 0
+          ? `红方杀 (${effectiveMateIn}步)`
+          : `黑方杀 (${Math.abs(effectiveMateIn)}步)`
         : compareMode && secondaryScoreCp !== null
-        ? `主引擎评估：${(scoreCp ?? 0) >= 0 ? '+' : ''}${(scoreCp ?? 0).toFixed(2)} · 副引擎评估：${
+        ? `主引擎评估：${effectiveScoreCp >= 0 ? '+' : ''}${effectiveScoreCp.toFixed(2)} · 副引擎评估：${
             secondaryScoreCp >= 0 ? '+' : ''
           }${secondaryScoreCp.toFixed(2)}`
-        : `${(scoreCp ?? 0) >= 0 ? '+' : ''}${(scoreCp ?? 0).toFixed(2)}`);
+        : `${effectiveScoreCp >= 0 ? '+' : ''}${effectiveScoreCp.toFixed(2)}`);
 
   const isRedAdv = masked
     ? true
     : !hasScore
     ? true
-    : mateIn !== undefined
-    ? mateIn > 0
-    : (scoreCp ?? 0) >= 0;
+    : effectiveMateIn !== undefined
+    ? effectiveMateIn > 0
+    : effectiveScoreCp >= 0;
   const placeAtBottom = isRedAdv !== flipped;
 
   return (

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  resolveStudyDebounceMs,
   resolveStudyLiveSearch,
   SCRUB_MOVETIME_MS,
+  STUDY_RAPID_SCRUB_DEBOUNCE_MS,
+  STUDY_SINGLE_STEP_DEBOUNCE_MS,
+  SYNC_STUDY_DEBOUNCE_MS,
   SYNC_STUDY_FAST_DEPTH,
   SYNC_STUDY_FAST_MOVETIME_MS,
   SYNC_STUDY_STANDARD_DEPTH,
@@ -146,5 +150,11 @@ describe('resolveStudyLiveSearch', () => {
       moveTimeMs: 350,
       multipvCap: 1,
     });
+  });
+
+  it('uses adaptive debounce to avoid stop-and-restart cycles on single moves and rapid scrubbing', () => {
+    expect(resolveStudyDebounceMs(1000, false)).toBe(STUDY_SINGLE_STEP_DEBOUNCE_MS);
+    expect(resolveStudyDebounceMs(120, false)).toBe(STUDY_RAPID_SCRUB_DEBOUNCE_MS);
+    expect(resolveStudyDebounceMs(1000, true)).toBe(SYNC_STUDY_DEBOUNCE_MS);
   });
 });

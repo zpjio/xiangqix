@@ -1,4 +1,5 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
+import { decodeRedCpToEval } from './evalFormat';
 import {
   BoardAnnotationColor,
   BoardAnnotationSnapshot,
@@ -26,6 +27,11 @@ import {
 } from './xiangqiRules';
 
 export const MOVE_TREE_ROOT_ID = 'root';
+
+export function formatVariationLabel(branchIndex: number, depth = 0): string {
+  if (depth > 0) return `子变${branchIndex}`;
+  return `变着${branchIndex}`;
+}
 
 let nodeCounter = 0;
 export function generateTreeNodeId(ply: number): string {
@@ -274,6 +280,8 @@ export interface ActiveBranchTimeline {
   branchOriginNodeId: string | null;
   /** Node ID of the deepest variation fork along the active path */
   deepestVariationForkNodeId: string | null;
+  /** Parent node ID right before `deepestVariationForkNodeId` (for stepping back one branch level) */
+  immediateForkParentNodeId: string | null;
 }
 
 export function getActiveBranchTimeline(tree: MoveTreeState): ActiveBranchTimeline {
@@ -306,6 +314,7 @@ export function getActiveBranchTimeline(tree: MoveTreeState): ActiveBranchTimeli
   let branchOriginPly: number | null = null;
   let branchOriginNodeId: string | null = null;
   let deepestVariationForkNodeId: string | null = null;
+  let immediateForkParentNodeId: string | null = null;
 
   for (const node of prefixNodes) {
     const parent = node.parentId ? tree.nodes[node.parentId] : undefined;
@@ -317,6 +326,7 @@ export function getActiveBranchTimeline(tree: MoveTreeState): ActiveBranchTimeli
         branchOriginNodeId = node.id;
       }
       deepestVariationForkNodeId = node.id;
+      immediateForkParentNodeId = parent.id;
     }
   }
 
@@ -328,6 +338,7 @@ export function getActiveBranchTimeline(tree: MoveTreeState): ActiveBranchTimeli
     branchOriginPly,
     branchOriginNodeId,
     deepestVariationForkNodeId,
+    immediateForkParentNodeId,
   };
 }
 
@@ -355,7 +366,7 @@ export function getActiveSiblingContext(tree: MoveTreeState): {
           return {
             nodeId: child.id,
             index: idx,
-            label: idx === 0 ? '主变' : `${String.fromCharCode(64 + idx)}变`,
+            label: idx === 0 ? '主线' : formatVariationLabel(idx),
             ply: child.ply,
             turn: child.move.piece.camp,
             notation: child.move.notation,
@@ -389,7 +400,7 @@ export function getActiveSiblingContext(tree: MoveTreeState): {
         return {
           nodeId: child.id,
           index: idx,
-          label: idx === 0 ? '主变' : `${String.fromCharCode(64 + idx)}变`,
+          label: idx === 0 ? '主线' : formatVariationLabel(idx),
           ply: child.ply,
           turn: child.move.piece.camp,
           notation: child.move.notation,
@@ -838,7 +849,50 @@ export function deleteVariationSubtree(
 }
 
 /**
- * Updates NAG, comment, quality, evalScore, or board tactical annotations on a specific node (including root for annotations).
+ * Deletes all descendant moves after `nodeId`, keeping `nodeId` itself.
+ * If `activeNodeId` was inside the truncated descendants, moves `activeNodeId` to `nodeId`.
+ */
+export function truncateAfterNode(
+  tree: MoveTreeState,
+  nodeId: string
+): MoveTreeState {
+  const anchor = tree.nodes[nodeId];
+  if (!anchor || anchor.childrenIds.length === 0) return tree;
+
+  const toDelete = new Set<string>();
+  const stack = [...anchor.childrenIds];
+  while (stack.length > 0) {
+    const currId = stack.pop()!;
+    if (toDelete.has(currId)) continue;
+    toDelete.add(currId);
+    const currNode = tree.nodes[currId];
+    if (currNode) {
+      for (const cid of currNode.childrenIds) {
+        stack.push(cid);
+      }
+    }
+  }
+
+  const nextNodes: Record<string, MoveTreeNode> = {};
+  for (const [id, n] of Object.entries(tree.nodes)) {
+    if (!toDelete.has(id)) {
+      nextNodes[id] = n;
+    }
+  }
+  nextNodes[nodeId] = {
+    ...anchor,
+    childrenIds: [],
+  };
+
+  return {
+    ...tree,
+    nodes: nextNodes,
+    activeNodeId: toDelete.has(tree.activeNodeId) ? nodeId : tree.activeNodeId,
+  };
+}
+
+/**
+ * Updates NAG, comment, quality, evalScore, mateIn, motifs, or board tactical annotations on a specific node (including root comment & annotations).
  */
 export function updateNodeMetadataInTree(
   tree: MoveTreeState,
@@ -848,10 +902,12 @@ export function updateNodeMetadataInTree(
     comment?: string | null;
     annotations?: BoardAnnotationSnapshot | null;
     evalScore?: number;
+    mateIn?: number | null;
     quality?: MoveQuality;
     bestAlternative?: string;
     bestFrom?: Position;
     bestTo?: Position;
+    motifs?: MoveRecord['motifs'];
   }
 ): MoveTreeState {
   const node = tree.nodes[nodeId];
@@ -863,7 +919,14 @@ export function updateNodeMetadataInTree(
       : node.annotations;
 
   if (node.id === tree.rootId || !node.move) {
-    if (areAnnotationsEqual(node.annotations, updatedAnnotations)) {
+    const nextRootComment =
+      patch.comment !== undefined
+        ? patch.comment?.trim() || undefined
+        : node.comment;
+    if (
+      areAnnotationsEqual(node.annotations, updatedAnnotations) &&
+      nextRootComment === node.comment
+    ) {
       return tree;
     }
     return {
@@ -872,6 +935,7 @@ export function updateNodeMetadataInTree(
         ...tree.nodes,
         [node.id]: {
           ...node,
+          comment: nextRootComment,
           annotations: updatedAnnotations,
         },
       },
@@ -897,6 +961,13 @@ export function updateNodeMetadataInTree(
   if (patch.evalScore !== undefined) {
     nextMove.evalScore = patch.evalScore;
   }
+  if (patch.mateIn !== undefined) {
+    if (typeof patch.mateIn === 'number' && Number.isFinite(patch.mateIn)) {
+      nextMove.mateIn = patch.mateIn;
+    } else {
+      delete nextMove.mateIn;
+    }
+  }
   if (patch.quality !== undefined) {
     nextMove.quality = patch.quality;
   }
@@ -908,6 +979,9 @@ export function updateNodeMetadataInTree(
   }
   if (patch.bestTo !== undefined) {
     nextMove.bestTo = patch.bestTo;
+  }
+  if (patch.motifs !== undefined) {
+    nextMove.motifs = patch.motifs;
   }
   if (patch.annotations !== undefined) {
     if (updatedAnnotations) {
@@ -961,12 +1035,18 @@ export function serializeMoveTreeToCompact(tree: MoveTreeState): CompactMoveTree
       childrenIds: [...node.childrenIds],
     };
     if (typeof node.move.evalScore === 'number') item.evalScore = node.move.evalScore;
+    if (typeof node.move.mateIn === 'number' && Number.isFinite(node.move.mateIn)) {
+      item.mateIn = node.move.mateIn;
+    }
     if (node.move.quality) item.quality = node.move.quality;
     if (node.move.nag) item.nag = node.move.nag;
     if (node.move.bestAlternative) item.bestAlternative = node.move.bestAlternative;
     if (node.move.bestFrom) item.bestFrom = { ...node.move.bestFrom };
     if (node.move.bestTo) item.bestTo = { ...node.move.bestTo };
     if (node.move.comment?.trim()) item.comment = node.move.comment.trim();
+    if (Array.isArray(node.move.motifs) && node.move.motifs.length > 0) {
+      item.motifs = node.move.motifs.map((m) => ({ ...m }));
+    }
     const ann = cloneAnnotations(node.annotations ?? node.move.annotations);
     if (ann) item.annotations = ann;
     compactNodes[id] = item;
@@ -974,11 +1054,13 @@ export function serializeMoveTreeToCompact(tree: MoveTreeState): CompactMoveTree
 
   const rootNode = tree.nodes[tree.rootId];
   const rootChildrenIds = rootNode ? [...rootNode.childrenIds] : [];
+  const rootComment = rootNode?.comment?.trim() || undefined;
   const rootAnnotations = cloneAnnotations(rootNode?.annotations);
 
   return {
     rootId: tree.rootId,
     rootChildrenIds,
+    ...(rootComment ? { rootComment } : {}),
     ...(rootAnnotations ? { rootAnnotations } : {}),
     nodes: compactNodes,
     activeNodeId: tree.activeNodeId,
@@ -1004,6 +1086,7 @@ export function hydrateMoveTreeFromCompact(
     ply: 0,
     move: null,
     childrenIds: [],
+    ...(compact.rootComment?.trim() ? { comment: compact.rootComment.trim() } : {}),
     annotations: cloneAnnotations(compact.rootAnnotations ?? fallbackRootAnnotations),
   };
 
@@ -1040,7 +1123,7 @@ export function hydrateMoveTreeFromCompact(
 
     const captured = getPieceAt(piecesBefore, cNode.to.row, cNode.to.col);
     const notation =
-      cNode.notation || formatChineseMoveNotation(moving, cNode.from, cNode.to);
+      cNode.notation || formatChineseMoveNotation(moving, cNode.from, cNode.to, piecesBefore);
     const nextPieces = piecesBefore
       .filter((p) => !(p.row === cNode.to.row && p.col === cNode.to.col))
       .map((p) =>
@@ -1050,6 +1133,10 @@ export function hydrateMoveTreeFromCompact(
     const evalScore =
       typeof cNode.evalScore === 'number' && Number.isFinite(cNode.evalScore)
         ? cNode.evalScore
+        : undefined;
+    const mateIn =
+      typeof cNode.mateIn === 'number' && Number.isFinite(cNode.mateIn)
+        ? cNode.mateIn
         : undefined;
     const quality: MoveQuality | undefined = cNode.quality;
     const ann = cloneAnnotations(cNode.annotations);
@@ -1062,12 +1149,16 @@ export function hydrateMoveTreeFromCompact(
       captured: captured ? { ...captured } : undefined,
       notation,
       ...(evalScore !== undefined ? { evalScore } : {}),
+      ...(mateIn !== undefined ? { mateIn } : {}),
       ...(quality ? { quality } : {}),
       ...(cNode.nag ? { nag: cNode.nag } : {}),
       ...(cNode.bestAlternative ? { bestAlternative: cNode.bestAlternative } : {}),
       ...(cNode.bestFrom ? { bestFrom: { ...cNode.bestFrom } } : {}),
       ...(cNode.bestTo ? { bestTo: { ...cNode.bestTo } } : {}),
       ...(cNode.comment ? { comment: cNode.comment } : {}),
+      ...(Array.isArray(cNode.motifs) && cNode.motifs.length > 0
+        ? { motifs: cNode.motifs.map((m) => ({ ...m })) }
+        : {}),
       ...(ann ? { annotations: ann } : {}),
       piecesSnapshot: nextPieces.map((p) => ({ ...p })),
     };
@@ -1205,11 +1296,42 @@ export function extractCommentAndAnnotationsFromPgn(rawComment: string): {
   comment?: string;
   quality?: MoveQuality;
   evalScore?: number;
+  mateIn?: number;
   annotations?: BoardAnnotationSnapshot;
 } {
   let text = rawComment;
   const arrows: BoardAnnotationSnapshot['arrows'] = [];
   const circles: BoardAnnotationSnapshot['circles'] = [];
+  let evalScore: number | undefined;
+  let mateIn: number | undefined;
+
+  const parseEvalToken = (rawVal: string) => {
+    const val = rawVal.trim();
+    if (val.startsWith('#')) {
+      const n = Number(val.slice(1));
+      if (Number.isFinite(n)) {
+        const steps = Math.max(1, Math.round(Math.abs(n)));
+        const isBlackMate = val.startsWith('#-');
+        mateIn = isBlackMate ? -steps : steps;
+        evalScore = isBlackMate ? -99 : 99;
+      }
+      return;
+    }
+    const parsed = Number.parseFloat(val);
+    if (Number.isFinite(parsed)) {
+      evalScore = Number(parsed.toFixed(2));
+    }
+  };
+
+  text = text.replace(/\[%eval\s+([#+\-\d.]+)\]/gi, (_, val: string) => {
+    parseEvalToken(val);
+    return '';
+  });
+
+  text = text.replace(/(?:^|\s)%eval\s+([#+\-\d.]+)/gi, (_, val: string) => {
+    parseEvalToken(val);
+    return '';
+  });
 
   text = text.replace(/\[%cal\s+([^\]]+)\]/gi, (_, listStr: string) => {
     const items = listStr.split(',').map((s) => s.trim());
@@ -1252,16 +1374,23 @@ export function extractCommentAndAnnotationsFromPgn(rawComment: string): {
   });
 
   let quality: MoveQuality | undefined;
-  let evalScore: number | undefined;
   const trimmed = text.trim();
   const exportedMatch = trimmed.match(
-    /^评:(妙|优|良|缓|败)\s+([+-]?\d+(?:\.\d+)?)(?:\s*\|\s*([\s\S]*))?$/
+    /^评:(妙|优|良|缓|败)\s+([#+\-\d.]+|红杀\d+|黑杀\d+)(?:\s*\|\s*([\s\S]*))?$/
   );
   if (exportedMatch) {
     quality = exportedMatch[1] as MoveQuality;
-    const parsedScore = parseFloat(exportedMatch[2]);
-    if (Number.isFinite(parsedScore)) {
-      evalScore = parsedScore;
+    const scoreTok = exportedMatch[2];
+    if (scoreTok.startsWith('红杀')) {
+      const steps = Math.max(1, Number.parseInt(scoreTok.slice(2), 10) || 1);
+      mateIn = steps;
+      evalScore = 99;
+    } else if (scoreTok.startsWith('黑杀')) {
+      const steps = Math.max(1, Number.parseInt(scoreTok.slice(2), 10) || 1);
+      mateIn = -steps;
+      evalScore = -99;
+    } else {
+      parseEvalToken(scoreTok);
     }
     text = exportedMatch[3]?.trim() || '';
   } else {
@@ -1274,6 +1403,7 @@ export function extractCommentAndAnnotationsFromPgn(rawComment: string): {
     comment: text || undefined,
     quality,
     evalScore,
+    mateIn,
     annotations,
   };
 }
@@ -1332,11 +1462,20 @@ export function formatMoveTreeToPgn(
     const ann = node.annotations ?? m.annotations;
 
     let evalTag: string | undefined;
-    if (includeAnnotations && (m.quality || (typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)))) {
+    if (
+      includeAnnotations &&
+      (m.quality ||
+        typeof m.mateIn === 'number' ||
+        (typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)))
+    ) {
       const scoreStr =
-        typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
-          ? `${m.evalScore >= 0 ? '+' : ''}${m.evalScore.toFixed(2)}`
-          : '';
+        typeof m.mateIn === 'number' && Number.isFinite(m.mateIn)
+          ? m.mateIn > 0
+            ? `红杀${Math.max(1, Math.abs(m.mateIn))}`
+            : `黑杀${Math.max(1, Math.abs(m.mateIn))}`
+          : typeof m.evalScore === 'number' && Number.isFinite(m.evalScore)
+            ? `${m.evalScore >= 0 ? '+' : ''}${m.evalScore.toFixed(2)}`
+            : '';
       evalTag = [m.quality ? `评:${m.quality}` : '', scoreStr]
         .filter(Boolean)
         .join(' ') || undefined;
@@ -1395,9 +1534,9 @@ export function formatMoveTreeToPgn(
 
   const rootNode = tree.nodes[tree.rootId];
   const bodyParts: string[] = [];
-  if (rootNode && hasNonEmptyAnnotations(rootNode.annotations)) {
+  if (rootNode && (rootNode.comment?.trim() || hasNonEmptyAnnotations(rootNode.annotations))) {
     const rootNote = serializeCommentAndAnnotationsForPgn(
-      undefined,
+      rootNode.comment,
       rootNode.annotations
     );
     if (rootNote) {
@@ -1613,6 +1752,9 @@ export function parsePgnTextToMoveTreeSession(
           if (typeof parsedNote.evalScore === 'number') {
             node.move = { ...node.move, evalScore: parsedNote.evalScore };
           }
+          if (typeof parsedNote.mateIn === 'number') {
+            node.move = { ...node.move, mateIn: parsedNote.mateIn };
+          }
           if (parsedNote.comment) {
             const prev = node.move.comment;
             node.move = {
@@ -1620,6 +1762,9 @@ export function parsePgnTextToMoveTreeSession(
               comment: prev ? `${prev}；${parsedNote.comment}` : parsedNote.comment,
             };
           }
+        } else if (parsedNote.comment) {
+          const prev = node.comment;
+          node.comment = prev ? `${prev}；${parsedNote.comment}` : parsedNote.comment;
         }
       }
       continue;
@@ -1827,19 +1972,24 @@ export function applyBatchReviewToTreeMainline(
     const node = mainNodes[i];
     const rev = reviewedMoves[i];
     if (!node || !node.move || !rev) continue;
+    const nextMove: MoveRecord = {
+      ...node.move,
+      evalScore: rev.evalScore,
+      quality: rev.quality,
+      bestAlternative: rev.bestAlternative,
+      bestFrom: rev.bestFrom,
+      bestTo: rev.bestTo,
+    };
+    if (rev.mateIn !== undefined) nextMove.mateIn = rev.mateIn;
+    else delete nextMove.mateIn;
+    if (rev.comment !== undefined) nextMove.comment = rev.comment;
+    else delete nextMove.comment;
+    if (rev.motifs !== undefined) nextMove.motifs = rev.motifs;
+    else delete nextMove.motifs;
+
     nextNodes[node.id] = {
       ...node,
-      move: {
-        ...node.move,
-        evalScore: rev.evalScore,
-        ...(rev.mateIn !== undefined ? { mateIn: rev.mateIn } : {}),
-        quality: rev.quality,
-        bestAlternative: rev.bestAlternative,
-        bestFrom: rev.bestFrom,
-        bestTo: rev.bestTo,
-        ...(rev.comment !== undefined ? { comment: rev.comment } : {}),
-        ...(rev.motifs !== undefined ? { motifs: rev.motifs } : {}),
-      },
+      move: nextMove,
     };
   }
   return {
@@ -1849,8 +1999,9 @@ export function applyBatchReviewToTreeMainline(
 }
 
 /**
- * Inserts a MultiPV sequence into the variation tree starting at `tree.activeNodeId`,
- * and positions `activeNodeId` at the first inserted move of the sequence.
+ * Inserts a MultiPV sequence into the variation tree starting at `tree.activeNodeId`.
+ * Supports either staying on the current anchor position (e.g. "存变着" so the user can save
+ * multiple MultiPV lines at the same fork) or advancing to `targetStepIndex`.
  */
 export function insertPvLineIntoTree(
   tree: MoveTreeState,
@@ -1860,9 +2011,23 @@ export function insertPvLineIntoTree(
   firstMove: { from: Position; to: Position; notation: string },
   scoreCp: number,
   targetStepIndex = 0,
-  pvSteps?: { from: Position; to: Position; notation: string }[]
-): { tree: MoveTreeState; insertedCount: number } {
+  pvSteps?: { from: Position; to: Position; notation: string }[],
+  options?: {
+    maxSteps?: number;
+    stayAtAnchor?: boolean;
+    autoComment?: boolean;
+    mateIn?: number;
+  }
+): {
+  tree: MoveTreeState;
+  insertedCount: number;
+  firstInsertedNodeId: string | null;
+  landedNodeId: string | null;
+  insertedOnMainline: boolean;
+} {
   const startNode = tree.nodes[tree.activeNodeId] || tree.nodes[tree.rootId];
+  const anchorWasMainlineTip =
+    startNode.childrenIds.length === 0 && !getActiveBranchTimeline(tree).isVariationActive;
   let currPieces = startNode.move
     ? startNode.move.piecesSnapshot.map((p) => ({ ...p }))
     : basePieces.map((p) => ({ ...p }));
@@ -1878,10 +2043,20 @@ export function insertPvLineIntoTree(
     activeNodeId: startNode.id,
   };
   let targetNodeId: string | null = null;
+  let firstInsertedNodeId: string | null = null;
   let lastInsertedNodeId: string | null = null;
   let insertedCount = 0;
+  let createdAnyNewNode = false;
 
-  const maxSteps = Math.min(6, Math.max(1, pvNotations.length));
+  const availableLen = Math.max(1, pvSteps?.length ?? pvNotations.length);
+  const maxSteps = Math.max(
+    1,
+    Math.min(options?.maxSteps ?? Math.min(8, availableLen), availableLen),
+  );
+  const autoComment = options?.autoComment ?? false;
+  const stayAtAnchor = options?.stayAtAnchor ?? false;
+  const mateIn = options?.mateIn;
+
   for (let i = 0; i < maxSteps; i++) {
     let fromPos: Position | null = null;
     let toPos: Position | null = null;
@@ -1910,6 +2085,8 @@ export function insertPvLineIntoTree(
     const afterPieces = currPieces
       .filter((p) => !(p.row === toPos!.row && p.col === toPos!.col))
       .map((p) => (p.id === moving.id ? { ...p, row: toPos!.row, col: toPos!.col } : p));
+    const nextCamp: Camp = currTurn === 'red' ? 'black' : 'red';
+    const inCheck = isCampInCheck(afterPieces, nextCamp) !== null;
     const evalScore = i === 0 ? scoreCp : undefined;
     const nextPly = (workingTree.nodes[workingTree.activeNodeId]?.ply ?? 0) + 1;
 
@@ -1920,23 +2097,45 @@ export function insertPvLineIntoTree(
       to: { ...toPos },
       captured: captured ? { ...captured } : undefined,
       notation,
+      inCheck,
       ...(evalScore !== undefined ? { evalScore } : {}),
-      ...(i === 0 ? { comment: `引擎推荐变例 (${scoreCp >= 0 ? `+${scoreCp.toFixed(2)}` : scoreCp.toFixed(2)})` } : {}),
+      ...(i === 0 && typeof mateIn === 'number' ? { mateIn } : {}),
+      ...(i === 0 && autoComment
+        ? {
+            comment: `引擎推荐变例 (${
+              typeof mateIn === 'number'
+                ? mateIn > 0
+                  ? `红杀${Math.max(1, Math.abs(mateIn))}`
+                  : `黑杀${Math.max(1, Math.abs(mateIn))}`
+                : scoreCp >= 0
+                  ? `+${scoreCp.toFixed(2)}`
+                  : scoreCp.toFixed(2)
+            })`,
+          }
+        : {}),
       piecesSnapshot: afterPieces.map((p) => ({ ...p })),
     };
 
     const appended = appendOrSelectMoveInTree(workingTree, rec);
     workingTree = appended.tree;
+    if (!appended.isExistingChild) {
+      createdAnyNewNode = true;
+    }
+    if (i === 0) {
+      firstInsertedNodeId = appended.nodeId;
+    }
     lastInsertedNodeId = appended.nodeId;
     if (i === targetStepIndex || (targetStepIndex <= 0 && i === 0)) {
       targetNodeId = appended.nodeId;
     }
     insertedCount += 1;
     currPieces = afterPieces;
-    currTurn = currTurn === 'red' ? 'black' : 'red';
+    currTurn = nextCamp;
   }
 
-  const landingId = targetNodeId || lastInsertedNodeId;
+  const landingId = stayAtAnchor
+    ? startNode.id
+    : targetNodeId || lastInsertedNodeId || startNode.id;
   if (landingId && workingTree.nodes[landingId]) {
     workingTree = {
       ...workingTree,
@@ -1944,7 +2143,13 @@ export function insertPvLineIntoTree(
     };
   }
 
-  return { tree: workingTree, insertedCount };
+  return {
+    tree: workingTree,
+    insertedCount,
+    firstInsertedNodeId,
+    landedNodeId: landingId,
+    insertedOnMainline: anchorWasMainlineTip && createdAnyNewNode,
+  };
 }
 
 /**
@@ -2072,6 +2277,7 @@ export function mirrorMoveTreeState(
 
     const parentNode = node.parentId ? tree.nodes[node.parentId] : undefined;
     const parentPiecesBeforeMove = parentNode?.move?.piecesSnapshot ?? basePieces;
+    const mirroredParentPieces = mirrorPiecesHorizontally(parentPiecesBeforeMove);
 
     const mirroredPiece: Piece = {
       ...node.move.piece,
@@ -2086,7 +2292,8 @@ export function mirrorMoveTreeState(
     const mirroredNotation = formatChineseMoveNotation(
       mirroredPiece,
       mirroredFrom,
-      mirroredTo
+      mirroredTo,
+      mirroredParentPieces
     );
 
     let mirroredBestFrom: Position | undefined;
@@ -2110,7 +2317,8 @@ export function mirrorMoveTreeState(
         mirroredBestAlt = formatChineseMoveNotation(
           mirroredBestPiece,
           mirroredBestFrom,
-          mirroredBestTo
+          mirroredBestTo,
+          mirroredParentPieces
         );
       }
     }
@@ -2230,13 +2438,11 @@ export function rustMoveTreeToCompact(
     if (!from || !to) continue;
 
     let evalScore: number | undefined;
+    let mateIn: number | undefined;
     if (typeof node.eval_cp === 'number' && Number.isFinite(node.eval_cp)) {
-      evalScore =
-        Math.abs(node.eval_cp) >= 90000
-          ? node.eval_cp > 0
-            ? 99
-            : -99
-          : Number((node.eval_cp / 100).toFixed(2));
+      const decoded = decodeRedCpToEval(node.eval_cp);
+      evalScore = decoded.scorePawns;
+      mateIn = decoded.mateIn;
     }
 
     let nag: MoveNag | undefined;
@@ -2270,6 +2476,7 @@ export function rustMoveTreeToCompact(
       to,
       ...(typeof node.wxf === 'string' && node.wxf ? { notation: node.wxf } : {}),
       ...(evalScore !== undefined ? { evalScore } : {}),
+      ...(mateIn !== undefined ? { mateIn } : {}),
       ...(nag ? { nag } : {}),
       ...(comment ? { comment } : {}),
       ...(annotations ? { annotations } : {}),
@@ -2293,8 +2500,12 @@ export function rustMoveTreeToCompact(
         .map((cid) => `rn_${cid}`)
         .filter((cidStr) => Boolean(compactNodes[cidStr]))
     : [];
+  const rootComment =
+    typeof rootNode.comment === 'string' && rootNode.comment.trim()
+      ? rootNode.comment.trim()
+      : undefined;
   const rootAnnotations = convertRustShapes(rootNode.shapes);
-  if (rootChildrenIds.length === 0 && !rootAnnotations) {
+  if (rootChildrenIds.length === 0 && !rootAnnotations && !rootComment) {
     return undefined;
   }
 
@@ -2308,6 +2519,7 @@ export function rustMoveTreeToCompact(
   return {
     rootId: MOVE_TREE_ROOT_ID,
     rootChildrenIds,
+    ...(rootComment ? { rootComment } : {}),
     ...(rootAnnotations ? { rootAnnotations } : {}),
     nodes: compactNodes,
     activeNodeId,

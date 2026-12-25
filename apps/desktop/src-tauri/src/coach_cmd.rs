@@ -16,12 +16,13 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use xq_coach::mcp::SavedGameItem;
 use xq_coach::{
-    build_game_review_coach_messages, build_game_review_evidence, build_live_broadcast_messages,
-    build_position_coach_messages, build_position_evidence, handle_mcp_request,
-    infer_broadcast_emotion, is_valid_broadcast_segment, render_template_broadcast_narration,
-    sanitize_for_speech, BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage,
-    CoachBackend, CoachStyle, EngineCandidateInput, GameReviewEvidence, LinkStatusView,
-    LiveGameContext, MoveComparisonInput, PositionEvidence, SentenceChunker,
+    build_game_review_coach_messages_with_history, build_game_review_evidence,
+    build_live_broadcast_messages, build_position_coach_messages_with_history,
+    build_position_evidence, handle_mcp_request, infer_broadcast_emotion,
+    is_valid_broadcast_segment, render_template_broadcast_narration, sanitize_for_speech,
+    BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle,
+    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
+    PositionEvidence, SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
@@ -198,6 +199,8 @@ pub struct ExplainPositionRequest {
     pub move_comparison: Option<MoveComparisonInput>,
     pub user_question: Option<String>,
     pub style: Option<CoachStyle>,
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -207,6 +210,8 @@ pub struct ExplainPositionResponse {
     pub model: String,
     pub evidence: PositionEvidence,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub server_cached: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -225,6 +230,8 @@ pub struct ExplainGameReviewRequest {
     pub user_question: Option<String>,
     pub style: Option<CoachStyle>,
     pub max_turning_points: Option<usize>,
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -234,6 +241,8 @@ pub struct ExplainGameReviewResponse {
     pub model: String,
     pub evidence: GameReviewEvidence,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub server_cached: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1978,38 +1987,103 @@ pub async fn coach_explain_position(
         )?;
         let style = req.style.unwrap_or(cfg.style);
         if should_use_cloud_coach(&cfg, api_key.as_deref()) {
-            let best_lines: Vec<Value> = req
+            let mut best_lines: Vec<Value> = evidence
                 .candidates
                 .iter()
                 .take(3)
-                .map(|c| {
+                .enumerate()
+                .map(|(idx, c)| {
+                    let moves = if !c.pv_wxf.is_empty() {
+                        c.pv_wxf.iter().take(6).cloned().collect::<Vec<_>>().join(" ")
+                    } else {
+                        req.candidates
+                            .get(idx)
+                            .map(|raw| raw.pv_uci.iter().take(6).cloned().collect::<Vec<_>>().join(" "))
+                            .unwrap_or_default()
+                    };
+                    let score_cp = req.candidates.get(idx).and_then(|raw| raw.red_cp);
                     json!({
-                        "moves": c.pv_uci.iter().take(6).cloned().collect::<Vec<_>>().join(" "),
-                        "scoreCp": c.red_cp,
+                        "moves": moves,
+                        "scoreCp": score_cp,
                     })
                 })
                 .collect();
+            if best_lines.is_empty() {
+                if let Some(best_wxf) = evidence
+                    .move_comparison
+                    .as_ref()
+                    .and_then(|m| m.best_wxf.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    best_lines.push(json!({
+                        "moves": best_wxf,
+                        "scoreCp": req.move_comparison.as_ref().and_then(|m| m.pre_red_cp),
+                    }));
+                }
+            }
             let move_uci = req
                 .move_comparison
                 .as_ref()
                 .map(|m| m.played_uci.clone())
                 .or_else(|| req.moves_uci.last().cloned());
+            let move_label = evidence
+                .move_comparison
+                .as_ref()
+                .and_then(|m| m.played_wxf.clone())
+                .or_else(|| evidence.recent_moves_wxf.last().cloned());
             let score_cp = req
                 .move_comparison
                 .as_ref()
                 .and_then(|m| m.post_red_cp)
                 .or_else(|| req.candidates.first().and_then(|c| c.red_cp));
             let turn_number = Some(((req.moves_uci.len() / 2) + 1) as u32);
+            let move_comparison_json = evidence.move_comparison.as_ref().map(|cmp| {
+                json!({
+                    "ply": cmp.ply,
+                    "played": cmp.played_wxf,
+                    "best": cmp.best_wxf,
+                    "quality": cmp.quality,
+                    "lossCp": cmp.loss_cp,
+                })
+            });
+            let threats_zh: Vec<String> = evidence
+                .threats
+                .iter()
+                .take(4)
+                .map(|t| t.summary_zh.clone())
+                .collect();
+            let history_json: Vec<Value> = req
+                .history
+                .iter()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|m| json!({ "role": m.role, "content": m.content }))
+                .collect();
             let payload = json!({
                 "fen": req.fen,
                 "moveUci": move_uci,
+                "moveLabel": move_label,
                 "scoreCp": score_cp,
                 "bestLines": best_lines,
                 "style": coach_style_str(style),
                 "turnNumber": turn_number,
+                "openingNameZh": evidence.opening_name_zh,
+                "sideToMoveZh": evidence.side_to_move_zh,
+                "phaseZh": evidence.phase_zh,
+                "materialSummaryZh": evidence.material.summary_zh,
+                "majorPiecesZh": evidence.major_pieces_zh,
+                "recentMovesWxf": evidence.recent_moves_wxf,
+                "threatsZh": threats_zh,
+                "moveComparison": move_comparison_json,
+                "userQuestion": req.user_question.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                "history": history_json,
             });
             let reply =
                 cloud_coach_explain_blocking(&app_clone, &games_state, &cloud_state, &payload)?;
+            let server_cached = reply.cached.unwrap_or(false);
             let commentary = reply
                 .content
                 .filter(|s| !s.trim().is_empty())
@@ -2030,6 +2104,7 @@ pub async fn coach_explain_position(
                 model: reply.model.unwrap_or_else(|| "cloud-coach".to_string()),
                 evidence,
                 elapsed_ms: t0.elapsed().as_millis() as u64,
+                server_cached,
             });
         }
         let max_tokens = match style {
@@ -2037,8 +2112,12 @@ pub async fn coach_explain_position(
             CoachStyle::Teaching => 620,
             CoachStyle::Commentary => 520,
         };
-        let messages =
-            build_position_coach_messages(&evidence, style, req.user_question.as_deref());
+        let messages = build_position_coach_messages_with_history(
+            &evidence,
+            style,
+            req.user_question.as_deref(),
+            &req.history,
+        );
         let commentary = call_openai_compatible_chat_stream(
             &app_clone,
             &cfg,
@@ -2054,6 +2133,7 @@ pub async fn coach_explain_position(
             model: cfg.model,
             evidence,
             elapsed_ms: t0.elapsed().as_millis() as u64,
+            server_cached: false,
         })
     })
     .await
@@ -2118,6 +2198,7 @@ pub async fn coach_explain_game_review(
                         .or_else(|| tp.best_uci.as_deref().filter(|s| !s.trim().is_empty()));
                     json!({
                         "moveNumber": tp.ply.div_ceil(2),
+                        "ply": tp.ply,
                         "side": tp.side_zh,
                         "played": played,
                         "best": best,
@@ -2126,16 +2207,30 @@ pub async fn coach_explain_game_review(
                     })
                 })
                 .collect();
+            let history_json: Vec<Value> = req
+                .history
+                .iter()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|m| json!({ "role": m.role, "content": m.content }))
+                .collect();
             let payload = json!({
                 "redPlayer": req.red_player.as_deref().unwrap_or("红方"),
                 "blackPlayer": req.black_player.as_deref().unwrap_or("黑方"),
                 "result": req.result.as_deref().unwrap_or(""),
+                "openingNameZh": evidence.opening_name_zh,
                 "totalMoves": total_moves,
                 "keyMoments": key_moments,
                 "style": coach_style_str(style),
+                "userQuestion": req.user_question.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                "history": history_json,
             });
             let reply =
                 cloud_coach_summary_blocking(&app_clone, &games_state, &cloud_state, &payload)?;
+            let server_cached = reply.cached.unwrap_or(false);
             let commentary = reply
                 .content
                 .filter(|s| !s.trim().is_empty())
@@ -2156,10 +2251,15 @@ pub async fn coach_explain_game_review(
                 model: reply.model.unwrap_or_else(|| "cloud-coach".to_string()),
                 evidence,
                 elapsed_ms: t0.elapsed().as_millis() as u64,
+                server_cached,
             });
         }
-        let messages =
-            build_game_review_coach_messages(&evidence, style, req.user_question.as_deref());
+        let messages = build_game_review_coach_messages_with_history(
+            &evidence,
+            style,
+            req.user_question.as_deref(),
+            &req.history,
+        );
         let commentary = call_openai_compatible_chat_stream(
             &app_clone,
             &cfg,
@@ -2175,6 +2275,7 @@ pub async fn coach_explain_game_review(
             model: cfg.model,
             evidence,
             elapsed_ms: t0.elapsed().as_millis() as u64,
+            server_cached: false,
         })
     })
     .await

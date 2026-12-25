@@ -94,6 +94,7 @@ export function buildShareToken(params: Omit<BuildShareUrlParams, 'referralCode'
   if (
     params.moveTree &&
     (Object.keys(params.moveTree.nodes || {}).length > 0 ||
+      Boolean(params.moveTree.rootComment?.trim()) ||
       Boolean(params.moveTree.rootAnnotations))
   ) {
     payload.mt = params.moveTree;

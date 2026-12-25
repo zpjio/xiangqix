@@ -23,7 +23,7 @@ import type {
   WorkspaceMode,
 } from '../types/xiangqi';
 import type { MaterialStats } from '../utils/xiangqiRules';
-import { Board } from './Board';
+import { Board, type ReviewMistakeOverlay } from './Board';
 import { BoardNav } from './BoardNav';
 import { EvalBar } from './EvalBar';
 import { MatchClockSeatBar, type MatchClockStore } from './MatchClockStrip';
@@ -60,6 +60,8 @@ export interface WorkspaceCenterStageProps {
   displayArrows: MultiPVArrow[];
   secondaryPvArrow: MultiPVArrow | null;
   threatArrow: MultiPVArrow | null;
+  reviewOverlay?: ReviewMistakeOverlay | null;
+  hideMoveQualityBadge?: boolean;
   threatRadarEnabled: boolean;
   onToggleThreatRadar: () => void;
   hoveredArrow: MultiPVArrow | null;
@@ -162,6 +164,8 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
     displayArrows,
     secondaryPvArrow,
     threatArrow,
+    reviewOverlay = null,
+    hideMoveQualityBadge = false,
     threatRadarEnabled,
     hoveredArrow,
     hintArrow,
@@ -277,9 +281,16 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
               workspace === 'study' && compareActive && !isStudySpoilerMasked ? secondaryPvArrow : null
             }
             threatArrow={workspace === 'study' && !isStudySpoilerMasked ? threatArrow : null}
+            reviewOverlay={
+              workspace === 'study' && !isStudySpoilerMasked && !hideMoveQualityBadge
+                ? reviewOverlay
+                : null
+            }
             hoveredArrow={isStudySpoilerMasked ? null : hoveredArrow}
             hintArrow={hintArrow}
-            showBestMoveBadge={workspace === 'study' && !isStudySpoilerMasked}
+            showBestMoveBadge={
+              workspace === 'study' && !isStudySpoilerMasked && !hideMoveQualityBadge
+            }
             impactEffect={impactEffect}
             checkAttackLines={checkAttackLines}
             checkSealEffect={checkSealEffect}
@@ -335,6 +346,24 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
             onSelectIntersection={props.onSelectIntersection}
             onEnsureSelectedPiece={props.onEnsureSelectedPiece}
             onDropMove={props.onDropMove}
+            onWheelStep={
+              workspace !== 'setup' &&
+              canBoardStepNavigate &&
+              !hideMoveQualityBadge &&
+              !isBotThinking &&
+              !isReplaying &&
+              activeMovesList.length > 0
+                ? (delta) => {
+                    const nextPly = Math.max(
+                      0,
+                      Math.min(activeMovesList.length, currentPly + delta),
+                    );
+                    if (nextPly !== currentPly) {
+                      props.onBoardNavJumpPly(nextPly);
+                    }
+                  }
+                : undefined
+            }
           />
         </div>
 

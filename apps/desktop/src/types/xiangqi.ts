@@ -56,6 +56,7 @@ export interface MoveTreeNode {
   ply: number; // 0 for root, 1..N for moves
   move: MoveRecord | null; // null only on root
   childrenIds: string[]; // childrenIds[0] is primary continuation, childrenIds[1..] are sibling variations
+  comment?: string; // 根节点（第 0 手开局/残局总评）文字批注
   annotations?: BoardAnnotationSnapshot; // 节点级棋盘标注（含 root 第 0 手初始盘面标注）
 }
 
@@ -73,12 +74,14 @@ export interface CompactMoveTreeNode {
   to: Position;
   notation?: string;
   evalScore?: number;
+  mateIn?: number;
   quality?: MoveQuality;
   nag?: MoveNag;
   bestAlternative?: string;
   bestFrom?: Position;
   bestTo?: Position;
   comment?: string;
+  motifs?: MoveRecord['motifs'];
   annotations?: BoardAnnotationSnapshot;
   childrenIds: string[];
 }
@@ -86,6 +89,7 @@ export interface CompactMoveTreeNode {
 export interface CompactMoveTree {
   rootId: string;
   rootChildrenIds: string[];
+  rootComment?: string;
   rootAnnotations?: BoardAnnotationSnapshot;
   nodes: Record<string, CompactMoveTreeNode>;
   activeNodeId?: string;
@@ -142,6 +146,8 @@ export interface MultiPVLine {
   /** Red-advantage evaluation in pawns (`rawCp / 100` from Red's perspective; legacy property name kept for compatibility). */
   scoreCp: number;
   mate?: number;
+  /** Red-centric score bound when the engine reported a UCI lowerbound/upperbound. */
+  bound?: 'lowerbound' | 'upperbound';
   nps: number; // kN/s
   nodes?: number;
   /** UCI time (ms) attached to the info line, when reported. */
@@ -234,9 +240,11 @@ export interface CompactLibraryMove {
   from: Position;
   to: Position;
   evalScore?: number;
+  mateIn?: number;
   quality?: MoveQuality;
   nag?: MoveNag;
   comment?: string;
+  motifs?: MoveRecord['motifs'];
   annotations?: BoardAnnotationSnapshot;
 }
 

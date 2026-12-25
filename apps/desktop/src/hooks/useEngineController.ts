@@ -14,7 +14,7 @@ import {
   useBuiltinEngine,
 } from '../engineBridge';
 import { boardFen, boardFenWithHistory, moveToUci } from '../fenAdapter';
-import { lossForMove, qualityFromLoss } from '../gameReview';
+import { isBrilliantBestMove, lossForMove, qualityFromLoss } from '../gameReview';
 import {
   isTauriRuntime,
   openEngineGuidePage,
@@ -27,13 +27,13 @@ import {
 } from '../hostEngine';
 import { shouldAutoStartAnalysis, type EngineProfilePref, type EngineProtocolPref, type DesktopPrefs, type StartupAnalysisMode } from '../prefs';
 import {
+  LIVE_QUALITY_MIN_AFTER_DEPTH,
   OBSERVE_BACKPRESSURE_HIGH_MS,
   OBSERVE_BACKPRESSURE_LOW_MS,
   OBSERVE_BACKPRESSURE_RECOVER_MS,
   OBSERVE_BACKPRESSURE_TRIGGER_MS,
+  resolveStudyDebounceMs,
   resolveStudyLiveSearch,
-  SCRUB_SETTLE_MS,
-  SYNC_STUDY_DEBOUNCE_MS,
 } from '../studyAnalysis';
 import {
   patchEngineElapsed,
@@ -75,6 +75,8 @@ export interface UseEngineControllerParams {
   linkLatencyP95Ms?: number | null;
   /** Whole-game review owns the primary engine while running. */
   reviewBusy?: boolean;
+  /** Synchronous ref mirror of reviewBusy to avoid 1-render engine_stop races. */
+  reviewBusyRef?: React.MutableRefObject<boolean>;
   setMainMoves: React.Dispatch<React.SetStateAction<MoveRecord[]>>;
   setVariationMoves: React.Dispatch<React.SetStateAction<MoveRecord[] | null>>;
   setStudyMoveTree: React.Dispatch<React.SetStateAction<MoveTreeState>>;
@@ -97,6 +99,7 @@ export function useEngineController({
   linkMiniActive = false,
   linkLatencyP95Ms = null,
   reviewBusy = false,
+  reviewBusyRef,
   setMainMoves,
   setVariationMoves,
   setStudyMoveTree,
@@ -166,7 +169,8 @@ export function useEngineController({
   const [secondarySettled, setSecondarySettled] = useState<boolean>(false);
   const [effectiveThreads, setEffectiveThreads] = useState<number | null>(null);
   const [effectiveHashMb, setEffectiveHashMb] = useState<number | null>(null);
-  const [scrubGlance, setScrubGlance] = useState(false);
+  const [scrubGlance] = useState(false);
+  const lastFenChangeAtRef = useRef(0);
   const [threatRadarEnabled, setThreatRadarEnabled] = useState<boolean>(initialPrefs.threatRadar);
 
   const streamTelemetry = useMemo(
@@ -196,6 +200,7 @@ export function useEngineController({
   const pendingQualityRef = useRef<
     Array<{
       fen: string;
+      fenBefore?: string;
       ply: number;
       mover: Camp;
       beforeRedCp: number;
@@ -727,7 +732,9 @@ export function useEngineController({
 
   // Resource budget allocation, Observe headroom, and idle worker release when Study is idle or AutoPlay runs
   const shouldReleaseIdleWorkers =
-    (linkActive || !isAnalyzing || workspace !== 'study') && !reviewBusy;
+    (linkActive || !isAnalyzing || workspace !== 'study') &&
+    !reviewBusy &&
+    !reviewBusyRef?.current;
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let alive = true;
@@ -931,21 +938,6 @@ export function useEngineController({
     }
     return multiPvCount;
   }, [linkMiniActive, multiPvCount, liveSearch?.multipvCap]);
-  const scrubPlyRef = useRef(currentPly);
-
-  useEffect(() => {
-    // Skip scrub-glance 1s upgrade during Link Observe to avoid double-searching every move
-    if (workspace !== 'study' || !isAnalyzing || linkObserveActive) {
-      scrubPlyRef.current = currentPly;
-      setScrubGlance(false);
-      return;
-    }
-    if (scrubPlyRef.current === currentPly) return;
-    scrubPlyRef.current = currentPly;
-    setScrubGlance(true);
-    const timer = window.setTimeout(() => setScrubGlance(false), SCRUB_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [currentPly, workspace, isAnalyzing, linkObserveActive]);
 
   // Primary engine live MultiPV stream (keyed by stable FEN string so background mainMoves updates do not restart)
   useEffect(() => {
@@ -965,9 +957,13 @@ export function useEngineController({
       resetEngineTelemetry('primary');
       // Only stop a stream this effect started. A blanket stop on every play-mode
       // position change aborts the in-flight 大师 search and returns a depth-1 move.
-      if (studyStreamActiveRef.current && !reviewBusy) {
+      // Also never send engine_stop when whole-game review is starting/running,
+      // because stop_slot bumps review_gen in Rust and would cancel the review channel.
+      if (studyStreamActiveRef.current && !reviewBusy && !reviewBusyRef?.current) {
         studyStreamActiveRef.current = false;
         void stopLiveAnalysis();
+      } else if (reviewBusy || reviewBusyRef?.current) {
+        studyStreamActiveRef.current = false;
       }
       return;
     }
@@ -988,11 +984,15 @@ export function useEngineController({
       }
     }
 
-    analysisStartedAtRef.current = Date.now();
+    const nowMs = Date.now();
+    const msSincePrevFen = lastFenChangeAtRef.current > 0 ? nowMs - lastFenChangeAtRef.current : 1000;
+    lastFenChangeAtRef.current = nowMs;
+    const debounceMs = resolveStudyDebounceMs(msSincePrevFen, linkObserveActive);
+
+    analysisStartedAtRef.current = nowMs;
     studyStreamActiveRef.current = true;
     setIsSettled(false);
     resetEngineTelemetry('primary');
-    const debounceMs = linkObserveActive ? SYNC_STUDY_DEBOUNCE_MS : 25;
     let latestData: { fen: string; lines: MultiPVLine[]; arrows: MultiPVArrow[] } | null = null;
 
     const timer = window.setTimeout(() => {
@@ -1031,6 +1031,7 @@ export function useEngineController({
                     p.depth === n.depth &&
                     p.scoreCp === n.scoreCp &&
                     p.mate === n.mate &&
+                    p.bound === n.bound &&
                     p.summaryText === n.summaryText &&
                     p.pvMoves.length === n.pvMoves.length &&
                     p.pvMoves.every((m, mi) => m === n.pvMoves[mi])
@@ -1174,7 +1175,9 @@ export function useEngineController({
     secondaryStartedAtRef.current = Date.now();
     setSecondarySettled(false);
     resetEngineTelemetry('secondary');
-    const debounceMs = linkObserveActive ? SYNC_STUDY_DEBOUNCE_MS : 25;
+    const secElapsed =
+      lastFenChangeAtRef.current > 0 ? Date.now() - lastFenChangeAtRef.current : 1000;
+    const debounceMs = resolveStudyDebounceMs(secElapsed, linkObserveActive);
     const timer = window.setTimeout(() => {
       const snap = currentAnalysisPiecesRef.current;
       void (async () => {
@@ -1211,6 +1214,7 @@ export function useEngineController({
                     p.depth === n.depth &&
                     p.scoreCp === n.scoreCp &&
                     p.mate === n.mate &&
+                    p.bound === n.bound &&
                     p.summaryText === n.summaryText &&
                     p.pvMoves.length === n.pvMoves.length &&
                     p.pvMoves.every((m, mi) => m === n.pvMoves[mi])
@@ -1297,28 +1301,47 @@ export function useEngineController({
     secondaryLiveRef.current = { fen: secondaryAnalysisFen, lines: secondaryLines };
   }, [secondaryAnalysisFen, secondaryLines]);
 
-  // Real-time move quality annotation when post-move top-1 arrives
+  // Real-time move quality annotation once post-move search reaches trustworthy depth
   useEffect(() => {
     const pendingIdx = pendingQualityRef.current.findIndex((p) => p.fen === analysisFen);
     if (pendingIdx < 0) return;
     const pending = pendingQualityRef.current[pendingIdx];
     const top = multiPvData.lines.find((l) => l.multipv === 1) ?? multiPvData.lines[0];
     if (!top) return;
+    const minDepthMet =
+      top.depth >= LIVE_QUALITY_MIN_AFTER_DEPTH || top.mate !== undefined || isSettled;
+    if (!minDepthMet) return;
     pendingQualityRef.current = pendingQualityRef.current.filter((_, i) => i !== pendingIdx);
     const isBest = pending.playedUci === pending.bestUci;
+    const afterRedCp =
+      typeof top.mate === 'number'
+        ? top.mate > 0
+          ? 100_000 - Math.max(1, Math.abs(top.mate))
+          : -(100_000 - Math.max(1, Math.abs(top.mate)))
+        : Math.round(top.scoreCp * 100);
     const lossCp = lossForMove({
       mover: pending.mover,
       beforeRed: pending.beforeRedCp,
-      afterRed: Math.round(top.scoreCp * 100),
+      afterRed: afterRedCp,
       played: pending.playedUci,
       bestmove: pending.bestUci,
     });
-    const quality = qualityFromLoss(lossCp, isBest);
+    const isBrilliant =
+      isBest &&
+      isBrilliantBestMove({
+        ply: pending.ply,
+        mover: pending.mover,
+        beforeRed: pending.beforeRedCp,
+        afterRed: afterRedCp,
+        fenBefore: pending.fenBefore ?? '',
+      });
+    const quality = qualityFromLoss(lossCp, isBest, isBrilliant);
     const evalScore = top.scoreCp;
+    const mateIn = top.mate;
     const patch = (list: MoveRecord[]) =>
       list.map((m) =>
         m.ply === pending.ply && moveToUci(m.from, m.to) === pending.playedUci
-          ? { ...m, quality, evalScore }
+          ? { ...m, quality, evalScore, ...(mateIn !== undefined ? { mateIn } : {}) }
           : m,
       );
     setMainMoves((prev) => patch(prev));
@@ -1334,7 +1357,15 @@ export function useEngineController({
             moveToUci(node.move.from, node.move.to) === pending.playedUci
           ) {
             changed = true;
-            nextNodes[nid] = { ...node, move: { ...node.move, quality, evalScore } };
+            nextNodes[nid] = {
+              ...node,
+              move: {
+                ...node.move,
+                quality,
+                evalScore,
+                ...(mateIn !== undefined ? { mateIn } : {}),
+              },
+            };
           } else {
             nextNodes[nid] = node;
           }
@@ -1342,7 +1373,7 @@ export function useEngineController({
         return changed ? { ...prevTree, nodes: nextNodes } : prevTree;
       });
     }
-  }, [analysisFen, multiPvData, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
+  }, [analysisFen, multiPvData, isSettled, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
 
   const liveFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
   const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
@@ -1370,13 +1401,15 @@ export function useEngineController({
     primaryArrow.from.col === secondaryFirst.from.col &&
     primaryArrow.to.row === secondaryFirst.to.row &&
     primaryArrow.to.col === secondaryFirst.to.col;
-  const displayArrows = useMemo(
-    () =>
-      analysisFresh && primaryArrow
-        ? [{ ...primaryArrow, isConsensus: movesAgree && freshSecondaryLines.length > 0 }]
-        : [],
-    [analysisFresh, primaryArrow, movesAgree, freshSecondaryLines.length],
-  );
+  const displayArrows = useMemo(() => {
+    if (!analysisFresh || multiPvData.arrows.length === 0) return [];
+    const visibleCount = compareMode ? 1 : effectiveMultiPv;
+    return multiPvData.arrows.slice(0, visibleCount).map((arrow, idx) =>
+      idx === 0
+        ? { ...arrow, isConsensus: movesAgree && freshSecondaryLines.length > 0 }
+        : arrow,
+    );
+  }, [analysisFresh, multiPvData.arrows, compareMode, effectiveMultiPv, movesAgree, freshSecondaryLines.length]);
   const secondaryPvArrow = useMemo(() => {
     if (!compareMode || !secondaryFresh || !secondaryFirst || !secondaryTopLine || movesAgree) {
       return null;
