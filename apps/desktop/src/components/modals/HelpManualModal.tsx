@@ -1042,7 +1042,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">灵活练棋</strong>：人机（6 档棋力：入门/新手/业余/进阶/大师/满力，满力支持单步用时与「立即落子」）或本地双人；支持分先 / 让先 / 让左马 / 让双马与加秒棋钟，终局一键转入复盘。
+                  <strong className="xq-text-primary font-medium">灵活练棋</strong>：人机（6 档棋力：入门/新手/业余/进阶/大师/全力，全力支持单步用时与「立即落子」）或本地双人；支持分先 / 让先 / 让左马 / 让双马与加秒棋钟，终局一键转入复盘。
                 </li>
                 <li>
                   <strong className="xq-text-primary font-medium">残局直接对攻</strong>：在「局面编辑」摆好局面或贴入 FEN 后，可一键带入实战或拆棋。

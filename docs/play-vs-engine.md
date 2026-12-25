@@ -30,7 +30,7 @@
 - 移动端与小程序对弈（独立仓库开发）、引擎联赛
 - 前端模拟选招（`playBotEngine`）：应手必须来自真实引擎（开局变化走引擎 `OwnBook`，不在前端抽签）
 
-对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为入门 / 新手 / 业余（默认）/ 进阶 / 大师 / 满力，对应 `scholar` / `novice` / `strategist` / `advanced` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。
+对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为入门 / 新手 / 业余（默认）/ 进阶 / 大师 / 全力，对应 `scholar` / `novice` / `strategist` / `advanced` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。
 
 ## 互斥
 
@@ -51,9 +51,9 @@
 | 业余（默认） | `strategist` | `amateur` | ~1650 | 9 | on / 60 | movetime 1.0s |
 | 进阶 | `advanced` | `advanced` | ~2000 | 13 | on / 50 | movetime 1.8s |
 | 大师 | `grandmaster` | `expert` | ~2350 | 17 | on / 35 | movetime 3.5s |
-| 满力 | `deity` | `master` | 极限（不限力） | 20 | on / 0（仅最优主线，可开关） | movetime 5s 默认（不限时支持 3s/5s/10s/20s；开棋钟时按剩余时间+加秒动态分配） |
+| 全力 | `deity` | `master` | 极限（不限力） | 20 | on / 0（仅最优主线，可开关） | movetime 5s 默认（不限时支持 3s/5s/10s/20s；开棋钟时按剩余时间+加秒动态分配） |
 
-入门至大师按每档约 300–350 Elo 均匀递进（`UCI_LimitStrength=true`）；满力（`deity` / `master`）关闭限力（`limitStrength=false`、`Skill Level=20`、`bookVariety=0`），以**时间预算**代替固定深度（`go depth` 容易在复杂中局超时卡顿、残局反而浅搜），配合「立即落子」可随时中断思考并直接落子。实战面板支持随时开关「电脑使用开局库」（默认开，关闭后全程纯引擎搜索）并在满力档透传当前线程数与 Hash 算力及「调整算力」快捷入口。分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。
+入门至大师按每档约 300–350 Elo 均匀递进（`UCI_LimitStrength=true`）；全力（`deity` / `master`）关闭限力（`limitStrength=false`、`Skill Level=20`、`bookVariety=0`），以**时间预算**代替固定深度（`go depth` 容易在复杂中局超时卡顿、残局反而浅搜），配合「立即落子」可随时中断思考并直接落子。实战面板支持随时开关「电脑使用开局库」（默认开，关闭后全程纯引擎搜索）并在全力档透传当前线程数与 Hash 算力及「调整算力」快捷入口。分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。
 
 映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty` 与 `skillTierLabel`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
 

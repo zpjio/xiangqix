@@ -70,7 +70,7 @@ export function skillTierLabel(tier: string): string {
       return '大师';
     case 'deity':
     case 'master':
-      return '满力';
+      return '全力';
     default:
       return '业余';
   }

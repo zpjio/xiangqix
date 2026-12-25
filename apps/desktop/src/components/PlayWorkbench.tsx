@@ -96,7 +96,7 @@ const SKILL_TIER_LABELS: Record<EngineSkillTier, string> = {
   strategist: '业余',
   advanced: '进阶',
   grandmaster: '大师',
-  deity: '满力',
+  deity: '全力',
 };
 
 const SKILL_TIER_OPTIONS: Array<{
@@ -109,7 +109,7 @@ const SKILL_TIER_OPTIONS: Array<{
   { id: 'strategist', label: '业余', title: '业余 · 业余中坚水平，推荐起步' },
   { id: 'advanced', label: '进阶', title: '进阶 · 业余高段 / 俱乐部强手水平' },
   { id: 'grandmaster', label: '大师', title: '大师 · 地方大师级强度' },
-  { id: 'deity', label: '满力', title: '满力 · 解除限力，按时间预算全力搜索' },
+  { id: 'deity', label: '全力', title: '全力 · 解除限力，按时间预算全力搜索' },
 ];
 
 const HANDICAP_LABELS: Record<HandicapType, string> = {
@@ -514,13 +514,13 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
                   ))}
                 </div>
 
-                {/* 满力专属：单步用时 + 算力状态透传 */}
+                {/* 全力专属：单步用时 + 算力状态透传 */}
                 {skillTier === 'deity' && (
                   <div className="rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 p-2 space-y-2">
                     {clockPresetId === 'none' ? (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="xq-text-secondary font-medium">满力单步用时</span>
+                          <span className="xq-text-secondary font-medium">全力单步用时</span>
                           <span className="xq-text-muted">思考中可点「立即落子」</span>
                         </div>
                         <div className="grid grid-cols-4 gap-1">
@@ -542,7 +542,7 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
                       </div>
                     ) : (
                       <div className="text-[11px] xq-text-secondary leading-relaxed">
-                        已启用棋钟（{activeClockShortLabel}），满力将按剩余时间与加秒动态分配思考用时。
+                        已启用棋钟（{activeClockShortLabel}），全力档将按剩余时间与加秒动态分配思考用时。
                       </div>
                     )}
 
@@ -580,7 +580,7 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
                         <div className="text-[10px] xq-text-muted leading-tight mt-0.5 truncate">
                           {playUseOpeningBook
                             ? skillTier === 'deity'
-                              ? '开启 · 满力仅走主线最优谱着'
+                              ? '开启 · 全力档仅走主线最优谱着'
                               : '开启 · 开局更贴近实战谱着'
                             : '关闭 · 引擎从第 1 手纯计算'}
                         </div>

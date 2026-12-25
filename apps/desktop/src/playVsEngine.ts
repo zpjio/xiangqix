@@ -3,7 +3,7 @@
  * Maps named levels onto AnalyzeOpts (movetime / depth) + UCI Skill Level / UCI_Elo
  * + OwnBook / BookVariety for opening repertoire variety.
  *
- * Tiers step cleanly by ~300-350 Elo from 1000 to 2350, topped by `master` ("满力")
+ * Tiers step cleanly by ~300-350 Elo from 1000 to 2350, topped by `master` ("全力")
  * running at full unrestricted strength (`limitStrength=false`, `Skill Level=20`)
  * with time-budgeted or clock-aware search instead of an unpredictable fixed depth.
  */
@@ -129,7 +129,7 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   },
   {
     id: "master",
-    label: "满力",
+    label: "全力",
     scaleHint: "极限",
     // Time-budgeted full strength: reaches very deep endgames without stalling
     // unpredictably on sharp middlegames, and adapts seamlessly to chess clocks.

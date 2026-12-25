@@ -15,7 +15,7 @@ const PLAY_DIFFICULTIES = [
   { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 7, movetimeMs: 1000, skillLevel: 9, limitStrength: true, uciElo: 1650, ownBook: true, bookVariety: 60 },
   { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 10, movetimeMs: 1800, skillLevel: 13, limitStrength: true, uciElo: 2000, ownBook: true, bookVariety: 50 },
   { id: "expert", label: "大师", thinktype: 0, thinkdepth: 14, movetimeMs: 3500, skillLevel: 17, limitStrength: true, uciElo: 2350, ownBook: true, bookVariety: 35 },
-  { id: "master", label: "满力", thinktype: 0, thinkdepth: 30, movetimeMs: 5000, skillLevel: 20, limitStrength: false, uciElo: 2800, ownBook: true, bookVariety: 0 },
+  { id: "master", label: "全力", thinktype: 0, thinkdepth: 30, movetimeMs: 5000, skillLevel: 20, limitStrength: false, uciElo: 2800, ownBook: true, bookVariety: 0 },
 ];
 
 function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
